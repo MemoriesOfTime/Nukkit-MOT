@@ -50,12 +50,12 @@ public class GarbageCollectorCommand extends VanillaCommand {
                 if (!executed.compareAndSet(false, true)) {
                     return;
                 }
-                int chunksCount = level.getChunks().size();
+                int chunksCount = level.getLoadedChunkCount();
                 int entitiesCount = level.getEntities().length;
                 int tilesCount = level.getBlockEntities().size();
                 level.doChunkGarbageCollection();
                 level.unloadChunks(true);
-                stats[0] = chunksCount - level.getChunks().size();
+                stats[0] = chunksCount - level.getLoadedChunkCount();
                 stats[1] = entitiesCount - level.getEntities().length;
                 stats[2] = tilesCount - level.getBlockEntities().size();
             };

@@ -18,6 +18,7 @@ import java.util.TreeMap;
 public class EntityMetadata {
 
     private Int2ObjectMap<EntityData> map;
+    private EntityData nameTag;
 
     public EntityMetadata() {
         this.map = new Int2ObjectOpenHashMap<>();
@@ -25,6 +26,7 @@ public class EntityMetadata {
 
     private EntityMetadata(Int2ObjectMap<EntityData> map) {
         this.map = map;
+        this.nameTag = map.get(Entity.DATA_NAMETAG);
     }
 
     public EntityData get(int id) {
@@ -56,15 +58,31 @@ public class EntityMetadata {
                 longData.dataVersions = convertExtendedFlagsToDataVersions(longData.getData());
             }
         }
-        this.map.put(data.getId(), data);
+        int id = data.getId();
+        this.map.put(id, data);
+        if (id == Entity.DATA_NAMETAG) {
+            this.nameTag = data;
+        }
         return this;
     }
 
     public synchronized EntityData remove(int id) {
+        if (id == Entity.DATA_NAMETAG) {
+            this.nameTag = null;
+        }
         return this.map.remove(id);
     }
 
     public int getByte(int id) {
+        if (getClass() == EntityMetadata.class) {
+            EntityData value = this.map.get(id);
+            if (value == null) {
+                return 0;
+            }
+            if (value.getClass() == ByteEntityData.class) {
+                return ((ByteEntityData) value.setId(id)).data & 0xff;
+            }
+        }
         return (int) this.getOrDefault(id, new ByteEntityData(id, 0)).getData() & 0xff;
     }
 
@@ -73,14 +91,41 @@ public class EntityMetadata {
     }
 
     public int getInt(int id) {
+        if (getClass() == EntityMetadata.class) {
+            EntityData value = this.map.get(id);
+            if (value == null) {
+                return 0;
+            }
+            if (value.getClass() == IntEntityData.class) {
+                return ((IntEntityData) value.setId(id)).data;
+            }
+        }
         return (int) this.getOrDefault(id, new IntEntityData(id, 0)).getData();
     }
 
     public long getLong(int id) {
+        if (getClass() == EntityMetadata.class) {
+            EntityData value = this.map.get(id);
+            if (value == null) {
+                return 0L;
+            }
+            if (value.getClass() == LongEntityData.class) {
+                return ((LongEntityData) value.setId(id)).data;
+            }
+        }
         return (Long) this.getOrDefault(id, new LongEntityData(id, 0)).getData();
     }
 
     public float getFloat(int id) {
+        if (getClass() == EntityMetadata.class) {
+            EntityData value = this.map.get(id);
+            if (value == null) {
+                return 0.0f;
+            }
+            if (value.getClass() == FloatEntityData.class) {
+                return ((FloatEntityData) value.setId(id)).data;
+            }
+        }
         return (float) this.getOrDefault(id, new FloatEntityData(id, 0)).getData();
     }
 
@@ -93,6 +138,16 @@ public class EntityMetadata {
     }
 
     public String getString(int id) {
+        if (getClass() == EntityMetadata.class) {
+            // Cache the entry, not its mutable payload: plugins can edit StringEntityData directly.
+            EntityData value = id == Entity.DATA_NAMETAG ? this.nameTag : this.map.get(id);
+            if (value == null) {
+                return "";
+            }
+            if (value.getClass() == StringEntityData.class) {
+                return (String) value.setId(id).getData();
+            }
+        }
         return (String) this.getOrDefault(id, new StringEntityData(id, "")).getData();
     }
 
