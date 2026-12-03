@@ -20,6 +20,7 @@ public class ClientboundAttributeLayerSyncPacket extends DataPacket {
     private static final List<String> BOOL_OPERATIONS = Arrays.asList("override", "alpha_blend", "and", "nand", "or", "nor", "xor", "xnor");
     private static final List<String> FLOAT_OPERATIONS = Arrays.asList("override", "alpha_blend", "add", "subtract", "multiply", "minimum", "maximum");
     private static final List<String> COLOR_OPERATIONS = Arrays.asList("override", "alpha_blend", "add", "subtract", "multiply");
+    private static final List<String> STRING_OPERATIONS = Arrays.asList("override");
 
     private static final int ATTRIBUTE_PAYLOAD_CONSTANT = 0;
     private static final int ATTRIBUTE_PAYLOAD_TRANSITION = 1;
@@ -336,7 +337,7 @@ public class ClientboundAttributeLayerSyncPacket extends DataPacket {
             StringAttributeData at = (StringAttributeData) data;
             this.putUnsignedVarInt(3);
             this.putString(at.value);
-            this.putString(at.operation.name());
+            this.putString(STRING_OPERATIONS.get(at.operation.ordinal()));
         } else {
             throw new IllegalArgumentException("Unknown AttributeData: " + data);
         }
@@ -363,7 +364,7 @@ public class ClientboundAttributeLayerSyncPacket extends DataPacket {
                 if (this.protocol >= ProtocolInfo.v1_26_70) {
                     String sValue = this.getString(128);
                     String sOp = this.getString(32);
-                    return new StringAttributeData(sValue, StringAttributeData.Operation.valueOf(sOp));
+                    return new StringAttributeData(sValue, StringAttributeData.Operation.values()[STRING_OPERATIONS.indexOf(sOp)]);
                 }
         }
         throw new IllegalArgumentException("Unknown AttributeData type: " + type);

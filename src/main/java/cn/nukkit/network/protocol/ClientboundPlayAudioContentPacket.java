@@ -13,6 +13,11 @@ public class ClientboundPlayAudioContentPacket extends DataPacket {
 
     public String sharedMetadataJwt = "";
     public String playbackContentJwt = "";
+    /**
+     * 线路取值：music、sound，v2259 起 concurrentmusic。
+     * <p>
+     * Wire values: music, sound, and concurrentmusic since v2259.
+     */
     public String playbackType = "";
     public String soundName = "";
     public int x;

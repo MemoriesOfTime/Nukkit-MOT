@@ -8,6 +8,7 @@ import cn.nukkit.math.Vector3f;
 import cn.nukkit.network.protocol.*;
 import cn.nukkit.network.protocol.types.*;
 import cn.nukkit.network.protocol.types.datastore.DataStoreChange;
+import cn.nukkit.network.protocol.types.datastore.DataStorePropertyType;
 import cn.nukkit.network.protocol.types.datastore.DataStoreRemoval;
 import cn.nukkit.network.protocol.types.datastore.DataStoreUpdate;
 import cn.nukkit.network.protocol.types.inventory.ContainerSlotType;
@@ -16,7 +17,9 @@ import cn.nukkit.utils.BinaryStream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -34,11 +37,10 @@ import static org.junit.jupiter.api.Assertions.*;
  * the DataStore variable-name layout, and the new Chat / virtual container / online music /
  * armor visibility packets.
  * <p>
- * 注意：CloudburstMC/Protocol 尚无 v2259 codec，因此这里按 protocol-docs（2259）做字节级断言，
- * 不做 CB 交叉验证。
+ * 线格式与 CloudburstMC/Protocol v2259 codec（3.0 分支）及 protocol-docs（2259）对齐。
  * <p>
- * Note: CloudburstMC/Protocol has no v2259 codec yet, so these are byte-level assertions
- * against protocol-docs (2259) instead of CB cross-checks.
+ * The wire format is aligned with the CloudburstMC/Protocol v2259 codec (3.0 branch)
+ * and protocol-docs (2259).
  */
 public class V2259PacketRegressionTest {
 
@@ -312,6 +314,34 @@ public class V2259PacketRegressionTest {
     }
 
     @Test
+    void attributeLayerStringOperationUsesLowercaseWireName() {
+        ClientboundAttributeLayerSyncPacket packet = new ClientboundAttributeLayerSyncPacket();
+        packet.protocol = V2259;
+        packet.gameVersion = version(V2259);
+        packet.data = new cn.nukkit.network.protocol.types.attributelayer.UpdateEnvironmentAttributesData(
+                "layer", 0,
+                List.of(new cn.nukkit.network.protocol.types.attributelayer.EnvironmentAttributeData(
+                        "test:name", null,
+                        new cn.nukkit.network.protocol.types.attributelayer.StringAttributeData(
+                                "value",
+                                cn.nukkit.network.protocol.types.attributelayer.StringAttributeData.Operation.OVERRIDE),
+                        null, 0, 0,
+                        cn.nukkit.network.protocol.types.attributelayer.EnvironmentAttributeData.CameraEase.LINEAR)));
+        packet.encode();
+
+        BinaryStream stream = body(packet);
+        assertEquals(2, stream.getUnsignedVarInt(), "UpdateEnvironmentAttributes action");
+        assertEquals("layer", stream.getString());
+        assertEquals(0, stream.getVarInt(), "dimension");
+        assertEquals(1, stream.getUnsignedVarInt(), "one attribute");
+        assertEquals("test:name", stream.getString());
+        assertEquals(0, stream.getUnsignedVarInt(), "constant payload");
+        assertEquals(3, stream.getUnsignedVarInt(), "string attribute type");
+        assertEquals("value", stream.getString());
+        assertEquals("override", stream.getString(), "wire operation name is lowercase");
+    }
+
+    @Test
     void attributeLayerStringVariantIsRejectedBefore2259() {
         ClientboundAttributeLayerSyncPacket packet = new ClientboundAttributeLayerSyncPacket();
         packet.protocol = V2225;
@@ -507,7 +537,7 @@ public class V2259PacketRegressionTest {
         assertEquals(1, changeStream.getUnsignedVarInt(), "CHANGE action");
         assertEquals("store:prop", changeStream.getString());
         assertEquals(2, changeStream.getLInt());
-        assertEquals(4, changeStream.getLInt(), "DynamicValue string tag");
+        assertEquals(2, changeStream.getUnsignedVarInt(), "v2259 string variant");
         assertEquals("v", changeStream.getString());
         assertEquals(0, changeStream.getBuffer().length - changeStream.getOffset());
 
@@ -524,6 +554,113 @@ public class V2259PacketRegressionTest {
         assertEquals(2, removalStream.getUnsignedVarInt(), "REMOVAL action");
         assertEquals("store", removalStream.getString());
         assertEquals(0, removalStream.getBuffer().length - removalStream.getOffset());
+    }
+
+    @Test
+    void clientboundDataStoreChangeUsesV2259ValueVariants() {
+        ClientboundDataStorePacket numericPacket = dataStoreChangePacket(2.5d);
+        BinaryStream numeric = body(numericPacket);
+        assertEquals(1, numeric.getUnsignedVarInt());
+        assertEquals(1, numeric.getUnsignedVarInt(), "CHANGE action");
+        assertEquals("store:prop", numeric.getString());
+        assertEquals(1, numeric.getLInt());
+        assertEquals(0, numeric.getUnsignedVarInt(), "double variant");
+        assertEquals(2.5d, Double.longBitsToDouble(numeric.getLLong()));
+        assertEquals(0, numeric.getBuffer().length - numeric.getOffset());
+
+        ClientboundDataStorePacket booleanPacket = dataStoreChangePacket(true);
+        BinaryStream bool = body(booleanPacket);
+        assertEquals(1, bool.getUnsignedVarInt());
+        assertEquals(1, bool.getUnsignedVarInt(), "CHANGE action");
+        assertEquals("store:prop", bool.getString());
+        assertEquals(1, bool.getLInt());
+        assertEquals(1, bool.getUnsignedVarInt(), "bool variant");
+        assertTrue(bool.getBoolean());
+        assertEquals(0, bool.getBuffer().length - bool.getOffset());
+    }
+
+    @Test
+    void clientboundDataStoreChangeEncodesStructuredValueAsJsonOn2259() {
+        Map<String, Object> value = new LinkedHashMap<>();
+        value.put("a", 1L);
+        value.put("b", true);
+
+        BinaryStream stream = body(dataStoreChangePacket(value));
+        assertEquals(1, stream.getUnsignedVarInt());
+        assertEquals(1, stream.getUnsignedVarInt(), "CHANGE action");
+        assertEquals("store:prop", stream.getString());
+        assertEquals(1, stream.getLInt());
+        assertEquals(2, stream.getUnsignedVarInt(), "string variant");
+        assertEquals("{\"a\":1,\"b\":true}", stream.getString());
+        assertEquals(0, stream.getBuffer().length - stream.getOffset());
+    }
+
+    @Test
+    void clientboundDataStoreUpdateEncodesStructuredValueAsJsonOn2259() {
+        DataStoreUpdate update = new DataStoreUpdate();
+        update.setDataStoreName("store");
+        update.setProperty("prop");
+        update.setPath("path");
+        Map<String, Object> value = new LinkedHashMap<>();
+        value.put("a", 1L);
+        update.setData(value);
+        update.setType(DataStorePropertyType.OBJECT);
+        update.setPropertyUpdateCount(1);
+
+        ClientboundDataStorePacket packet = new ClientboundDataStorePacket();
+        packet.protocol = V2259;
+        packet.gameVersion = version(V2259);
+        packet.setUpdates(List.of(update));
+        packet.encode();
+
+        BinaryStream stream = body(packet);
+        assertEquals(1, stream.getUnsignedVarInt());
+        assertEquals(0, stream.getUnsignedVarInt(), "UPDATE action");
+        assertEquals("store:prop/path", stream.getString());
+        assertEquals(2, stream.getUnsignedVarInt(), "string variant");
+        assertEquals("{\"a\":1}", stream.getString());
+        assertEquals(1, stream.getLInt());
+        assertEquals(0, stream.getBuffer().length - stream.getOffset());
+    }
+
+    @Test
+    void clientboundDataStoreChangeKeepsLegacyVariantBefore2259() {
+        DataStoreChange change = new DataStoreChange();
+        change.setDataStoreName("store");
+        change.setProperty("prop");
+        change.setUpdateCount(1);
+        change.setNewValue("v");
+
+        ClientboundDataStorePacket packet = new ClientboundDataStorePacket();
+        packet.protocol = V2225;
+        packet.gameVersion = version(V2225);
+        packet.setUpdates(List.of(change));
+        packet.encode();
+
+        BinaryStream stream = body(packet);
+        assertEquals(1, stream.getUnsignedVarInt());
+        assertEquals(1, stream.getUnsignedVarInt(), "CHANGE action");
+        assertEquals("store", stream.getString());
+        assertEquals("prop", stream.getString());
+        assertEquals(1, stream.getLInt());
+        assertEquals(4, stream.getLInt(), "legacy string tag");
+        assertEquals("v", stream.getString());
+        assertEquals(0, stream.getBuffer().length - stream.getOffset());
+    }
+
+    private static ClientboundDataStorePacket dataStoreChangePacket(Object value) {
+        DataStoreChange change = new DataStoreChange();
+        change.setDataStoreName("store");
+        change.setProperty("prop");
+        change.setUpdateCount(1);
+        change.setNewValue(value);
+
+        ClientboundDataStorePacket packet = new ClientboundDataStorePacket();
+        packet.protocol = V2259;
+        packet.gameVersion = version(V2259);
+        packet.setUpdates(List.of(change));
+        packet.encode();
+        return packet;
     }
 
     @Test
@@ -643,7 +780,7 @@ public class V2259PacketRegressionTest {
 
         BinaryStream stream = body(packet);
         assertEquals(9, stream.getLInt());
-        assertEquals("NotFound", stream.getString());
+        assertEquals("notfound", stream.getString());
         assertEquals("a", stream.getString());
         assertEquals("b", stream.getString());
         assertEquals(0, stream.getBuffer().length - stream.getOffset());
@@ -659,9 +796,58 @@ public class V2259PacketRegressionTest {
 
         BinaryStream stream = body(packet);
         assertEquals(1, stream.getUnsignedVarInt());
-        assertEquals("Pending", stream.getString());
+        assertEquals("pending", stream.getString());
         assertEquals("record.flurry", stream.getString());
         assertEquals(0, stream.getBuffer().length - stream.getOffset());
+    }
+
+    // ==================== StructureBlockUpdate：KeepStructureVoid ====================
+
+    @Test
+    void structureBlockUpdateCarriesKeepStructureVoidOn2259() {
+        StructureBlockUpdatePacket packet = structureBlockPacket();
+
+        StructureBlockUpdatePacket decoded = roundTrip(packet, V2259, StructureBlockUpdatePacket::new);
+        assertTrue(decoded.keepStructureVoid, "v2259 trailing KeepStructureVoid flag");
+    }
+
+    @Test
+    void structureBlockUpdateOmitsKeepStructureVoidBefore2259() {
+        StructureBlockUpdatePacket packet = structureBlockPacket();
+        packet.keepStructureVoid = false;
+
+        StructureBlockUpdatePacket v2225 = roundTrip(packet, V2225, StructureBlockUpdatePacket::new);
+        assertFalse(v2225.keepStructureVoid);
+
+        packet.keepStructureVoid = true;
+        StructureBlockUpdatePacket encoded2259 = roundTrip(packet, V2259, StructureBlockUpdatePacket::new);
+        packet.protocol = V2225;
+        packet.gameVersion = version(V2225);
+        packet.encode();
+        int v2225Length = packet.getBuffer().length;
+        packet.protocol = V2259;
+        packet.gameVersion = version(V2259);
+        packet.encode();
+        assertEquals(v2225Length + 1, packet.getBuffer().length, "exactly one extra byte on v2259");
+        assertTrue(encoded2259.keepStructureVoid);
+    }
+
+    private static StructureBlockUpdatePacket structureBlockPacket() {
+        StructureBlockUpdatePacket packet = new StructureBlockUpdatePacket();
+        packet.x = 1;
+        packet.y = 2;
+        packet.z = 3;
+        packet.name = "structure";
+        packet.filteredName = "structure";
+        packet.dataField = "field";
+        packet.includingPlayers = true;
+        packet.boundingBoxVisible = true;
+        packet.type = 1;
+        packet.redstoneSaveMode = 0;
+        packet.powered = true;
+        packet.waterlogged = true;
+        packet.keepStructureVoid = true;
+        return packet;
     }
 
     // ==================== 盔甲可见性 ====================

@@ -1,17 +1,17 @@
 package cn.nukkit.network.protocol.types;
 
 /**
- * 在线音乐播放状态，线路上以字符串传输。
+ * 在线音乐播放状态，线路上为小写字符串。
  * <p>
- * Online music playback state, carried as a string on the wire.
+ * Online music playback state; lowercase string on the wire.
  *
  * @since v2250 1.26.70.23
  */
 public enum MusicPlaybackState {
-    LOCAL("Local"),
-    ONLINE("Online"),
-    NOT_FOUND("NotFound"),
-    PENDING("Pending");
+    LOCAL("local"),
+    ONLINE("online"),
+    NOT_FOUND("notfound"),
+    PENDING("pending");
 
     private final String name;
 

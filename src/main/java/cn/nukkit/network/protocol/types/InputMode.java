@@ -14,11 +14,11 @@ public enum InputMode {
      */
     GAME_PAD_AND_MOUSE(5),
     /**
-     * 模式数量哨兵；v2259 起线路上的 Count 为 6。
+     * 模式数量哨兵；v2259 起线值为 6（此前 5），不会下发。
      * <p>
-     * Mode-count sentinel; the wire Count value is 6 since v2259.
+     * Mode-count sentinel; wire value 6 since v2259 (5 before), never sent.
      */
-    COUNT(5);
+    COUNT(6);
 
     private final int ordinal;
 
