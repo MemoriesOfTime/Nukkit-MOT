@@ -53,19 +53,16 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 @org.junit.jupiter.api.parallel.Isolated
-class InventoryTransactionPreparedWorldDropTest {
+public class InventoryTransactionPreparedWorldDropTest {
     private static Server previousServer;
     private boolean originalPrimary;
 
     @org.junit.jupiter.api.BeforeAll static void captureServer() {
-        previousServer = Server.getInstance();
         MockServer.init();
     }
 
-    @org.junit.jupiter.api.AfterAll static void restoreServer() throws Exception {
-        Field instance = Server.class.getDeclaredField("instance");
-        instance.setAccessible(true);
-        instance.set(null, previousServer);
+    @org.junit.jupiter.api.AfterAll static void restoreServer() {
+        MockServer.restore();
     }
     private PluginManager originalPlugins;
     private PluginManager plugins;
@@ -466,17 +463,15 @@ class InventoryTransactionPreparedWorldDropTest {
         assertTrue(f.levelEntities.isEmpty());
     }
 
-    @Test void preparedMergeParticipantCannotBeAbsorbedByAnOrdinaryNeighbour() throws Exception {
-        var method = EntityItem.class.getDeclaredMethod("mergeableWith", EntityItem.class);
-        method.setAccessible(true);
+    @Test void preparedMergeParticipantCannotBeAbsorbedByAnOrdinaryNeighbour() {
         EntityItem neighbour = new EntityItem(f.chunk,
                 Entity.getDefaultNBT(new Vector3(0, 65.3, 0)).putShort("Health", 5)
                         .putCompound("Item", cn.nukkit.nbt.NBTIO.putItemHelper(Item.get(Item.EMERALD, 0, 1))));
         events(event -> {
             if (event instanceof EntitySpawnEvent spawn) {
                 EntityItem prepared = (EntityItem) spawn.getEntity();
-                assertFalse((Boolean) method.invoke(neighbour, prepared));
-                assertFalse((Boolean) method.invoke(prepared, neighbour));
+                assertFalse(cn.nukkit.entity.item.EntityItemTestHelper.mergeableWith(neighbour, prepared));
+                assertFalse(cn.nukkit.entity.item.EntityItemTestHelper.mergeableWith(prepared, neighbour));
             }
         });
         assertTrue(f.drop(false).execute());
@@ -596,13 +591,11 @@ class InventoryTransactionPreparedWorldDropTest {
         assertTrue(f.chunkEntities.isEmpty());
     }
 
-    @Test void unexpectedConstructorLevelReplacementIsCleanedFromItsExactRegistration() throws Exception {
-        Level other = mock(Level.class);
-        Long2ObjectNonBlockingMap<Entity> entities = new Long2ObjectNonBlockingMap<>();
+    @Test void unexpectedConstructorLevelReplacementIsCleanedFromItsExactRegistration() {
+        Level other = cn.nukkit.level.LevelEntityTestHelper.createMockLevel(Server.getInstance(), mock(LevelProvider.class));
+        Long2ObjectNonBlockingMap<Entity> entities = cn.nukkit.level.LevelEntityTestHelper.entities(other);
         doAnswer(call -> { Entity item = call.getArgument(0); entities.put(item.getId(), item); return null; })
                 .when(other).addEntity(any(Entity.class));
-        Fixture.field(Level.class, other, "entities", entities);
-        Fixture.field(Level.class, other, "updateEntities", new Long2ObjectNonBlockingMap<Entity>());
         doCallRealMethod().when(other).discardDeferredEntityRegistration(any(Entity.class));
         events(event -> { if (event instanceof ItemSpawnEvent spawn) spawn.getEntity().level = other; });
         assertFalse(f.drop(false).execute());
@@ -755,15 +748,15 @@ class InventoryTransactionPreparedWorldDropTest {
         assertEquals(8, f.total());
     }
 
-    @Test void levelDbSaveAdapterRefusesHiddenRegistrationAndAcceptsReleasedItem() throws Exception {
-        var adapter = Class.forName("cn.nukkit.level.format.leveldb.serializer.EntityNbtAdapter")
-                .getDeclaredMethod("isSavable", Entity.class);
-        adapter.setAccessible(true);
+    @Test void levelDbSaveAdapterRefusesHiddenRegistrationAndAcceptsReleasedItem() {
         events(event -> {
-            if (event instanceof EntitySpawnEvent spawn) assertFalse((Boolean) adapter.invoke(null, spawn.getEntity()));
+            if (event instanceof EntitySpawnEvent spawn) {
+                assertFalse(cn.nukkit.level.format.leveldb.serializer.EntityNbtAdapterTestHelper.isSavable(spawn.getEntity()));
+            }
         });
         assertTrue(f.drop(false).execute());
-        assertTrue((Boolean) adapter.invoke(null, f.levelEntities.values().iterator().next()));
+        assertTrue(cn.nukkit.level.format.leveldb.serializer.EntityNbtAdapterTestHelper.isSavable(
+                f.levelEntities.values().iterator().next()));
     }
 
     @FunctionalInterface private interface Callback { void apply(Event event) throws Exception; }
@@ -772,27 +765,38 @@ class InventoryTransactionPreparedWorldDropTest {
                 .when(plugins).callEvent(any(Event.class));
     }
 
-    private static final class Fixture {
-        final Level level = mock(Level.class);
-        final Map<Long, Entity> chunkEntities = new LinkedHashMap<>();
-        final Map<Long, Entity> levelEntities = new Long2ObjectNonBlockingMap<>();
-        final FullChunk chunk;
-        final Player source = mock(Player.class, CALLS_REAL_METHODS);
-        final Player picker = mock(Player.class, CALLS_REAL_METHODS);
-        final PlayerInventory sourceInventory = new PlayerInventory(source);
-        final PlayerInventory pickerInventory = new PlayerInventory(picker);
-        final PlayerOffhandInventory sourceOffhand = new PlayerOffhandInventory(source);
-        final PlayerUIInventory sourceUI = new PlayerUIInventory(source);
-        final PlayerEnderChestInventory sourceEnder = new PlayerEnderChestInventory(source);
-        final AtomicInteger spawnPackets = new AtomicInteger();
+    public static final class Fixture {
+        public final Level level;
+        public final Map<Long, Entity> chunkEntities = new LinkedHashMap<>();
+        public final Map<Long, Entity> levelEntities;
+        public final FullChunk chunk;
+        public final Player source;
+        public final Player picker;
+        public final PlayerInventory sourceInventory;
+        public final PlayerInventory pickerInventory;
+        public final PlayerOffhandInventory sourceOffhand;
+        public final PlayerUIInventory sourceUI;
+        public final PlayerEnderChestInventory sourceEnder;
+        public final AtomicInteger spawnPackets = new AtomicInteger();
 
-        Fixture(Server server) throws Exception {
+        public Fixture(Server server) {
+            level = cn.nukkit.level.LevelEntityTestHelper.createMockLevel(server, mock(LevelProvider.class));
+            levelEntities = cn.nukkit.level.LevelEntityTestHelper.entities(level);
+            source = mock(Player.class, withSettings().useConstructor(
+                    mock(cn.nukkit.network.SourceInterface.class), 1L, new java.net.InetSocketAddress("127.0.0.1", 19132))
+                    .defaultAnswer(CALLS_REAL_METHODS));
+            picker = mock(Player.class, withSettings().useConstructor(
+                    mock(cn.nukkit.network.SourceInterface.class), 2L, new java.net.InetSocketAddress("127.0.0.1", 19133))
+                    .defaultAnswer(CALLS_REAL_METHODS));
+            sourceInventory = new PlayerInventory(source);
+            pickerInventory = new PlayerInventory(picker);
+            sourceOffhand = new PlayerOffhandInventory(source);
+            sourceUI = new PlayerUIInventory(source);
+            sourceEnder = new PlayerEnderChestInventory(source);
             when(level.getServer()).thenReturn(server);
             when(level.getChunkPlayers(anyInt(), anyInt())).thenReturn(Map.of(1, picker));
             when(level.getEntity(anyLong())).thenAnswer(call -> levelEntities.get(call.getArgument(0)));
             when(level.getEntities()).thenAnswer(call -> levelEntities.values().toArray(Entity[]::new));
-            field(Level.class, level, "updateEntities", new Long2ObjectNonBlockingMap<Entity>());
-            field(Level.class, level, "entities", levelEntities);
             doCallRealMethod().when(level).discardDeferredEntityRegistration(any(Entity.class));
             doCallRealMethod().when(level).prepareItemDrop(any(Vector3.class), any(Item.class), any(Vector3.class), anyInt());
             chunk = chunk(chunkEntities, 0);
@@ -805,19 +809,19 @@ class InventoryTransactionPreparedWorldDropTest {
             doCallRealMethod().when(level).dropItem(any(Vector3.class), any(Item.class), any(Vector3.class), anyInt());
             doCallRealMethod().when(level).dropItem(any(Vector3.class), any(Item.class), any(Vector3.class), anyBoolean(), anyInt());
             player(source, sourceInventory, server);
-            field(EntityHumanType.class, source, "offhandInventory", sourceOffhand);
-            field(EntityHumanType.class, source, "enderChestInventory", sourceEnder);
-            field(Player.class, source, "playerUIInventory", sourceUI);
+            cn.nukkit.entity.EntityTestHelper.setOffhandInventory(source, sourceOffhand);
+            cn.nukkit.entity.EntityTestHelper.setEnderChestInventory(source, sourceEnder);
+            cn.nukkit.PlayerTestHelper.setPlayerUIInventory(source, sourceUI);
             player(picker, pickerInventory, server);
             doAnswer(call -> { if (call.getArgument(0) instanceof AddItemEntityPacket) spawnPackets.incrementAndGet(); return true; })
                     .when(picker).dataPacket(any(DataPacket.class));
             sourceInventory.setItemForce(0, Item.get(Item.EMERALD, 0, 4));
         }
 
-        private void player(Player player, PlayerInventory inventory, Server server) throws Exception {
-            field(Entity.class, player, "server", server);
-            field(EntityHumanType.class, player, "inventory", inventory);
-            field(Player.class, player, "usedChunks", new HashMap<>(Map.of(Level.chunkHash(0, 0), true)));
+        private void player(Player player, PlayerInventory inventory, Server server) {
+            cn.nukkit.entity.EntityTestHelper.setServer(player, server);
+            cn.nukkit.entity.EntityTestHelper.setInventory(player, inventory);
+            player.usedChunks.put(Level.chunkHash(0, 0), true);
             player.level = level; player.spawned = true; player.y = 64;
             player.protocol = GameVersion.V1_20_0.getProtocol();
             doReturn(true).when(player).isAlive();
@@ -870,10 +874,6 @@ class InventoryTransactionPreparedWorldDropTest {
                     + pickerInventory.getContents().values().stream().mapToInt(Item::getCount).sum()
                     + levelEntities.values().stream().filter(entity -> !entity.isClosed())
                     .mapToInt(entity -> ((EntityItem) entity).getItem().getCount()).sum();
-        }
-
-        private static void field(Class<?> owner, Object target, String name, Object value) throws Exception {
-            Field field = owner.getDeclaredField(name); field.setAccessible(true); field.set(target, value);
         }
     }
 }

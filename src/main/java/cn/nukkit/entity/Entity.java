@@ -465,6 +465,14 @@ public abstract class Entity extends Location implements Metadatable {
 
     protected final Map<Integer, Effect> effects = new ConcurrentHashMap<>();
 
+    private static final ThreadLocal<EffectTickSnapshot> EFFECT_TICK_SNAPSHOT =
+            ThreadLocal.withInitial(EffectTickSnapshot::new);
+
+    private static final class EffectTickSnapshot {
+        private final Effect[] effects = new Effect[16];
+        private boolean inUse;
+    }
+
     protected UUID entityUniqueId;
 
     protected long id;
@@ -1114,7 +1122,7 @@ public abstract class Entity extends Location implements Metadatable {
     }
 
     public void addEffect(Effect effect, EntityPotionEffectEvent.Cause cause) {
-        if (effect == null) {
+        if (effect == null || !this.isAlive()) {
             return;
         }
 
@@ -1735,20 +1743,22 @@ public abstract class Entity extends Location implements Metadatable {
 
     public void sendData(Player[] players, EntityMetadata data) {
         if (this.publicationDeferred) return;
+        if (players.length == 0 && !(this instanceof Player)) {
+            return;
+        }
         SetEntityDataPacket pk = new SetEntityDataPacket();
         pk.eid = this.id;
-        //pk.metadata = data == null ? this.dataProperties : data;
+        // encode() only reads the snapshot, so the same metadata can go to every viewer
+        pk.metadata = data == null ? this.dataProperties.clone() : data;
         pk.syncedProperties = this.propertySyncData();
 
         for (Player player : players) {
             if (player == this) {
                 continue;
             }
-            pk.metadata = data == null ? this.dataProperties.clone() : data;
             player.dataPacket(pk);
         }
         if (this instanceof Player player) {
-            pk.metadata = data == null ? this.dataProperties.clone() : data;
             player.dataPacket(pk);
         }
     }
@@ -1943,6 +1953,9 @@ public abstract class Entity extends Location implements Metadatable {
                         inv.decreaseCount(inv.getHeldItemIndex());
                     }
 
+                    // EntityLiving.attack cannot start its hurt window when rescue returns false.
+                    p.attackTime = Math.max(p.attackTime, source.getAttackCooldown());
+                    this.scheduleUpdate();
                     source.setCancelled(true);
                     return false;
                 }
@@ -2215,14 +2228,34 @@ public abstract class Entity extends Location implements Metadatable {
         updatePassengers();
 
         if (!this.effects.isEmpty()) {
-            for (Effect effect : this.effects.values().toArray(new Effect[0])) {
-                if (effect.canTick()) {
-                    effect.applyEffect(this);
-                }
-                effect.setDuration(effect.getDuration() - tickDiff);
+            EffectTickSnapshot lease = EFFECT_TICK_SNAPSHOT.get();
+            boolean ownsBuffer = !lease.inUse;
+            if (ownsBuffer) {
+                lease.inUse = true;
+            }
+            Effect[] snapshot = null;
+            try {
+                snapshot = this.effects.values().toArray(ownsBuffer ? lease.effects : new Effect[0]);
+                for (Effect effect : snapshot) {
+                    if (snapshot == lease.effects && effect == null) {
+                        break;
+                    }
+                    if (effect.canTick()) {
+                        effect.applyEffect(this);
+                    }
+                    effect.setDuration(effect.getDuration() - tickDiff);
 
-                if (effect.getDuration() <= 0) {
-                    this.removeEffect(effect.getId(), EntityPotionEffectEvent.Cause.EXPIRATION);
+                    if (effect.getDuration() <= 0) {
+                        this.removeEffect(effect.getId(), EntityPotionEffectEvent.Cause.EXPIRATION);
+                    }
+                }
+            } finally {
+                if (snapshot != null && snapshot != lease.effects) {
+                    Arrays.fill(snapshot, null);
+                }
+                if (ownsBuffer) {
+                    Arrays.fill(lease.effects, null);
+                    lease.inUse = false;
                 }
             }
         }
@@ -3161,6 +3194,13 @@ public abstract class Entity extends Location implements Metadatable {
         return true;
     }
 
+    protected void handleBlockCollision(Block block) {
+        block.onEntityCollide(this);
+        if (block.getLevel().getBlockIdAt(block.getFloorX(), block.getFloorY(), block.getFloorZ(), 1) != Block.AIR) {
+            block.getLevelBlockAtLayer(1).onEntityCollide(this);
+        }
+    }
+
     protected void checkBlockCollision() {
         if (this.noClip) {
             return;
@@ -3168,7 +3208,6 @@ public abstract class Entity extends Location implements Metadatable {
 
         Vector3 vector = new Vector3(0, 0, 0);
         boolean portal = false;
-        boolean powderSnow = false;
 
         for (Block block : getCollisionHelper().getCollisionBlocks()) {
             if (block.getId() == Block.NETHER_PORTAL) {
@@ -3176,13 +3215,7 @@ public abstract class Entity extends Location implements Metadatable {
                 continue;
             }
 
-            if (block.getId() == Block.POWDER_SNOW) {
-                portal = true;
-                continue;
-            }
-
-            block.onEntityCollide(this);
-            block.getLevelBlockAtLayer(1).onEntityCollide(this);
+            this.handleBlockCollision(block);
             block.addVelocityToEntity(this, vector);
         }
 
@@ -3913,17 +3946,13 @@ public abstract class Entity extends Location implements Metadatable {
     }
 
     public void setFreezingTicks(int ticks) {
-        if (ticks < 0) this.freezingTicks = 0;
-        else if (ticks > 140) this.freezingTicks = 140;
-        else this.freezingTicks = ticks;
-        setFreezingEffectStrength(ticks / 140f);
+        int clamped = Math.max(0, Math.min(140, ticks));
+        this.freezingTicks = clamped;
+        setFreezingEffectStrength(clamped / 140f);
     }
 
     public void addFreezingTicks(int increments) {
-        if (freezingTicks + increments < 0) this.freezingTicks = 0;
-        else if (freezingTicks + increments > 140) this.freezingTicks = 140;
-        else this.freezingTicks += increments;
-        setFreezingEffectStrength(this.freezingTicks / 140f);
+        setFreezingTicks(this.freezingTicks + increments);
     }
 
     private boolean validateAndSetIntProperty(String identifier, int value) {

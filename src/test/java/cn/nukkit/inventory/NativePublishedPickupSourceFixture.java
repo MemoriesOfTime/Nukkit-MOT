@@ -7,13 +7,12 @@ import cn.nukkit.entity.item.EntityItem;
 import cn.nukkit.item.Item;
 import cn.nukkit.level.GameRules;
 import cn.nukkit.level.Level;
+import cn.nukkit.level.LevelEntityTestHelper;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap;
-
-import java.lang.reflect.Field;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -27,17 +26,12 @@ public final class NativePublishedPickupSourceFixture {
     private NativePublishedPickupSourceFixture() { }
 
     public static EntityItem create(Player player, Item item) {
-        Level level = player.getLevel();
-        if (level == null) { level = mock(Level.class); player.level = level; }
-        Map<Long, Entity> entities = new Long2ObjectNonBlockingMap<>(), chunkEntities = new LinkedHashMap<>();
-        try {
-            Field registry = Level.class.getDeclaredField("entities");
-            registry.setAccessible(true); registry.set(level, entities);
-            Field updates = Level.class.getDeclaredField("updateEntities");
-            updates.setAccessible(true); updates.set(level, new Long2ObjectNonBlockingMap<Entity>());
-        } catch (ReflectiveOperationException error) { throw new AssertionError("Native Level registries unavailable", error); }
-        BaseFullChunk chunk = mock(BaseFullChunk.class);
         LevelProvider provider = mock(LevelProvider.class);
+        Level level = LevelEntityTestHelper.createMockLevel(Server.getInstance(), provider);
+        player.level = level;
+        Long2ObjectNonBlockingMap<Entity> entities = LevelEntityTestHelper.entities(level);
+        Map<Long, Entity> chunkEntities = new LinkedHashMap<>();
+        BaseFullChunk chunk = mock(BaseFullChunk.class);
         when(provider.getLevel()).thenReturn(level);
         when(chunk.getProvider()).thenReturn(provider);
         when(chunk.getEntities()).thenReturn(chunkEntities);

@@ -139,13 +139,7 @@ class EntityFallingBlockConservationTest {
         Fixture(int blockId) {
             reset(plugins);
             entity.level = level;
-            try {
-                java.lang.reflect.Field field = Entity.class.getDeclaredField("server");
-                field.setAccessible(true);
-                field.set(entity, Server.getInstance());
-            } catch (ReflectiveOperationException failure) {
-                throw new AssertionError(failure);
-            }
+            cn.nukkit.entity.EntityTestHelper.setServer(entity, Server.getInstance());
             entity.blockId = blockId;
             entity.onGround = true;
             entity.x = 0.5;
