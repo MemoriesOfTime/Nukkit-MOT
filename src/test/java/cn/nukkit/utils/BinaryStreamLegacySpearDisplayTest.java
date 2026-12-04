@@ -2,11 +2,11 @@ package cn.nukkit.utils;
 
 import cn.nukkit.GameVersion;
 import cn.nukkit.MockServer;
-import cn.nukkit.item.Item;
-import cn.nukkit.item.RuntimeItems;
 import cn.nukkit.inventory.BaseInventory;
 import cn.nukkit.inventory.InventoryType;
 import cn.nukkit.inventory.transaction.action.SlotChangeAction;
+import cn.nukkit.item.Item;
+import cn.nukkit.item.RuntimeItems;
 import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.network.LittleEndianByteBufInputStream;
@@ -18,12 +18,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.io.IOException;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
-import java.nio.ByteOrder;
-import java.io.IOException;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -180,7 +180,8 @@ class BinaryStreamLegacySpearDisplayTest {
 
     record Golden(int protocol, String key, String hex) {}
 
-    // Frozen control bytes for unchanged pre-window and native-spear payloads.
+    // Frozen control bytes for pre-window and native-spear payloads. Spears are durable
+    // StringItems, so the 1.26.40+ descriptor must carry the Damage tag (#1357).
     static Stream<Golden> unchangedWire() {
         return Stream.of(
                 new Golden(582, "wooden_spear", "f003010000009c0a8501ffff010a0000030e006d765f6f726967696e5f6d65746100000000030c006d765f6f726967696e5f6964ff0000000813006d765f6f726967696e5f6e616d65737061636516006d696e6563726166743a776f6f64656e5f73706561720a0700646973706c61790804004e616d650c00576f6f64656e20537065617200000000000000000000"),
@@ -190,13 +191,13 @@ class BinaryStreamLegacySpearDisplayTest {
                 new Golden(582, "golden_spear", "f003010000009c0a8501ffff010a0000030e006d765f6f726967696e5f6d65746100000000030c006d765f6f726967696e5f6964ff0000000813006d765f6f726967696e5f6e616d65737061636516006d696e6563726166743a676f6c64656e5f73706561720a0700646973706c61790804004e616d650c00476f6c64656e20537065617200000000000000000000"),
                 new Golden(582, "diamond_spear", "f003010000009c0a8701ffff010a0000030e006d765f6f726967696e5f6d65746100000000030c006d765f6f726967696e5f6964ff0000000813006d765f6f726967696e5f6e616d65737061636517006d696e6563726166743a6469616d6f6e645f73706561720a0700646973706c61790804004e616d650d004469616d6f6e6420537065617200000000000000000000"),
                 new Golden(582, "netherite_spear", "f003010000009c0a8b01ffff010a0000030e006d765f6f726967696e5f6d65746100000000030c006d765f6f726967696e5f6964ff0000000813006d765f6f726967696e5f6e616d65737061636519006d696e6563726166743a6e65746865726974655f73706561720a0700646973706c61790804004e616d650f004e657468657269746520537065617200000000000000000000"),
-                new Golden(2193, "wooden_spear", "5c0301000000000a00000000000000000000"),
-                new Golden(2193, "stone_spear", "5b0301000000000a00000000000000000000"),
-                new Golden(2193, "copper_spear", "560301000000000a00000000000000000000"),
-                new Golden(2193, "iron_spear", "590301000000000a00000000000000000000"),
-                new Golden(2193, "golden_spear", "580301000000000a00000000000000000000"),
-                new Golden(2193, "diamond_spear", "570301000000000a00000000000000000000"),
-                new Golden(2193, "netherite_spear", "5a0301000000000a00000000000000000000"),
+                new Golden(2193, "wooden_spear", "5c0301000000001cffff010a000003060044616d61676500000000000000000000000000"),
+                new Golden(2193, "stone_spear", "5b0301000000001cffff010a000003060044616d61676500000000000000000000000000"),
+                new Golden(2193, "copper_spear", "560301000000001cffff010a000003060044616d61676500000000000000000000000000"),
+                new Golden(2193, "iron_spear", "590301000000001cffff010a000003060044616d61676500000000000000000000000000"),
+                new Golden(2193, "golden_spear", "580301000000001cffff010a000003060044616d61676500000000000000000000000000"),
+                new Golden(2193, "diamond_spear", "570301000000001cffff010a000003060044616d61676500000000000000000000000000"),
+                new Golden(2193, "netherite_spear", "5a0301000000001cffff010a000003060044616d61676500000000000000000000000000"),
                 new Golden(2193, "trident", "2c0201000000001cffff010a000003060044616d61676500000000000000000000000000")
         );
     }
