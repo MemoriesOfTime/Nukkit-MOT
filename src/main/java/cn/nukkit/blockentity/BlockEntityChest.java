@@ -52,6 +52,11 @@ public class BlockEntityChest extends BlockEntitySpawnableContainer implements B
 
     @Override
     public void onBreak() {
+        if (this.doubleInventory != null) {
+            for (Player player : new HashSet<>(this.doubleInventory.getViewers())) {
+                player.removeWindow(this.doubleInventory);
+            }
+        }
         this.unpair();
         super.onBreak();
     }
@@ -103,7 +108,7 @@ public class BlockEntityChest extends BlockEntitySpawnableContainer implements B
                 }
             }
         } else {
-            if (level.isChunkLoaded(this.namedTag.getInt("pairx") >> 4, this.namedTag.getInt("pairz") >> 4)) {
+            if (this.namedTag != null && level.isChunkLoaded(this.namedTag.getInt("pairx") >> 4, this.namedTag.getInt("pairz") >> 4)) {
                 this.doubleInventory = null;
                 this.namedTag.remove("pairx");
                 this.namedTag.remove("pairz");
@@ -113,7 +118,7 @@ public class BlockEntityChest extends BlockEntitySpawnableContainer implements B
     }
 
     public boolean isPaired() {
-        return this.namedTag.contains("pairx") && this.namedTag.contains("pairz");
+        return this.namedTag != null && this.namedTag.contains("pairx") && this.namedTag.contains("pairz");
     }
 
     public BlockEntityChest getPair() {
@@ -179,9 +184,11 @@ public class BlockEntityChest extends BlockEntitySpawnableContainer implements B
         this.spawnToAll();
 
         if (chest != null) {
-            chest.namedTag.remove("pairx");
-            chest.namedTag.remove("pairz");
-            chest.namedTag.remove("pairlead");
+            if (chest.namedTag != null) {
+                chest.namedTag.remove("pairx");
+                chest.namedTag.remove("pairz");
+                chest.namedTag.remove("pairlead");
+            }
             chest.doubleInventory = null;
             chest.checkPairing();
             chest.spawnToAll();
