@@ -171,20 +171,32 @@ public class EntityEnderman extends EntityWalkingMob {
         double dx = this.x + Utils.rand(-16, 16);
         double dz = this.z + Utils.rand(-16, 16);
         Vector3 pos = new Vector3(Math.floor(dx), (int) Math.floor(this.y + 0.1) + 16, Math.floor(dz));
-        FullChunk chunk = this.level.getChunk((int) pos.x >> 4, (int) pos.z >> 4, false);
-        int x = (int) pos.x & 0x0f;
-        int z = (int) pos.z & 0x0f;
-        int previousY1 = -1;
-        int previousY2 = -1;
+        return findSafeTpLocation(this.level, pos);
+    }
+
+    static Location findSafeTpLocation(Level level, Vector3 pos) {
+        if (level == null || pos == null) {
+            return null;
+        }
+        int bx = pos.getFloorX();
+        int bz = pos.getFloorZ();
+        FullChunk chunk = level.getChunkIfLoaded(bx >> 4, bz >> 4);
+        int x = bx & 0x0f;
+        int z = bz & 0x0f;
         if (chunk != null && chunk.isGenerated()) {
-            for (int y = Math.min(this.level.getMaxBlockY(), (int) pos.y); y >= 0; y--) {
-                if (previousY1 > -1 && previousY2 > -1) {
-                    if (Block.isBlockSolidById(chunk.getBlockId(x, y, z)) && chunk.getBlockId(x, previousY1, z) == 0 && chunk.getBlockId(x, previousY2, z) == 0) {
-                        return new Location(pos.x + 0.5, previousY1 + 0.1, pos.z + 0.5, this.level);
+            int minY = level.getMinBlockY();
+            int maxY = level.getMaxBlockY();
+            int clearBlocks = 0;
+            for (int y = Math.min(maxY, pos.getFloorY() + 1); y >= minY; y--) {
+                int blockId = chunk.getBlockId(x, y, z);
+                if (blockId == BlockID.AIR) {
+                    clearBlocks++;
+                } else {
+                    if (clearBlocks >= 3 && Block.isBlockSolidById(blockId)) {
+                        return new Location(bx + 0.5, (y + 1) + 0.1, bz + 0.5, level);
                     }
+                    clearBlocks = 0;
                 }
-                previousY2 = previousY1;
-                previousY1 = y;
             }
         }
         return null;

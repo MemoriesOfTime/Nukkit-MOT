@@ -99,12 +99,14 @@ public class EntityGhastFireBall extends EntityProjectile implements EntityExplo
             ev = new EntityDamageByChildEntityEvent(this.shootingEntity, this, entity, EntityDamageEvent.DamageCause.PROJECTILE, damage);
         }
 
-        entity.attack(ev);
+        boolean damaged = entity.attack(ev);
         this.isCollided = true;
-        EntityCombustByEntityEvent combustEvent = new EntityCombustByEntityEvent(this, entity, 5);
-        this.server.getPluginManager().callEvent(combustEvent);
-        if (!combustEvent.isCancelled()) {
-            entity.setOnFire(combustEvent.getDuration());
+        if (damaged) {
+            EntityCombustByEntityEvent combustEvent = new EntityCombustByEntityEvent(this, entity, 5);
+            this.server.getPluginManager().callEvent(combustEvent);
+            if (!combustEvent.isCancelled()) {
+                entity.setOnFire(combustEvent.getDuration());
+            }
         }
     }
 
