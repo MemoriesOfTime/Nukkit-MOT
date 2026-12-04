@@ -105,10 +105,8 @@ class WalkerSearchRecoveryP13Test {
         return task;
     }
 
-    private static void reserve(RouteFinderSearchTask task) throws Exception {
-        Method method = RouteFinderSearchTask.class.getDeclaredMethod("tryQueue");
-        method.setAccessible(true);
-        assertTrue((boolean) method.invoke(task));
+    private static void reserve(RouteFinderSearchTask task) {
+        assertTrue(cn.nukkit.entity.route.RouteFinderTestAccess.tryQueue(task));
     }
 
     private static final class Fixture {

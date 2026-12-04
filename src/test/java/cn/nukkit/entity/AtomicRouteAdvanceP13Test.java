@@ -51,9 +51,7 @@ class AtomicRouteAdvanceP13Test {
     void nativeReadyPathUsesOnlyOneLockAcquisitionPerAdvance() throws Exception {
         try (Fixture f = new Fixture(0.5)) {
             RecordingLock lock = new RecordingLock();
-            Field field = RouteFinder.class.getDeclaredField("lock");
-            field.setAccessible(true);
-            field.set(f.route, lock);
+            cn.nukkit.entity.route.RouteFinderTestAccess.setLock(f.route, lock);
             f.entity.updateMove(1);
             assertSame(f.next, f.entity.target);
             System.out.println("p13 advance_lock_acquisitions=" + (lock.reads + lock.writes));
@@ -83,9 +81,7 @@ class AtomicRouteAdvanceP13Test {
     void emptyPathAndInProgressRebuildKeepThePreviousNativeTarget() throws Exception {
         try (Fixture f = new Fixture(0.5)) {
             RecordingLock lock = new RecordingLock();
-            Field field = RouteFinder.class.getDeclaredField("lock");
-            field.setAccessible(true);
-            field.set(f.route, lock);
+            cn.nukkit.entity.route.RouteFinderTestAccess.setLock(f.route, lock);
             f.route.resetNodes();
             lock.reads = 0;
             lock.writes = 0;
@@ -125,9 +121,7 @@ class AtomicRouteAdvanceP13Test {
     void nativeWorkerResetWaitsUntilAtomicArrivalAndAdvanceReleaseThePath() throws Exception {
         try (Fixture f = new Fixture(0.5)) {
             RecordingLock lock = new RecordingLock();
-            Field field = RouteFinder.class.getDeclaredField("lock");
-            field.setAccessible(true);
-            field.set(f.route, lock);
+            cn.nukkit.entity.route.RouteFinderTestAccess.setLock(f.route, lock);
             doAnswer(call -> {
                 assertTrue(lock.isWriteLockedByCurrentThread(), "arrival and index mutation need one exclusive lease");
                 f.controls.startRebuild(); // Independent of the legacy hasNext() hook.
@@ -200,19 +194,15 @@ class AtomicRouteAdvanceP13Test {
                     }
                 } finally {
                     markSearching(false);
-                    Field finished = RouteFinder.class.getDeclaredField("finished");
-                    finished.setAccessible(true);
-                    finished.setBoolean(route, true);
+                    cn.nukkit.entity.route.RouteFinderTestAccess.setFinished(route, true);
                 }
                 return null;
             }).when(route).search();
         }
 
         void startRebuild() { pending = worker.submit(new RouteFinderSearchTask(route)); }
-        void markSearching(boolean value) throws Exception {
-            Field searching = RouteFinder.class.getDeclaredField("searching");
-            searching.setAccessible(true);
-            searching.setBoolean(route, value);
+        void markSearching(boolean value) {
+            cn.nukkit.entity.route.RouteFinderTestAccess.setSearching(route, value);
         }
         void closeWorker() throws Exception {
             release.countDown();

@@ -55,23 +55,11 @@ class PendingMovementSchedulingP13Test {
         return entity;
     }
 
-    private static void queue(RouteFinderSearchTask task) throws Exception {
-        try {
-            Method method = RouteFinderSearchTask.class.getDeclaredMethod("tryQueue");
-            method.setAccessible(true);
-            assertTrue((boolean) method.invoke(task));
-        } catch (NoSuchMethodException oldVersion) {
-            // Baseline has no reservation; native tick still builds the duplicate.
-        }
+    private static void queue(RouteFinderSearchTask task) {
+        assertTrue(cn.nukkit.entity.route.RouteFinderTestAccess.tryQueue(task));
     }
 
-    private static void discard(RouteFinderSearchTask task) throws Exception {
-        try {
-            Method method = RouteFinderSearchTask.class.getDeclaredMethod("discardQueued");
-            method.setAccessible(true);
-            method.invoke(task);
-        } catch (NoSuchMethodException oldVersion) {
-            // No ownership was retained by baseline.
-        }
+    private static void discard(RouteFinderSearchTask task) {
+        cn.nukkit.entity.route.RouteFinderTestAccess.discardQueued(task);
     }
 }

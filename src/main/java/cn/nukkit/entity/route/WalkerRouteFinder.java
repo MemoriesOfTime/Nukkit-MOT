@@ -26,7 +26,7 @@ public class WalkerRouteFinder extends SimpleRouteFinder {
     private static final int ACCORDING_Y_OBTAIN_X = 1;
 
     private final PriorityQueue<Node> openList = new PriorityQueue<>();
-    private final ArrayList<Node> closeList = new ArrayList<>();
+    final ArrayList<Node> closeList = new ArrayList<>();
     private ObjectOpenHashSet<Vector3> closedPositions;
 
     private int searchLimit = 100;
@@ -238,7 +238,7 @@ public class WalkerRouteFinder extends SimpleRouteFinder {
         return !block.canPassThrough() && !(block.getId() == Block.LAVA || block.getId() == Block.STILL_LAVA || block.getId() == Block.CACTUS);
     }
 
-    private boolean noContainsInClose(Vector3 vector) {
+    boolean noContainsInClose(Vector3 vector) {
         // The origin can be the live entity. Keep its mutable coordinates out of the hash index.
         return (closeList.isEmpty() || !vector.equals(closeList.get(0).getVector3()))
                 && !closedPositions.contains(vector);

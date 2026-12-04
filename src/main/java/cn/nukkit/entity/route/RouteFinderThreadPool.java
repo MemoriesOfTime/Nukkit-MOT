@@ -14,7 +14,7 @@ public class RouteFinderThreadPool {
     private static final int MAX_PENDING_SEARCHES = 1024;
     private static volatile boolean running = true;
 
-    private static final ThreadPoolExecutor executor =
+    static final ThreadPoolExecutor executor =
             new ThreadPoolExecutor(
                     1,
                     1,

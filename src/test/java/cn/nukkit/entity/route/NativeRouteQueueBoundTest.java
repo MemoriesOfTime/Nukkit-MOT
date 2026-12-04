@@ -14,10 +14,8 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class NativeRouteQueueBoundTest {
-    private static ThreadPoolExecutor executor() throws Exception {
-        Field field = RouteFinderThreadPool.class.getDeclaredField("executor");
-        field.setAccessible(true);
-        return (ThreadPoolExecutor) field.get(null);
+    private static ThreadPoolExecutor executor() {
+        return RouteFinderThreadPool.executor;
     }
 
     @Test void nativeQueueHasFiniteBudgetAndPreservesSingleSearchWorker() throws Exception {

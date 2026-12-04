@@ -86,17 +86,12 @@ class WalkerClosedLookupP13Test {
         verify(f.level, never()).getHighestBlockAt(anyInt(), anyInt());
     }
 
-    @SuppressWarnings("unchecked")
-    private static List<Node> closed(WalkerRouteFinder route) throws Exception {
-        Field field = WalkerRouteFinder.class.getDeclaredField("closeList");
-        field.setAccessible(true);
-        return (List<Node>) field.get(route);
+    private static List<Node> closed(WalkerRouteFinder route) {
+        return route.closeList;
     }
 
-    private static boolean unvisited(WalkerRouteFinder route, Vector3 candidate) throws Exception {
-        Method method = WalkerRouteFinder.class.getDeclaredMethod("noContainsInClose", Vector3.class);
-        method.setAccessible(true);
-        return (boolean) method.invoke(route, candidate);
+    private static boolean unvisited(WalkerRouteFinder route, Vector3 candidate) {
+        return route.noContainsInClose(candidate);
     }
 
     private static final class CountingVector extends Vector3 {
