@@ -226,7 +226,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     protected boolean awaitingEncryptionHandshake;
     public int gamemode;
     public long lastBreak = -1;
-    private BlockVector3 lastBreakPosition = new BlockVector3();
+    BlockVector3 lastBreakPosition = new BlockVector3();
 
     protected final WardenWarningData wardenWarningData = new WardenWarningData();
 
@@ -6942,7 +6942,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         }
     }
 
-    private void onBlockBreakStart(Vector3 pos, BlockFace face) {
+    void onBlockBreakStart(Vector3 pos, BlockFace face) {
         BlockVector3 blockPos = pos.asBlockVector3();
         long currentBreak = System.currentTimeMillis();
 
