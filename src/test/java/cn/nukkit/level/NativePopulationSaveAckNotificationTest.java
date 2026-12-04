@@ -110,7 +110,6 @@ class NativePopulationSaveAckNotificationTest {
         var worker = Executors.newSingleThreadExecutor();
         ObservedProvider provider = null;
         try {
-            Level level = mock(Level.class, CALLS_REAL_METHODS);
             Server server = mock(Server.class);
             MainLogger logger = mock(MainLogger.class);
             server.cacheChunks = true;
@@ -119,27 +118,11 @@ class NativePopulationSaveAckNotificationTest {
             when(server.getPluginManager()).thenReturn(mock(PluginManager.class));
             when(server.getAutoSave()).thenReturn(true);
             when(server.getTick()).thenReturn(1);
+            Level level = spy(new Level(server, null, null, 1, PausingNormal.class, DimensionEnum.OVERWORLD.getDimensionData()) {});
             doReturn(true).when(level).getAutoSave();
-            set(level, "server", server);
-            set(level, "providerLock", new ReentrantReadWriteLock());
-            set(level, "dimensionData", DimensionEnum.OVERWORLD.getDimensionData());
-            set(level, "pendingChunkLoads", new ConcurrentHashMap<>());
-            set(level, "generators", new WeakHashMap<Thread, Generator>());
-            set(level, "generatorClass", PausingNormal.class);
-            for (String name : List.of("chunkPopulationQueue", "chunkPopulationLock", "chunkGenerationQueue")) {
-                set(level, name, new Long2ObjectOpenHashMap<Boolean>());
-            }
-            set(level, "loaders", new Int2ObjectOpenHashMap<ChunkLoader>());
-            set(level, "loaderCounter", new Int2IntOpenHashMap());
-            set(level, "chunkLoaders", new Long2ObjectNonBlockingMap<>());
-            set(level, "playerLoaders", new Long2ObjectNonBlockingMap<>());
-            set(level, "unloadQueue", new Long2ObjectNonBlockingMap<>());
-            set(level, "lightQueue", new ConcurrentHashMap<>());
-            set(level, "updateQueue", new BlockUpdateScheduler(level, 0L));
-            set(level, "gameRules", GameRules.getDefault());
             LevelDBProvider.generate(directory.toString(), "population-ack", 5L, Flat.class);
             provider = new ObservedProvider(level, directory.toString());
-            set(level, "provider", provider);
+            level.setProviderForTest(provider);
             // Prepared native forest terrain: seed 5 grows leaves into diagonal neighbour (1, 1).
             // All default Normal populators run; only their scheduling is controlled.
             for (int cx=-1;cx<=1;cx++) for (int cz=-1;cz<=1;cz++) {
@@ -171,9 +154,10 @@ class NativePopulationSaveAckNotificationTest {
             assertFalse(center.isPopulated());
             assertEquals(0,target.getBlockId(0,68,0));
             long revision = target.getMutationRevision();
-            populationQueue(level,"chunkPopulationQueue").put(Level.chunkHash(0,0),Boolean.TRUE);
-            for(int x=-1;x<=1;x++) for(int z=-1;z<=1;z++) {
-                populationQueue(level,"chunkPopulationLock").put(Level.chunkHash(x,z),Boolean.TRUE);
+            long centerHash = Level.chunkHash(0, 0);
+            level.getChunkPopulationQueueForTest().put(centerHash, Boolean.TRUE);
+            for (int x = -1; x <= 1; x++) for (int z = -1; z <= 1; z++) {
+                level.getChunkPopulationLockForTest().put(Level.chunkHash(x, z), centerHash);
             }
             PopulationTask task = new PopulationTask(level,center);
             assertTrue(Arrays.stream(task.chunks).allMatch(java.util.Objects::nonNull));
@@ -223,14 +207,6 @@ class NativePopulationSaveAckNotificationTest {
         }
     }
 
-    @SuppressWarnings("unchecked")
-    private static Long2ObjectOpenHashMap<Boolean> populationQueue(Level level,String name) throws Exception {
-        var field=Level.class.getDeclaredField(name);field.setAccessible(true);
-        return (Long2ObjectOpenHashMap<Boolean>)field.get(level);
-    }
-    private static void set(Level level,String name,Object value) throws Exception {
-        var field=Level.class.getDeclaredField(name);field.setAccessible(true);field.set(level,value);
-    }
     private static void await(CountDownLatch latch) throws InterruptedException {
         assertTrue(latch.await(10,TimeUnit.SECONDS),"Bounded population schedule timed out");
     }

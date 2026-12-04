@@ -38,7 +38,7 @@ final class BlockLightBoundary {
     private final BlockLightPendingCells queued = new BlockLightPendingCells();
 
     // Lazy and bounded by the originally rejected coordinates, never a new read halo.
-    private LinkedHashMap<Long, RejectedRead> rejectedReads;
+    LinkedHashMap<Long, RejectedRead> rejectedReads;
     private long readRetryTick;
     private long requestingHash;
     private LevelProvider requestingProvider;

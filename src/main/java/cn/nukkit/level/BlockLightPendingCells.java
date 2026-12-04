@@ -8,14 +8,14 @@ import java.util.Arrays;
 
 /** Queue occupancy only: a dequeue clears the bit before relaxation can revisit it. */
 final class BlockLightPendingCells {
-    private final Long2ObjectOpenHashMap<Section> sections = new Long2ObjectOpenHashMap<>();
+    final Long2ObjectOpenHashMap<Section> sections = new Long2ObjectOpenHashMap<>();
     // Sparse worlds never allocate one bitmap per cell/section. Spill occupancy
     // into the original representation once this fixed metadata budget is full.
     private static final int MAX_SECTIONS = 256;
-    private final LongOpenHashSet sparseOverflow = new LongOpenHashSet();
+    final LongOpenHashSet sparseOverflow = new LongOpenHashSet();
     // A zero counter proves that an overflow cell cannot belong to a bitmap.
     // Collisions only fall back to the map, and 256 owners cannot overflow short.
-    private final short[] activeBuckets = new short[4096];
+    final short[] activeBuckets = new short[4096];
     private static final long LOCAL_MASK = (15L << 52) | (15L << 26) | 15L;
     private long lastKey;
     private Section lastSection;

@@ -108,13 +108,10 @@ class BlockLightDarkNeighborTest {
         assertEquals(14L, section.sampleInteriorBlockLight(8, 8, 8));
     }
 
-    @SuppressWarnings("unchecked")
-    private static CountingPalette countReads(StateBlockStorage storage) throws Exception {
+    private static CountingPalette countReads(StateBlockStorage storage) {
         assertEquals(StateBlockStorage.class, storage.getClass());
-        Field field = StateBlockStorage.class.getDeclaredField("palette");
-        field.setAccessible(true);
-        CountingPalette palette = new CountingPalette((List<BlockStateSnapshot>) field.get(storage));
-        field.set(storage, palette);
+        CountingPalette palette = new CountingPalette(storage.palette);
+        storage.palette = palette;
         return palette;
     }
 

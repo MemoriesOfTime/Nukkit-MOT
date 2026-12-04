@@ -233,23 +233,21 @@ class BlockLightBoundaryTest {
         world.level.updateBlockLight(changes);
         assertTrue(world.reads.containsKey(Level.chunkHash(1, 1)), "ordinary corner removal omitted the diagonal");
         // Use Level's real boundary instance, created by the production removal path.
-        try {
-            var field = Level.class.getDeclaredField("blockLightBoundary"); field.setAccessible(true);
-            BlockLightBoundary actual = (BlockLightBoundary) field.get(world.level);
-            for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
-                if (dx == 0 && dz == 0) continue;
-                LightingFixture halo = world.chunk(dx, dz);
-                world.stale(halo, 14, 64, 14);
-                actual.mounted(halo, true);
-            }
-            for (int tick = 0; tick < 1500 && actual.hasWork(); tick++) {
-                actual.tick();
-                clearInvocations(world.level);
-            }
-            assertFalse(actual.hasWork());
-            assertEquals(0, world.light(15, 64, 15));
-            assertEquals(8, world.reads.size(), "ordinary wave halo expanded recursively");
-        } catch (ReflectiveOperationException failure) { throw new AssertionError(failure); }
+        doCallRealMethod().when(world.level).getBlockLightBoundaryForTest();
+        BlockLightBoundary actual = world.level.getBlockLightBoundaryForTest();
+        for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
+            if (dx == 0 && dz == 0) continue;
+            LightingFixture halo = world.chunk(dx, dz);
+            world.stale(halo, 14, 64, 14);
+            actual.mounted(halo, true);
+        }
+        for (int tick = 0; tick < 1500 && actual.hasWork(); tick++) {
+            actual.tick();
+            clearInvocations(world.level);
+        }
+        assertFalse(actual.hasWork());
+        assertEquals(0, world.light(15, 64, 15));
+        assertEquals(8, world.reads.size(), "ordinary wave halo expanded recursively");
     }
 
     @Test void emptySectionInspectionConsumesBudgetAcrossManyChunks() {
