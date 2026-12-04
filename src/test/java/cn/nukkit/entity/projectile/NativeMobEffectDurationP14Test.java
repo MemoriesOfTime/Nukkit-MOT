@@ -146,10 +146,10 @@ class NativeMobEffectDurationP14Test {
         assertEffect(innerEffects, 800, Effect.WITHER, 1);
     }
 
-    private static EntityCaveSpider spider(int difficulty) throws Exception {
+    private static EntityCaveSpider spider(int difficulty) {
         EntityCaveSpider spider = mock(EntityCaveSpider.class);
-        field(spider, "server", server(difficulty, false));
-        field(spider, "attackDelay", 24);
+        cn.nukkit.entity.EntityTestAccess.setServer(spider, server(difficulty, false));
+        cn.nukkit.entity.EntityTestAccess.setAttackDelay(spider, 24);
         when(spider.getDamage()).thenReturn(3);
         when(spider.distanceSquared(any(Entity.class))).thenReturn(0.0);
         doCallRealMethod().when(spider).attackEntity(any(Entity.class));
@@ -164,7 +164,7 @@ class NativeMobEffectDurationP14Test {
         EntityWitherSkull skull = blue
                 ? mock(EntityBlueWitherSkull.class, settings) : mock(EntityWitherSkull.class, settings);
         Server server = server(difficulty, cancel);
-        field(skull, "server", server);
+        cn.nukkit.entity.EntityTestAccess.setServer(skull, server);
         when(skull.getServer()).thenReturn(server);
         when(skull.getResultDamage()).thenReturn(8);
         doCallRealMethod().when(skull).onCollideWithEntity(any(Entity.class));
@@ -219,15 +219,4 @@ class NativeMobEffectDurationP14Test {
         }
     }
 
-    private static void field(Object object, String name, Object value) throws Exception {
-        for (Class<?> type = object.getClass(); type != null; type = type.getSuperclass()) {
-            try {
-                Field field = type.getDeclaredField(name);
-                field.setAccessible(true);
-                field.set(object, value);
-                return;
-            } catch (NoSuchFieldException ignored) { }
-        }
-        throw new NoSuchFieldException(name);
-    }
 }
