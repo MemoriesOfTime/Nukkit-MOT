@@ -962,7 +962,7 @@ public class LevelDBProvider implements LevelProvider {
             return pw;
         });
         this.warnOnPendingWriteBacklog();
-        Server.getInstance().touchShutdownProgress();
+        touchShutdownProgress();
         return ticket[0];
     }
 
@@ -1092,7 +1092,7 @@ public class LevelDBProvider implements LevelProvider {
         if (error == null) {
             pw.durableSequence = Math.max(pw.durableSequence, sequence);
             // drain 阶段 watchdog 仅靠此处心跳。/ The drain's only heartbeat for the watchdog.
-            Server.getInstance().touchShutdownProgress();
+            touchShutdownProgress();
         }
         if (pw.sequence != sequence) {
             // A newer main-thread snapshot owns the metadata/retry budget now. It will be
@@ -1243,8 +1243,12 @@ public class LevelDBProvider implements LevelProvider {
     }
 
     private void warnOnPendingWriteBacklog() {
+        Server server = Server.getInstance();
+        if (server == null) {
+            return;
+        }
         int size = this.getActivePendingWriteCount();
-        int max = Server.getInstance().maxPendingChunkWrites;
+        int max = server.maxPendingChunkWrites;
         if (size >= max) {
             if (!this.pendingWriteBacklogWarned) {
                 this.pendingWriteBacklogWarned = true;
@@ -1275,7 +1279,15 @@ public class LevelDBProvider implements LevelProvider {
 
     @Override
     public boolean isChunkSaveBacklogged() {
-        return this.getActivePendingWriteCount() >= Server.getInstance().maxPendingChunkWrites;
+        Server server = Server.getInstance();
+        return server != null && this.getActivePendingWriteCount() >= server.maxPendingChunkWrites;
+    }
+
+    private static void touchShutdownProgress() {
+        Server server = Server.getInstance();
+        if (server != null) {
+            server.touchShutdownProgress();
+        }
     }
 
     private record CapturedBatch(WriteBatch batch, EntitySerializer.Cleanup cleanup,
@@ -1678,8 +1690,13 @@ public class LevelDBProvider implements LevelProvider {
                         // Pass a String[] for the varargs overload; three loose Strings hit the
                         // (String,String,String) overload, which treats the count as onlyPrefix
                         // and prints the raw key instead of the translation
-                        log.info(Server.getInstance().getLanguage().translateString("nukkit.shutdown.waitingWrites",
-                                new String[]{this.getName(), String.valueOf(this.pendingWrites.size())}));
+                        Server server = Server.getInstance();
+                        if (server != null) {
+                            log.info(server.getLanguage().translateString("nukkit.shutdown.waitingWrites",
+                                    new String[]{this.getName(), String.valueOf(this.pendingWrites.size())}));
+                        } else {
+                            log.info("Waiting for {} pending chunk writes for {}", this.pendingWrites.size(), this.getName());
+                        }
                     }
                 }
                 if (!drained) {
@@ -1710,7 +1727,7 @@ public class LevelDBProvider implements LevelProvider {
                     // 单个槽位失败不得中断其余槽位的排空。/ One failing slot must not abort the remaining flushes.
                     try {
                         this.commitPendingWrite(hash);
-                        Server.getInstance().touchShutdownProgress();
+                        touchShutdownProgress();
                     } catch (DBException e) {
                         log.error("Failed to flush pending chunk write at {}, {} during close for: {}",
                                 Level.getHashX(hash), Level.getHashZ(hash), this.getName(), e);
@@ -1728,7 +1745,7 @@ public class LevelDBProvider implements LevelProvider {
                             || !this.tryCommitPendingWrite(hash, this.closeSweepLockTimeoutMillis)) {
                         abandoned++;
                     } else {
-                        Server.getInstance().touchShutdownProgress();
+                        touchShutdownProgress();
                     }
                 }
                 if (abandoned > 0) {
