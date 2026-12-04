@@ -721,6 +721,63 @@ class AutomaticBlockDropsAttributionTest {
     }
 
     @Test
+    void nestedAutomaticBreakDoesNotReclassifyInnerTerminalDropsAsDirectDrops() {
+        long bottomCell = Hash.hashBlock(5, 64, 0);
+        long topCell = Hash.hashBlock(5, 65, 0);
+        int sunflowerItem = doublePlant(0).toItem().getId();
+
+        // Break A (top half) triggers nested automatic break B (bottom half) inside onBreak.
+        // Cancelling direct-drop events (empty changedBlocks, non-outermost) must not suppress
+        // inner terminal drops that already passed their own AutomaticBlockDropsEvent.
+        Fixture fixture = new Fixture(event -> {
+            if (!event.isOutermostBreak() && event.getChangedBlocks().length == 0) {
+                event.setCancelled();
+            }
+        });
+        fixture.put(doublePlant(0), 5, 64, 0);
+        fixture.put(doublePlant(BlockDoublePlant.TOP_HALF_BITMASK), 5, 65, 0);
+
+        try (MockedConstruction<EntityItem> ignored = Mockito.mockConstruction(
+                EntityItem.class, (mock, context) -> fixture.recordSpawn(context))) {
+            fixture.level.useBreakOn(new Vector3(5, 65, 0), BlockFace.DOWN, null, null, false);
+        }
+
+        assertEquals(
+                2,
+                fixture.events.size(),
+                "nested automatic break must emit only the inner terminal batch and the outer closing batch");
+        assertTrue(
+                fixture.events.stream().noneMatch(event -> event.getChangedBlocks().length == 0),
+                "inner terminal drops must never be re-dispatched as direct drops while the outer scope is active");
+
+        AutomaticBlockDropsEvent innerTerminal = fixture.events.get(0);
+        assertFalse(innerTerminal.isOutermostBreak());
+        assertEquals(AutomaticBlockDropsEvent.Cause.AUTOMATIC_BREAK, innerTerminal.getCause());
+        assertEquals(64, innerTerminal.getBlock().getFloorY());
+        assertEquals(1, innerTerminal.getDrops().length);
+        assertEquals(sunflowerItem, innerTerminal.getDrops()[0].getId());
+        assertEquals(Set.of(bottomCell, topCell), cellHashes(innerTerminal.getChangedBlocks()));
+
+        AutomaticBlockDropsEvent outerTerminal = fixture.events.get(1);
+        assertTrue(outerTerminal.isOutermostBreak());
+        assertEquals(AutomaticBlockDropsEvent.Cause.AUTOMATIC_BREAK, outerTerminal.getCause());
+        assertEquals(65, outerTerminal.getBlock().getFloorY());
+        assertEquals(0, outerTerminal.getDrops().length);
+        assertEquals(Set.of(bottomCell, topCell), cellHashes(outerTerminal.getChangedBlocks()));
+
+        assertEquals(1, fixture.spawned.size(), "exactly one physical drop must be spawned");
+        assertEquals(sunflowerItem, fixture.spawned.get(0).getId());
+    }
+
+    private static Set<Long> cellHashes(Block[] blocks) {
+        Set<Long> cells = new HashSet<>();
+        for (Block block : blocks) {
+            cells.add(Hash.hashBlock(block.getFloorX(), block.getFloorY(), block.getFloorZ()));
+        }
+        return cells;
+    }
+
+    @Test
     void playerDoublePlantBreakReportsBothHalvesWithoutDuplicatingDrops() {
         long bottomCell = Hash.hashBlock(5, 64, 0);
         long topCell = Hash.hashBlock(5, 65, 0);

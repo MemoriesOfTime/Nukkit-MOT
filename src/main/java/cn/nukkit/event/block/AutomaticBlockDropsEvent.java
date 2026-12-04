@@ -16,8 +16,11 @@ import java.util.Objects;
  * （主批次已由 {@code BlockBreakEvent} 暴露）且只做簿记：嵌套批次与直接掉落在它之前已经生成，
  * 取消收尾事件不会撤回它们；这些批次仍可取消并以 {@link Cause#PLAYER_BREAK} 标记，直接掉落
  * 派发时 {@code isOutermostBreak()} 必为 {@code false} 且变更方块为空。
- * {@link #getChangedBlocks()} 报告本链同步替换的全部主层方块快照。来源方块即便已被替换或
- * 移除也会保留，方块实体（容器、唱片机等）的内容不属于本事件。
+ * {@link #getChangedBlocks()} 报告本链同步替换的全部主层方块快照。仅 {@code useBreakOn}
+ * 收尾批次保证来源方块已从世界中移除；直接掉落（{@code Level.dropItemFromAutomaticBlock}）与
+ * 交互产物（{@code Level.dropItemFromBlockInteraction}）视调用时机可在移除/替换前或后派发
+ * （例如活塞破坏刷怪笼前先派发刷怪笼掉落）。来源方块即便已被替换或移除也会保留，方块实体
+ * （容器、唱片机等）的内容不属于本事件。
  * <p>Called before a source-derived block drop is created; it is cancellable, and automatic,
  * nested and direct batches are replaceable as a whole. Attribution has exactly three entries: the
  * {@code useBreakOn} terminal batch, explicit {@code Level.dropItemFromAutomaticBlock} drops, and
@@ -27,7 +30,11 @@ import java.util.Objects;
  * before it fires, so cancelling it cannot roll them back. Those batches stay cancellable under
  * {@link Cause#PLAYER_BREAK}, and a direct drop always fires with {@code isOutermostBreak()} false
  * and an empty changed-block list. {@code getChangedBlocks()} reports every main-layer cell the
- * chain replaced. Block-entity contents are excluded.
+ * chain replaced. Only {@code useBreakOn} terminal batches guarantee that the source block has
+ * already been removed from the level; direct drops ({@code Level.dropItemFromAutomaticBlock}) and
+ * interaction output ({@code Level.dropItemFromBlockInteraction}) may fire before or after block
+ * removal depending on the caller (for example, piston spawner drops fire before {@code useBreakOn}
+ * removes the spawner). Block-entity contents are excluded.
  */
 public class AutomaticBlockDropsEvent extends BlockEvent implements Cancellable {
 
