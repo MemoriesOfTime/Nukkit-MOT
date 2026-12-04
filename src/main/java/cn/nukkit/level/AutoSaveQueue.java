@@ -166,7 +166,7 @@ public final class AutoSaveQueue {
             }
             // Outside the provider lock, as in Level#save: a listener must not run under it.
             server.getPluginManager().callEvent(new LevelSaveEvent(level));
-            level.providerLock.readLock().lock();
+            level.providerLock().readLock().lock();
             try {
                 if (!(level.getProvider() instanceof LevelDBProvider leveldb) || !level.getAutoSave()) {
                     return false;
@@ -176,7 +176,7 @@ public final class AutoSaveQueue {
                 this.current = level;
                 return false;
             } finally {
-                level.providerLock.readLock().unlock();
+                level.providerLock().readLock().unlock();
             }
         } catch (Exception e) {
             log.error("Failed to start the auto save of level {}", level.getName(), e);
@@ -186,7 +186,7 @@ public final class AutoSaveQueue {
     }
 
     private int saveChunk(Level level, long hash) {
-        level.providerLock.readLock().lock();
+        level.providerLock().readLock().lock();
         try {
             if (!(level.getProvider() instanceof LevelDBProvider leveldb) || !level.getAutoSave()) {
                 return CLOSED;
@@ -199,12 +199,12 @@ public final class AutoSaveQueue {
             log.error("Failed to auto save chunk {}, {} of level {}", Level.getHashX(hash), Level.getHashZ(hash), level.getName(), e);
             return SKIPPED;
         } finally {
-            level.providerLock.readLock().unlock();
+            level.providerLock().readLock().unlock();
         }
     }
 
     private void saveMetadata(Level level) {
-        level.providerLock.readLock().lock();
+        level.providerLock().readLock().lock();
         try {
             if (level.getProvider() != null && level.getAutoSave()) {
                 level.saveMetadata();
@@ -212,7 +212,7 @@ public final class AutoSaveQueue {
         } catch (Exception e) {
             log.error("Failed to auto save the data of level {}", level.getName(), e);
         } finally {
-            level.providerLock.readLock().unlock();
+            level.providerLock().readLock().unlock();
         }
     }
 

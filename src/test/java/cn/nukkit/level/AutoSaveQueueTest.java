@@ -17,7 +17,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mockito;
 
-import java.lang.reflect.Field;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -89,9 +88,7 @@ class AutoSaveQueueTest {
         Mockito.lenient().when(this.level.getCurrentTick()).thenReturn(0L);
         Mockito.lenient().when(this.level.getName()).thenReturn("autosave-queue-test");
         Mockito.lenient().when(this.level.getAutoSave()).thenReturn(true);
-        Field lock = Level.class.getDeclaredField("providerLock");
-        lock.setAccessible(true);
-        lock.set(this.level, new ReentrantReadWriteLock());
+        Mockito.lenient().when(this.level.providerLock()).thenReturn(new ReentrantReadWriteLock());
         this.provider = new RecordingProvider(this.level, this.tempDir.toString());
         Mockito.lenient().when(this.level.getProvider()).thenReturn(this.provider);
         doAnswer(invocation -> this.order.add("level.dat")).when(this.level).saveMetadata();

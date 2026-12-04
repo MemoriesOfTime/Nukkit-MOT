@@ -196,9 +196,9 @@ public class Server {
     private int autoSaveTicker;
     private int autoSaveTicks;
     /** Per-tick budget of an autosave pass; see {@link #startAutoSave()}. */
-    private int autoSaveSavesPerTick = 32;
-    private long autoSaveTickBudgetNanos = 2_000_000L;
-    private final AutoSaveQueue autoSaveQueue = new AutoSaveQueue();
+    int autoSaveSavesPerTick = 32;
+    long autoSaveTickBudgetNanos = 2_000_000L;
+    AutoSaveQueue autoSaveQueue = new AutoSaveQueue();
 
     private final BaseLang baseLang;
     private boolean forceLanguage;
@@ -1999,7 +1999,11 @@ public class Server {
      * was the heaviest tick of the server. {@link #doAutoSave()} still saves everything at once for its callers.
      */
     void startAutoSave() {
-        if (!this.autoSave) {
+        this.startAutoSave(this.players.values(), this.levelArray);
+    }
+
+    void startAutoSave(Collection<Player> connectedPlayers, Level[] levels) {
+        if (!this.getAutoSave()) {
             return;
         }
         if (this.autoSaveSavesPerTick <= 0) {
@@ -2007,26 +2011,26 @@ public class Server {
             return;
         }
         List<Player> online = new ArrayList<>();
-        for (Player player : new ArrayList<>(this.players.values())) {
+        for (Player player : new ArrayList<>(connectedPlayers)) {
             if (player.isOnline()) {
                 online.add(player);
             } else if (!player.isConnected()) {
                 this.removePlayer(player);
             }
         }
-        List<Level> levels = new ArrayList<>();
-        for (Level level : this.levelArray) {
+        List<Level> saveLevels = new ArrayList<>();
+        for (Level level : levels) {
             if (!nonAutoSaveWorlds.contains(level.getName())) {
-                levels.add(level);
+                saveLevels.add(level);
             }
         }
-        if (this.autoSaveQueue.begin(online, levels)) {
+        if (this.autoSaveQueue.begin(online, saveLevels)) {
             log.warn("The previous auto save had not finished when the next one started; the new one takes over its chunks. Consider raising autosave-saves-per-tick or autosave-tick-budget-micros");
         }
     }
 
     void tickAutoSave(LongSupplier nanoTime) {
-        if (this.autoSaveQueue.isActive()) {
+        if (this.autoSaveQueue != null && this.autoSaveQueue.isActive()) {
             this.autoSaveQueue.step(this, this.autoSaveSavesPerTick, this.autoSaveTickBudgetNanos, nanoTime);
         }
     }
@@ -4070,6 +4074,7 @@ public class Server {
         BlockEntity.registerBlockEntity(BlockEntity.COPPER_GOLEM_STATUE, BlockEntityCopperGolemStatue.class);
         BlockEntity.registerBlockEntity(BlockEntity.CREAKING_HEART, BlockEntityCreakingHeart.class);
         BlockEntity.registerBlockEntity(BlockEntity.COMMAND_BLOCK, BlockEntityCommandBlock.class);
+        BlockEntity.registerBlockEntity(BlockEntity.STRUCTURE_BLOCK, BlockEntityStructureBlock.class);
         BlockEntity.registerBlockEntity(BlockEntity.SCULK_SENSOR, BlockEntitySculkSensor.class);
         BlockEntity.registerBlockEntity(BlockEntity.CALIBRATED_SCULK_SENSOR, BlockEntityCalibratedSculkSensor.class);
         BlockEntity.registerBlockEntity(BlockEntity.SCULK_SHRIEKER, BlockEntitySculkShrieker.class);
