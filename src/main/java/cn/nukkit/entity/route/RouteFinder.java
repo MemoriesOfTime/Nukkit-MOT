@@ -35,7 +35,7 @@ public abstract class RouteFinder {
 
     protected boolean interrupt;
 
-    private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
+    ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
 
     protected boolean reachable = true;
 

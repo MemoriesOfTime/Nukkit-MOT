@@ -299,16 +299,8 @@ class PendingRouteSearchP13Test {
         }
     }
 
-    private static void submit(ThreadPoolExecutor executor, RouteFinderSearchTask task) throws Exception {
-        try {
-            Method method = RouteFinderThreadPool.class.getDeclaredMethod("submit", ThreadPoolExecutor.class, RouteFinderSearchTask.class);
-            method.setAccessible(true);
-            method.invoke(null, executor, task);
-        } catch (NoSuchMethodException oldVersion) {
-            executor.execute(task); // Exact native admission before reservation support.
-        } catch (InvocationTargetException error) {
-            rethrow(error.getCause());
-        }
+    private static void submit(ThreadPoolExecutor executor, RouteFinderSearchTask task) {
+        RouteFinderThreadPool.submit(executor, task);
     }
 
     private static boolean pending(RouteFinder route) throws Exception {
@@ -319,16 +311,8 @@ class PendingRouteSearchP13Test {
         }
     }
 
-    private static void discard(List<Runnable> tasks) throws Exception {
-        try {
-            Method method = RouteFinderThreadPool.class.getDeclaredMethod("discardQueued", List.class);
-            method.setAccessible(true);
-            method.invoke(null, tasks);
-        } catch (NoSuchMethodException oldVersion) {
-            // The old shutdown discarded the queue without any route bookkeeping.
-        } catch (InvocationTargetException error) {
-            rethrow(error.getCause());
-        }
+    private static void discard(List<Runnable> tasks) {
+        RouteFinderThreadPool.discardQueued(tasks);
     }
 
     private static void rethrow(Throwable error) throws Exception {

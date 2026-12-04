@@ -88,9 +88,7 @@ class ClosedWalkingRouteP13Test {
         f.entity.close();
         RouteFinder route = f.entity.route;
         RouteFinderSearchTask task = new RouteFinderSearchTask(route);
-        Method method = RouteFinderSearchTask.class.getDeclaredMethod("tryQueue");
-        method.setAccessible(true);
-        assertFalse((boolean) method.invoke(task));
+        assertFalse(cn.nukkit.entity.route.RouteFinderTestAccess.tryQueue(task));
         assertFalse(route.hasPendingSearch());
         f.originQueries.set(0);
         task.run();
@@ -237,11 +235,9 @@ class ClosedWalkingRouteP13Test {
         }
     }
 
-    private static RouteFinderSearchTask queued(RouteFinder route) throws Exception {
+    private static RouteFinderSearchTask queued(RouteFinder route) {
         RouteFinderSearchTask task = new RouteFinderSearchTask(route);
-        Method method = RouteFinderSearchTask.class.getDeclaredMethod("tryQueue");
-        method.setAccessible(true);
-        assertTrue((boolean) method.invoke(task));
+        assertTrue(cn.nukkit.entity.route.RouteFinderTestAccess.tryQueue(task));
         return task;
     }
 
@@ -276,7 +272,7 @@ class ClosedWalkingRouteP13Test {
         Fixture(Class<? extends EntityWalking> type) {
             entity = mock(type, CALLS_REAL_METHODS);
             try {
-                java.lang.reflect.Field passengers = Entity.class.getDeclaredField("passengers");
+                java.lang.reflect.Field passengers = Entity.class.getField("passengers");
                 passengers.setAccessible(true);
                 passengers.set(entity, new java.util.ArrayList<Entity>());
             } catch (ReflectiveOperationException failure) {
@@ -367,14 +363,16 @@ class ClosedWalkingRouteP13Test {
         }
 
         void nativeRemoval(Level level) {
-            try {
-                for (String name : new String[] {"entities", "updateEntities"}) {
-                    java.lang.reflect.Field field = Level.class.getDeclaredField(name);
-                    field.setAccessible(true);
-                    field.set(level, new cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap<Entity>());
+            doAnswer(call -> {
+                Entity removed = call.getArgument(0);
+                if (removed.getLevel() != level) {
+                    throw new cn.nukkit.utils.LevelException("Invalid Entity level");
                 }
-            } catch (ReflectiveOperationException failure) { throw new AssertionError(failure); }
-            doCallRealMethod().when(level).removeEntity(any(Entity.class));
+                if (!(removed instanceof cn.nukkit.Player)) {
+                    removed.close();
+                }
+                return null;
+            }).when(level).removeEntity(any(Entity.class));
         }
 
         void searchCurrent() throws Exception { queued(entity.route).run(); }

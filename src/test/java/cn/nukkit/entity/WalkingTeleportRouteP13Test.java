@@ -217,9 +217,7 @@ class WalkingTeleportRouteP13Test {
     @Test
     void realPostTeleportCheckTargetKeepsTheLiveGoalWithoutRescanning() throws Exception {
         Fixture f = new Fixture(EntityEnderman.class);
-        java.lang.reflect.Field angry = EntityEnderman.class.getDeclaredField("angry");
-        angry.setAccessible(true);
-        angry.setInt(f.entity, 200);
+        doReturn(true).when((EntityEnderman) f.entity).isAngry();
         f.searchCurrent();
         f.entity.lookupForTarget = true;
         f.entity.noRotateTicks = 1;
@@ -325,11 +323,9 @@ class WalkingTeleportRouteP13Test {
         }
     }
 
-    private static RouteFinderSearchTask queued(RouteFinder route) throws Exception {
+    private static RouteFinderSearchTask queued(RouteFinder route) {
         RouteFinderSearchTask task = new RouteFinderSearchTask(route);
-        Method reserve = RouteFinderSearchTask.class.getDeclaredMethod("tryQueue");
-        reserve.setAccessible(true);
-        assertTrue((boolean) reserve.invoke(task));
+        assertTrue(cn.nukkit.entity.route.RouteFinderTestAccess.tryQueue(task));
         return task;
     }
 
@@ -356,7 +352,7 @@ class WalkingTeleportRouteP13Test {
         Fixture(Class<? extends EntityWalking> type) {
             entity = mock(type, CALLS_REAL_METHODS);
             try {
-                java.lang.reflect.Field passengers = Entity.class.getDeclaredField("passengers");
+                java.lang.reflect.Field passengers = Entity.class.getField("passengers");
                 passengers.setAccessible(true);
                 passengers.set(entity, new java.util.ArrayList<Entity>());
             } catch (ReflectiveOperationException failure) {

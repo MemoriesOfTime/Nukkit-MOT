@@ -202,11 +202,9 @@ class WalkingWorldRouteP13Test {
         }
     }
 
-    private static RouteFinderSearchTask queued(RouteFinder route) throws Exception {
+    private static RouteFinderSearchTask queued(RouteFinder route) {
         RouteFinderSearchTask task = new RouteFinderSearchTask(route);
-        Method reserve = RouteFinderSearchTask.class.getDeclaredMethod("tryQueue");
-        reserve.setAccessible(true);
-        assertTrue((boolean) reserve.invoke(task));
+        assertTrue(cn.nukkit.entity.route.RouteFinderTestAccess.tryQueue(task));
         return task;
     }
 
