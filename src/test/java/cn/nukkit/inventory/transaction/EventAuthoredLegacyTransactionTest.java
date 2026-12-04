@@ -16,6 +16,7 @@ import cn.nukkit.level.Level;
 import cn.nukkit.level.Position;
 import cn.nukkit.network.protocol.types.NetworkInventoryAction;
 import cn.nukkit.plugin.PluginManager;
+import cn.nukkit.scheduler.ServerScheduler;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -25,6 +26,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class EventAuthoredLegacyTransactionTest {
@@ -59,6 +61,7 @@ class EventAuthoredLegacyTransactionTest {
         Mockito.when(player.getCraftingGrid()).thenReturn(ui.getBigCraftingGrid());
         Mockito.when(player.getCursorInventory()).thenReturn(ui.getCursorInventory());
         Mockito.when(MockServer.get().getPluginManager()).thenReturn(pluginManager);
+        Mockito.when(MockServer.get().getScheduler()).thenReturn(Mockito.mock(ServerScheduler.class));
         Mockito.when(level.getBlock(Mockito.anyInt(), Mockito.anyInt(), Mockito.anyInt()))
                 .thenReturn(Block.get(Block.AIR));
 
@@ -100,6 +103,87 @@ class EventAuthoredLegacyTransactionTest {
 
         assertTrue(transaction.execute());
         assertDelivered(0);
+    }
+
+    @Test
+    void craftingSplitDeliveryRewritesAllDestinationSlotsWithoutCanExecuteOverride() {
+        CraftingManager craftingManager = new CraftingManager();
+        Mockito.when(MockServer.get().getCraftingManager()).thenReturn(craftingManager);
+
+        Item planks = Item.get(Item.PLANKS, 0, 2);
+        Item sticks = Item.get(Item.STICK, 0, 4);
+        assertTrue(ui.getBigCraftingGrid().setItem(0, Item.get(Item.PLANKS, 0, 1), false));
+        assertTrue(ui.getBigCraftingGrid().setItem(3, Item.get(Item.PLANKS, 0, 1), false));
+
+        List<InventoryAction> actions = new ArrayList<>();
+        actions.add(new SlotChangeAction(ui.getBigCraftingGrid(), 0, Item.get(Item.PLANKS, 0, 1), Item.get(Item.AIR)));
+        actions.add(new SlotChangeAction(ui.getBigCraftingGrid(), 3, Item.get(Item.PLANKS, 0, 1), Item.get(Item.AIR)));
+        actions.add(new CraftingTransferMaterialAction(Item.get(Item.AIR), planks.clone(), 0));
+        actions.add(new CraftingTakeResultAction(sticks.clone(), Item.get(Item.AIR)));
+        actions.add(new SlotChangeAction(inventory, 0, Item.get(Item.AIR), Item.get(Item.STICK, 0, 2)));
+        actions.add(new SlotChangeAction(inventory, 1, Item.get(Item.AIR), Item.get(Item.STICK, 0, 2)));
+
+        CraftingTransaction transaction = new CraftingTransaction(player, actions);
+        assertTrue(transaction.execute());
+        assertEquals(Item.STICK, inventory.getItem(0).getId());
+        assertEquals(2, inventory.getItem(0).getCount());
+        assertDelivered(0);
+        assertEquals(Item.STICK, inventory.getItem(1).getId());
+        assertEquals(2, inventory.getItem(1).getCount());
+        assertDelivered(1);
+    }
+
+    @Test
+    void craftingMergeIntoIncompatibleExistingStackIsRejectedAndLeavesStackUntouched() {
+        CraftingManager craftingManager = new CraftingManager();
+        Mockito.when(MockServer.get().getCraftingManager()).thenReturn(craftingManager);
+
+        Item existingBread = Item.get(Item.BREAD, 0, 10);
+        assertTrue(inventory.setItem(0, existingBread.clone(), false));
+        assertTrue(ui.getBigCraftingGrid().setItem(0, Item.get(Item.WHEAT, 0, 1), false));
+        assertTrue(ui.getBigCraftingGrid().setItem(1, Item.get(Item.WHEAT, 0, 1), false));
+        assertTrue(ui.getBigCraftingGrid().setItem(2, Item.get(Item.WHEAT, 0, 1), false));
+
+        List<InventoryAction> actions = new ArrayList<>();
+        actions.add(new SlotChangeAction(ui.getBigCraftingGrid(), 0, Item.get(Item.WHEAT, 0, 1), Item.get(Item.AIR)));
+        actions.add(new SlotChangeAction(ui.getBigCraftingGrid(), 1, Item.get(Item.WHEAT, 0, 1), Item.get(Item.AIR)));
+        actions.add(new SlotChangeAction(ui.getBigCraftingGrid(), 2, Item.get(Item.WHEAT, 0, 1), Item.get(Item.AIR)));
+        actions.add(new CraftingTransferMaterialAction(Item.get(Item.AIR), Item.get(Item.WHEAT, 0, 3), 0));
+        actions.add(new CraftingTakeResultAction(Item.get(Item.BREAD, 0, 1), Item.get(Item.AIR)));
+        actions.add(new SlotChangeAction(inventory, 0, existingBread.clone(), Item.get(Item.BREAD, 0, 11)));
+
+        CraftingTransaction transaction = new CraftingTransaction(player, actions);
+        assertTrue(transaction.execute(), "rejected event execution returns handled-true after resync");
+        assertFalse(transaction.hasExecuted(), "incompatible merge must not execute");
+        assertEquals(10, inventory.getItem(0).getCount(), "existing plain stack must stay untouched");
+        assertFalse(inventory.getItem(0).hasCompoundTag(), "existing plain stack must not acquire event NBT");
+        assertEquals(1, ui.getBigCraftingGrid().getItem(0).getCount(), "ingredients must remain unconsumed");
+    }
+
+    @Test
+    void craftingMergeIntoExistingStackSucceedsWhenEventLeavesOutputUnchanged() {
+        CraftingManager craftingManager = new CraftingManager();
+        Mockito.when(MockServer.get().getCraftingManager()).thenReturn(craftingManager);
+        Mockito.reset(pluginManager);
+
+        Item existingBread = Item.get(Item.BREAD, 0, 10);
+        assertTrue(inventory.setItem(0, existingBread.clone(), false));
+        assertTrue(ui.getBigCraftingGrid().setItem(0, Item.get(Item.WHEAT, 0, 1), false));
+        assertTrue(ui.getBigCraftingGrid().setItem(1, Item.get(Item.WHEAT, 0, 1), false));
+        assertTrue(ui.getBigCraftingGrid().setItem(2, Item.get(Item.WHEAT, 0, 1), false));
+
+        List<InventoryAction> actions = new ArrayList<>();
+        actions.add(new SlotChangeAction(ui.getBigCraftingGrid(), 0, Item.get(Item.WHEAT, 0, 1), Item.get(Item.AIR)));
+        actions.add(new SlotChangeAction(ui.getBigCraftingGrid(), 1, Item.get(Item.WHEAT, 0, 1), Item.get(Item.AIR)));
+        actions.add(new SlotChangeAction(ui.getBigCraftingGrid(), 2, Item.get(Item.WHEAT, 0, 1), Item.get(Item.AIR)));
+        actions.add(new CraftingTransferMaterialAction(Item.get(Item.AIR), Item.get(Item.WHEAT, 0, 3), 0));
+        actions.add(new CraftingTakeResultAction(Item.get(Item.BREAD, 0, 1), Item.get(Item.AIR)));
+        actions.add(new SlotChangeAction(inventory, 0, existingBread.clone(), Item.get(Item.BREAD, 0, 11)));
+
+        CraftingTransaction transaction = new CraftingTransaction(player, actions);
+        assertTrue(transaction.execute());
+        assertTrue(transaction.hasExecuted());
+        assertEquals(11, inventory.getItem(0).getCount());
     }
 
     @Test

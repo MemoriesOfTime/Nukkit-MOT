@@ -40,7 +40,11 @@ public class CraftResultDeprecatedActionProcessor implements ItemStackRequestAct
                 if (times != null && times > 1) {
                     output.setCount(output.getCount() * times);
                 }
-                if (!CraftRecipeActionProcessor.validateCraftingRecipe(player, recipe, output, 1)) {
+                List<Item> autoInputs = context.get(CraftRecipeAutoProcessor.AUTO_CRAFT_INPUTS_KEY);
+                boolean valid = autoInputs != null
+                        ? CraftRecipeAutoProcessor.validateAutoCraftingRecipe(player, recipe, output, 1, autoInputs)
+                        : CraftRecipeActionProcessor.validateCraftingRecipe(player, recipe, output, 1);
+                if (!valid) {
                     return context.error();
                 }
                 Item eventOutput = context.get(CraftRecipeActionProcessor.EVENT_AUTHORED_MULTI_OUTPUT_KEY);
