@@ -4,11 +4,12 @@ import cn.nukkit.GameVersion;
 import cn.nukkit.MockServer;
 import cn.nukkit.Player;
 import cn.nukkit.Server;
-import cn.nukkit.entity.Entity;
+import cn.nukkit.entity.EntityTestFixtureAccess;
 import cn.nukkit.event.entity.EntityInventoryChangeEvent;
 import cn.nukkit.event.inventory.InventoryTransactionEvent;
 import cn.nukkit.inventory.PlayerInventory;
 import cn.nukkit.inventory.transaction.action.CreativeInventoryAction;
+import cn.nukkit.inventory.transaction.action.CreativeInventoryActionTestAccess;
 import cn.nukkit.inventory.transaction.action.InventoryAction;
 import cn.nukkit.inventory.transaction.action.SlotChangeAction;
 import cn.nukkit.item.Item;
@@ -21,7 +22,6 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -379,9 +379,8 @@ class InventoryTransactionCreativeAtomicTest {
         doAnswer(call -> { callback.run(); return null; })
                 .when(plugins).callEvent(any(InventoryTransactionEvent.class));
     }
-    private static void setType(CreativeInventoryAction action, int type) throws ReflectiveOperationException {
-        Field field = CreativeInventoryAction.class.getDeclaredField("actionType");
-        field.setAccessible(true); field.setInt(action, type);
+    private static void setType(CreativeInventoryAction action, int type) {
+        CreativeInventoryActionTestAccess.setActionType(action, type);
     }
     private static void assertOriginal(Fixture f, InventoryTransaction tx) {
         assertEquals(4, f.inventory.getItem(0).getCount());
@@ -410,8 +409,7 @@ class InventoryTransactionCreativeAtomicTest {
         Fixture(boolean observed) throws Exception {
             PlayerInventory actual = new PlayerInventory(player);
             inventory = observed ? spy(actual) : actual;
-            Field field = Entity.class.getDeclaredField("server");
-            field.setAccessible(true); field.set(player, Server.getInstance());
+            EntityTestFixtureAccess.setServer(player, Server.getInstance());
             doAnswer(call -> creative.get()).when(player).isCreative();
             doAnswer(call -> version.get()).when(player).getGameVersion();
             doReturn(true).when(player).dataPacket(any(DataPacket.class));

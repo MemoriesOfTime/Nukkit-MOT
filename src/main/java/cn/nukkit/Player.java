@@ -8981,7 +8981,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     public int getWindowId(Inventory inventory) {
-        if (this.windows.containsKey(inventory)) {
+        if (this.windows != null && this.windows.containsKey(inventory)) {
             return this.windows.get(inventory);
         }
 
@@ -9068,11 +9068,11 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (anvil) {
             if (this.removingAnvilWindows != null && this.removingAnvilWindows.contains(inventory)) return;
             if (InventoryMutationGuard.deferUntilReleased(
-                    java.util.Arrays.asList(inventory, this.getInventory(), this.getUIInventory()), inventory,
+                    Arrays.asList(inventory, this.getInventory(), this.getUIInventory()), inventory,
                     () -> this.removeWindow(inventory, isResponse))) return;
             if (this.getWindowId(inventory) < 0) return;
             if (this.removingAnvilWindows == null) {
-                this.removingAnvilWindows = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+                this.removingAnvilWindows = Collections.newSetFromMap(new IdentityHashMap<>());
             }
             this.removingAnvilWindows.add(inventory);
         }
@@ -9686,10 +9686,12 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         destination.slots.forEach((slot, stack) -> before.put(slot, stack.clone()));
         InventoryMutationGuard.NativeMetadataSnapshot metadata = claim.captureNativeMetadata();
         Item sourceBefore = offered.clone();
+        boolean refusedRollback = false;
         try {
             T accepted = apply.get();
             if (Boolean.FALSE.equals(accepted) || !context.matches(this, entity) || !metadata.matches()) {
                 this.restorePickupInventory(context, entity, sourceBefore, before, metadata);
+                refusedRollback = true;
                 return refused;
             }
             return accepted;
@@ -9705,6 +9707,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 if (updateFailure != failure) failure.addSuppressed(updateFailure);
             }
             throw failure;
+        } finally {
+            if (refusedRollback) {
+                destination.sendContents(this);
+            }
         }
     }
 

@@ -2,12 +2,10 @@ package cn.nukkit.inventory;
 import cn.nukkit.MockServer;
 import cn.nukkit.Player;
 import cn.nukkit.Server;
-import cn.nukkit.entity.Entity;
-import cn.nukkit.entity.EntityHumanType;
+import cn.nukkit.entity.EntityTestFixtureAccess;
 import cn.nukkit.event.entity.EntityInventoryChangeEvent;
 import cn.nukkit.item.Item;
 import cn.nukkit.network.protocol.DataPacket;
-import java.lang.reflect.Field;
 import java.util.Collections;
 import java.util.Arrays;
 import org.junit.jupiter.api.BeforeAll;
@@ -25,8 +23,8 @@ class InventoryAddItemTruthfulCreditTest {
     private void check(int before,int changedTarget) throws Exception {
         Player player=mock(Player.class,CALLS_REAL_METHODS);
         PlayerInventory inventory=new PlayerInventory(player);
-        Field server=Entity.class.getDeclaredField("server");server.setAccessible(true);server.set(player,Server.getInstance());
-        Field nativeInventory=EntityHumanType.class.getDeclaredField("inventory");nativeInventory.setAccessible(true);nativeInventory.set(player,inventory);
+        EntityTestFixtureAccess.setServer(player, Server.getInstance());
+        EntityTestFixtureAccess.setInventory(player, inventory);
         player.spawned=true;
         doReturn(true).when(player).isOnline();doReturn(true).when(player).dataPacket(any(DataPacket.class));
         doReturn(Collections.emptyMap()).when(player).getViewers();

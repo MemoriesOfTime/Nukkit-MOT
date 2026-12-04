@@ -3,16 +3,19 @@ package cn.nukkit.inventory;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemBundle;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /** Prevent nested inventory operations from committing effects into another operation's rollback. */
 public final class InventoryMutationGuard {
     private static final Set<Inventory> CLAIMED = Collections.newSetFromMap(new IdentityHashMap<>());
     private static final ThreadLocal<WriteScope> EXPECTED_WRITE = new ThreadLocal<>();
-    private static final java.util.Map<Object, DeferredClose> DEFERRED_CLOSES = new IdentityHashMap<>();
+    private static final Map<Object, DeferredClose> DEFERRED_CLOSES = new IdentityHashMap<>();
 
     private InventoryMutationGuard() { }
 
@@ -35,7 +38,7 @@ public final class InventoryMutationGuard {
 
     /** A close error must never turn an accepted caller commit into a source refund. */
     private static void drainDeferredCloses() {
-        java.util.List<Runnable> ready = new java.util.ArrayList<>();
+        List<Runnable> ready = new ArrayList<>();
         synchronized (CLAIMED) {
             var entries = DEFERRED_CLOSES.entrySet().iterator();
             while (entries.hasNext()) {
@@ -228,7 +231,7 @@ public final class InventoryMutationGuard {
 
     /** An inventory rollback restores native dimensions without invoking resizing callbacks. */
     public static final class NativeMetadataSnapshot {
-        private final java.util.Map<BaseInventory, int[]> metadata = new IdentityHashMap<>();
+        private final Map<BaseInventory, int[]> metadata = new IdentityHashMap<>();
 
         private NativeMetadataSnapshot(Set<Inventory> owned) {
             for (Inventory inventory : owned) {

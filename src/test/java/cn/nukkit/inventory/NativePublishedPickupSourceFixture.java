@@ -13,8 +13,6 @@ import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap;
 
-import java.lang.reflect.Field;
-
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -29,13 +27,8 @@ public final class NativePublishedPickupSourceFixture {
     public static EntityItem create(Player player, Item item) {
         Level level = player.getLevel();
         if (level == null) { level = mock(Level.class); player.level = level; }
+        level.isBeingConverted = true;
         Map<Long, Entity> entities = new Long2ObjectNonBlockingMap<>(), chunkEntities = new LinkedHashMap<>();
-        try {
-            Field registry = Level.class.getDeclaredField("entities");
-            registry.setAccessible(true); registry.set(level, entities);
-            Field updates = Level.class.getDeclaredField("updateEntities");
-            updates.setAccessible(true); updates.set(level, new Long2ObjectNonBlockingMap<Entity>());
-        } catch (ReflectiveOperationException error) { throw new AssertionError("Native Level registries unavailable", error); }
         BaseFullChunk chunk = mock(BaseFullChunk.class);
         LevelProvider provider = mock(LevelProvider.class);
         when(provider.getLevel()).thenReturn(level);

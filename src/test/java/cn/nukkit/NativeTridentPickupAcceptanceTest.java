@@ -1,7 +1,7 @@
 package cn.nukkit;
 
 import cn.nukkit.entity.Entity;
-import cn.nukkit.entity.EntityHumanType;
+import cn.nukkit.entity.EntityTestFixtureAccess;
 import cn.nukkit.entity.item.EntityItem;
 import cn.nukkit.entity.projectile.EntityArrow;
 import cn.nukkit.entity.projectile.EntityProjectile;
@@ -17,7 +17,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.Field;
 import java.util.Collections;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -65,14 +64,15 @@ class NativeTridentPickupAcceptanceTest {
         Fixture(Kind kind, boolean spyInventory) throws Exception { this(kind,spyInventory,false); }
         Fixture(Kind kind, boolean spyInventory, boolean rawAlias) throws Exception {
             inventory = spyInventory ? spy(new PlayerInventory(player)) : new PlayerInventory(player);
-            set(Entity.class, player, "server", Server.getInstance());
-            set(EntityHumanType.class, player, "inventory", inventory);
+            EntityTestFixtureAccess.setServer(player, Server.getInstance());
+            EntityTestFixtureAccess.setInventory(player, inventory);
             player.spawned = true;
             doReturn(true).when(player).isAlive();
             doReturn(true).when(player).isOnline();
             doReturn(false).when(player).isCreative();
             doReturn(false).when(player).isSpectator();
             doReturn(true).when(player).dataPacket(any(DataPacket.class));
+            doReturn(0).when(player).getWindowId(any());
             cn.nukkit.level.Level level = mock(cn.nukkit.level.Level.class);
             level.isBeingConverted = true;
             when(level.getServer()).thenReturn(Server.getInstance());
@@ -109,11 +109,6 @@ class NativeTridentPickupAcceptanceTest {
         int total() {
             int source = entity instanceof EntityItem item ? item.getItem().getCount() : 1;
             return inventory.getContents().values().stream().mapToInt(Item::getCount).sum() + (entity.isClosed() ? 0 : source);
-        }
-        private static void set(Class<?> owner, Object object, String name, Object value) throws Exception {
-            Field field = owner.getDeclaredField(name);
-            field.setAccessible(true);
-            field.set(object, value);
         }
     }
 }

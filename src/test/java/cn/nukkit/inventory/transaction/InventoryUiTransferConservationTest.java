@@ -8,7 +8,6 @@ import cn.nukkit.item.Item;
 import cn.nukkit.level.Level;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.network.protocol.DataPacket;
-import java.lang.reflect.Field;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.*;
@@ -88,8 +87,8 @@ class InventoryUiTransferConservationTest {
   final PlayerCursorInventory cursor=ui.getCursorInventory();
   final AtomicInteger dropped=new AtomicInteger();
   Fixture()throws Exception {
-   Field srv=Entity.class.getDeclaredField("server");srv.setAccessible(true);srv.set(player,Server.getInstance());
-   Field inv=EntityHumanType.class.getDeclaredField("inventory");inv.setAccessible(true);inv.set(player,inventory);
+   EntityTestFixtureAccess.setServer(player, Server.getInstance());
+   EntityTestFixtureAccess.setInventory(player, inventory);
    player.spawned=true;doReturn(true).when(player).isAlive();doReturn(true).when(player).isOnline();
    doReturn(false).when(player).isSpectator();doReturn(false).when(player).isCreative();
    doReturn(true).when(player).dataPacket(any(DataPacket.class));doReturn(0).when(player).getWindowId(any());

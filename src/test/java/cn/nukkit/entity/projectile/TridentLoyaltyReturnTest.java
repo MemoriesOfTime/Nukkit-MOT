@@ -3,12 +3,11 @@ package cn.nukkit.entity.projectile;
 import cn.nukkit.Player;
 import cn.nukkit.Server;
 import cn.nukkit.MockServer;
-import cn.nukkit.entity.EntityHumanType;
+import cn.nukkit.entity.EntityTestFixtureAccess;
 import cn.nukkit.block.Block;
 import cn.nukkit.item.ItemTrident;
 import cn.nukkit.math.BlockVector3;
 import cn.nukkit.network.protocol.DataPacket;
-import java.lang.reflect.Field;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.AfterEach;
 import cn.nukkit.entity.Entity;
@@ -378,17 +377,14 @@ class TridentLoyaltyReturnTest {
         doReturn(false).when(owner).isCreative();
         doReturn(false).when(owner).isSpectator();
         doReturn(true).when(owner).dataPacket(any(DataPacket.class));
+        doReturn(0).when(owner).getWindowId(any());
         doReturn(2f).when(owner).getEyeHeight();
         doAnswer(invocation -> new Vector3(owner.x, owner.y + 2, owner.z)).when(owner).getEyePosition();
         doAnswer(invocation -> new SimpleAxisAlignedBB(owner.x - 0.3, owner.y, owner.z - 0.3,
             owner.x + 0.3, owner.y + 2, owner.z + 0.3)).when(owner).getBoundingBox();
         PlayerInventory inventory = spy(new PlayerInventory(owner));
-        try {
-            Field serverField = Entity.class.getDeclaredField("server");
-            serverField.setAccessible(true); serverField.set(owner, server);
-            Field inventoryField = EntityHumanType.class.getDeclaredField("inventory");
-            inventoryField.setAccessible(true); inventoryField.set(owner, inventory);
-        } catch (ReflectiveOperationException failure) { throw new AssertionError(failure); }
+        EntityTestFixtureAccess.setServer(owner, server);
+        EntityTestFixtureAccess.setInventory(owner, inventory);
         Item item = new ItemTrident();
         item.addEnchantment(Enchantment.getEnchantment(Enchantment.ID_TRIDENT_LOYALTY).setLevel(loyalty));
         trident.configure(server, level, owner, item, distance);

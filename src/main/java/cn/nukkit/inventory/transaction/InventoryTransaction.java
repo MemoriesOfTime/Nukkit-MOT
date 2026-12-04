@@ -100,8 +100,7 @@ public class InventoryTransaction {
 
             if (!source.isCreative()) {
                 int slot = slotChangeAction.getSlot();
-                if (slotChangeAction.getInventory() == source.getInventory()
-                        && (slot == 36 || slot == 37 || slot == 38 || slot == 39)) {
+                if (this.isPlayerArmorSlot(slotChangeAction.getInventory(), slot)) {
                     if (sourceItem.hasEnchantment(Enchantment.ID_BINDING_CURSE)) {
                         invalid = true;
                         Server.getInstance().getLogger().debug("Failed to add SlotChangeAction for " + source.getName() + ": armor has binding curse");
@@ -348,8 +347,7 @@ public class InventoryTransaction {
             if (action instanceof SlotChangeAction) {
                 if (!source.isCreative()) {
                     int slot = ((SlotChangeAction) action).getSlot();
-                    if (((SlotChangeAction) action).getInventory() == source.getInventory()
-                            && (slot == 36 || slot == 37 || slot == 38 || slot == 39)) {
+                    if (this.isPlayerArmorSlot(((SlotChangeAction) action).getInventory(), slot)) {
                         if (action.getSourceItem().hasEnchantment(Enchantment.ID_BINDING_CURSE)) {
                             this.sendInventories();
                             return false;
@@ -415,8 +413,7 @@ public class InventoryTransaction {
             }
             for (InventoryAction action : preparedActions) {
                 if (action instanceof SlotChangeAction change && !this.source.isCreative()
-                        && change.getInventory() == this.source.getInventory()
-                        && change.getSlot() >= 36 && change.getSlot() <= 39
+                        && this.isPlayerArmorSlot(change.getInventory(), change.getSlot())
                         && action.getSourceItem().hasEnchantment(Enchantment.ID_BINDING_CURSE)) {
                     this.sendInventories(frozenActions, frozenInventories);
                     return false;
@@ -544,6 +541,17 @@ public class InventoryTransaction {
         before.keySet().forEach(inventory -> {
             if (inventory instanceof BundleInventory bundle) bundle.getHolder().saveNBT();
         });
+    }
+
+    private boolean isPlayerArmorSlot(Inventory inventory, int slot) {
+        if (slot < 36 || slot > 39) {
+            return false;
+        }
+        Inventory playerInventory = this.source.getInventory();
+        if (playerInventory != null) {
+            return inventory == playerInventory;
+        }
+        return inventory instanceof PlayerInventory;
     }
 
     public boolean hasExecuted() {
