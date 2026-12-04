@@ -13,17 +13,18 @@ import cn.nukkit.level.Location;
 import cn.nukkit.level.Position;
 import cn.nukkit.level.StrongExplosion;
 import cn.nukkit.level.WeakExplosion;
+import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.util.ExplosionSource;
 import cn.nukkit.level.vibration.VibrationManager;
 import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.Vector3;
+import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.plugin.PluginManager;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
-import java.lang.reflect.Field;
-import java.util.HashMap;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -52,42 +53,58 @@ class ExplosionKnockbackCancellationTest {
         }
     }
 
-    private static void field(Entity entity, String name, Object value) throws Exception {
-        Field field = Entity.class.getDeclaredField(name);
-        field.setAccessible(true);
-        field.set(entity, value);
+    private static class TestLivingTarget extends EntityLiving {
+        TestLivingTarget(FullChunk chunk, CompoundTag nbt) {
+            super(chunk, nbt);
+            this.health = 100f;
+            this.maxHealth = 100;
+        }
+
+        @Override
+        public int getNetworkId() {
+            return 10;
+        }
+
+        void setServerForTest(Server server) {
+            this.server = server;
+        }
     }
 
     private static final class Fixture {
         final Level level = mock(Level.class);
-        final EntityLiving target = mock(EntityLiving.class);
+        final TestLivingTarget target;
         final AtomicReference<EntityDamageEvent> received = new AtomicReference<>();
         final PluginManager plugins = mock(PluginManager.class);
         boolean accepted;
         float health = 100;
 
-        Fixture(boolean cancelled, boolean immunity, boolean clearCancellation) throws Exception {
+        Fixture(boolean cancelled, boolean immunity, boolean clearCancellation) {
             Server server = mock(Server.class);
             when(server.getPluginManager()).thenReturn(plugins);
             when(level.getServer()).thenReturn(server);
             when(level.getVibrationManager()).thenReturn(mock(VibrationManager.class));
-            when(level.getNearbyEntities(any(AxisAlignedBB.class), nullable(Entity.class)))
-                    .thenReturn(new Entity[]{target});
             when(level.getBlockDensity(any(Vector3.class), any())).thenReturn(0f);
+            level.isBeingConverted = true;
+
+            FullChunk chunk = mock(FullChunk.class);
+            LevelProvider provider = mock(LevelProvider.class);
+            when(chunk.getProvider()).thenReturn(provider);
+            when(provider.getLevel()).thenReturn(level);
+
+            target = spy(new TestLivingTarget(chunk, Entity.getDefaultNBT(new Vector3(0.5, 64, 0))));
+            target.setServerForTest(server);
             target.level = level;
             target.motionX = .25;
             target.motionY = .125;
             target.motionZ = -.5;
             target.noDamageTicks = immunity ? 10 : 0;
-            field(target, "server", server);
-            field(target, "health", 100f);
-            field(target, "hasSpawned", new HashMap<>());
-            when(target.distance(any(Vector3.class))).thenReturn(.5);
-            when(target.subtract(any(Vector3.class))).thenReturn(new Location(1, 0, 0, level));
-            when(target.getHealth()).thenAnswer(call -> health);
+            when(level.getNearbyEntities(any(AxisAlignedBB.class), nullable(Entity.class)))
+                    .thenReturn(new Entity[]{target});
+            doReturn(.5).when(target).distance(any(Vector3.class));
+            doReturn(new Location(1, 0, 0, level)).when(target).subtract(any(Vector3.class));
             doAnswer(call -> {
                 health = call.getArgument(0);
-                field(target, "health", health);
+                call.callRealMethod();
                 return null;
             }).when(target).setHealth(anyFloat());
             doAnswer(call -> {
