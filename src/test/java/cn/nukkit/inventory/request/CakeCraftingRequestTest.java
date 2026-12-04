@@ -6,11 +6,14 @@ import cn.nukkit.Player;
 import cn.nukkit.event.inventory.CraftItemEvent;
 import cn.nukkit.inventory.*;
 import cn.nukkit.inventory.special.RepairItemRecipe;
+import cn.nukkit.inventory.transaction.ItemStackRequestCraftingTransaction;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemBucket;
 import cn.nukkit.network.protocol.DataPacket;
 import cn.nukkit.network.protocol.ItemStackResponsePacket;
 import cn.nukkit.network.protocol.types.inventory.ContainerSlotType;
+import cn.nukkit.network.protocol.types.inventory.descriptor.DefaultDescriptor;
+import cn.nukkit.network.protocol.types.inventory.descriptor.ItemDescriptorWithCount;
 import cn.nukkit.network.protocol.types.inventory.itemstack.request.ItemStackRequest;
 import cn.nukkit.network.protocol.types.inventory.itemstack.request.ItemStackRequestSlotData;
 import cn.nukkit.network.protocol.types.inventory.itemstack.request.action.*;
@@ -25,6 +28,8 @@ import org.mockito.Mockito;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.atLeastOnce;
@@ -275,6 +280,213 @@ class CakeCraftingRequestTest {
     }
 
     @Test
+    void craftItemEventConstructorsDefaultAndClampRepetitions() {
+        Recipe breadRecipe = manager.getRecipeByNetworkId(breadNetworkId);
+        ItemStackRequestCraftingTransaction tx = new ItemStackRequestCraftingTransaction(
+                player, List.of(Item.get(Item.WHEAT, 0, 3)), Item.get(Item.BREAD, 0, 1), breadRecipe);
+
+        assertEquals(1, new CraftItemEvent(tx).getRepetitions());
+        assertEquals(4, new CraftItemEvent(tx, 4).getRepetitions());
+        assertEquals(1, new CraftItemEvent(tx, 0).getRepetitions());
+        assertEquals(1, new CraftItemEvent(tx, -3).getRepetitions());
+        assertEquals(1, new CraftItemEvent(player, new Item[]{Item.get(Item.WHEAT, 0, 3)}, breadRecipe).getRepetitions());
+    }
+
+    @Test
+    void craftEventExposesRecipeRepetitionsRatherThanOutputStackSize() {
+        int stickNetworkId = findShapedNetworkId(Item.STICK, 4);
+        assertTrue(stickNetworkId > 0, "4-stick shaped recipe should be registered");
+        AtomicInteger repetitions = new AtomicInteger();
+        Mockito.doAnswer(invocation -> {
+            if (invocation.getArgument(0) instanceof CraftItemEvent event) {
+                repetitions.set(event.getRepetitions());
+            }
+            return null;
+        }).when(pluginManager).callEvent(Mockito.any());
+        // Two vertical oak planks produce 4 sticks per craft; 3 repetitions yield 12 sticks.
+        ui.getBigCraftingGrid().setItem(0, Item.get(Item.PLANKS, 0, 3), false);
+        ui.getBigCraftingGrid().setItem(3, Item.get(Item.PLANKS, 0, 3), false);
+        ItemStackRequest sticks = new ItemStackRequest(4, join(
+                new CraftRecipeAction(stickNetworkId, 3),
+                new ConsumeAction(3, gridSlot(0)),
+                new ConsumeAction(3, gridSlot(3)),
+                placeCreatedToHotbar(3, 12)
+        ), new String[0]);
+
+        ItemStackRequestHandler.handleRequests(player, List.of(sticks));
+
+        assertOk();
+        assertEquals(3, repetitions.get(), "event must report recipe executions (3), not output stack size (12)");
+        assertEquals(Item.STICK, inventory.getItem(3).getId());
+        assertEquals(12, inventory.getItem(3).getCount());
+    }
+
+    @Test
+    void autoCraftPropagatesTimesCraftedAndEventAuthoredOutput() {
+        int stickNetworkId = findShapedNetworkId(Item.STICK, 4);
+        assertTrue(stickNetworkId > 0, "4-stick shaped recipe should be registered");
+        AtomicInteger repetitions = new AtomicInteger();
+        Mockito.doAnswer(invocation -> {
+            if (invocation.getArgument(0) instanceof CraftItemEvent event) {
+                repetitions.set(event.getRepetitions());
+                Item output = event.getTransaction().getPrimaryOutput().clone();
+                output.setNamedTag(output.getOrCreateNamedTag().putString("example:origin", "example:auto"));
+                event.getTransaction().setPrimaryOutput(output);
+            }
+            return null;
+        }).when(pluginManager).callEvent(Mockito.any());
+        Item planksA = Item.get(Item.PLANKS, 0, 6).autoAssignStackNetworkId();
+        Item planksB = Item.get(Item.PLANKS, 0, 6).autoAssignStackNetworkId();
+        inventory.setItem(0, planksA, false);
+        inventory.setItem(1, planksB, false);
+        List<ItemDescriptorWithCount> descriptors = List.of(
+                new ItemDescriptorWithCount(new DefaultDescriptor(Item.PLANKS, 0), 1),
+                new ItemDescriptorWithCount(new DefaultDescriptor(Item.PLANKS, 0), 1)
+        );
+        ItemStackRequest request = new ItemStackRequest(5, join(
+                new AutoCraftRecipeAction(stickNetworkId, 3, 3, descriptors),
+                new ConsumeAction(3, new ItemStackRequestSlotData(ContainerSlotType.HOTBAR, 0, planksA.getStackNetId(), null)),
+                new ConsumeAction(3, new ItemStackRequestSlotData(ContainerSlotType.HOTBAR, 1, planksB.getStackNetId(), null)),
+                placeCreatedToHotbar(4, 12)
+        ), new String[0]);
+
+        ItemStackRequestHandler.handleRequests(player, List.of(request));
+
+        assertOk();
+        assertEquals(3, repetitions.get(), "auto-craft must propagate timesCrafted (3) rather than output count (12)");
+        assertEquals(Item.STICK, inventory.getItem(4).getId());
+        assertEquals(12, inventory.getItem(4).getCount());
+        assertEquals("example:auto", inventory.getItem(4).getNamedTag().getString("example:origin"));
+    }
+
+    @Test
+    void autoCraftMultiOutputAppliesEventAuthoredPrimaryOutput() {
+        authorCraftOutput("example:auto-cake");
+        Item[] ingredients = new Item[]{
+                Item.get(Item.BUCKET, ItemBucket.MILK_BUCKET, 1),
+                Item.get(Item.BUCKET, ItemBucket.MILK_BUCKET, 1),
+                Item.get(Item.BUCKET, ItemBucket.MILK_BUCKET, 1),
+                Item.get(Item.SUGAR, 0, 1),
+                Item.get(Item.EGG, 0, 1),
+                Item.get(Item.SUGAR, 0, 1),
+                Item.get(Item.WHEAT, 0, 1),
+                Item.get(Item.WHEAT, 0, 1),
+                Item.get(Item.WHEAT, 0, 1)
+        };
+        List<ItemDescriptorWithCount> descriptors = new ArrayList<>();
+        List<ItemStackRequestAction> actions = new ArrayList<>();
+        for (int i = 0; i < ingredients.length; i++) {
+            Item item = ingredients[i].autoAssignStackNetworkId();
+            inventory.setItem(10 + i, item, false);
+            descriptors.add(new ItemDescriptorWithCount(new DefaultDescriptor(item.getId(), item.getDamage()), 1));
+            actions.add(new ConsumeAction(1, new ItemStackRequestSlotData(
+                    ContainerSlotType.INVENTORY, 10 + i, item.getStackNetId(), null)));
+        }
+        actions.add(0, new AutoCraftRecipeAction(cakeNetworkId, 1, 1, descriptors));
+        actions.add(createAction(0));
+        actions.add(placeCreatedToHotbar(5, 1));
+        actions.add(createAction(1));
+        actions.add(placeCreatedToHotbar(6, 3));
+
+        ItemStackRequestHandler.handleRequests(player, List.of(
+                new ItemStackRequest(6, actions.toArray(ItemStackRequestAction[]::new), new String[0])));
+
+        assertOk();
+        assertEquals(Item.CAKE, inventory.getItem(5).getId());
+        assertEquals("example:auto-cake", inventory.getItem(5).getNamedTag().getString("example:origin"));
+        assertEquals(Item.BUCKET, inventory.getItem(6).getId());
+        assertEquals(3, inventory.getItem(6).getCount());
+    }
+
+    @Test
+    void autoCraftDynamicMultiRecipeSucceedsWithEventAuthoredOutputAndRepetitions() {
+        AtomicInteger repetitions = new AtomicInteger();
+        Mockito.doAnswer(invocation -> {
+            Object called = invocation.getArgument(0);
+            if (called instanceof CraftItemEvent event) {
+                repetitions.set(event.getRepetitions());
+                Item output = event.getTransaction().getPrimaryOutput().clone();
+                output.setNamedTag(output.getOrCreateNamedTag()
+                        .putString("example:origin", "example:original").putString("example:audit", "auto-event"));
+                event.getTransaction().setPrimaryOutput(output);
+            }
+            return null;
+        }).when(pluginManager).callEvent(Mockito.any());
+        RepairItemRecipe repair = manager.getMultiRecipes().values().stream()
+                .filter(RepairItemRecipe.class::isInstance)
+                .map(RepairItemRecipe.class::cast)
+                .findFirst()
+                .orElseThrow();
+        Item clean = Item.get(Item.DIAMOND_PICKAXE, 1000, 1).autoAssignStackNetworkId();
+        Item tagged = Item.get(Item.DIAMOND_PICKAXE, 1000, 1).autoAssignStackNetworkId();
+        tagged.setNamedTag(tagged.getOrCreateNamedTag().putString("example:origin", "example:original"));
+        inventory.setItem(10, clean, false);
+        inventory.setItem(11, tagged, false);
+        Item repaired = Item.get(Item.DIAMOND_PICKAXE,
+                repair.calculateDamage(1000, 1000, clean.getMaxDurability()), 1);
+        List<ItemDescriptorWithCount> descriptors = List.of(
+                new ItemDescriptorWithCount(new DefaultDescriptor(Item.DIAMOND_PICKAXE, 1000), 1),
+                new ItemDescriptorWithCount(new DefaultDescriptor(Item.DIAMOND_PICKAXE, 1000), 1)
+        );
+        ItemStackRequest request = new ItemStackRequest(7, join(
+                new AutoCraftRecipeAction(repair.getNetworkId(), 1, 1, descriptors),
+                new CraftResultsDeprecatedAction(new Item[]{repaired}, 1),
+                new ConsumeAction(1, new ItemStackRequestSlotData(ContainerSlotType.INVENTORY, 10, clean.getStackNetId(), null)),
+                new ConsumeAction(1, new ItemStackRequestSlotData(ContainerSlotType.INVENTORY, 11, tagged.getStackNetId(), null)),
+                placeCreatedToHotbar(7, 1)
+        ), new String[0]);
+
+        ItemStackRequestHandler.handleRequests(player, List.of(request));
+
+        assertOk();
+        assertEquals(1, repetitions.get());
+        assertEquals(Item.DIAMOND_PICKAXE, inventory.getItem(7).getId());
+        assertEquals("example:original", inventory.getItem(7).getNamedTag().getString("example:origin"));
+        assertEquals("auto-event", inventory.getItem(7).getNamedTag().getString("example:audit"));
+    }
+
+    @Test
+    void autoCraftBatchDynamicMultiRecipePropagatesRepetitionsAndScalesAuthoritativeOutput() {
+        MultiRecipe batchDynamic = new MultiRecipe(UUID.fromString("00000000-0000-0000-0000-000000008792")) {
+            @Override
+            public boolean canExecute(Player p, Item outputItem, List<Item> inputs) {
+                return outputItem != null && outputItem.getId() == Item.PAPER
+                        && inputs.stream().mapToInt(Item::getCount).sum() == 2;
+            }
+        };
+        manager.registerMultiRecipe(batchDynamic);
+        AtomicInteger repetitions = new AtomicInteger();
+        Mockito.doAnswer(invocation -> {
+            if (invocation.getArgument(0) instanceof CraftItemEvent event) {
+                repetitions.set(event.getRepetitions());
+                Item output = event.getTransaction().getPrimaryOutput().clone();
+                output.setNamedTag(output.getOrCreateNamedTag().putString("example:batch", "yes"));
+                event.getTransaction().setPrimaryOutput(output);
+            }
+            return null;
+        }).when(pluginManager).callEvent(Mockito.any());
+        Item cane = Item.get(Item.SUGARCANE, 0, 2).autoAssignStackNetworkId();
+        inventory.setItem(12, cane, false);
+        List<ItemDescriptorWithCount> descriptors = List.of(
+                new ItemDescriptorWithCount(new DefaultDescriptor(Item.SUGARCANE, 0), 2)
+        );
+        ItemStackRequest request = new ItemStackRequest(8, join(
+                new AutoCraftRecipeAction(batchDynamic.getNetworkId(), 2, 2, descriptors),
+                new CraftResultsDeprecatedAction(new Item[]{Item.get(Item.PAPER, 0, 1)}, 2),
+                new ConsumeAction(2, new ItemStackRequestSlotData(ContainerSlotType.INVENTORY, 12, cane.getStackNetId(), null)),
+                placeCreatedToHotbar(8, 2)
+        ), new String[0]);
+
+        ItemStackRequestHandler.handleRequests(player, List.of(request));
+
+        assertOk();
+        assertEquals(2, repetitions.get());
+        assertEquals(Item.PAPER, inventory.getItem(8).getId());
+        assertEquals(2, inventory.getItem(8).getCount());
+        assertEquals("yes", inventory.getItem(8).getNamedTag().getString("example:batch"));
+    }
+
+    @Test
     void eventAuthoredNbtReachesDeliveredDynamicMultiRecipeOutput() {
         Mockito.doAnswer(invocation -> {
             Object called = invocation.getArgument(0);
@@ -463,6 +675,20 @@ class CakeCraftingRequestTest {
     int findNetworkId(int resultItemId) {
         for (Recipe recipe : manager.getRecipes()) {
             if (recipe instanceof ShapedRecipe shaped && shaped.getResult().getId() == resultItemId) {
+                return shaped.getNetworkId();
+            }
+        }
+        return -1;
+    }
+
+    int findShapedNetworkId(int resultItemId, int resultCount) {
+        Item oakPlanks = Item.get(Item.PLANKS, 0, 1);
+        for (Recipe recipe : manager.getRecipes()) {
+            if (recipe instanceof ShapedRecipe shaped
+                    && shaped.getResult().getId() == resultItemId
+                    && shaped.getResult().getCount() == resultCount
+                    && shaped.getIngredientsAggregate().stream()
+                            .allMatch(i -> i.equals(oakPlanks, i.hasMeta(), false))) {
                 return shaped.getNetworkId();
             }
         }

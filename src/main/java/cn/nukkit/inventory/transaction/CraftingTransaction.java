@@ -118,7 +118,9 @@ public class CraftingTransaction extends InventoryTransaction {
                 this.repairItemRecipe = multiRecipe instanceof RepairItemRecipe;
                 recipe = multiRecipe.toRecipe(this.getPrimaryOutput(), this.getInputList());
                 // Multi-recipe output is rebuilt authoritatively by the server, overriding the client NBT (#798).
-                applyAuthoritativeOutput(recipe.getResult());
+                if (!applyAuthoritativeOutput(recipe.getResult())) {
+                    return false;
+                }
             }
         }
         this.setTransactionRecipe(recipe);
@@ -130,12 +132,13 @@ public class CraftingTransaction extends InventoryTransaction {
      * parsed result actions and inventory targets so that authoritative NBT lands
      * in the player's inventory.
      */
-    void applyAuthoritativeOutput(Item authoritativeOutput) {
+    boolean applyAuthoritativeOutput(Item authoritativeOutput) {
         Item rewritten = applyEventOutputToActions(this.primaryOutput, authoritativeOutput);
         if (rewritten == null) {
-            return;
+            return false;
         }
         this.primaryOutput = rewritten;
+        return true;
     }
 
     @Override
