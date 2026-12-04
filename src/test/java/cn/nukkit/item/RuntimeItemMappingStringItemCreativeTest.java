@@ -7,11 +7,14 @@ import cn.nukkit.block.Block;
 import cn.nukkit.level.GlobalBlockPalette;
 import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.CompoundTag;
+import cn.nukkit.network.LittleEndianByteBufInputStream;
 import cn.nukkit.utils.BinaryStream;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -120,7 +123,9 @@ class RuntimeItemMappingStringItemCreativeTest {
 
     @Test
     void networkItemStackDescriptorConsumesStringItemDamageTag() {
-        Item input = Item.fromString("minecraft:mace");
+        // 非耐久 StringItem 只验证解码端：NBT Damage 必须并入 damage 字段，不能留在物品标签里。
+        // Non-durable StringItem: verifies the decode side only; NBT Damage must fold into the damage field.
+        Item input = Item.fromString("minecraft:bamboo_door");
         input.setDamage(0);
         input.setNamedTag(new CompoundTag().putInt("Damage", 7));
 
@@ -129,9 +134,48 @@ class RuntimeItemMappingStringItemCreativeTest {
 
         Item decoded = new BinaryStream(encoded.getBuffer()).getNetworkItemStackDescriptor(GameVersion.V1_26_20);
         assertEquals(Item.STRING_IDENTIFIED_ITEM, decoded.getId());
-        assertEquals("minecraft:mace", decoded.getNamespaceId());
+        assertEquals("minecraft:bamboo_door", decoded.getNamespaceId());
         assertEquals(7, decoded.getDamage());
         assertFalse(decoded.hasCompoundTag());
+    }
+
+    @Test
+    void durableStringItemDescriptorCarriesDamageTag() throws Exception {
+        // 回归 #1357：StringItem 没有 runtimeEntry，1.26.20+ 的 NetworkItemStackDescriptor
+        // 漏写 Damage 标签，客户端不显示自定义物品耐久条。mace 与自定义工具走同一条分支。
+        // Regression #1357: StringItems have no runtimeEntry, so the 1.26.20+ descriptor
+        // dropped the Damage tag and clients hid the custom-item durability bar.
+        Item input = Item.fromString("minecraft:mace");
+        input.setDamage(17);
+
+        BinaryStream encoded = new BinaryStream();
+        encoded.putNetworkItemStackDescriptor(GameVersion.V1_26_50, input);
+
+        BinaryStream wire = new BinaryStream(encoded.getBuffer());
+        wire.getLShort();                            // runtime id
+        wire.getLShort();                            // count
+        assertEquals(17, wire.getUnsignedVarInt());  // aux damage：客户端不据此画耐久条
+        assertFalse(wire.getBoolean(), "no stack net id");
+        wire.getUnsignedVarInt();                    // block runtime id
+
+        CompoundTag tag = readSingleNbtTag(wire.getByteArray());
+        assertNotNull(tag, "durable string item lost its user data");
+        assertEquals(17, tag.getInt("Damage"));
+    }
+
+    private static CompoundTag readSingleNbtTag(byte[] userData) throws Exception {
+        ByteBuf buf = Unpooled.wrappedBuffer(userData);
+        try (LittleEndianByteBufInputStream stream = new LittleEndianByteBufInputStream(buf)) {
+            int nbtSize = stream.readShort();
+            if (nbtSize == 0) {
+                return null;
+            }
+            assertEquals(-1, nbtSize);
+            assertEquals(1, stream.readUnsignedByte());
+            return NBTIO.read(stream, ByteOrder.LITTLE_ENDIAN);
+        } finally {
+            buf.release();
+        }
     }
 
     @Test

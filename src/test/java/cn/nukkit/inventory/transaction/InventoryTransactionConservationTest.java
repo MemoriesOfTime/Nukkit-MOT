@@ -496,14 +496,9 @@ class InventoryTransactionConservationTest {
 
         Fixture() throws Exception { this(false); }
 
-        Fixture(boolean spyInventory) throws Exception {
+        Fixture(boolean spyInventory) {
             inventory = spyInventory ? spy(new PlayerInventory(player)) : new PlayerInventory(player);
-            Field server = Entity.class.getDeclaredField("server");
-            server.setAccessible(true);
-            server.set(player, Server.getInstance());
-            Field nativeInventory = EntityHumanType.class.getDeclaredField("inventory");
-            nativeInventory.setAccessible(true);
-            nativeInventory.set(player, inventory);
+            cn.nukkit.entity.EntityHumanTypeTestAccess.attach(player, Server.getInstance(), inventory);
             player.spawned = true;
             doReturn(true).when(player).isAlive();
             doReturn(true).when(player).isOnline();

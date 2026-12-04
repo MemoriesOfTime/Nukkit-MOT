@@ -52,8 +52,7 @@ class ItemTridentThrowCustodyTest {
         when(level.getServer()).thenReturn(server);
         when(level.getGameRules()).thenReturn(GameRules.getDefault());
         when(level.getChunkPlayers(anyInt(), anyInt())).thenReturn(Collections.emptyMap());
-        Field converting = Level.class.getDeclaredField("isBeingConverted");
-        converting.setAccessible(true); converting.setBoolean(level, true);
+        level.isBeingConverted = true;
         doAnswer(call -> {
             Entity entity = call.getArgument(0);
             if (entity instanceof EntityThrownTrident trident) created.add(trident);
@@ -306,7 +305,7 @@ class ItemTridentThrowCustodyTest {
     @Test void sourceDebitPrecedesTheFirstProjectileSpawnPacket() throws Exception {
         Player viewer = mock(Player.class);
         when(viewer.isOnline()).thenReturn(true);
-        Field usedChunks = Player.class.getDeclaredField("usedChunks");
+        Field usedChunks = Player.class.getField("usedChunks");
         usedChunks.setAccessible(true);
         usedChunks.set(viewer, new java.util.HashMap<Long, Boolean>());
         viewer.usedChunks.put(Level.chunkHash(0, 0), true);

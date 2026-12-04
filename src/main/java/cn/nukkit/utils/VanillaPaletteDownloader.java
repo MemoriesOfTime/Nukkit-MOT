@@ -15,12 +15,23 @@ import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * Downloads vanilla block palettes ({@code vanilla_palette_*.nbt}) from the official mirror
- * ({@code https://bin-data.nkmot.com/}, backed by {@code MemoriesOfTime/Bin_Data}).
+ * Downloads vanilla block palettes ({@code vanilla_palette_*.nbt}) from the official mirrors
+ * ({@code https://bin-data.nkmot.com/} global, {@code https://bin-data.nukkit-mot.com/} China;
+ * backed by {@code MemoriesOfTime/Bin_Data}). The mirrors serve identical, SHA-256-verified files.
+ * <p>
+ * The small {@code palettes.json} manifest is fetched from every mirror concurrently and the
+ * first <em>valid</em> response wins, so each server automatically picks the mirror that is
+ * reachable and fast from its region. The China domain may be NXDOMAIN outside China; such a
+ * failed branch loses in milliseconds without affecting the global mirror. The winning mirror
+ * serves the rest of the run, and individual files retry on the other mirrors when a download or
+ * hash check fails.
  * <p>
  * The mirror serves both individual {@code .nbt} files and a {@code palettes.zip} bundle
  * (~2.6 MB). A {@code palettes.json} manifest lists the bundle's size/SHA-256 and every
@@ -36,8 +47,10 @@ import java.util.zip.ZipInputStream;
 @Log4j2
 public final class VanillaPaletteDownloader {
 
-    /** Base URL of the official mirror. Hardcoded; not configurable. */
-    public static final String MIRROR_BASE_URL = "https://bin-data.nkmot.com/";
+    /** Mirror base URLs raced on startup; order carries no priority. */
+    private static final List<String> MIRRORS = List.of(
+            "https://bin-data.nkmot.com/",       // 全球镜像：Cloudflare → GitHub / global mirror
+            "https://bin-data.nukkit-mot.com/"); // 中国镜像：腾讯 EdgeOne，仅中国解析 / China-only mirror
 
     /** Upstream GitHub repo backing the mirror; users can download the bundle manually from here. */
     public static final String SOURCE_REPO_URL = "https://github.com/MemoriesOfTime/Bin_Data";
@@ -73,80 +86,153 @@ public final class VanillaPaletteDownloader {
      * @return a summary of the run, never {@code null}
      */
     public static Result downloadMissing(Path binDir) {
+        return downloadMissing(binDir, MIRRORS);
+    }
+
+    /**
+     * Testable entry point with an explicit mirror list.
+     *
+     * @param binDir  local {@code bin/} directory (must exist)
+     * @param mirrors mirror base URLs, raced for the manifest and used as mutual fallbacks
+     * @return a summary of the run, never {@code null}
+     */
+    static Result downloadMissing(Path binDir, List<String> mirrors) {
+        logDownloadIntro();
         try {
-            JsonObject manifest = fetchManifest();
-            return processManifest(binDir, manifest);
+            Selected selected = fetchManifest(mirrors);
+            MirrorPlan plan = new MirrorPlan(selected.baseUrl(), mirrors);
+            return processManifest(binDir, selected.manifest(), plan);
         } catch (Exception e) {
-            log.warn(getLang().translateString("nukkit.palette.downloadFailed", MIRROR_BASE_URL, e.toString()));
-            logManualRecoveryHint();
+            Throwable cause = e instanceof ExecutionException && e.getCause() != null ? e.getCause() : e;
+            String attempted = String.join(", ", mirrors.stream().map(mirror -> mirror + MANIFEST_FILE).toList());
+            log.warn(getLang().translateString("nukkit.palette.downloadFailed", new String[]{attempted, cause.toString()}));
             return new Result(0, 0, 0, false);
         }
     }
 
-    private static JsonObject fetchManifest() throws IOException, InterruptedException {
-        String body = HttpUtils.fetchString(MIRROR_BASE_URL + MANIFEST_FILE);
-        return JsonParser.parseString(body).getAsJsonObject();
+    /**
+     * 并发请求所有镜像，首个返回有效 manifest 的镜像胜出，其余请求取消。
+     * 失败/超时/返回垃圾的镜像只是落败——中国域名在境外不解析，毫秒级失败，不影响全球镜像。
+     * <p>
+     * Race all mirrors for the manifest; the first 200 response carrying a valid manifest wins and
+     * the remaining requests are cancelled. A mirror that fails, times out, or returns garbage
+     * simply loses (the China domain may be NXDOMAIN outside China, which fails in milliseconds).
+     */
+    private static Selected fetchManifest(List<String> mirrors) throws Exception {
+        if (mirrors.isEmpty()) {
+            throw new IOException("No palette mirrors configured");
+        }
+        CompletableFuture<Selected> winner = new CompletableFuture<>();
+        AtomicInteger pending = new AtomicInteger(mirrors.size());
+        List<CompletableFuture<String>> fetches = new ArrayList<>(mirrors.size());
+        for (String base : mirrors) {
+            CompletableFuture<String> fetch = HttpUtils.fetchStringAsync(base + MANIFEST_FILE);
+            fetches.add(fetch);
+            fetch.whenComplete((body, error) -> {
+                if (error != null) {
+                    if (pending.decrementAndGet() == 0) {
+                        winner.completeExceptionally(error);
+                    }
+                    return;
+                }
+                try {
+                    winner.complete(new Selected(base, parseMirrorManifest(body, base)));
+                } catch (RuntimeException e) {
+                    if (pending.decrementAndGet() == 0) {
+                        winner.completeExceptionally(e);
+                    }
+                }
+            });
+        }
+        try {
+            return winner.get();
+        } finally {
+            for (CompletableFuture<String> fetch : fetches) {
+                fetch.cancel(true);
+            }
+        }
     }
 
-    private static void logManualRecoveryHint() {
-        log.warn(getLang().translateString("nukkit.palette.manualHintBundle", SOURCE_REPO_URL));
-        // Key mirrors CustomBlockSettings (@CustomKey "auto-download-vanilla-palette" in nukkit-mot.yml).
-        log.warn(getLang().translateString("nukkit.palette.manualHintConfig"));
+    /** 200 + 错误内容不能赢得竞速 / A mirror returning HTTP 200 with a wrong body must not win. */
+    private static JsonObject parseMirrorManifest(String body, String base) {
+        try {
+            JsonObject manifest = JsonParser.parseString(body).getAsJsonObject();
+            if (!manifest.has("zip") || parseMembers(manifest).isEmpty()) {
+                throw new IllegalArgumentException("missing palette entries or the 'zip' bundle");
+            }
+            return manifest;
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException("Invalid manifest from " + base + ": " + e.getMessage(), e);
+        }
     }
 
-    private static Result processManifest(Path binDir, JsonObject manifest) {
-        List<Member> members = parseMembers(manifest);
+    private static void logDownloadIntro() {
+        for (String line : getLang().translateString("nukkit.palette.manualHint", SOURCE_REPO_URL).replace("\\n", "\n").split("\n")) {
+            log.info(line);
+        }
+    }
+
+    private static Result processManifest(Path binDir, JsonObject manifest, MirrorPlan plan) {
+        List<Artifact> members = parseMembers(manifest);
         if (members.isEmpty()) {
-            log.warn(getLang().translateString("nukkit.palette.manifestEmpty"));
+            log.warn(getLang().translateString("nukkit.palette.manifestInvalid"));
             return new Result(0, 0, 0, false);
         }
 
-        List<Member> missing = new ArrayList<>();
-        for (Member member : members) {
-            if (!verify(binDir.resolve(member.file), member.sha256, member.size)) {
+        List<Artifact> missing = new ArrayList<>();
+        for (Artifact member : members) {
+            if (!verify(binDir.resolve(member.file()), member.sha256(), member.size())) {
                 missing.add(member);
             }
         }
+        return download(binDir, new Manifest(manifest, members, missing), plan);
+    }
+
+    private static Result download(Path binDir, Manifest manifest, MirrorPlan plan) {
+        List<Artifact> members = manifest.members();
+        List<Artifact> missing = manifest.missing();
         int present = members.size() - missing.size();
 
         if (missing.isEmpty()) {
             log.info(getLang().translateString("nukkit.palette.summary", 0, present, 0, members.size()));
             return new Result(0, present, 0, true);
         }
-
-        log.info(getLang().translateString("nukkit.palette.needUpdate", missing.size(), members.size()));
-
         if (missing.size() <= INCREMENTAL_THRESHOLD) {
-            return downloadFilesIndividually(binDir, members, missing, present);
+            return downloadFilesIndividually(binDir, missing, members.size(), plan);
         }
+        return downloadBundleAndExtract(binDir, manifest, plan);
+    }
 
-        Bundle bundle;
+    private static Result downloadBundleAndExtract(Path binDir, Manifest manifest, MirrorPlan plan) {
+        List<Artifact> missing = manifest.missing();
+        int present = manifest.members().size() - missing.size();
+
+        Artifact bundle;
         try {
-            bundle = parseBundle(manifest);
+            bundle = parseBundle(manifest.json());
         } catch (Exception e) {
-            log.warn(getLang().translateString("nukkit.palette.manifestNoBundle", e.toString()));
-            logManualRecoveryHint();
+            log.warn(getLang().translateString("nukkit.palette.manifestInvalid"));
             return new Result(0, present, missing.size(), true);
         }
 
-        Path bundlePath = binDir.resolve(bundle.file);
+        Path bundlePath = binDir.resolve(bundle.file());
+        log.info(getLang().translateString("nukkit.palette.bundleDownloading", missing.size(), manifest.members().size(), formatBytes(bundle.size())));
         try {
-            downloadBundle(bundlePath, bundle);
+            downloadBundle(bundlePath, bundle, plan);
         } catch (Exception e) {
-            log.warn(getLang().translateString("nukkit.palette.bundleFailed", bundle.file, e.toString()));
-            logManualRecoveryHint();
+            log.warn(getLang().translateString("nukkit.palette.downloadFailed", new String[]{plan.primary() + bundle.file(), e.toString()}));
             return new Result(0, present, missing.size(), true);
         }
 
         try {
-            return extractMembers(binDir, bundlePath, missing, members.size(), present);
+            return extractMembers(binDir, bundlePath, missing, manifest.members().size(), present);
         } finally {
             tryDelete(bundlePath);
         }
     }
 
-    private static List<Member> parseMembers(JsonObject manifest) {
-        List<Member> members = new ArrayList<>();
+    private static List<Artifact> parseMembers(JsonObject manifest) {
+        List<Artifact> members = new ArrayList<>();
         if (!manifest.has("palettes")) {
             return members;
         }
@@ -155,70 +241,98 @@ public final class VanillaPaletteDownloader {
             String file = entry.get("file").getAsString();
             int size = entry.get("size").getAsInt();
             String sha256 = entry.get("sha256").getAsString();
-            members.add(new Member(file, sha256, size));
+            members.add(new Artifact(file, sha256, size));
         }
         return members;
     }
 
-    private static Bundle parseBundle(JsonObject manifest) {
+    private static Artifact parseBundle(JsonObject manifest) {
         JsonObject zip = manifest.getAsJsonObject("zip");
         String file = zip.get("file").getAsString();
         long size = zip.get("size").getAsLong();
         String sha256 = zip.get("sha256").getAsString();
-        return new Bundle(file, size, sha256);
+        return new Artifact(file, sha256, size);
     }
 
-    private static void downloadBundle(Path bundlePath, Bundle bundle)
-            throws IOException, InterruptedException {
-        log.info(getLang().translateString("nukkit.palette.bundleDownloading", formatBytes(bundle.size)));
+    private static void downloadBundle(Path bundlePath, Artifact bundle, MirrorPlan plan)
+            throws Exception {
         Path temp = bundlePath.resolveSibling(bundlePath.getFileName().toString() + ".part");
         try {
-            HttpUtils.downloadFile(MIRROR_BASE_URL + bundle.file, temp);
-            if (!verify(temp, bundle.sha256, bundle.size)) {
-                throw new IOException("Bundle SHA-256/size verification failed");
-            }
+            downloadVerified(bundle, temp, plan);
             Files.move(temp, bundlePath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } finally {
-            Files.deleteIfExists(temp);
+            tryDelete(temp);
         }
     }
 
-    private static Result downloadFilesIndividually(Path binDir, List<Member> all,
-                                                    List<Member> missing, int present) {
-        log.info(getLang().translateString("nukkit.palette.individualDownloading", missing.size()));
-
+    private static Result downloadFilesIndividually(Path binDir, List<Artifact> missing, int total, MirrorPlan plan) {
         int downloaded = 0;
         int failed = 0;
-        for (Member member : missing) {
-            Path target = binDir.resolve(member.file);
+        int index = 0;
+        for (Artifact member : missing) {
+            log.info(getLang().translateString("nukkit.palette.fileDownloading", ++index, missing.size(), member.file()));
+            Path target = binDir.resolve(member.file());
             Path temp = target.resolveSibling(target.getFileName().toString() + ".part");
             try {
-                HttpUtils.downloadFile(MIRROR_BASE_URL + member.file, temp);
-                if (!verify(temp, member.sha256, member.size)) {
-                    throw new IOException("SHA-256/size verification failed");
-                }
+                downloadVerified(member, temp, plan);
                 Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
                 downloaded++;
             } catch (Exception e) {
-                log.warn(getLang().translateString("nukkit.palette.fileFailed", member.file, e.toString()));
+                log.warn(getLang().translateString("nukkit.palette.fileFailed", new String[]{member.file(), e.toString()}));
                 failed++;
             } finally {
                 tryDelete(temp);
             }
         }
 
-        log.info(getLang().translateString("nukkit.palette.summary", downloaded, present, failed, all.size()));
+        int present = total - missing.size();
+        log.info(getLang().translateString("nukkit.palette.summary", downloaded, present, failed, total));
         return new Result(downloaded, present, failed, true);
     }
 
-    private static Result extractMembers(Path binDir, Path bundlePath,
-                                         List<Member> missing, int total, int present) {
-        Map<String, Member> byFile = new HashMap<>(missing.size() * 2);
-        for (Member member : missing) {
-            byFile.put(member.file, member);
+    /**
+     * Download one artifact from {@link MirrorPlan#primary()}, retrying on the other mirrors when
+     * the request or the size/SHA-256 check fails. The scratch file is deleted before every attempt
+     * so a stale {@code .part} can never pollute a retry.
+     *
+     * @param artifact expected file name, size and SHA-256 from the manifest
+     * @param temp     scratch file the response body is written to
+     * @param plan     winning mirror first, then the remaining mirrors as fallbacks
+     */
+    private static void downloadVerified(Artifact artifact, Path temp, MirrorPlan plan) throws Exception {
+        List<String> candidates = new ArrayList<>(plan.all().size());
+        candidates.add(plan.primary());
+        for (String mirror : plan.all()) {
+            if (!mirror.equals(plan.primary())) {
+                candidates.add(mirror);
+            }
         }
 
-        log.info(getLang().translateString("nukkit.palette.extracting"));
+        Exception last = null;
+        for (String mirror : candidates) {
+            try {
+                Files.deleteIfExists(temp);
+                HttpUtils.downloadFile(mirror + artifact.file(), temp);
+                if (!verify(temp, artifact.sha256(), artifact.size())) {
+                    throw new IOException("SHA-256/size verification failed");
+                }
+                return;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw e;
+            } catch (Exception e) {
+                last = e;
+            }
+        }
+        throw last != null ? last : new IOException("No mirror could download " + artifact.file());
+    }
+
+    private static Result extractMembers(Path binDir, Path bundlePath,
+                                         List<Artifact> missing, int total, int present) {
+        Map<String, Artifact> byFile = new HashMap<>(missing.size() * 2);
+        for (Artifact member : missing) {
+            byFile.put(member.file(), member);
+        }
 
         int downloaded = 0;
         int failed = 0;
@@ -231,32 +345,31 @@ public final class VanillaPaletteDownloader {
                 if (entry.isDirectory()) {
                     continue;
                 }
-                Member member = byFile.get(entry.getName());
+                Artifact member = byFile.get(entry.getName());
                 if (member == null) {
                     continue;
                 }
                 processed++;
 
-                Path target = binDir.resolve(member.file);
+                Path target = binDir.resolve(member.file());
                 Path temp = target.resolveSibling(target.getFileName().toString() + ".part");
                 try {
-                    writeAndVerify(zip, temp, member.sha256, member.size);
+                    writeAndVerify(zip, temp, member.sha256(), member.size());
                     Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
                     downloaded++;
                 } catch (Exception e) {
-                    log.warn(getLang().translateString("nukkit.palette.extractFailed", member.file, e.toString()));
+                    log.warn(getLang().translateString("nukkit.palette.extractFailed", new String[]{member.file(), e.toString()}));
                     failed++;
                     Files.deleteIfExists(temp);
                 }
             }
         } catch (IOException e) {
-            log.warn(getLang().translateString("nukkit.palette.bundleReadFailed", e.toString()));
-            logManualRecoveryHint();
+            log.warn(getLang().translateString("nukkit.palette.bundleInvalid", e.toString()));
         }
 
         if (processed < missing.size()) {
             int absent = missing.size() - processed;
-            log.warn(getLang().translateString("nukkit.palette.bundleMissingEntries", absent));
+            log.warn(getLang().translateString("nukkit.palette.bundleInvalid", "zip lacks " + absent + " expected entries"));
             failed += absent;
         }
 
@@ -272,7 +385,7 @@ public final class VanillaPaletteDownloader {
         }
     }
 
-    private static void writeAndVerify(InputStream zip, Path temp, String expectedSha256, int expectedSize)
+    private static void writeAndVerify(InputStream zip, Path temp, String expectedSha256, long expectedSize)
             throws IOException {
         MessageDigest digest = newSha256();
         long written = 0;
@@ -345,12 +458,20 @@ public final class VanillaPaletteDownloader {
         return String.format(java.util.Locale.ROOT, "%.1f MB", kb / 1024.0);
     }
 
-    /** A single expected palette member from the manifest. */
-    private record Member(String file, String sha256, int size) {
+    /** A manifest entry: file name relative to a mirror, expected SHA-256 and size in bytes. */
+    private record Artifact(String file, String sha256, long size) {
     }
 
-    /** The bundle descriptor from the manifest's {@code zip} object. */
-    private record Bundle(String file, long size, String sha256) {
+    /** Parsed manifest plus the members still missing locally. */
+    private record Manifest(JsonObject json, List<Artifact> members, List<Artifact> missing) {
+    }
+
+    /** The winning mirror and every configured mirror (used as fallbacks). */
+    private record MirrorPlan(String primary, List<String> all) {
+    }
+
+    /** The winning mirror and the manifest it served. */
+    private record Selected(String baseUrl, JsonObject manifest) {
     }
 
     /**
