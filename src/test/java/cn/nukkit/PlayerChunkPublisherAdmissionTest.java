@@ -21,6 +21,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
@@ -139,6 +141,81 @@ class PlayerChunkPublisherAdmissionTest {
             usedChunks.put(Level.chunkHash(x, -x), Boolean.valueOf((x & 1) == 0));
         }
         var legacySnapshot = new Long2ObjectOpenHashMap<Boolean>((Map<Long, Boolean>) usedChunks);
+        legacySnapshot.remove(delivered);
+        legacySnapshot.remove(pending);
+        List<Long> unloaded = new ArrayList<>();
+        doAnswer(call -> {
+            unloaded.add(Level.chunkHash(call.getArgument(0), call.getArgument(1)));
+            return null;
+        }).when(f.player).unloadChunk(anyInt(), anyInt());
+
+        assertTrue(f.player.orderChunks());
+
+        assertEquals(new ArrayList<>(legacySnapshot.keySet()), unloaded);
+        assertFalse(f.player.loadQueue.contains(delivered));
+        assertTrue(f.player.loadQueue.contains(pending));
+    }
+
+    @Test
+    void nativeNonBlockingMapUsesPrimitiveSnapshotAndLookupPaths() throws Exception {
+        Fixture f = new Fixture();
+        var usedChunks = new Long2ObjectNonBlockingMap<Boolean>() {
+            @Override
+            public Boolean get(Object key) {
+                throw new AssertionError("boxed Map.get(Object) must not be used for Long2ObjectNonBlockingMap");
+            }
+
+            @Override
+            public Set<Entry<Long, Boolean>> entrySet() {
+                throw new AssertionError("entrySet() must not be used for Long2ObjectNonBlockingMap snapshot");
+            }
+        };
+        field(f.player, "usedChunks", usedChunks);
+        f.player.x = 10 * 16;
+        long delivered = Level.chunkHash(10, 0);
+        long pending = Level.chunkHash(11, 0);
+        long far = Level.chunkHash(40, -40);
+        usedChunks.put(delivered, Boolean.TRUE);
+        usedChunks.put(pending, Boolean.FALSE);
+        usedChunks.put(far, Boolean.TRUE);
+        List<Long> unloaded = new ArrayList<>();
+        doAnswer(call -> {
+            unloaded.add(Level.chunkHash(call.getArgument(0), call.getArgument(1)));
+            return null;
+        }).when(f.player).unloadChunk(anyInt(), anyInt());
+
+        assertTrue(f.player.orderChunks());
+
+        assertEquals(List.of(far), unloaded);
+        assertFalse(f.player.loadQueue.contains(delivered));
+        assertTrue(f.player.loadQueue.contains(pending));
+    }
+
+    @Test
+    void concurrentHashMapSnapshotSkipsEntrySetAndPreservesUnloadOrder() throws Exception {
+        Fixture f = new Fixture();
+        var usedChunks = new ConcurrentHashMap<Long, Boolean>() {
+            @Override
+            public Set<Entry<Long, Boolean>> entrySet() {
+                throw new AssertionError("entrySet() must not be used for ConcurrentHashMap key snapshot");
+            }
+        };
+        field(f.player, "usedChunks", usedChunks);
+        f.player.x = 10 * 16;
+        long delivered = Level.chunkHash(10, 0);
+        long pending = Level.chunkHash(11, 0);
+        var legacySource = new ConcurrentHashMap<Long, Boolean>();
+        usedChunks.put(delivered, Boolean.TRUE);
+        legacySource.put(delivered, Boolean.TRUE);
+        usedChunks.put(pending, Boolean.FALSE);
+        legacySource.put(pending, Boolean.FALSE);
+        for (int x = 30; x < 55; x++) {
+            long key = Level.chunkHash(x, -x);
+            Boolean value = Boolean.valueOf((x & 1) == 0);
+            usedChunks.put(key, value);
+            legacySource.put(key, value);
+        }
+        var legacySnapshot = new Long2ObjectOpenHashMap<Boolean>(legacySource);
         legacySnapshot.remove(delivered);
         legacySnapshot.remove(pending);
         List<Long> unloaded = new ArrayList<>();
