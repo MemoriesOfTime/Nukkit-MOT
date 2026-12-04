@@ -1931,18 +1931,13 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     private LongSet snapshotUsedChunkKeys() {
-        if (this.usedChunks.getClass() != Long2ObjectNonBlockingMap.class) {
-            return new Long2ObjectOpenHashMap<>(this.usedChunks).keySet();
+        if (this.usedChunks instanceof Long2ObjectNonBlockingMap<?> chunks) {
+            return new LongOpenHashSet(chunks.keySet());
         }
-
-        Long2ObjectNonBlockingMap<Boolean> chunks = (Long2ObjectNonBlockingMap<Boolean>) this.usedChunks;
-        // A set uses the same initial capacity and slot traversal order for the same keys.
-        LongOpenHashSet snapshot = new LongOpenHashSet(chunks.size());
-        LongIterator keys = chunks.fastKeyIterator();
-        while (keys.hasNext()) {
-            snapshot.add(keys.nextLong());
+        if (this.usedChunks instanceof Long2ObjectMap<?> chunks) {
+            return new LongOpenHashSet(chunks.keySet());
         }
-        return snapshot;
+        return new LongOpenHashSet(this.usedChunks.keySet());
     }
 
     private void sendChunkPublisherUpdate(NetworkChunkPublisherUpdatePacket packet) {
@@ -1970,7 +1965,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     private void classifyChunkForFov(long index, int dx, int dz, double dirX, double dirZ, double cosFov,
                                      LongArrayList inFov, LongArrayList outFov, LongSet lastChunk) {
-        if (this.usedChunks.get(index) != Boolean.TRUE) {
+        if (this.getUsedChunkState(index) != Boolean.TRUE) {
             if (isChunkInFov(dx, dz, dirX, dirZ, cosFov)) {
                 inFov.add(index);
             } else {
@@ -1978,6 +1973,16 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             }
         }
         lastChunk.remove(index);
+    }
+
+    private Object getUsedChunkState(long index) {
+        if (this.usedChunks instanceof Long2ObjectNonBlockingMap<?> chunks) {
+            return chunks.get(index);
+        }
+        if (this.usedChunks instanceof Long2ObjectMap<?> chunks) {
+            return chunks.get(index);
+        }
+        return this.usedChunks.get(index);
     }
 
     /**
