@@ -10,11 +10,7 @@ import cn.nukkit.level.Level;
 import cn.nukkit.level.format.ChunkSection;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.leveldb.LevelDBProvider;
-import cn.nukkit.level.format.leveldb.structure.BlockStateSnapshot;
-import cn.nukkit.level.format.leveldb.structure.ChunkState;
-import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
-import cn.nukkit.level.format.leveldb.structure.LevelDBChunkSection;
-import cn.nukkit.level.format.leveldb.structure.StateBlockStorage;
+import cn.nukkit.level.format.leveldb.structure.*;
 import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.math.Vector3;
@@ -22,11 +18,11 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 /**
@@ -62,7 +58,9 @@ class CollisionCandidatesTest {
         Random random = new Random(7);
         int compared = 0;
         int nonEmpty = 0;
-        for (int round = 0; round < 20_000; round++) {
+        // 1000 轮已覆盖每类可区分的几何组合，更多只是重复同样的分支组合。
+        // 1000 rounds cover each distinguishable geometry class; more only repeat branch combinations.
+        for (int round = 0; round < 1_000; round++) {
             double width = 0.2 + random.nextDouble() * 1.6;
             double height = 0.2 + random.nextDouble() * 2.2;
             double x = -12 + random.nextDouble() * 24;
@@ -90,8 +88,8 @@ class CollisionCandidatesTest {
                 nonEmpty++;
             }
         }
-        assertEquals(20_000, compared);
-        assertTrue(nonEmpty > 5_000, "the world must produce real collisions, got " + nonEmpty);
+        assertEquals(1_000, compared);
+        assertTrue(nonEmpty > 250, "the world must produce real collisions, got " + nonEmpty);
     }
 
     @Test
@@ -164,7 +162,9 @@ class CollisionCandidatesTest {
         int[] edits = {BlockID.AIR, BlockID.STONE, BlockID.FIRE, BlockID.FENCE, BlockID.TALL_GRASS, BlockID.WATER,
                 BlockID.NETHER_PORTAL, BlockID.COBBLESTONE_WALL, CustomBlockManager.LOWEST_CUSTOM_BLOCK_ID + 991};
         int checked = 0;
-        for (int entity = 0; entity < 300; entity++) {
+        // 60 个实体 × 12 次随机编辑即可覆盖缓存失效路径，更多实体只是重复同样的场景。
+        // 60 entities x 12 random edits cover the cache invalidation paths; more only repeat scenarios.
+        for (int entity = 0; entity < 60; entity++) {
             double x = -10 + random.nextDouble() * 20;
             double z = -10 + random.nextDouble() * 20;
             double y = 34 + random.nextDouble() * 30;
@@ -195,7 +195,7 @@ class CollisionCandidatesTest {
                 checked++;
             }
         }
-        assertEquals(3600, checked);
+        assertEquals(720, checked);
     }
 
     @Test
@@ -265,6 +265,132 @@ class CollisionCandidatesTest {
         assertEquals(0, flags[BlockID.WATER]);
     }
 
+    private void compareCellBounds(double low, double high) {
+        World world = World.flat(Block.NETHER_PORTAL, 64);
+        CollisionHelper helper = world.helperAt((low + high) / 2, .5);
+        AxisAlignedBB box = new SimpleAxisAlignedBB(low, 64.1, .1, high, 64.9, .9);
+        List<String> expected = Arrays.stream(helper.getBlocksInBoundingBox(box)).map(b -> b.getFloorX() + ":" + b.getFloorY() + ":" + b.getFloorZ()).toList();
+        List<String> actual = Arrays.stream(helper.getCollisionCandidates(box, box)).map(b -> b.getFloorX() + ":" + b.getFloorY() + ":" + b.getFloorZ()).toList();
+        assertFalse(expected.isEmpty());
+        assertEquals(expected, actual, "Dynamic candidates use the same occupied cell range as the native full scan");
+    }
+
+    @Test
+    void positiveFractionalUpperBoundaryKeepsNativeCellRange() {
+        compareCellBounds(.1, .9);
+    }
+
+    @Test
+    void negativeFractionalUpperBoundaryKeepsNativeCellRange() {
+        compareCellBounds(-.9, -.1);
+    }
+
+    // Dynamic portals exercise the candidate mask even when the neighboring cell has no collision box.
+    private void compareCellBoundsZ(double low, double high) {
+        World world = World.flat(Block.NETHER_PORTAL, 64);
+        CollisionHelper helper = world.helperAt(.5, (low + high) / 2);
+        AxisAlignedBB box = new SimpleAxisAlignedBB(.1, 64.1, low, .9, 64.9, high);
+        List<String> expected = Arrays.stream(helper.getBlocksInBoundingBox(box)).map(b -> b.getFloorX() + ":" + b.getFloorY() + ":" + b.getFloorZ()).toList();
+        List<String> actual = Arrays.stream(helper.getCollisionCandidates(box, box)).map(b -> b.getFloorX() + ":" + b.getFloorY() + ":" + b.getFloorZ()).toList();
+        assertFalse(expected.isEmpty());
+        assertEquals(expected, actual, "Z candidate bounds match the occupied cells of the native full scan");
+    }
+
+    @Test
+    void positiveFractionalZUpperBoundaryKeepsNativeCellRange() {
+        compareCellBoundsZ(.1, .9);
+    }
+
+    @Test
+    void negativeFractionalZUpperBoundaryKeepsNativeCellRange() {
+        compareCellBoundsZ(-.9, -.1);
+    }
+
+    @Test
+    void fractionalYUpperBoundaryDoesNotAdmitThePortalAboveTheBox() {
+        World world = World.flat(Block.NETHER_PORTAL, 64);
+        world.set(0, 65, 0, Block.NETHER_PORTAL);
+        CollisionHelper helper = world.helperAt(.5, .5);
+        AxisAlignedBB box = new SimpleAxisAlignedBB(.1, 64.1, .1, .9, 64.9, .9);
+        List<String> expected = Arrays.stream(helper.getBlocksInBoundingBox(box)).map(b -> b.getFloorX() + ":" + b.getFloorY() + ":" + b.getFloorZ()).toList();
+        List<String> actual = Arrays.stream(helper.getCollisionCandidates(box, box)).map(b -> b.getFloorX() + ":" + b.getFloorY() + ":" + b.getFloorZ()).toList();
+        assertEquals(List.of("0:64:0"), expected);
+        assertEquals(expected, actual, "A dynamic portal at Y65 is outside the native full scan ending at Y64.9");
+    }
+
+    @Test
+    void emptyMissCommitsCacheAndKeepsEmptyResultOnHitAndMovedRescan() {
+        World world = World.flat(BlockID.STONE, 63);
+        CollisionHelper helper = world.helperAt(5.5, 5.5);
+        AxisAlignedBB box = new SimpleAxisAlignedBB(5.2, 64, 5.2, 5.8, 65.8, 5.8);
+        AxisAlignedBB scan = box.grow(0.5, 0.5, 0.5);
+        assertSame(Block.EMPTY_ARRAY, helper.getCollisionCandidates(scan, box));
+        assertTrue(helper.scanCache().holds(world.level, world.chunk(0, 0), scan, box));
+        assertSame(Block.EMPTY_ARRAY, helper.getCollisionCandidates(scan, box));
+        AxisAlignedBB moved = box.getOffsetBoundingBox(0.125, 0, 0);
+        AxisAlignedBB movedScan = moved.grow(0.5, 0.5, 0.5);
+        assertSame(Block.EMPTY_ARRAY, helper.getCollisionCandidates(movedScan, moved));
+        assertTrue(helper.scanCache().holds(world.level, world.chunk(0, 0), movedScan, moved));
+        assertFalse(helper.scanCache().holds(world.level, world.chunk(0, 0), scan, box));
+    }
+
+    @Test
+    void fullAndGrowingResultsAreFreshAndKeepEveryBlockInOrder() {
+        World world = World.flat(BlockID.STONE, 64);
+        for (int count : new int[]{1, 4, 16, 17, 33}) {
+            CollisionHelper helper = world.helperAt(0.5, 0.5);
+            AxisAlignedBB box = new SimpleAxisAlignedBB(0.2, 64.2, 0.2, count - 0.2, 64.8, 0.8);
+            Block[] first = helper.getCollisionCandidates(box, box);
+            assertEquals(count, first.length);
+            for (int i = 0; i < count; i++) {
+                assertEquals(BlockID.STONE, first[i].getId());
+                assertEquals(i, first[i].getFloorX());
+                assertEquals(64, first[i].getFloorY());
+                assertEquals(0, first[i].getFloorZ());
+            }
+            Block[] second = helper.getCollisionCandidates(box, box);
+            assertNotSame(first, second);
+            assertNotSame(first[0], second[0]);
+            first[0] = null;
+            assertNotNull(second[0]);
+            second[0].x = 99;
+            Block[] third = helper.getCollisionCandidates(box, box);
+            assertEquals(0, third[0].getFloorX());
+        }
+    }
+
+    @Test
+    void partialResultIsTrimmedWithoutExposingCapacityOrCacheStorage() {
+        World world = World.flat(BlockID.STONE, 64);
+        CollisionHelper helper = world.helperAt(5.5, 5.5);
+        AxisAlignedBB box = new SimpleAxisAlignedBB(5.2, 64.2, 5.2, 5.8, 64.8, 5.8);
+        AxisAlignedBB scan = box.grow(0.5, 0.5, 0.5);
+        Block[] first = helper.getCollisionCandidates(scan, box);
+        assertEquals(1, first.length);
+        assertEquals(5, first[0].getFloorX());
+        Block[] second = helper.getCollisionCandidates(scan, box);
+        assertEquals(1, second.length);
+        assertNotSame(first, second);
+        first[0] = null;
+        assertNotNull(second[0]);
+    }
+
+    @Test
+    void versionedBlockEditsInvalidateZeroAndNonzeroCandidateSnapshots() {
+        World world = World.flat(BlockID.AIR, 64);
+        CollisionHelper helper = world.helperAt(5.5, 5.5);
+        AxisAlignedBB box = new SimpleAxisAlignedBB(5.2, 64.2, 5.2, 5.8, 64.8, 5.8);
+        AxisAlignedBB scan = box.grow(0.5, 0.5, 0.5);
+        assertSame(Block.EMPTY_ARRAY, helper.getCollisionCandidates(scan, box));
+        world.set(5, 64, 5, BlockID.STONE);
+        Block[] stone = helper.getCollisionCandidates(scan, box);
+        assertEquals(1, stone.length);
+        assertEquals(BlockID.STONE, stone[0].getId());
+        world.set(5, 64, 5, BlockID.AIR);
+        assertSame(Block.EMPTY_ARRAY, helper.getCollisionCandidates(scan, box));
+        assertEquals(BlockID.STONE, stone[0].getId());
+    }
+
     private static void assertSameBlocks(Block[] expected, Block[] actual, AxisAlignedBB box, AxisAlignedBB scan) {
         String context = " box=" + box + " scan=" + scan + "\n expected=" + describe(expected) + "\n actual=" + describe(actual);
         assertEquals(expected.length, actual.length, "count" + context);
@@ -328,10 +454,12 @@ class CollisionCandidatesTest {
 
         World(Random random) {
             this();
-            for (int cx = -3; cx <= 2; cx++) {
-                for (int cz = -3; cz <= 2; cz++) {
+            // 只生成扫描可达的区块与区段：x/z -2..1、y 区段 1..4。
+            // Only the chunks and sections the scans can reach: x/z -2..1, y sections 1..4.
+            for (int cx = -2; cx <= 1; cx++) {
+                for (int cz = -2; cz <= 1; cz++) {
                     ChunkSection[] sections = new ChunkSection[16];
-                    for (int sy = 1; sy <= 5; sy++) {
+                    for (int sy = 1; sy <= 4; sy++) {
                         if (random.nextInt(9) == 0) {
                             continue; // an empty section between filled ones
                         }

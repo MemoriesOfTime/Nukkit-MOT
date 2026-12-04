@@ -32,13 +32,11 @@ class ProjectileArrowImpactCancellationTest {
         plugins = Server.getInstance().getPluginManager();
         reset(plugins);
         arrow = mock(EntityArrow.class, CALLS_REAL_METHODS);
-        Field server = Entity.class.getDeclaredField("server");
-        server.setAccessible(true); server.set(arrow, Server.getInstance());
+        cn.nukkit.entity.EntityTestAccess.setServer(arrow, Server.getInstance());
         arrow.level = mock(Level.class);
         arrow.namedTag = new CompoundTag();
-        Field metadata = Entity.class.getDeclaredField("dataProperties");
-        metadata.setAccessible(true);
-        metadata.set(arrow, new cn.nukkit.entity.data.EntityMetadata().putLong(Entity.DATA_FLAGS, 0));
+        doReturn(false).when(arrow).isCritical();
+        doReturn(false).when(arrow).getDataFlag(anyInt(), anyInt());
         arrow.motionX = 2.5;
         arrow.mobEffects = new Int2ObjectOpenHashMap<>();
         arrow.mobEffects.put(Effect.POISON, Effect.getEffect(Effect.POISON).setDuration(80));

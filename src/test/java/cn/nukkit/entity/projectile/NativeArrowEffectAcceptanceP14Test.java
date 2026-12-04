@@ -46,7 +46,7 @@ class NativeArrowEffectAcceptanceP14Test {
     @ParameterizedTest @ValueSource(booleans = {false, true})
     void acceptedTimedArrowRetainsDurationAndPayload(boolean full) throws Exception {
         Fixture f = new Fixture(Effect.POISON);
-        field(f.arrow, "isFullEffect", full);
+        f.arrow.isFullEffect = full;
         f.arrow.onCollideWithEntity(f.target(true, false));
         assertEquals(1, f.effects.size());
         assertEquals(Effect.POISON, f.effects.get(0).getId());
@@ -228,9 +228,9 @@ class NativeArrowEffectAcceptanceP14Test {
             arrow = mock(EntityArrow.class, call ->
                     realMethods.contains(call.getMethod().getName())
                             ? call.callRealMethod() : RETURNS_DEFAULTS.answer(call));
-            field(arrow, "server", server);
+            cn.nukkit.entity.EntityTestAccess.setServer(arrow, server);
             if (id != Effect.NO_EFFECT) payload.put(id, Effect.getEffect(id).setDuration(160).setAmplifier(1));
-            field(arrow, "mobEffects", payload);
+            arrow.mobEffects = payload;
             doReturn(5).when(arrow).getResultDamage();
         }
         Entity target(boolean accepts, boolean undead) {
@@ -253,11 +253,4 @@ class NativeArrowEffectAcceptanceP14Test {
         }
     }
 
-    private static void field(Object target, String name, Object value) throws Exception {
-        for (Class<?> type = target.getClass(); type != null; type = type.getSuperclass()) {
-            try { Field f = type.getDeclaredField(name); f.setAccessible(true); f.set(target, value); return; }
-            catch (NoSuchFieldException ignored) { }
-        }
-        throw new NoSuchFieldException(name);
-    }
 }

@@ -33,8 +33,7 @@ class EnderPearlImpactCancellationTest {
         plugins = Server.getInstance().getPluginManager();
         reset(plugins);
         pearl = mock(EntityEnderPearl.class, CALLS_REAL_METHODS);
-        Field server = Entity.class.getDeclaredField("server");
-        server.setAccessible(true); server.set(pearl, Server.getInstance());
+        cn.nukkit.entity.EntityTestAccess.setServer(pearl, Server.getInstance());
         pearl.level = mock(Level.class);
         pearl.namedTag = new CompoundTag();
         pearl.x=4.2; pearl.y=65; pearl.z=3.7;
