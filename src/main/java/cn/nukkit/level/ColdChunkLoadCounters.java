@@ -5,6 +5,7 @@ import cn.nukkit.Server;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /** Optional, bounded RAM diagnostics. Call only after a loaded-chunk lookup misses. */
@@ -17,6 +18,7 @@ public final class ColdChunkLoadCounters {
     private static final String OVERFLOW = "world=*|kind=*|thread=*|site=<overflow>";
     private static final Map<String, Counter> COUNTERS = new LinkedHashMap<>();
     private static final Scope NOOP = new Scope(null, 0);
+    static volatile Supplier<Server> serverSupplier = Server::getInstance;
     private static final Set<String> ACCESSORS = Set.of("getChunk", "getChunkIfLoaded", "loadChunk",
             "forceLoadChunk", "forceLoadChunkSynchronously", "queueAsyncChunkLoad", "requestChunkLoad", "loadChunkAsync",
             "getBlock", "getBlockIfLoaded", "getBlockIdAt", "getBlockDataAt", "getFullBlock");
@@ -24,7 +26,7 @@ public final class ColdChunkLoadCounters {
     private ColdChunkLoadCounters() {}
 
     public static Scope begin(String world, Kind kind) {
-        Server server = Server.getInstance();
+        Server server = serverSupplier.get();
         if (server == null || !server.coldChunkLoadCounters) return NOOP;
         long startedAt = System.nanoTime();
         String site = Walker.INSTANCE.walk(frames -> frames.filter(ColdChunkLoadCounters::meaningful)

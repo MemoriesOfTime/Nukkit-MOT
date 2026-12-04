@@ -119,9 +119,7 @@ class LevelDBChunkReadCrashTest {
             CountDownLatch entered = new CountDownLatch(1);
             CountDownLatch release = new CountDownLatch(1);
             if (phase.equals("before-write") || phase.equals("after-write")) {
-                Field field = LevelDBProvider.class.getDeclaredField("db");
-                field.setAccessible(true);
-                DB real = (DB) field.get(provider);
+                DB real = provider.db;
                 DB controlled = (DB) Proxy.newProxyInstance(DB.class.getClassLoader(), new Class<?>[]{DB.class},
                         (proxy, method, values) -> {
                             boolean write = method.getName().equals("write");
@@ -138,7 +136,7 @@ class LevelDBChunkReadCrashTest {
                             }
                             return result;
                         });
-                field.set(provider, controlled);
+                provider.db = controlled;
             }
             chunk.setBlock(0, 64, 0, 3);
             CompletableFuture<Void> ack = provider.saveChunkFuture(41, 42, chunk);

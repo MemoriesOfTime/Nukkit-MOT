@@ -5,46 +5,43 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.Field;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class ColdChunkLoadCountersTest {
     private Server server;
-    private Object previousServer;
-    private Field instance;
+    private Supplier<Server> previousSupplier;
 
     @BeforeEach
-    void installServer() throws Exception {
-        instance = Server.class.getDeclaredField("instance");
-        instance.setAccessible(true);
-        previousServer = instance.get(null);
+    void installServer() {
+        previousSupplier = ColdChunkLoadCounters.serverSupplier;
         server = mock(Server.class);
         server.coldChunkLoadCounters = true;
         Thread main = Thread.currentThread();
         when(server.isPrimaryThread()).thenAnswer(ignored -> Thread.currentThread() == main);
-        instance.set(null, server);
+        ColdChunkLoadCounters.serverSupplier = () -> server;
         ColdChunkLoadCounters.reset();
     }
 
     @AfterEach
-    void restoreServer() throws Exception {
+    void restoreServer() {
         ColdChunkLoadCounters.reset();
-        instance.set(null, previousServer);
+        ColdChunkLoadCounters.serverSupplier = previousSupplier;
     }
 
     @Test
-    void disabledAndMissingServerReturnSharedNoopWithoutThreadInspection() throws Exception {
+    void disabledAndMissingServerReturnSharedNoopWithoutThreadInspection() {
         server.coldChunkLoadCounters = false;
         ColdChunkLoadCounters.Scope disabled = ColdChunkLoadCounters.begin("world", ColdChunkLoadCounters.Kind.SYNCHRONOUS);
         disabled.close();
         disabled.close();
         assertTrue(ColdChunkLoadCounters.snapshot().isEmpty());
         verifyNoInteractions(server);
-        instance.set(null, null);
+        ColdChunkLoadCounters.serverSupplier = () -> null;
         assertSame(disabled, ColdChunkLoadCounters.begin("other", ColdChunkLoadCounters.Kind.ASYNCHRONOUS));
     }
 

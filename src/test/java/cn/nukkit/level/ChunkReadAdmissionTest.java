@@ -124,7 +124,7 @@ class ChunkReadAdmissionTest {
                     .toCompletableFuture().get(5, TimeUnit.SECONDS).status());
             assertEquals(1, fixture.tickets.size());
             verify(fixture.tickets.get(0), times(1)).close();
-            field(fixture.level, "chunkLoadsClosing", true);
+            fixture.level.setChunkLoadsClosingForTest(true);
             assertEquals(ChunkLoadResult.Status.CANCELLED, fixture.level.requestChunkLoadAsyncResult(2, 7)
                     .toCompletableFuture().get(5, TimeUnit.SECONDS).status());
             assertEquals(1, fixture.tickets.size());
@@ -146,7 +146,7 @@ class ChunkReadAdmissionTest {
             ThreadPoolExecutor custom = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
                     new ArrayBlockingQueue<>(1));
             custom.shutdown();
-            field(fixture.level, "asyncChunkLoadExecutor", custom);
+            fixture.level.setAsyncChunkLoadExecutorForTest(custom);
             assertEquals(ChunkLoadResult.Status.REJECTED, fixture.level.requestChunkLoadAsyncResult(1, 7)
                     .toCompletableFuture().get(5, TimeUnit.SECONDS).status());
             verify(fixture.tickets.get(0), times(1)).close();
@@ -155,11 +155,6 @@ class ChunkReadAdmissionTest {
         }
     }
 
-    private static void field(Level level, String name, Object value) throws Exception {
-        Field field = Level.class.getDeclaredField(name);
-        field.setAccessible(true);
-        field.set(level, value);
-    }
 
     private static final class Fixture implements AutoCloseable {
         final Level level;
@@ -189,18 +184,10 @@ class ChunkReadAdmissionTest {
                 tickets.add(ticket);
                 return ticket;
             });
-            level = mock(Level.class, Mockito.CALLS_REAL_METHODS);
-            field(level, "server", server);
-            field(level, "provider", provider);
-            when(provider.getLevel()).thenReturn(level);
-            field(level, "pendingChunkLoads", new ConcurrentHashMap<>());
-            field(level, "completedChunkLoads", new ConcurrentLinkedQueue<>());
-            field(level, "asyncChunkLoadSlots", new java.util.concurrent.Semaphore(Math.max(16, capacity)));
-            field(level, "runningAsyncChunkLoads", new java.util.concurrent.atomic.AtomicInteger());
-            field(level, "chunkLoadFailures", Caffeine.newBuilder().maximumSize(1024).build());
             ThreadFactory threads = action -> new Thread(action, "bounded-read-admission-test");
             executor = productionExecutor(capacity, threads);
-            field(level, "asyncChunkLoadExecutor", executor);
+            level = spy(new Level(server, provider, executor, Math.max(16, capacity)) {});
+            when(provider.getLevel()).thenReturn(level);
         }
 
         private static ThreadPoolExecutor productionExecutor(int capacity, ThreadFactory threads) throws Exception {
