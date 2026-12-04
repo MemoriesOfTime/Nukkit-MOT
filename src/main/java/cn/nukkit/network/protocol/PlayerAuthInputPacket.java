@@ -39,6 +39,9 @@ public class PlayerAuthInputPacket extends DataPacket {
         HUMAN_INPUT_BITS_1 = bits1;
     }
 
+    // Passive/sticky state flags (such as toggle-sneak, sprint state, or water auto-bobbing) are
+    // excluded, whereas JUMPING is intentionally kept because jump is an active non-sticky input
+    // (passive water bobbing uses AUTO_JUMPING_IN_WATER instead).
     private static boolean isHumanAuthInputAction(AuthInputAction action) {
         return switch (action) {
             case SPRINT_DOWN,

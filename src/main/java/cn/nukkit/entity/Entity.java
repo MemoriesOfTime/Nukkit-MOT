@@ -1715,8 +1715,12 @@ public abstract class Entity extends Location implements Metadatable {
         this.sendData(players, null);
     }
 
+    private boolean hasDataRecipients(boolean hasViewers) {
+        return hasViewers || this instanceof Player;
+    }
+
     public void sendData(Player[] players, EntityMetadata data) {
-        if (players.length == 0 && !(this instanceof Player)) {
+        if (!hasDataRecipients(players.length > 0)) {
             return;
         }
 
@@ -3512,7 +3516,7 @@ public abstract class Entity extends Location implements Metadatable {
         if (this.chunk != null && !(this instanceof Player)) {
             this.chunk.setChanged();
         }
-        if (send && (!this.hasSpawned.isEmpty() || this instanceof Player)) {
+        if (send && hasDataRecipients(!this.hasSpawned.isEmpty())) {
             EntityMetadata metadata = new EntityMetadata();
             metadata.put(this.dataProperties.get(data.getId()));
             if (data.getId() == DATA_FLAGS2) {
