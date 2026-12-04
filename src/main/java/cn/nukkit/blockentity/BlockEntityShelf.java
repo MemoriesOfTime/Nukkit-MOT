@@ -64,10 +64,7 @@ public class BlockEntityShelf extends BlockEntitySpawnable implements InventoryH
 
     @Override
     public void onBreak() {
-        for (Item content : this.inventory.getContents().values()) {
-            this.level.dropItem(this, content);
-        }
-        this.inventory.clearAll();
+        ContainerBreakDropHelper.dropAcceptedContents(this.level, this, this.inventory);
     }
 
     @Override
