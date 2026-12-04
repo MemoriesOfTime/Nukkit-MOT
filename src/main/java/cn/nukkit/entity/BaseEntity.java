@@ -570,6 +570,14 @@ public abstract class BaseEntity extends EntityCreature implements EntityAgeable
         return inLoveTicks > 0;
     }
 
+    short getInLoveTicksForTesting() {
+        return this.inLoveTicks;
+    }
+
+    void setInLoveTicksForTesting(short inLoveTicks) {
+        this.inLoveTicks = inLoveTicks;
+    }
+
     public void setInLoveCooldown(short inLoveCooldown) {
         this.inLoveCooldown = inLoveCooldown;
     }
