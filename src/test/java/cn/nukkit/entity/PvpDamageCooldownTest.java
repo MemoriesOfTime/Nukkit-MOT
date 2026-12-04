@@ -2,9 +2,12 @@ package cn.nukkit.entity;
 
 import cn.nukkit.MockServer;
 import cn.nukkit.Player;
+import cn.nukkit.PlayerFood;
 import cn.nukkit.Server;
+import cn.nukkit.network.SourceInterface;
 import cn.nukkit.network.protocol.DataPacket;
 import cn.nukkit.network.protocol.AnimatePacket;
+import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.List;
 import cn.nukkit.event.entity.EntityDamageByEntityEvent;
@@ -15,12 +18,14 @@ import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemTotem;
 import cn.nukkit.level.GameRules;
 import cn.nukkit.level.Level;
+import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.vibration.VibrationManager;
 import cn.nukkit.math.SimpleAxisAlignedBB;
+import cn.nukkit.math.Vector3;
+import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.network.protocol.EntityEventPacket;
 import cn.nukkit.potion.Effect;
-import java.lang.reflect.Field;
-import java.util.HashMap;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -81,10 +86,10 @@ class PvpDamageCooldownTest {
     }
 
     @Test
-    void supplementalDamageDoesNotRenewTheTimerOrEmitAnotherSelfHurtAnimation() throws Exception {
+    void supplementalDamageDoesNotRenewTheTimerOrEmitAnotherSelfHurtAnimation() {
         Player victim = player(2193);
         Player attacker = player(2193);
-        setField(victim, "spawned", true);
+        victim.spawned = true;
         assertTrue(victim.attack(hit(attacker, victim, 4)));
         ((EntityLiving) victim).attackTime = 3;
         EntityDamageEvent supplement = hit(attacker, victim, 6);
@@ -319,16 +324,18 @@ class PvpDamageCooldownTest {
     }
 
     private static EntityLiving living() {
-        EntityLiving victim = mock(EntityLiving.class); victim.server = MockServer.get();
-        victim.health = 20; victim.level = mock(Level.class);
-        setField(victim, "hasSpawned", new HashMap<>()); setField(victim, "effects", new HashMap<>());
-        when(victim.getHealth()).thenAnswer(call -> victim.health);
+        Level level = mock(Level.class);
+        level.isBeingConverted = true;
+        when(level.getServer()).thenReturn(MockServer.get());
+        when(level.getVibrationManager()).thenReturn(mock(VibrationManager.class));
+        LevelProvider provider = mock(LevelProvider.class);
+        when(provider.getLevel()).thenReturn(level);
+        FullChunk chunk = mock(FullChunk.class);
+        when(chunk.getProvider()).thenReturn(provider);
+        EntityLiving victim = spy(new TestLiving(chunk, Entity.getDefaultNBT(new Vector3(0, 64, 0))));
+        victim.health = 20;
         doAnswer(call -> { victim.health = call.getArgument(0); return null; }).when(victim).setHealth(anyFloat());
-        when(victim.getLevel()).thenReturn(victim.level);
-        when(victim.level.getVibrationManager()).thenReturn(mock(VibrationManager.class));
-        doCallRealMethod().when(victim).attack(any(EntityDamageEvent.class));
-        doCallRealMethod().when(victim).setLastDamageCause(any());
-        when(victim.getLastDamageCause()).thenCallRealMethod();
+        doNothing().when(victim).knockBack(any(), anyDouble(), anyDouble(), anyDouble(), anyDouble());
         return victim;
     }
 
@@ -337,55 +344,51 @@ class PvpDamageCooldownTest {
     }
 
     private static Player player(int protocol) {
-        Player player = mock(Player.class);
-        Entity entity = player;
-        entity.server = MockServer.get();
-        entity.health = 20;
-        setField(player, "hasSpawned", new HashMap<>());
-        setField(player, "effects", new HashMap<>());
-        setField(player, "foodData", mock(cn.nukkit.PlayerFood.class));
-        player.protocol = protocol;
+        TestPlayer raw = new TestPlayer(protocol);
         Level level = mock(Level.class);
-        entity.level = level;
+        level.isBeingConverted = true;
         when(level.getNearbyEntities(any(), any())).thenReturn(new Entity[0]);
         when(level.getGameRules()).thenReturn(GameRules.getDefault());
         when(level.getVibrationManager()).thenReturn(mock(VibrationManager.class));
-        when(player.getLevel()).thenReturn(level);
-        entity.boundingBox = new SimpleAxisAlignedBB(0, 0, 0, 0.6, 1.8, 0.6);
-        when(player.getBoundingBox()).thenReturn(entity.boundingBox);
-        when(player.isAlive()).thenAnswer(invocation -> entity.health > 0);
-        when(player.getHealth()).thenAnswer(invocation -> entity.health);
-        doAnswer(invocation -> { entity.health = invocation.getArgument(0); return null; })
+        raw.level = level;
+        raw.boundingBox = new SimpleAxisAlignedBB(0, 0, 0, 0.6, 1.8, 0.6);
+        Player player = spy(raw);
+        doAnswer(invocation -> { player.health = invocation.getArgument(0); return null; })
                 .when(player).setHealth(anyFloat());
-        when(player.getAbsorption()).thenAnswer(invocation -> entity.absorption);
-        doAnswer(invocation -> { entity.absorption = invocation.getArgument(0); return null; })
+        doAnswer(invocation -> { player.absorption = invocation.getArgument(0); return null; })
                 .when(player).setAbsorption(anyFloat());
-        PlayerInventory inventory = new PlayerInventory(player);
-        ((EntityHumanType) player).inventory = inventory;
-        when(player.getInventory()).thenReturn(inventory);
-        when(player.getOffhandInventory()).thenReturn(new PlayerOffhandInventory(player));
-        doCallRealMethod().when(player).damageArmor(any(Item.class), nullable(Entity.class),
-                anyFloat(), anyBoolean(), any(EntityDamageEvent.DamageCause.class));
-        doCallRealMethod().when(player).recalculateResistanceDamage(any());
-        doCallRealMethod().when(player).attack(any(EntityDamageEvent.class));
-        doCallRealMethod().when(player).setLastDamageCause(any());
-        when(player.getLastDamageCause()).thenCallRealMethod();
+        doNothing().when(player).knockBack(any(), anyDouble(), anyDouble(), anyDouble(), anyDouble());
+        doNothing().when(player).extinguish();
+        doNothing().when(player).removeAllEffects(any());
+        doNothing().when(player).addEffect(any(), any());
         return player;
     }
 
-    private static void setField(Object target, String name, Object value) {
-        for (Class<?> owner = target.getClass(); owner != null; owner = owner.getSuperclass()) {
-            try {
-                Field field = owner.getDeclaredField(name);
-                field.setAccessible(true);
-                field.set(target, value);
-                return;
-            } catch (NoSuchFieldException ignored) {
-                // The owning native class may sit above Mockito's generated class.
-            } catch (IllegalAccessException failure) {
-                throw new AssertionError(failure);
-            }
+    private static class TestLiving extends EntityLiving {
+        TestLiving(FullChunk chunk, CompoundTag nbt) {
+            super(chunk, nbt);
         }
-        throw new AssertionError(name);
+
+        @Override
+        public int getNetworkId() {
+            return -1;
+        }
+    }
+
+    private static class TestPlayer extends Player {
+        TestPlayer(int protocol) {
+            super(mock(SourceInterface.class), 1L, new InetSocketAddress("127.0.0.1", 19199));
+            this.server = MockServer.get();
+            this.protocol = protocol;
+            this.health = 20;
+            this.foodData = mock(PlayerFood.class);
+            this.inventory = new PlayerInventory(this);
+            this.offhandInventory = new PlayerOffhandInventory(this);
+        }
+
+        @Override
+        public boolean dataPacket(DataPacket packet) {
+            return true;
+        }
     }
 }
