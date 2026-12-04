@@ -52,7 +52,8 @@ class HarmingProtectionLegacyTest {
         arrow(amplifier, 1).onCollideWithEntity(f.player);
         EntityDamageEvent magic = onlyMagic(f.player);
         assertEquals(raw, magic.getDamage(), .0001f);
-        assertEquals(raw, magic.getFinalDamage(), .0001f);
+        assertEquals(-1f, magic.getDamage(PREVIOUS_DAMAGE_COOLDOWN), .0001f);
+        assertEquals(raw - 1f, magic.getFinalDamage(), .0001f);
         assertEquals(0f, magic.getDamage(ARMOR), .0001f);
     }
 
@@ -61,7 +62,9 @@ class HarmingProtectionLegacyTest {
         MockServer.get().getServerConfig().gameFeatureSettings().vanillaArmorReduction(vanilla);
         Fixture f = new Fixture(protection);
         arrow(1, 1).onCollideWithEntity(f.player);
-        assertProtected(onlyMagic(f.player), 12f, protection, vanilla);
+        EntityDamageEvent magic = onlyMagic(f.player);
+        assertEquals(-1f, magic.getDamage(PREVIOUS_DAMAGE_COOLDOWN), .0001f);
+        assertProtected(magic, 12f, 11f, protection, vanilla);
     }
 
     @ParameterizedTest @CsvSource({"0,6,0", "1,12,0", "0,6,-1", "1,12,-1"})
@@ -145,7 +148,8 @@ class HarmingProtectionLegacyTest {
         arrow.onCollideWithEntity(f.player);
         EntityDamageEvent magic = onlyMagic(f.player);
         assertSame(shooter, ((cn.nukkit.event.entity.EntityDamageByEntityEvent) magic).getDamager());
-        assertProtected(magic, 12f, protection, false);
+        assertEquals(-1f, magic.getDamage(PREVIOUS_DAMAGE_COOLDOWN), .0001f);
+        assertProtected(magic, 12f, 11f, protection, false);
     }
 
     @Test void strongerPhysicalImpactKeepsExistingMagicImmunity() throws Exception {
@@ -157,11 +161,15 @@ class HarmingProtectionLegacyTest {
     }
 
     private static void assertProtected(EntityDamageEvent event, float raw, int protection, boolean vanilla) {
+        assertProtected(event, raw, raw, protection, vanilla);
+    }
+
+    private static void assertProtected(EntityDamageEvent event, float raw, float effective, int protection, boolean vanilla) {
         assertEquals(raw, event.getDamage(), .0001f);
         assertEquals(0f, event.getDamage(ARMOR), .0001f, "MAGIC must still bypass armor points");
-        if (protection == 0) assertEquals(raw, event.getFinalDamage(), .0001f);
-        else if (vanilla) assertEquals(raw * (protection == 4 ? .36f : .2f), event.getFinalDamage(), .0001f);
-        else assertLegacyNumbers(event.getFinalDamage(), protection, raw / 12f);
+        if (protection == 0) assertEquals(effective, event.getFinalDamage(), .0001f);
+        else if (vanilla) assertEquals(effective * (protection == 4 ? .36f : .2f), event.getFinalDamage(), .0001f);
+        else assertLegacyNumbers(event.getFinalDamage(), protection, effective / 12f);
     }
 
     private static void assertLegacyNumbers(float actual, int protection, float scale) {
