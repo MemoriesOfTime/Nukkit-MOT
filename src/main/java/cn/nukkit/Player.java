@@ -338,9 +338,12 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     private record ChunkRetry(Level sourceLevel, long deliveryEpoch, long orderEpoch, long index) { }
 
-    private boolean hasSpawnChunks;
+    boolean hasSpawnChunks;
     /** 主线程独占，保持视野与距离顺序 / Main-thread owned; preserves FOV and distance order. */
-    protected final LongLinkedOpenHashSet loadQueue = new LongLinkedOpenHashSet();
+    protected LongLinkedOpenHashSet loadQueue = new LongLinkedOpenHashSet();
+    private long chunkSendScanCursor;
+    private boolean chunkSendScanCursorSet;
+    private LongOpenHashSet chunkSendHeadVisited;
     /** 重试队列上限：超限丢弃，由重排窗口按 usedChunks 重建候选 / Retry queue cap: over-cap entries drop and the reorder window rebuilds candidates from usedChunks. */
     static final int MAX_PENDING_CHUNK_RETRIES = 256;
     private final Queue<ChunkRetry> pendingChunkRetries = newPendingRetryQueue();
@@ -349,7 +352,6 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     static <T> Queue<T> newPendingRetryQueue() {
         return (Queue<T>) new ArrayBlockingQueue<>(MAX_PENDING_CHUNK_RETRIES);
     }
-
     protected int nextChunkOrderRun = 1;
     // 客户端缓存协商与事务状态 / Client cache negotiation & transaction state
     private boolean clientCacheSupported = false;
@@ -1398,6 +1400,11 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             return;
         }
 
+        BaseFullChunk currentChunk = this.level.getChunkIfLoaded(x, z);
+        if (currentChunk != null && currentChunk.isReadFailurePlaceholder()) {
+            this.loadQueue.add(Level.chunkHash(x, z));
+            return;
+        }
         long index = Level.chunkHash(x, z);
         Level sourceLevel = this.level;
         long sourceEpoch = this.chunkDeliveryEpoch;
@@ -1604,29 +1611,84 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
         if (!loadQueue.isEmpty()) {
             int count = 0;
+            int loadRequests = 0;
+            boolean completionLoad = this.server.asyncChunkLoadCompletion;
             boolean asyncLoad = this.level.isAsyncChunkLoadEnabled();
+            // Bound MAIN work independently of pending queue length. Every tick starts at the
+            // head (nearest chunks first): headLimit entries that still need work, while reads
+            // already in flight are skipped for free up to tailLimit. The tail then resumes after
+            // the last deferred tail entry with its own tailLimit, so a corrupt/pending prefix
+            // cannot starve the healthy tail.
+            int headLimit = completionLoad ? (int) Math.max(16L, (long) server.chunksPerTick * 2) : 0;
+            int tailLimit = completionLoad ? (int) Math.max(32L, (long) server.chunksPerTick * 4) : 0;
+            int scanLimit = completionLoad
+                    ? (int) Math.min(loadQueue.size(), (long) headLimit + 2L * tailLimit)
+                    : loadQueue.size();
+            int headVisits = 0;
+            int tailVisits = 0;
+            int inFlightSkips = 0;
+            LongOpenHashSet headVisited = null;
+            if (completionLoad) {
+                headVisited = this.chunkSendHeadVisited;
+                if (headVisited == null) this.chunkSendHeadVisited = headVisited = new LongOpenHashSet();
+                headVisited.clear();
+            }
+            boolean tailPhase = false;
             LongIterator iter = loadQueue.longIterator();
-            while (iter.hasNext()) {
+            for (int visited = 0; visited < scanLimit && !loadQueue.isEmpty(); visited++) {
                 if (count >= server.chunksPerTick) {
                     break;
                 }
+                if (completionLoad && !tailPhase && headVisits >= headLimit) {
+                    tailPhase = true;
+                    if (this.chunkSendScanCursorSet && loadQueue.contains(this.chunkSendScanCursor)
+                            && !headVisited.contains(this.chunkSendScanCursor)) {
+                        iter = loadQueue.iterator(this.chunkSendScanCursor);
+                    }
+                }
+                if (tailPhase && tailVisits++ >= tailLimit) {
+                    break;
+                }
+                if (!iter.hasNext()) {
+                    // Head pass reached the end: the whole queue was visited this tick.
+                    if (!completionLoad || !tailPhase) break;
+                    iter = loadQueue.longIterator();
+                }
 
                 long index = iter.nextLong();
+                if (completionLoad) {
+                    if (tailPhase) {
+                        if (headVisited.contains(index)) continue;
+                    } else {
+                        headVisited.add(index);
+                        headVisits++;
+                    }
+                }
                 int chunkX = Level.getHashX(index);
                 int chunkZ = Level.getHashZ(index);
 
-                ++count;
+                if (!completionLoad) ++count;
 
                 try {
+                    BaseFullChunk loadedChunk = this.level.getChunkIfLoaded(chunkX, chunkZ);
+                    if (loadedChunk != null && loadedChunk.isReadFailurePlaceholder()) continue;
                     this.usedChunks.put(index, Boolean.FALSE);
                     this.level.registerChunkLoader(this, chunkX, chunkZ, false);
 
                     // 异步区块加载:读取+解码在异步线程完成,区块由主线程 doTick 挂载后下一 tick 再发送,避免主线程同步读取磁盘
                     // Async chunk loading: read+decode off-thread; the chunk is mounted in doTick and sent next tick, avoiding a sync disk read on the main thread
                     if (asyncLoad) {
-                        BaseFullChunk loadedChunk = this.level.getChunkIfLoaded(chunkX, chunkZ);
                         if (loadedChunk == null) {
-                            this.level.requestChunkLoadAsync(chunkX, chunkZ);
+                            // Admission has its own budget; failed/pending reads never spend send slots.
+                            // A read already in flight costs nothing: the head is revisited every tick.
+                            if (completionLoad && this.level.isChunkLoadPending(chunkX, chunkZ)) {
+                                if (!tailPhase && inFlightSkips++ < tailLimit) headVisits--;
+                                continue;
+                            }
+                            if (!completionLoad || loadRequests < server.chunksPerTick && !this.level.isChunkLoadBackedOff(chunkX, chunkZ)) {
+                                this.level.requestChunkLoadAsync(chunkX, chunkZ);
+                                ++loadRequests;
+                            }
                             // A full disk-reader queue is backpressure, not permission to read
                             // synchronously. Keep the request in loadQueue and retry next tick.
                             continue;
@@ -1638,7 +1700,12 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                                     if ((dx | dz) == 0) {
                                         continue;
                                     }
-                                    if (this.level.getChunkIfLoaded(chunkX + dx, chunkZ + dz) == null) {
+                                    BaseFullChunk neighbour = this.level.getChunkIfLoaded(chunkX + dx, chunkZ + dz);
+                                    if (neighbour != null && neighbour.isReadFailurePlaceholder()) {
+                                        queueRejected = true;
+                                        break;
+                                    }
+                                    if (neighbour == null) {
                                         // Population may read all eight neighbours. Defer it
                                         // when any preload is rejected, just as for the centre.
                                         if (!this.level.requestChunkLoadAsync(chunkX + dx, chunkZ + dz)) {
@@ -1662,15 +1729,29 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                         if (this.spawned && this.teleportPosition == null) {
                             continue;
                         }
+                        boolean quarantined = false;
+                        for (int dx = -1; dx <= 1; dx++) {
+                            for (int dz = -1; dz <= 1; dz++) {
+                                BaseFullChunk current = this.level.getChunkIfLoaded(chunkX + dx, chunkZ + dz);
+                                if (current != null && current.isReadFailurePlaceholder()) quarantined = true;
+                            }
+                        }
+                        if (quarantined) continue;
                         // 保中心向外顺序,避免外圈幽灵区块(等价 Allay enqueueFirst+break)
                         // Preserve center-out order, avoiding ghost chunks (cf. Allay enqueueFirst+break)
                         break;
                     }
 
+                    if (completionLoad) ++count;
                     iter.remove();
                 } catch (Exception ex) {
                     server.getLogger().logException(ex);
                     return;
+                } finally {
+                    if (completionLoad && tailPhase && loadQueue.contains(index)) {
+                        this.chunkSendScanCursor = index;
+                        this.chunkSendScanCursorSet = true;
+                    }
                 }
 
                 PlayerChunkRequestEvent ev = new PlayerChunkRequestEvent(this, chunkX, chunkZ);
@@ -8554,11 +8635,29 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     @Override
     protected void checkChunks() {
+        boolean guarded = this.isChunkTransitionGuarded(this.level, this.getChunkX(), this.getChunkZ());
         if (this.chunk == null || (this.chunk.getX() != this.getChunkX() || this.chunk.getZ() != this.getChunkZ())) {
-            if (this.chunk != null) {
-                this.chunk.removeEntity(this);
+            if (guarded) {
+                BaseFullChunk destination;
+                int cx = this.getChunkX();
+                int cz = this.getChunkZ();
+                try {
+                    destination = this.level.getChunk(cx, cz, true);
+                } catch (RuntimeException failure) {
+                    this.level.reportChunkLoadFailure(cx, cz, failure);
+                    this.restoreChunkPosition();
+                    return;
+                }
+                if (destination == null || destination.isReadFailurePlaceholder()) {
+                    this.restoreChunkPosition();
+                    return;
+                }
+                if (this.chunk != null) this.chunk.removeEntity(this);
+                this.chunk = destination;
+            } else {
+                if (this.chunk != null) this.chunk.removeEntity(this);
+                this.chunk = this.level.getChunk(this.getChunkX(), this.getChunkZ(), true);
             }
-            this.chunk = this.level.getChunk(this.getChunkX(), this.getChunkZ(), true);
 
             if (!this.justCreated) {
                 Map<Integer, Player> newChunk = this.level.getChunkPlayers(this.getChunkX(), this.getChunkZ());
@@ -8583,6 +8682,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
             this.chunk.addEntity(this);
         }
+        this.rememberChunkPosition();
     }
 
     /**
@@ -9249,6 +9349,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     @Override
     public void onBlockChanged(Vector3 block) {
+    }
+
+    void attachServerForTest(Server server) {
+        this.server = server;
     }
 
     @Override
