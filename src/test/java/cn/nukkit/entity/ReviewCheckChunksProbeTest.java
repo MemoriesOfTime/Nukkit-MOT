@@ -318,14 +318,12 @@ class ReviewCheckChunksProbeTest {
         Entity healthy = mock(Entity.class);
         when(healthy.onUpdate(anyInt())).thenReturn(true);
         Level tickingLevel = mock(Level.class, CALLS_REAL_METHODS);
-        Method update = Level.class.getDeclaredMethod("updateEntity", Entity.class, int.class);
-        update.setAccessible(true);
 
         for (int tick = 1; tick <= 2; tick++) {
             int currentTick = tick;
             assertDoesNotThrow(() -> {
-                assertEquals(Boolean.TRUE, update.invoke(tickingLevel, mover, currentTick));
-                assertEquals(Boolean.TRUE, update.invoke(tickingLevel, healthy, currentTick));
+                assertTrue(cn.nukkit.level.LevelTestAccess.updateEntity(tickingLevel, mover, currentTick));
+                assertTrue(cn.nukkit.level.LevelTestAccess.updateEntity(tickingLevel, healthy, currentTick));
             });
             verify(healthy).onUpdate(currentTick);
             assertSame(f.source, mover.chunk);
@@ -352,9 +350,7 @@ class ReviewCheckChunksProbeTest {
             when(level.getChunkPlayers(anyInt(), anyInt())).thenReturn(Collections.emptyMap());
             when(level.getNearbyEntities(any(), any(), anyBoolean(), anyBoolean())).thenReturn(new Entity[0]);
             when(level.getVibrationManager()).thenReturn(mock(VibrationManager.class));
-            Field converted = Level.class.getDeclaredField("isBeingConverted");
-            converted.setAccessible(true);
-            converted.setBoolean(level, true);
+            level.isBeingConverted = true;
             when(provider.getLevel()).thenReturn(level);
             source = LevelDBChunk.getEmptyChunk(4, 0, provider);
             CompoundTag nbt = new CompoundTag()

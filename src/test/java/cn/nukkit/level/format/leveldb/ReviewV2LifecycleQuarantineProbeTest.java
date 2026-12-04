@@ -67,7 +67,6 @@ class ReviewV2LifecycleQuarantineProbeTest {
         server.useNativeLevelDB = false;
         server.maxPendingChunkWrites = 128;
         LevelDBProvider.generate(directory.toString(), "lifecycle-quarantine-probe", 404L, Flat.class);
-        level = mock(Level.class, CALLS_REAL_METHODS);
         Server lifecycleServer = mock(Server.class);
         lifecycleServer.asyncChunkSending = true;
         lifecycleServer.asyncChunkLoadCompletion = true;
@@ -76,24 +75,14 @@ class ReviewV2LifecycleQuarantineProbeTest {
         plugins = mock(PluginManager.class);
         when(lifecycleServer.getPluginManager()).thenReturn(plugins);
         when(lifecycleServer.getLogger()).thenReturn(mock(MainLogger.class));
-        field("server", lifecycleServer);
+        level = spy(cn.nukkit.level.LevelTestAccess.newTestLevel(lifecycleServer));
         reader = Executors.newSingleThreadExecutor();
-        field("asyncChunkLoadExecutor", reader);
-        field("asyncChunkLoadSlots", new java.util.concurrent.Semaphore(16));
-        field("runningAsyncChunkLoads", new java.util.concurrent.atomic.AtomicInteger());
-        field("pendingChunkLoads", new ConcurrentHashMap<>());
-        field("completedChunkLoads", new ConcurrentLinkedQueue<>());
-        field("chunkLoadFailures", Caffeine.newBuilder().build());
-        field("unloadQueue", new Long2ObjectNonBlockingMap<Long>());
-        field("chunkLoaders", new Long2ObjectNonBlockingMap<>());
-        field("playerLoaders", new Long2ObjectNonBlockingMap<>());
-        field("loaders", new Int2ObjectOpenHashMap<>());
-        field("loaderCounter", new Int2IntOpenHashMap());
+        cn.nukkit.level.LevelTestAccess.setAsyncChunkLoadExecutor(level, reader, 16);
         doReturn(DimensionEnum.OVERWORLD.getDimensionData()).when(level).getDimensionData();
         doReturn(Level.DIMENSION_OVERWORLD).when(level).getDimension();
         doReturn(java.util.Set.of()).when(level).getPendingBlockUpdates(any(cn.nukkit.level.format.FullChunk.class));
         provider = new LevelDBProvider(level, directory.toString());
-        field("provider", provider);
+        cn.nukkit.level.LevelTestAccess.setProvider(level, provider);
         LevelDBChunk seed = provider.getEmptyChunk(X, Z);
         seed.setGenerated(true);
         seed.setPopulated(true);
@@ -165,11 +154,7 @@ class ReviewV2LifecycleQuarantineProbeTest {
         if (asynchronous) {
             CompletionStage<ChunkLoadResult> request = level.requestChunkLoadAsyncResult(X, Z);
             reader.submit(() -> { }).get(5, TimeUnit.SECONDS);
-            Queue<?> completed = (Queue<?>) field("completedChunkLoads");
-            Object pending = completed.remove();
-            Method mount = Level.class.getDeclaredMethod("mountChunk", pending.getClass());
-            mount.setAccessible(true);
-            mount.invoke(level, pending);
+            cn.nukkit.level.LevelTestAccess.mountNextCompletedChunk(level);
             ChunkLoadResult result = request.toCompletableFuture().get(5, TimeUnit.SECONDS);
             assertEquals(ChunkLoadResult.Status.FAILED, result.status());
             assertSame(failure, result.failure());
@@ -197,17 +182,5 @@ class ReviewV2LifecycleQuarantineProbeTest {
         assertTrue(reread.isGenerated());
         assertNull(reread.getChunkLoadFailure());
         assertEquals(BlockID.AIR, reread.getBlockId(1, 64, 1), "post-lifecycle removal must not replay from disk");
-    }
-
-    private Object field(String name) throws Exception {
-        Field field = Level.class.getDeclaredField(name);
-        field.setAccessible(true);
-        return field.get(level);
-    }
-
-    private void field(String name, Object value) throws Exception {
-        Field field = Level.class.getDeclaredField(name);
-        field.setAccessible(true);
-        field.set(level, value);
     }
 }
