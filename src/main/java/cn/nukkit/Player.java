@@ -773,7 +773,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 || (this.playerHandle != null
                     && (!this.playerHandle.getFormWindows().isEmpty()
                         || !this.playerHandle.getDialogWindows().asMap().isEmpty()))
-                || cn.nukkit.ddui.DataDrivenScreen.getActiveScreen(this) != null;
+                || DataDrivenScreen.getActiveScreen(this) != null;
     }
 
     public boolean updateInventoryOptionsPacked(int packed) {
@@ -827,7 +827,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         return diff > 180.0f ? 360.0f - diff : diff;
     }
 
-    private static boolean isHumanPlayerAction(int action) {
+    public static boolean isHumanPlayerAction(int action) {
         return action >= 0
                 && action != PlayerActionPacket.ACTION_GET_UPDATED_BLOCK
                 && action != PlayerActionPacket.ACTION_DIMENSION_CHANGE_SUCCESS;
