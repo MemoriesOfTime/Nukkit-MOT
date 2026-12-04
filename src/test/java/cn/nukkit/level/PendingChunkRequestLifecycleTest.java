@@ -9,18 +9,18 @@ import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.anvil.Anvil;
 import cn.nukkit.level.format.generic.BaseChunk;
 import cn.nukkit.level.format.generic.BaseFullChunk;
+import cn.nukkit.level.format.generic.BaseLevelProviderTestHelper;
 import cn.nukkit.level.format.generic.serializer.NetworkChunkSerializer.NetworkChunkSerializerCallbackData;
 import cn.nukkit.level.format.leveldb.LevelDBProvider;
+import cn.nukkit.level.format.leveldb.LevelDBProviderTestHelper;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
+import cn.nukkit.network.SourceInterface;
 import cn.nukkit.network.protocol.BatchPacket;
 import cn.nukkit.network.protocol.DataPacket;
 import cn.nukkit.network.protocol.LevelChunkPacket;
 import cn.nukkit.utils.MainLogger;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
-import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
-import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongSet;
-import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectSet;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -30,16 +30,15 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.InvocationTargetException;
+import java.net.InetSocketAddress;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
-import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -307,17 +306,18 @@ class PendingChunkRequestLifecycleTest {
                     }
                     throw failure;
                 }
+                f.recordAccepted(second);
                 return true;
             }).when(second).dataPacket(any(DataPacket.class));
         }
         assertSame(failure, assertThrows(IllegalStateException.class, f::process));
-        assertEquals(1, field(first, "chunksSent"), "The first native packet was accepted");
+        assertEquals(1, f.accepted(first), "The first native packet was accepted");
         f.process();
         assertEquals(phase.equals("renewed-demand") || phase.equals("legacy-refresh") ? 2 : 1,
-                field(first, "chunksSent"), "Accepted initial FALSE demand must not be repeated");
-        assertEquals(1, field(second, "chunksSent"), "The throwing receiver must still progress exactly once");
+                f.accepted(first), "Accepted initial FALSE demand must not be repeated");
+        assertEquals(1, f.accepted(second), "The throwing receiver must still progress exactly once");
         if (replacement.get() != null) {
-            assertEquals(1, field(replacement.get(), "chunksSent"), "A new player at the same loader key must survive cleanup");
+            assertEquals(1, f.accepted(replacement.get()), "A new player at the same loader key must survive cleanup");
             assertEquals(Boolean.TRUE, replacement.get().usedChunks.get(INDEX));
         }
         assertEquals(Boolean.TRUE, first.usedChunks.get(INDEX));
@@ -348,8 +348,9 @@ class PendingChunkRequestLifecycleTest {
         assertSame(failure, assertThrows(IllegalStateException.class, f::process));
         assertEquals(1, f.submissions.size());
         assertNotEquals(0L, f.epoch(VERSION, INDEX));
-        assertSame(recipients, f.queues(VERSION).get(INDEX));
-        assertSame(first, recipients.get(first.getLoaderId()), "The new epoch owns this accepted player slot");
+        Int2ObjectMap<Player> active = f.queues(VERSION).get(INDEX);
+        assertNotNull(active);
+        assertSame(first, active.get(first.getLoaderId()), "The new epoch owns this accepted player slot");
         assertTrue(f.tasks(VERSION).contains(INDEX));
         f.process();
         assertEquals(1, f.submissions.size(), "The old failure must not force another submission");
@@ -365,12 +366,10 @@ class PendingChunkRequestLifecycleTest {
         Player first = order[0], second = order[1];
         AtomicBoolean cleanup = new AtomicBoolean();
         IllegalStateException cleanupFailure = new IllegalStateException("acceptance lookup failed");
-        set(first, "usedChunks", new HashMap<Long, Boolean>(first.usedChunks) {
-            @Override public Boolean get(Object key) {
-                if (cleanup.get()) throw cleanupFailure;
-                return super.get(key);
-            }
-        });
+        doAnswer(call -> {
+            if (cleanup.compareAndSet(true, false)) throw cleanupFailure;
+            return call.callRealMethod();
+        }).when(f.level).currentChunkRequestEpoch(any(GameVersion.class), anyLong());
         when(f.chunk.getChunkPacket(VERSION)).thenReturn(new BatchPacket());
         IllegalStateException failure = new IllegalStateException("original packet delivery failed");
         doAnswer(call -> {
@@ -413,6 +412,7 @@ class PendingChunkRequestLifecycleTest {
         } else {
             doAnswer(call -> {
                 if (once.compareAndSet(false, true)) throw failure;
+                f.recordAccepted(second);
                 return true;
             }).when(second).dataPacket(any(DataPacket.class));
         }
@@ -421,7 +421,7 @@ class PendingChunkRequestLifecycleTest {
         long firstEpoch = f.epoch(VERSION, INDEX);
         assertSame(failure, assertThrows(IllegalStateException.class, () -> f.level.chunkRequestCallback(
                 VERSION, 0L, X, Z, 1, new byte[]{3}, subChunks, biomes, null, firstEpoch)));
-        assertEquals(1, field(first, "chunksSent"));
+        assertEquals(1, f.accepted(first));
         when(f.server.getTick()).thenReturn(301);
         f.process();
         long retryEpoch = f.epoch(VERSION, INDEX);
@@ -433,8 +433,8 @@ class PendingChunkRequestLifecycleTest {
             assertEquals(0L, retryEpoch, "Both accepted players need no serializer retry");
             assertEquals(1, f.submissions.size());
         }
-        assertEquals(1, field(first, "chunksSent"), "Already accepted initial demand must not repeat");
-        assertEquals(1, field(second, "chunksSent"));
+        assertEquals(1, f.accepted(first), "Already accepted initial demand must not repeat");
+        assertEquals(1, f.accepted(second));
         assertEquals(Boolean.TRUE, first.usedChunks.get(INDEX));
         assertEquals(Boolean.TRUE, second.usedChunks.get(INDEX));
         assertFalse(f.tasks(VERSION).contains(INDEX));
@@ -449,25 +449,21 @@ class PendingChunkRequestLifecycleTest {
     private record Submission(Set<GameVersion> protocols, int x, long epoch) { }
 
     private static final class Fixture {
-        final Level level = mock(Level.class, CALLS_REAL_METHODS);
         final Server server = mock(Server.class);
+        final Level level;
         LevelProvider provider = mock(LevelProvider.class);
         final BaseFullChunk chunk = mock(BaseFullChunk.class);
         final List<Submission> submissions = new ArrayList<>();
         final Queue<Runnable> work = new ArrayDeque<>();
         final AtomicInteger sent = new AtomicInteger();
+        final Map<Player, AtomicInteger> acceptedSends = new IdentityHashMap<>();
 
-        Fixture() throws Exception {
-            for (String name : new String[]{"chunkSendQueues", "chunkSendTasks", "pendingChunkRequests", "chunkRequestEpochs"})
-                set(level, name, new Object2ObjectOpenHashMap<>());
-            set(level, "chunkSendTaskStartTick", new Long2LongOpenHashMap());
-            set(level, "asyncChunkRequestFailedQueue", new ConcurrentLinkedQueue<>());
-            set(level, "asyncChunkRequestCallbackQueue", new ConcurrentLinkedQueue<>());
-            set(level, "server", server);
-            set(level, "provider", provider);
+        Fixture() {
             server.asyncChunkSending = true;
             when(server.getTick()).thenReturn(100);
             when(server.getLogger()).thenReturn(mock(MainLogger.class));
+            level = spy(Level.createForChunkSendTest(server, "pending-fixture", new DimensionData(0, 0, 15), null));
+            level.setProviderForTest(provider);
             doReturn("pending-fixture").when(level).getName();
             doReturn(0).when(level).getDimension();
             doReturn(new DimensionData(0, 0, 15)).when(level).getDimensionData();
@@ -483,10 +479,20 @@ class PendingChunkRequestLifecycleTest {
             submissions.add(new Submission(Set.copyOf(protocols), x, epoch));
         }
 
-        Player player(int x, GameVersion version, int loader) throws Exception {
-            Player player = mock(Player.class);
+        void recordAccepted(Player player) {
+            acceptedSends.computeIfAbsent(player, ignored -> new AtomicInteger()).incrementAndGet();
+        }
+
+        int accepted(Player player) {
+            AtomicInteger counter = acceptedSends.get(player);
+            return counter == null ? 0 : counter.get();
+        }
+
+        Player player(int x, GameVersion version, int loader) {
+            Player player = mock(Player.class, withSettings().useConstructor(
+                    mock(SourceInterface.class), (long) loader, new InetSocketAddress("127.0.0.1", 19132 + loader)));
             long index = Level.chunkHash(x, Z);
-            set(player, "usedChunks", new HashMap<Long, Boolean>(Map.of(index, false)));
+            player.usedChunks.put(index, false);
             when(player.getLoaderId()).thenReturn(loader);
             when(player.getGameVersion()).thenReturn(version);
             when(player.isConnected()).thenReturn(true);
@@ -498,33 +504,35 @@ class PendingChunkRequestLifecycleTest {
             return player;
         }
 
-        Player nativePlayer(int loader) throws Exception {
-            Player player = mock(Player.class, CALLS_REAL_METHODS);
-            set(player, "usedChunks", new HashMap<Long, Boolean>(Map.of(INDEX, false)));
-            set(player, "loadQueue", new LongLinkedOpenHashSet());
-            set(player, "connected", true);
-            set(player, "level", level);
-            set(player, "server", server);
+        Player nativePlayer(int loader) {
+            Player player = mock(Player.class, withSettings().useConstructor(
+                    mock(SourceInterface.class), (long) loader, new InetSocketAddress("127.0.0.1", 19132 + loader))
+                    .defaultAnswer(CALLS_REAL_METHODS));
+            player.usedChunks.put(INDEX, false);
+            player.level = level;
             doReturn(loader).when(player).getLoaderId();
             doReturn(VERSION).when(player).getGameVersion();
-            doReturn(true).when(player).dataPacket(any(DataPacket.class));
+            doAnswer(call -> {
+                recordAccepted(player);
+                return true;
+            }).when(player).dataPacket(any(DataPacket.class));
             doReturn(false).when(player).isSubChunkPullMode();
             doReturn(false).when(player).isClientBlobCacheActive();
             doReturn(Map.of()).when(level).getChunkBlockEntities(X, Z);
             return player;
         }
 
-        Player request(int x, GameVersion version, int loader) throws Exception {
+        Player request(int x, GameVersion version, int loader) {
             Player player = player(x, version, loader);
             level.requestChunk(x, Z, player);
             return player;
         }
 
-        BaseChunk nativeProvider(String kind, boolean noExecutor) throws Exception {
+        BaseChunk nativeProvider(String kind, boolean noExecutor) {
             BaseChunk source;
             if (kind.equals("leveldb")) {
                 LevelDBProvider db = mock(LevelDBProvider.class, CALLS_REAL_METHODS);
-                set(db, "level", level);
+                LevelDBProviderTestHelper.bindLevel(db, level);
                 doReturn(server).when(db).getServer();
                 doReturn(0).when(db).getMinBlockY();
                 doReturn(15).when(db).getMaxBlockY();
@@ -532,14 +540,14 @@ class PendingChunkRequestLifecycleTest {
                 source = spy(LevelDBChunk.getEmptyChunk(X, Z, provider));
             } else {
                 Anvil anvil = mock(Anvil.class, CALLS_REAL_METHODS);
-                set(anvil, "level", level);
+                BaseLevelProviderTestHelper.bindLevel(anvil, level);
                 doReturn(server).when(anvil).getServer();
                 provider = anvil;
                 source = spy(cn.nukkit.level.format.anvil.Chunk.getEmptyChunk(X, Z, provider));
                 source.setLegacyConnectionsFixed(true);
             }
             source.setBlock(1, 1, 1, BlockID.STONE);
-            set(level, "provider", provider);
+            level.setProviderForTest(provider);
             doReturn(source).when(provider).getChunk(X, Z, false);
             doReturn(source).when(level).getChunk(X, Z);
             doReturn(source).when(level).getChunkIfLoaded(X, Z);
@@ -547,70 +555,37 @@ class PendingChunkRequestLifecycleTest {
             doReturn(false).when(level).isClientCacheDeliveryWanted();
             ExecutorService executor = mock(ExecutorService.class);
             doAnswer(call -> { work.add(call.getArgument(0)); return null; }).when(executor).execute(any(Runnable.class));
-            set(level, "asyncChuckExecutor", noExecutor ? null : executor);
+            level.setAsyncChunkExecutorForTest(noExecutor ? null : executor);
             return source;
         }
 
-        @SuppressWarnings("unchecked")
-        LongSet tasks(GameVersion version) throws Exception {
-            var method = Level.class.getDeclaredMethod("getChunkSendTasks", GameVersion.class);
-            method.setAccessible(true);
-            return (LongSet) method.invoke(level, version);
+        LongSet tasks(GameVersion version) {
+            return level.getChunkSendTasks(version);
         }
 
-        LongSet pending(GameVersion version) throws Exception {
-            var method = Level.class.getDeclaredMethod("getPendingChunkRequests", GameVersion.class);
-            method.setAccessible(true);
-            return (LongSet) method.invoke(level, version);
+        LongSet pending(GameVersion version) {
+            return level.getPendingChunkRequests(version);
         }
 
-        @SuppressWarnings("unchecked")
-        ConcurrentMap<Long, Int2ObjectMap<Player>> queues(GameVersion version) throws Exception {
-            var method = Level.class.getDeclaredMethod("getChunkSendQueue", GameVersion.class);
-            method.setAccessible(true);
-            return (ConcurrentMap<Long, Int2ObjectMap<Player>>) method.invoke(level, version);
+        ConcurrentMap<Long, Int2ObjectMap<Player>> queues(GameVersion version) {
+            return level.getChunkSendQueue(version);
         }
 
-        @SuppressWarnings("unchecked")
-        long epoch(GameVersion version, long index) throws Exception {
-            var all = (Map<GameVersion, Long2LongOpenHashMap>) field(level, "chunkRequestEpochs");
-            return all.containsKey(version) ? all.get(version).get(index) : 0L;
+        long epoch(GameVersion version, long index) {
+            return level.currentChunkRequestEpoch(version, index);
         }
 
-        void deliverNativeCallbacks() throws Exception {
-            Queue<?> callbacks = (Queue<?>) field(level, "asyncChunkRequestCallbackQueue");
-            while (!callbacks.isEmpty()) {
-                var data = (NetworkChunkSerializerCallbackData) callbacks.remove();
+        void deliverNativeCallbacks() {
+            NetworkChunkSerializerCallbackData data;
+            while ((data = level.pollAsyncChunkRequestCallback()) != null) {
                 level.chunkRequestCallback(data.getGameVersion(), data.getTimestamp(), data.getX(), data.getZ(),
-                        data.getSubChunkCount(), data.getPayload(), data.getSubChunkBlobs(), data.getBiomes(), data.getBlockEntities(), data.getSequence());
+                        data.getSubChunkCount(), data.getPayload(), data.getSubChunkBlobs(), data.getBiomes(), data.getBlockEntities(),
+                        data.getSequence(), data.getRequestOwner());
             }
         }
 
-        void process() throws Exception {
-            var method = Level.class.getDeclaredMethod("processChunkRequest");
-            method.setAccessible(true);
-            try { method.invoke(level); }
-            catch (InvocationTargetException failure) {
-                if (failure.getCause() instanceof RuntimeException runtime) throw runtime;
-                if (failure.getCause() instanceof Error error) throw error;
-                throw failure;
-            }
+        void process() {
+            level.processChunkRequest();
         }
-    }
-
-    private static Object field(Object target, String name) throws Exception {
-        for (Class<?> type = target.getClass(); type != null; type = type.getSuperclass()) {
-            try { Field f = type.getDeclaredField(name); f.setAccessible(true); return f.get(target); }
-            catch (NoSuchFieldException ignored) { }
-        }
-        throw new NoSuchFieldException(name);
-    }
-
-    private static void set(Object target, String name, Object value) throws Exception {
-        for (Class<?> type = target.getClass(); type != null; type = type.getSuperclass()) {
-            try { Field f = type.getDeclaredField(name); f.setAccessible(true); f.set(target, value); return; }
-            catch (NoSuchFieldException ignored) { }
-        }
-        throw new NoSuchFieldException(name);
     }
 }
