@@ -110,7 +110,7 @@ public abstract class EntityFlying extends BaseEntity {
 
                 Vector3 before = this.target;
                 this.checkTarget();
-                if (this.target instanceof EntityCreature || before != this.target) {
+                if (this.target != null && (this.target instanceof EntityCreature || before != this.target)) {
                     double x = this.target.x - this.x;
                     double y = this.target.y - this.y;
                     double z = this.target.z - this.z;
