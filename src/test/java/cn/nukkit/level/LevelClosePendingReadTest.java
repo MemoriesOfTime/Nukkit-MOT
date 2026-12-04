@@ -10,7 +10,6 @@ import org.mockito.InOrder;
 
 import java.lang.reflect.Field;
 import java.util.HashMap;
-import java.util.WeakHashMap;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -48,18 +47,16 @@ class LevelClosePendingReadTest {
         set(level, "provider", provider);
         set(level, "providerLock", new ReentrantReadWriteLock());
         set(level, "asyncChunkLoadExecutor", executor);
-        set(level, "asyncChunkLoadSlots", new java.util.concurrent.Semaphore(32)); // One running plus 16 queued reads.
-        set(level, "runningAsyncChunkLoads", new java.util.concurrent.atomic.AtomicInteger());
-        set(level, "asyncChunkLoadDrainTimeoutMillis", 10_000L);
+        set(level, "asyncChunkLoadSlots", new Semaphore(32));
+        set(level, "runningAsyncChunkLoads", new AtomicInteger());
+        set(level, "asyncChunkLoadDrainTimeoutMillis", 5000L);
+        doAnswer(call -> { drainStarted.countDown(); return call.callRealMethod(); })
+                .when(level).drainAsyncChunkLoads();
         set(level, "pendingChunkLoads", new ConcurrentHashMap<>());
         set(level, "completedChunkLoads", new ConcurrentLinkedQueue<>());
-        set(level, "generators", new WeakHashMap<>());
+        set(level, "generators", java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>()));
         set(level, "autoSave", true);
         doReturn(true).when(level).save(true);
-        doAnswer(invocation -> {
-            drainStarted.countDown();
-            return invocation.callRealMethod();
-        }).when(level).drainAsyncChunkLoads();
 
         ExecutorService closer = Executors.newSingleThreadExecutor();
         try {
@@ -76,13 +73,13 @@ class LevelClosePendingReadTest {
 
             releaseRead.countDown();
             closed.get(5, TimeUnit.SECONDS);
-            assertFalse(executor.isShutdown(), "a level close must retain the shared chunk-read executor");
             assertEquals(1, reads.get(), "all 16 queued read-only requests must skip disk IO");
             verify(provider, times(1)).readChunkOffThread(anyInt(), anyInt());
             InOrder saveOrder = inOrder(level, provider);
             saveOrder.verify(level).save(true);
             saveOrder.verify(provider).close();
             assertNull(level.getProvider());
+            assertFalse(executor.isShutdown(), "closing a world must not shut down its shared read pool");
             for (Level.PendingChunkLoad pending : level.completedChunkLoads) level.mountChunk(pending);
             verify(provider, never()).putChunkIfAbsent(anyInt(), anyInt(), any());
         } finally {

@@ -83,9 +83,7 @@ class ReviewPlayerChunkMembershipTest {
         Fixture f = new Fixture();
         Server server = mock(Server.class);
         server.asyncChunkLoadCompletion = true;
-        Field serverField = Entity.class.getDeclaredField("server");
-        serverField.setAccessible(true);
-        serverField.set(f.player, server);
+        f.player.attachServerForTest(server);
         Level targetLevel = mock(Level.class);
         LevelDBChunk quarantined = LevelDBChunk.getEmptyChunk(-1, 0);
         quarantined.markChunkReadFailure(new DBException("quarantined negative target"));
@@ -206,9 +204,7 @@ class ReviewPlayerChunkMembershipTest {
 
         Fixture() throws Exception {
             server.asyncChunkLoadCompletion = true;
-            Field serverField = Entity.class.getDeclaredField("server");
-            serverField.setAccessible(true);
-            serverField.set(player, server);
+            player.attachServerForTest(server);
             player.level = level;
             player.chunk = source;
             player.x = 65;
@@ -220,7 +216,7 @@ class ReviewPlayerChunkMembershipTest {
             doReturn(1.8f).when(player).getHeight();
             // Exercise the established-player branch, including the viewer-map update.
             player.justCreated = false;
-            Field spawned = Entity.class.getDeclaredField("hasSpawned");
+            Field spawned = Entity.class.getField("hasSpawned");
             spawned.setAccessible(true);
             spawned.set(player, new ConcurrentHashMap<Integer, Player>());
             when(level.getChunkPlayers(anyInt(), anyInt())).thenAnswer(ignored -> new HashMap<Integer, Player>());

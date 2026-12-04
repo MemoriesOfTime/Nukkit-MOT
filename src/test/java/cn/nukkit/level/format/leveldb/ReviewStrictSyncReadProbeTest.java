@@ -97,9 +97,7 @@ class ReviewStrictSyncReadProbeTest {
         var real = provider.getDatabase();
         var failed = mock(org.iq80.leveldb.DB.class, org.mockito.AdditionalAnswers.delegatesTo(real));
         doThrow(new DBException("injected write failure")).when(failed).write(any(org.iq80.leveldb.WriteBatch.class));
-        var dbField = LevelDBProvider.class.getDeclaredField("db");
-        dbField.setAccessible(true);
-        dbField.set(provider, failed);
+        provider.swapDatabaseForTest(failed);
         try {
             var pending = provider.getEmptyChunk(X, Z);
             pending.setGenerated(true);
@@ -110,7 +108,7 @@ class ReviewStrictSyncReadProbeTest {
             assertTrue(quarantined.getChunkLoadFailure().getMessage().contains("Failed to commit chunk"));
             assertFalse(quarantined.isGenerated());
         } finally {
-            dbField.set(provider, real);
+            provider.swapDatabaseForTest(real);
         }
     }
 

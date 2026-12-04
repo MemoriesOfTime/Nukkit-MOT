@@ -261,8 +261,7 @@ class LevelDBChunkReadTicketTest {
             chunk.setBlock(1, 64, 0, cycle == 0 ? 1 : 3);
             this.provider.setChunk(X, Z, chunk);
             chunk = unloadAndReloadWithBlockedDisk();
-            @SuppressWarnings("unchecked")
-            List<CompoundTag> tiles = (List<CompoundTag>) fieldValue(BaseFullChunk.class, chunk, "NBTtiles");
+            List<CompoundTag> tiles = chunk.getPendingBlockEntityTags();
             assertEquals(List.of(chest), tiles, "container payload must survive once, without loss or duplication");
             assertEquals(1, chunk.getPreservedEntityActors().size());
             LevelDBChunk.PreservedEntityActor restored = chunk.getPreservedEntityActors().get(0);
@@ -355,19 +354,10 @@ class LevelDBChunkReadTicketTest {
     }
 
     private void drainWrites() throws Exception {
-        ExecutorService writer = (ExecutorService) fieldValue(LevelDBProvider.class, this.provider, "executor");
-        writer.submit(() -> { }).get(10, TimeUnit.SECONDS);
+        this.provider.flushChunkWritesForTest(10, TimeUnit.SECONDS);
     }
 
-    private void database(DB db) throws Exception {
-        Field field = LevelDBProvider.class.getDeclaredField("db");
-        field.setAccessible(true);
-        field.set(this.provider, db);
-    }
-
-    private static Object fieldValue(Class<?> owner, Object target, String name) throws Exception {
-        Field field = owner.getDeclaredField(name);
-        field.setAccessible(true);
-        return field.get(target);
+    private void database(DB db) {
+        this.provider.swapDatabaseForTest(db);
     }
 }
