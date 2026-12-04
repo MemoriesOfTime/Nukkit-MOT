@@ -304,7 +304,7 @@ public class Level implements ChunkManager, Metadatable {
     @NonComputationAtomic
     private final Long2ObjectNonBlockingMap<Entity> entities = new Long2ObjectNonBlockingMap<>();
 
-    private final ConcurrentLinkedQueue<BlockEntity> updateBlockEntities = new ConcurrentLinkedQueue<>();
+    final ConcurrentLinkedQueue<BlockEntity> updateBlockEntities = new ConcurrentLinkedQueue<>();
 
     private final Server server;
 
@@ -316,7 +316,7 @@ public class Level implements ChunkManager, Metadatable {
      */
     public final ReentrantReadWriteLock providerLock = new ReentrantReadWriteLock();
 
-    private final Int2ObjectOpenHashMap<ChunkLoader> loaders = new Int2ObjectOpenHashMap<>();
+    final Int2ObjectOpenHashMap<ChunkLoader> loaders = new Int2ObjectOpenHashMap<>();
 
     private final Int2IntMap loaderCounter = new Int2IntOpenHashMap();
 
@@ -449,12 +449,12 @@ public class Level implements ChunkManager, Metadatable {
     public int sleepTicks = 0;
 
     private final int chunkTickRadius;
-    private final Long2IntMap chunkTickList = new Long2IntOpenHashMap();
-    private final LongSet blockEntityTickingChunks = new LongOpenHashSet();
+    final Long2IntMap chunkTickList = new Long2IntOpenHashMap();
+    private final LongSet blockEntityTickingChunks;
     private LongSet blockEntityTickingLoaderChunks;
     private LongSet blockEntityTickingLoaderScratch;
     private int cachedBlockEntityTickRange;
-    private final int chunksPerTicks;
+    int chunksPerTicks;
     private final boolean clearChunksOnTick;
 
     private int updateLCG = ThreadLocalRandom.current().nextInt();
@@ -650,6 +650,7 @@ public class Level implements ChunkManager, Metadatable {
         this.updateQueue = new BlockUpdateScheduler(this, levelCurrentTick);
 
         this.chunkTickRadius = Math.min(this.server.getViewDistance(), Math.max(1, this.server.getServerConfig().chunkSettings().tickingRadius()));
+        this.blockEntityTickingChunks = new LongOpenHashSet();
         this.chunksPerTicks = this.server.getServerConfig().chunkSettings().tickingPerTick();
         this.chunkGenerationQueueSize = this.server.getServerConfig().chunkSettings().generationQueueSize();
         this.chunkPopulationQueueSize = this.server.getServerConfig().chunkSettings().generationPopulationQueueSize();
@@ -679,6 +680,27 @@ public class Level implements ChunkManager, Metadatable {
 
         // 注册方块变更回调，用于清理红石 override 标记 (issue #782)
         this.addCallbackBlockSet(RedstoneToggleHelper::onBlockChanged);
+    }
+
+    // Package-private lightweight constructor for unit tests.
+    Level(Server server, int chunkTickRadius, int chunksPerTicks, LongSet blockEntityTickingChunks) {
+        this.levelId = levelIdCounter++;
+        this.server = server;
+        this.folderName = "test";
+        this.updateQueue = null;
+        this.chunkGenerationQueueSize = 0;
+        this.chunkPopulationQueueSize = 0;
+        this.useSections = false;
+        this.temporalVector = new Vector3(0, 0, 0);
+        this.chunkTickRadius = chunkTickRadius;
+        this.blockEntityTickingChunks = blockEntityTickingChunks;
+        this.chunksPerTicks = chunksPerTicks;
+        this.clearChunksOnTick = false;
+        this.isNether = false;
+        this.isEnd = false;
+        this.generatorClass = null;
+        this.randomTickingEnabled = false;
+        this.antiXray = false;
     }
 
     public static long chunkHash(int x, int z) {
