@@ -677,6 +677,30 @@ public class Level implements ChunkManager, Metadatable {
         this.addCallbackBlockSet(RedstoneToggleHelper::onBlockChanged);
     }
 
+    /**
+     * Minimal package-private constructor for unit tests exercising lifecycle methods such as
+     * {@link #close()} without spinning up a full provider and generator stack.
+     */
+    Level(Server server, LevelProvider provider) {
+        this.levelId = levelIdCounter++;
+        this.server = server;
+        this.provider = provider;
+        this.folderName = "";
+        this.updateQueue = null;
+        this.chunkGenerationQueueSize = 0;
+        this.chunkPopulationQueueSize = 0;
+        this.useSections = false;
+        this.temporalVector = new Vector3(0, 0, 0);
+        this.chunkTickRadius = 0;
+        this.chunksPerTicks = 0;
+        this.clearChunksOnTick = false;
+        this.isNether = false;
+        this.isEnd = false;
+        this.generatorClass = null;
+        this.randomTickingEnabled = false;
+        this.antiXray = false;
+    }
+
     public static long chunkHash(int x, int z) {
         return (((long) x) << 32) | (z & 0xffffffffL);
     }
@@ -862,6 +886,7 @@ public class Level implements ChunkManager, Metadatable {
             this.provider = null;
             this.blockMetadata = null;
             this.server.getLevels().remove(this.levelId);
+            EnumLevel.onLevelClosed(this);
             synchronized (this.generators) {
                 this.generators.clear();
             }
