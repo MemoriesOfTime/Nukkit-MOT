@@ -12,10 +12,19 @@ import static org.mockito.Mockito.*;
 
 /** Corrected review v2 probe: pending queues have bounded visits and make fair progress. */
 class ReviewV2SendScanBoundProbeTest {
-    private static void set(Class<?> type, Object target, String name, Object value) throws Exception {
-        var field = type.getDeclaredField(name);
-        field.setAccessible(true);
-        field.set(target, value);
+    private static Player newTestPlayer(Level level, Server server) throws Exception {
+        Player player = mock(Player.class);
+        doCallRealMethod().when(player).attachServerForTest(any());
+        player.attachServerForTest(server);
+        player.level = level;
+        player.connected = true;
+        player.hasSpawnChunks = true;
+        var usedChunks = Player.class.getField("usedChunks");
+        usedChunks.setAccessible(true);
+        usedChunks.set(player, new Long2ObjectOpenHashMap<>());
+        player.loadQueue = new LongLinkedOpenHashSet();
+        doCallRealMethod().when(player).sendNextChunk();
+        return player;
     }
 
     private int visitsPerTick(boolean completion) throws Exception {
@@ -26,14 +35,7 @@ class ReviewV2SendScanBoundProbeTest {
         when(server.getPluginManager()).thenReturn(mock(PluginManager.class));
         when(level.isAsyncChunkLoadEnabled()).thenReturn(true);
         when(level.requestChunkLoadAsync(anyInt(), anyInt())).thenReturn(true);   // reads accepted, still in flight
-        Player player = mock(Player.class);
-        set(cn.nukkit.entity.Entity.class, player, "server", server);
-        player.level = level;
-        player.connected = true;
-        set(Player.class, player, "hasSpawnChunks", true);
-        set(Player.class, player, "usedChunks", new Long2ObjectOpenHashMap<>());
-        set(Player.class, player, "loadQueue", new LongLinkedOpenHashSet());
-        doCallRealMethod().when(player).sendNextChunk();
+        Player player = newTestPlayer(level, server);
         for (int x = 0; x < 28; x++) for (int z = 0; z < 28; z++) player.loadQueue.add(Level.chunkHash(x, z)); // ~radius 16
         player.sendNextChunk();
         return mockingDetails(level).getInvocations().stream()
@@ -57,14 +59,7 @@ class ReviewV2SendScanBoundProbeTest {
         when(server.getPluginManager()).thenReturn(mock(PluginManager.class));
         when(level.isAsyncChunkLoadEnabled()).thenReturn(true);
         when(level.requestChunkLoadAsync(anyInt(), anyInt())).thenReturn(true);
-        Player player = mock(Player.class);
-        set(cn.nukkit.entity.Entity.class, player, "server", server);
-        player.level = level;
-        player.connected = true;
-        set(Player.class, player, "hasSpawnChunks", true);
-        set(Player.class, player, "usedChunks", new Long2ObjectOpenHashMap<>());
-        set(Player.class, player, "loadQueue", new LongLinkedOpenHashSet());
-        doCallRealMethod().when(player).sendNextChunk();
+        Player player = newTestPlayer(level, server);
         for (int x = 0; x < 784; x++) player.loadQueue.add(Level.chunkHash(x, 0));
         for (int x = 784; x < 799; x++) {
             var ready = mock(cn.nukkit.level.format.generic.BaseFullChunk.class);
@@ -104,14 +99,7 @@ class ReviewV2SendScanBoundProbeTest {
         var placeholder = mock(cn.nukkit.level.format.generic.BaseFullChunk.class);
         when(placeholder.isReadFailurePlaceholder()).thenReturn(true);
         when(level.getChunkIfLoaded(anyInt(), anyInt())).thenReturn(placeholder);
-        Player player = mock(Player.class);
-        set(cn.nukkit.entity.Entity.class, player, "server", server);
-        player.level = level;
-        player.connected = true;
-        set(Player.class, player, "hasSpawnChunks", true);
-        set(Player.class, player, "usedChunks", new Long2ObjectOpenHashMap<>());
-        set(Player.class, player, "loadQueue", new LongLinkedOpenHashSet());
-        doCallRealMethod().when(player).sendNextChunk();
+        Player player = newTestPlayer(level, server);
         for (int x = 0; x < 784; x++) player.loadQueue.add(Level.chunkHash(x, 0));
         player.sendNextChunk();
         verify(level, times(60)).getChunkIfLoaded(anyInt(), anyInt());

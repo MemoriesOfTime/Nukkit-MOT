@@ -21,7 +21,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayOutputStream;
-import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -138,19 +137,14 @@ class BlockUpdateSchedulerBudgetTest {
         for (BlockUpdateEntry entry : snapshot) expected.add(entry.pos.getFloorX());
         assertEquals(5, expected.size());
 
-        LevelDBProvider provider = mock(LevelDBProvider.class, CALLS_REAL_METHODS);
-        Method save = LevelDBProvider.class.getDeclaredMethod("saveBlockTickingQueue", Collection.class, long.class);
-        save.setAccessible(true);
-        NbtMap ticks = (NbtMap) save.invoke(provider, snapshot, 1L);
+        TickingQueueProvider provider = mock(TickingQueueProvider.class, CALLS_REAL_METHODS);
+        NbtMap ticks = provider.saveTickingQueue(snapshot, 1L);
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (NBTOutputStream writer = NbtUtils.createWriterLE(bytes)) {
             writer.writeTag(ticks);
         }
-        Method load = LevelDBProvider.class.getDeclaredMethod("loadBlockTickingQueueDeferred",
-                byte[].class, boolean.class, List.class);
-        load.setAccessible(true);
         List<BaseFullChunk.PendingBlockUpdate> restored = new ArrayList<>();
-        load.invoke(provider, bytes.toByteArray(), false, restored);
+        provider.loadTickingQueueDeferred(bytes.toByteArray(), false, restored);
         assertEquals(5, restored.size());
         Fixture restarted = new Fixture(false, 2);
         for (BaseFullChunk.PendingBlockUpdate entry : restored) {
@@ -354,6 +348,20 @@ class BlockUpdateSchedulerBudgetTest {
         if (readFailure) chunk.markChunkReadFailure(new IllegalStateException("unreadable chunk"));
         else chunk.markChunkLoadFailure(new IllegalStateException("lifecycle failure after decode"));
         return chunk;
+    }
+
+    private static class TickingQueueProvider extends LevelDBProvider {
+        TickingQueueProvider() {
+            super(null, null);
+        }
+
+        NbtMap saveTickingQueue(Collection<BlockUpdateEntry> entries, long currentTick) {
+            return super.saveBlockTickingQueue(entries, currentTick);
+        }
+
+        void loadTickingQueueDeferred(byte[] data, boolean random, List<BaseFullChunk.PendingBlockUpdate> sink) {
+            super.loadBlockTickingQueueDeferred(data, random, sink);
+        }
     }
 
     private static final class Fixture {

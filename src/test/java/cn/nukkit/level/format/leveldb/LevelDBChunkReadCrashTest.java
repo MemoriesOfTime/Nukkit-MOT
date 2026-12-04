@@ -19,6 +19,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -119,9 +120,7 @@ class LevelDBChunkReadCrashTest {
             CountDownLatch entered = new CountDownLatch(1);
             CountDownLatch release = new CountDownLatch(1);
             if (phase.equals("before-write") || phase.equals("after-write")) {
-                Field field = LevelDBProvider.class.getDeclaredField("db");
-                field.setAccessible(true);
-                DB real = (DB) field.get(provider);
+                DB real = provider.getDatabase();
                 DB controlled = (DB) Proxy.newProxyInstance(DB.class.getClassLoader(), new Class<?>[]{DB.class},
                         (proxy, method, values) -> {
                             boolean write = method.getName().equals("write");
@@ -138,7 +137,7 @@ class LevelDBChunkReadCrashTest {
                             }
                             return result;
                         });
-                field.set(provider, controlled);
+                provider.swapDatabaseForTest(controlled);
             }
             chunk.setBlock(0, 64, 0, 3);
             CompletableFuture<Void> ack = provider.saveChunkFuture(41, 42, chunk);
@@ -161,7 +160,10 @@ class LevelDBChunkReadCrashTest {
                     }
                 }
             }
-            Files.writeString(root.resolve("ready"), phase);
+            Path ready = root.resolve("ready");
+            Path temporaryReady = root.resolve("ready.tmp");
+            Files.writeString(temporaryReady, phase);
+            Files.move(temporaryReady, ready, StandardCopyOption.ATOMIC_MOVE);
             // No close/shutdown hook. The parent kills only this isolated process.
             if (!release.await(60, TimeUnit.SECONDS)) throw new AssertionError("Expected process kill");
         }

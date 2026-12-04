@@ -69,21 +69,10 @@ class AsyncChunkLoadCompletionTest {
         when(this.provider.getLoadedChunk(anyLong())).thenAnswer(call -> this.loaded.get(call.getArgument(0)));
         when(this.provider.isChunkLoaded(anyLong())).thenAnswer(call -> this.loaded.containsKey(call.getArgument(0)));
         this.executor = new QueuedExecutor();
-        this.level = mock(Level.class, Mockito.CALLS_REAL_METHODS);
-        field(this.level, "server", this.server);
-        field(this.level, "provider", this.provider);
-        field(this.level, "asyncChunkLoadExecutor", this.executor);
-        field(this.level, "asyncChunkLoadSlots", new java.util.concurrent.Semaphore(16));
-        field(this.level, "runningAsyncChunkLoads", new java.util.concurrent.atomic.AtomicInteger());
-        field(this.level, "asyncChuckExecutor", this.executor);
-        field(this.level, "pendingChunkLoads", new ConcurrentHashMap<>());
-        field(this.level, "completedChunkLoads", new ConcurrentLinkedQueue<>());
-        field(this.level, "chunkLoadFailures", Caffeine.newBuilder().maximumSize(1024).build());
-        field(this.level, "unloadQueue", new Long2ObjectNonBlockingMap<Long>());
-        field(this.level, "chunkLoaders", new Long2ObjectNonBlockingMap<>());
-        field(this.level, "playerLoaders", new Long2ObjectNonBlockingMap<>());
-        field(this.level, "loaders", new Int2ObjectOpenHashMap<>());
-        field(this.level, "loaderCounter", new Int2IntOpenHashMap());
+        this.level = Mockito.spy(new Level(this.server, 8, 2));
+        this.level.setProviderForTest(this.provider);
+        this.level.setAsyncChunkLoadExecutorForTest(this.executor, 16);
+        this.level.setAsyncChunkExecutorForTest(this.executor);
     }
 
     @Test
@@ -212,7 +201,7 @@ class AsyncChunkLoadCompletionTest {
         ChunkReadTicket ticket = ticket(decoded);
         CompletionStage<ChunkLoadResult> request = this.level.requestChunkLoadAsyncResult(X, Z);
         this.executor.runNext();
-        field(this.level, "provider", mock(LevelProvider.class));
+        this.level.setProviderForTest(mock(LevelProvider.class));
         this.level.mountChunk(this.level.completedChunkLoads.remove());
         assertEquals(ChunkLoadResult.Status.CANCELLED, request.toCompletableFuture().get(5, TimeUnit.SECONDS).status());
         verify(ticket, never()).tryMount(any());
@@ -508,10 +497,8 @@ class AsyncChunkLoadCompletionTest {
         return chunk;
     }
 
-    private static void initialized(BaseFullChunk chunk) throws Exception {
-        Field initialized = BaseFullChunk.class.getDeclaredField("isInit");
-        initialized.setAccessible(true);
-        initialized.setBoolean(chunk, true);
+    private static void initialized(BaseFullChunk chunk) {
+        doReturn(true).when(chunk).isInitialized();
     }
 
     private ChunkReadTicket ticket(BaseFullChunk decoded) {
@@ -524,12 +511,6 @@ class AsyncChunkLoadCompletionTest {
         });
         when(this.provider.openChunkRead(X, Z)).thenReturn(ticket);
         return ticket;
-    }
-
-    private static void field(Object target, String name, Object value) throws Exception {
-        Field field = Level.class.getDeclaredField(name);
-        field.setAccessible(true);
-        field.set(target, value);
     }
 
     private static final class QueuedExecutor extends AbstractExecutorService {

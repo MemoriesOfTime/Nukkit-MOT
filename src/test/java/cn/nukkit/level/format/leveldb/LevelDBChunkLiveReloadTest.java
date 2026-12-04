@@ -68,15 +68,9 @@ class LevelDBChunkLiveReloadTest {
     private LevelDBProvider provider;
     private ExecutorService readers;
     private Level level;
-    private final Long2ObjectNonBlockingMap<Entity> liveEntities = new Long2ObjectNonBlockingMap<>();
-    private final Long2ObjectNonBlockingMap<BlockEntity> liveBlockEntities = new Long2ObjectNonBlockingMap<>();
+    private Long2ObjectNonBlockingMap<Entity> liveEntities;
+    private Long2ObjectNonBlockingMap<BlockEntity> liveBlockEntities;
     private final List<Entity> spawned = new ArrayList<>();
-    private Map<String, Class<? extends Entity>> entityRegistry;
-    private Map<String, Class<? extends Entity>> originalEntityRegistry;
-    private Map<String, String> entityNames;
-    private Map<String, String> originalEntityNames;
-    private Map<String, Class<? extends BlockEntity>> tileRegistry;
-    private Map<String, Class<? extends BlockEntity>> originalTileRegistry;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -101,32 +95,18 @@ class LevelDBChunkLiveReloadTest {
             return null;
         }).when(plugins).callEvent(any(Event.class));
 
-        this.entityRegistry = (Map<String, Class<? extends Entity>>) field(Entity.class, null, "knownEntities");
-        this.originalEntityRegistry = new HashMap<>(this.entityRegistry);
-        this.entityNames = (Map<String, String>) field(Entity.class, null, "shortNames");
-        this.originalEntityNames = new HashMap<>(this.entityNames);
-        this.tileRegistry = (Map<String, Class<? extends BlockEntity>>) field(BlockEntity.class, null, "knownBlockEntities");
-        this.originalTileRegistry = new HashMap<>(this.tileRegistry);
         assertTrue(Entity.registerEntity("Item", EntityItem.class));
         assertTrue(BlockEntity.registerBlockEntity(BlockEntity.CHEST, BlockEntityChest.class));
 
-        this.level = mock(Level.class);
-        when(this.level.getServer()).thenReturn(this.server);
-        when(this.level.getDimensionData()).thenReturn(DimensionEnum.OVERWORLD.getDimensionData());
-        when(this.level.getDimension()).thenReturn(Level.DIMENSION_OVERWORLD);
-        when(this.level.getChunkPlayers(anyInt(), anyInt())).thenReturn(Map.of());
-        field(Level.class, this.level, "entities", this.liveEntities);
-        field(Level.class, this.level, "blockEntities", this.liveBlockEntities);
-        field(Level.class, this.level, "updateEntities", new Long2ObjectNonBlockingMap<Entity>());
-        field(Level.class, this.level, "updateBlockEntities", new ConcurrentLinkedQueue<BlockEntity>());
-        doCallRealMethod().when(this.level).addEntity(any(Entity.class));
-        doCallRealMethod().when(this.level).removeEntity(any(Entity.class));
-        doCallRealMethod().when(this.level).addBlockEntity(any(BlockEntity.class));
-        doCallRealMethod().when(this.level).removeBlockEntity(any(BlockEntity.class));
-        doCallRealMethod().when(this.level).scheduleBlockEntityUpdate(any(BlockEntity.class));
+        this.level = spy(cn.nukkit.level.LevelTestAccess.newTestLevel(this.server));
+        doReturn(DimensionEnum.OVERWORLD.getDimensionData()).when(this.level).getDimensionData();
+        doReturn(Level.DIMENSION_OVERWORLD).when(this.level).getDimension();
+        doReturn(Map.of()).when(this.level).getChunkPlayers(anyInt(), anyInt());
+        this.liveEntities = cn.nukkit.level.LevelTestAccess.entities(this.level);
+        this.liveBlockEntities = cn.nukkit.level.LevelTestAccess.blockEntities(this.level);
         LevelDBProvider.generate(this.directory.toString(), "live-reload", 404L, Flat.class);
         this.provider = new LevelDBProvider(this.level, this.directory.toString());
-        when(this.level.getProvider()).thenReturn(this.provider);
+        cn.nukkit.level.LevelTestAccess.setProvider(this.level, this.provider);
         this.readers = Executors.newSingleThreadExecutor();
     }
 
@@ -140,18 +120,6 @@ class LevelDBChunkLiveReloadTest {
                 this.server.asyncChunkSending = this.previousAsync;
                 this.server.asyncChunkLoadCompletion = this.previousCompletion;
                 when(this.server.getPluginManager()).thenReturn(this.originalPlugins);
-            }
-            if (this.originalEntityRegistry != null) {
-                this.entityRegistry.clear();
-                this.entityRegistry.putAll(this.originalEntityRegistry);
-            }
-            if (this.originalEntityNames != null) {
-                this.entityNames.clear();
-                this.entityNames.putAll(this.originalEntityNames);
-            }
-            if (this.originalTileRegistry != null) {
-                this.tileRegistry.clear();
-                this.tileRegistry.putAll(this.originalTileRegistry);
             }
         }
     }
@@ -226,7 +194,7 @@ class LevelDBChunkLiveReloadTest {
             real.write(call.getArgument(0, WriteBatch.class));
             return null;
         }).when(delayed).write(any(WriteBatch.class));
-        field(LevelDBProvider.class, this.provider, "db", delayed);
+        this.provider.swapDatabaseForTest(delayed);
         try {
             assertTrue(assertTimeout(Duration.ofMillis(500), () -> this.provider.unloadChunk(X, Z, false)));
             assertTrue(writing.await(5, TimeUnit.SECONDS));
@@ -262,9 +230,8 @@ class LevelDBChunkLiveReloadTest {
             }
         } finally {
             release.countDown();
-            ExecutorService writer = (ExecutorService) field(LevelDBProvider.class, this.provider, "executor");
-            writer.submit(() -> { }).get(10, TimeUnit.SECONDS);
-            field(LevelDBProvider.class, this.provider, "db", real);
+            this.provider.flushChunkWritesForTest(10, TimeUnit.SECONDS);
+            this.provider.swapDatabaseForTest(real);
         }
     }
 
@@ -294,17 +261,5 @@ class LevelDBChunkLiveReloadTest {
         Map<Integer, CompoundTag> items = new HashMap<>();
         chest.getRealInventory().getContents().forEach((slot, item) -> items.put(slot, NBTIO.putItemHelper(item, slot)));
         return items;
-    }
-
-    private static Object field(Class<?> owner, Object target, String name) throws Exception {
-        Field field = owner.getDeclaredField(name);
-        field.setAccessible(true);
-        return field.get(target);
-    }
-
-    private static void field(Class<?> owner, Object target, String name, Object value) throws Exception {
-        Field field = owner.getDeclaredField(name);
-        field.setAccessible(true);
-        field.set(target, value);
     }
 }
