@@ -279,7 +279,12 @@ class CraftRecipeAutoTest {
             assertTrue(f.inventory.getItem(20).isNull());
             assertTrue(reply.getContainers().isEmpty());
         }
-        assertEquals(1, craftEvents.get(), "The native processor emits the event before plan validation");
+        boolean reachesEvent = scenario == Scenario.CANCEL_CRAFT
+                || scenario == Scenario.CANCEL_LAST_CONSUME
+                || scenario == Scenario.REFUSE_LAST_CONSUME
+                || scenario == Scenario.REPEATED_SOURCE_EXHAUSTION;
+        assertEquals(reachesEvent ? 1 : 0, craftEvents.get(),
+                "CraftItemEvent fires only after consume-plan and recipe validation succeed");
         if (scenario == Scenario.CANCEL_LAST_CONSUME) assertEquals(9, consumeEvents.get());
         if (scenario == Scenario.REFUSE_LAST_CONSUME) assertTrue(f.inventory.refused, "refusal hook must actually be exercised");
         if (repeated) assertEquals(3, consumeEvents.get(), "three debits happen before the fourth consume sees only one item");
@@ -387,9 +392,9 @@ class CraftRecipeAutoTest {
             Object event = call.getArgument(0);
             if (event instanceof CraftItemEvent craft) {
                 craftEvents.incrementAndGet();
-                // Upstream exposes a read-only recipe snapshot before plan validation.
-                assertEquals(3, Arrays.stream(craft.getInput()).mapToInt(Item::getCount).sum());
-                assertEquals(recipe.getResult().getCount(), craft.getTransaction().getPrimaryOutput().getCount());
+                // Event exposes actual consumed stacks and the scaled batch output after plan validation.
+                assertEquals(18, Arrays.stream(craft.getInput()).mapToInt(Item::getCount).sum());
+                assertEquals(recipe.getResult().getCount() * times, craft.getTransaction().getPrimaryOutput().getCount());
                 assertEquals(18, actions.stream().filter(ConsumeAction.class::isInstance)
                         .map(ConsumeAction.class::cast).mapToInt(ConsumeAction::getCount).sum());
                 assertEquals(18, f.inventory.getItem(0).getCount(), "the event precedes all actual debits");
