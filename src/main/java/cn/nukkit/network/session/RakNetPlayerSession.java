@@ -52,7 +52,7 @@ public class RakNetPlayerSession extends SimpleChannelInboundHandler<RakMessage>
     private static final ThreadLocal<byte[]> CHECKSUM_LOCAL = ThreadLocal.withInitial(() -> new byte[8]);
     // Separate from the received trailer: verification still needs CHECKSUM_LOCAL after hashing.
     private static final ThreadLocal<byte[]> CHECKSUM_COUNTER_LOCAL = ThreadLocal.withInitial(() -> new byte[8]);
-    private static final ThreadLocal<byte[]> COMPRESSION_PREFIX_LOCAL = ThreadLocal.withInitial(() -> new byte[1]);
+    private static final ThreadLocal<ByteBuffer> COMPRESSION_PREFIX_LOCAL = ThreadLocal.withInitial(() -> ByteBuffer.allocate(1));
     /** Maximum packet work one player may force onto one server tick. The tail stays queued. */
     static final int MAX_INBOUND_PACKETS_PER_SERVER_TICK = 120;
     /** Maximum decoded payload work one player may force onto one server tick. */
@@ -104,6 +104,7 @@ public class RakNetPlayerSession extends SimpleChannelInboundHandler<RakMessage>
     /** 已因缺少压缩前缀断开；置位后不再为每个 batch 记一次失败。 Set once the session closed for a missing prefix, so later batches stay quiet. */
     private boolean prefixUnavailableClosed;
 
+    // Retained for compatibility and fallback when encryptionKeyBytes has not been populated.
     private SecretKey encryptionKey;
     private byte[] encryptionKeyBytes;
     private Cipher encryptionCipher;
@@ -507,9 +508,12 @@ public class RakNetPlayerSession extends SimpleChannelInboundHandler<RakMessage>
         if (this.encryptionCipher != null) {
             try {
                 ByteBuf compressed = Unpooled.wrappedBuffer(compressedPayload);
+                ByteBuffer prefixBuffer = null;
                 byte[] prefix = null;
                 if (ci) {
-                    prefix = COMPRESSION_PREFIX_LOCAL.get();
+                    prefixBuffer = COMPRESSION_PREFIX_LOCAL.get();
+                    prefixBuffer.clear();
+                    prefix = prefixBuffer.array();
                     prefix[0] = this.compressionOut.getPrefix();
                 }
                 ByteBuffer trailer = ByteBuffer.wrap(this.calculateChecksum(
@@ -517,7 +521,7 @@ public class RakNetPlayerSession extends SimpleChannelInboundHandler<RakMessage>
                 ByteBuffer outBuffer = finalPayload.internalNioBuffer(
                         1, compressed.readableBytes() + (ci ? 1 : 0) + 8);
                 if (ci) {
-                    this.encryptionCipher.update(ByteBuffer.wrap(prefix), outBuffer);
+                    this.encryptionCipher.update(prefixBuffer, outBuffer);
                 }
                 ByteBuffer inBuffer = compressed.internalNioBuffer(compressed.readerIndex(), compressed.readableBytes());
                 this.encryptionCipher.update(inBuffer, outBuffer);
@@ -700,7 +704,11 @@ public class RakNetPlayerSession extends SimpleChannelInboundHandler<RakMessage>
                 hash.update(prefix);
             }
             hash.update(payload.internalNioBuffer(payload.readerIndex(), payload.readableBytes()));
-            hash.update(this.encryptionKeyBytes);
+            byte[] keyBytes = this.encryptionKeyBytes;
+            if (keyBytes == null && this.encryptionKey != null) {
+                keyBytes = this.encryptionKey.getEncoded();
+            }
+            hash.update(keyBytes);
             byte[] digested = hash.digest();
             return Arrays.copyOf(digested, 8);
         } finally {

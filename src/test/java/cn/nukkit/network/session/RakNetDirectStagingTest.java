@@ -69,6 +69,9 @@ public class RakNetDirectStagingTest {
         final GameVersion version;final boolean initialized,encrypted;final CompressionProvider compression;
         final SecretKey key=new SecretKeySpec(data(32),"AES");final Cipher receiver;long counter;
         Fixture(GameVersion version,boolean initialized,CompressionProvider compression,boolean encrypted)throws Exception{
+            this(version,initialized,compression,encrypted,true);
+        }
+        Fixture(GameVersion version,boolean initialized,CompressionProvider compression,boolean encrypted,boolean useGcm)throws Exception{
             this.version=version;this.initialized=initialized;this.compression=compression;this.encrypted=encrypted;
             EventLoop loop=mock(EventLoop.class);io.netty.util.concurrent.ScheduledFuture<?> timer=mock(io.netty.util.concurrent.ScheduledFuture.class);
             doReturn(timer).when(loop).scheduleAtFixedRate(any(Runnable.class),anyLong(),anyLong(),any(TimeUnit.class));
@@ -78,8 +81,8 @@ public class RakNetDirectStagingTest {
             doAnswer(call->{assertTrue(output.compareAndSet(null,call.getArgument(0)));return future;}).when(channel).writeAndFlush(any(ByteBuf.class));
             session=new RakNetPlayerSession(null,channel);session.getState().getProtocol().setGameVersion(version);
             if(initialized)session.setCompression(compression);
-            receiver=encrypted?EncryptionUtils.createCipher(true,false,key):null;
-            if(encrypted)session.setEncryption(key,EncryptionUtils.createCipher(true,true,key),EncryptionUtils.createCipher(true,false,key));
+            receiver=encrypted?EncryptionUtils.createCipher(useGcm,false,key):null;
+            if(encrypted)session.setEncryption(key,EncryptionUtils.createCipher(useGcm,true,key),EncryptionUtils.createCipher(useGcm,false,key));
         }
         ByteBuf send(byte[] bytes)throws Exception{
             SEND.invoke(session,(Object)bytes);ByteBuf frame=output.getAndSet(null);assertNotNull(frame);assertTrue(frame.isDirect());assertEquals(1,frame.refCnt());assertEquals(0,frame.readerIndex());
@@ -149,17 +152,18 @@ public class RakNetDirectStagingTest {
         System.out.println("RAK_MATRIX cases="+cases);
     }
     @Test void encryptedFramesMatchLegacyCopiedPayloadBytes()throws Exception{
-        for(GameVersion version:new GameVersion[]{GameVersion.V1_20_0,GameVersion.V1_20_60,GameVersion.V1_26_50,GameVersion.V1_26_60})
-            for(boolean initialized:new boolean[]{false,true}){
-                Fixture fixture=new Fixture(version,initialized,CompressionProvider.NONE,true);long counter=0;
-                Cipher legacyCipher=EncryptionUtils.createCipher(true,true,fixture.key);
-                for(int size:new int[]{0,1,4096,65536}){
-                    byte[] input=data(size);ByteBuf frame=fixture.send(input);
-                    try{assertArrayEquals(legacyEncryptedFrame(fixture,input,counter++,legacyCipher),bytes(frame),
-                            "encrypted wire bytes changed for protocol="+version.getProtocol()+", initialized="+initialized+", size="+size);}
-                    finally{frame.release();}
+        for(boolean useGcm:new boolean[]{true,false})
+            for(GameVersion version:new GameVersion[]{GameVersion.V1_20_0,GameVersion.V1_20_60,GameVersion.V1_26_50,GameVersion.V1_26_60})
+                for(boolean initialized:new boolean[]{false,true}){
+                    Fixture fixture=new Fixture(version,initialized,CompressionProvider.NONE,true,useGcm);long counter=0;
+                    Cipher legacyCipher=EncryptionUtils.createCipher(useGcm,true,fixture.key);
+                    for(int size:new int[]{0,1,15,16,17,4096,65536}){
+                        byte[] input=data(size);ByteBuf frame=fixture.send(input);
+                        try{assertArrayEquals(legacyEncryptedFrame(fixture,input,counter++,legacyCipher),bytes(frame),
+                                "encrypted wire bytes changed for useGcm="+useGcm+", protocol="+version.getProtocol()+", initialized="+initialized+", size="+size);}
+                        finally{frame.release();}
+                    }
                 }
-            }
     }
     @Test void queuedCachedInputRemainsIndependent()throws Exception{
         Fixture fixture=new Fixture(GameVersion.V1_26_50,true,CompressionProvider.ZLIB_RAW,true);byte[] shared=data(65536);ByteBuf frame=fixture.send(shared);fixture.verify(shared,frame);byte[] saved=bytes(frame);Arrays.fill(shared,(byte)0);
