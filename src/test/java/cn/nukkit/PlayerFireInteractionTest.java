@@ -7,18 +7,30 @@ import cn.nukkit.item.Item;
 import cn.nukkit.level.Level;
 import cn.nukkit.math.*;
 import cn.nukkit.plugin.PluginManager;
+import cn.nukkit.network.SourceInterface;
 import cn.nukkit.network.protocol.*;
 import cn.nukkit.network.protocol.types.*;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.api.*;
-import java.lang.reflect.*;
+import java.net.InetSocketAddress;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
 
 class PlayerFireInteractionTest {
-    private Player player;
+    private static class TestPlayer extends Player {
+        TestPlayer(SourceInterface interfaz, Long clientID, InetSocketAddress socketAddress) {
+            super(interfaz, clientID, socketAddress);
+        }
+
+        void setTestContext(Server server, PlayerInventory inventory) {
+            this.server = server;
+            this.inventory = inventory;
+        }
+    }
+
+    private TestPlayer player;
     private Level level;
     private PluginManager plugins;
     private Server server;
@@ -30,23 +42,22 @@ class PlayerFireInteractionTest {
     private Block fire;
     private Block air;
     @BeforeAll static void init() { MockServer.init(); }
-    @BeforeEach void setup() throws Exception {
-        player = mock(Player.class, CALLS_REAL_METHODS);
+    @BeforeEach void setup() {
+        player = mock(TestPlayer.class, CALLS_REAL_METHODS);
         level = mock(Level.class);
         plugins = mock(PluginManager.class);
         server = MockServer.get();
         previousPluginManager = server.getPluginManager();
         previousUseClientSpectator = server.useClientSpectator;
         when(server.getPluginManager()).thenReturn(plugins);
-        set(player, "server", server);
-        set(player, "lastBreakPosition", new BlockVector3());
+        PlayerInventory inventory=mock(PlayerInventory.class);
+        player.setTestContext(server, inventory);
+        player.lastBreakPosition = new BlockVector3();
         player.level=level;
         player.y=64;
         player.gamemode=1;
         doReturn(false).when(player).isUsingItem();
         doNothing().when(player).setUsingItem(anyBoolean());
-        PlayerInventory inventory=mock(PlayerInventory.class);
-        set(player, "inventory", inventory);
         when(inventory.getItemInHand()).thenReturn(Item.get(Item.AIR));
         support=mock(Block.class);
         when(support.getId()).thenReturn(Block.STONE);
@@ -99,8 +110,8 @@ class PlayerFireInteractionTest {
         start(support);
         verify(level).setBlock(eq(fire),any(Block.class),eq(true));
     }
-    @Test void extinguishClearsOldBreakState() throws Exception {
-        set(player,"breakingBlock",support);
+    @Test void extinguishClearsOldBreakState() {
+        player.breakingBlock = support;
         start(support);
         assertFalse(player.isBreakingBlock());
     }
@@ -141,10 +152,12 @@ class PlayerFireInteractionTest {
         verify(level).setBlock(eq(fire),any(Block.class),eq(true));
     }
     @ParameterizedTest @CsvSource({"786,false","786,true","2193,false","2193,true"})
-    void bothInputPathsAuthorizeActualFire(int protocol, boolean auth) throws Exception {
-        set(player,"connected",true); set(player,"loginVerified",true); set(player,"loggedIn",true);
-        set(player,"gameVersion",GameVersion.byProtocol(protocol,false));
-        set(player,"temporalVector",new Vector3());
+    void bothInputPathsAuthorizeActualFire(int protocol, boolean auth) {
+        player.connected = true;
+        player.loginVerified = true;
+        player.loggedIn = true;
+        player.gameVersion = GameVersion.byProtocol(protocol, false);
+        player.temporalVector = new Vector3();
         player.protocol=protocol; player.spawned=true;
         doReturn(true).when(player).isAlive();
         doReturn(auth).when(player).isMovementServerAuthoritative();
@@ -168,15 +181,7 @@ class PlayerFireInteractionTest {
         verify(plugins,atLeastOnce()).callEvent(argThat(e -> e instanceof PlayerInteractEvent i && i.getBlock()==fire));
         verify(level,never()).setBlock(eq(fire),any(Block.class),eq(true));
     }
-    void start(Block target) throws Exception {
-        Method m=Player.class.getDeclaredMethod("onBlockBreakStart",Vector3.class,BlockFace.class);
-        m.setAccessible(true);
-        m.invoke(player,new Vector3(target.x,target.y,target.z),BlockFace.UP);
-    }
-    static void set(Object target,String name,Object value) throws Exception {
-        for(Class<?> type=target.getClass();type!=null;type=type.getSuperclass()) {
-            try {Field f=type.getDeclaredField(name);f.setAccessible(true);f.set(target,value);return;} catch(NoSuchFieldException ignored) {}
-        }
-        throw new NoSuchFieldException(name);
+    void start(Block target) {
+        player.onBlockBreakStart(new Vector3(target.x,target.y,target.z),BlockFace.UP);
     }
 }
