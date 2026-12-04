@@ -66,93 +66,117 @@ public final class ItemStackRequestHandler {
     private ItemStackRequestHandler() {
     }
 
-    @SuppressWarnings("unchecked")
+    @SuppressWarnings({"unchecked", "try"})
     public static void handleRequests(Player player, List<ItemStackRequest> requests) {
         List<ItemStackResponse> responses = new ArrayList<>();
 
         for (ItemStackRequest request : requests) {
             ItemStackRequestAction[] actions = request.getActions();
             ItemStackRequestContext context = new ItemStackRequestContext(request);
-            List<ItemStackResponseContainer> responseContainers = new ArrayList<>();
-            Set<Inventory> affectedInventories = new LinkedHashSet<>();
-            Set<NetworkMapping.BundleHolderRef> affectedBundleOuters = new LinkedHashSet<>();
-            LinkedHashMap<Inventory, Map<Integer, Item>> snapshots = new LinkedHashMap<>();
-            boolean error = false;
-
-            for (int i = 0; i < actions.length; i++) {
-                ItemStackRequestAction action = actions[i];
-                context.setCurrentActionIndex(i);
-                affectedInventories.addAll(resolveAffectedInventories(player, action));
-                affectedBundleOuters.addAll(resolveAffectedBundleOuters(player, action));
-                captureSnapshots(snapshots, affectedInventories);
-
-                ItemStackRequestActionProcessor<ItemStackRequestAction> processor =
-                        (ItemStackRequestActionProcessor<ItemStackRequestAction>) PROCESSORS.get(action.getType());
-
-                if (processor == null) {
-                    // An unregistered action type must not be skipped: later actions would build on a
-                    // step that never happened, silently desyncing client and server; fail and roll back.
-                    log.warn("{}: unhandled item stack request action {}, refusing request {}",
-                            player.getName(), action.getType(), request.getRequestId());
-                    error = true;
-                    break;
+            try (NativeItemStackRequestOwnership ownership =
+                         NativeItemStackRequestOwnership.acquire(player, actions, context)) {
+                if (!ownership.ready()) {
+                    responses.add(new ItemStackResponse(ItemStackResponseStatus.ERROR, request.getRequestId(), List.of()));
+                    continue;
                 }
 
-                try {
-                    ItemStackRequestActionEvent event = new ItemStackRequestActionEvent(player, action, i);
-                    player.getServer().getPluginManager().callEvent(event);
-                    if (event.isCancelled()) {
+                List<ItemStackResponseContainer> responseContainers = new ArrayList<>();
+                Set<Inventory> affectedInventories = new LinkedHashSet<>();
+                Set<NetworkMapping.BundleHolderRef> affectedBundleOuters = new LinkedHashSet<>();
+                LinkedHashMap<Inventory, Map<Integer, Item>> snapshots = new LinkedHashMap<>();
+                boolean error = false;
+
+                for (int i = 0; i < actions.length; i++) {
+                    ItemStackRequestAction action = actions[i];
+                    context.setCurrentActionIndex(i);
+                    affectedInventories.addAll(resolveAffectedInventories(player, action));
+                    affectedBundleOuters.addAll(resolveAffectedBundleOuters(player, action));
+                    for (NetworkMapping.BundleHolderRef ref : affectedBundleOuters) {
+                        affectedInventories.add(ref.outer());
+                        for (ItemBundle bundle : ref.chain()) {
+                            affectedInventories.add(bundle.getInventory());
+                        }
+                    }
+                    captureSnapshots(snapshots, affectedInventories);
+
+                    ItemStackRequestActionProcessor<ItemStackRequestAction> processor =
+                            (ItemStackRequestActionProcessor<ItemStackRequestAction>) PROCESSORS.get(action.getType());
+
+                    if (processor == null) {
+                        // An unregistered action type must not be skipped: later actions would build on a
+                        // step that never happened, silently desyncing client and server; fail and roll back.
+                        log.warn("{}: unhandled item stack request action {}, refusing request {}",
+                                player.getName(), action.getType(), request.getRequestId());
                         error = true;
                         break;
                     }
-                    if (event.getResponse() != null) {
-                        if (!event.getResponse().success()) {
+
+                    try {
+                        ItemStackRequestActionEvent event = new ItemStackRequestActionEvent(player, action, i);
+                        player.getServer().getPluginManager().callEvent(event);
+                        if (event.isCancelled()) {
                             error = true;
                             break;
                         }
-                        responseContainers.addAll(event.getResponse().containers());
-                        continue;
-                    }
+                        if (event.getResponse() != null) {
+                            if (!event.getResponse().success()) {
+                                error = true;
+                                break;
+                            }
+                            responseContainers.addAll(event.getResponse().containers());
+                            continue;
+                        }
 
-                    ActionResponse response = processor.handle(action, player, context);
-                    if (response == null) {
-                        continue;
-                    }
-                    if (!response.success()) {
+                        ActionResponse response = processor.handle(action, player, context);
+                        if (!ownership.metadataMatches()) {
+                            error = true;
+                            break;
+                        }
+                        if (response == null) {
+                            continue;
+                        }
+                        if (!response.success()) {
+                            error = true;
+                            break;
+                        }
+                        responseContainers.addAll(response.containers());
+                    } catch (Exception e) {
+                        log.error("{}: error processing item stack request action {}", player.getName(), action.getType(), e);
                         error = true;
                         break;
+                    } catch (Error e) {
+                        ownership.restoreMetadata();
+                        rollbackSnapshots(snapshots, context.getPluginModifiedSlots());
+                        resyncActor(player, snapshots.keySet());
+                        throw e;
                     }
-                    responseContainers.addAll(response.containers());
-                } catch (Exception e) {
-                    log.error("{}: error processing item stack request action {}", player.getName(), action.getType(), e);
-                    error = true;
-                    break;
                 }
-            }
 
-            if (!error) {
-                // commit 副作用（经验扣除、实体生成、NBT 更新等）是不可逆的。
-                // 如果 commit 部分失败，回滚库存只会制造新的不一致
-                // （如经验已扣但物品也恢复），因此 commit 失败时不回滚，
-                // 仅记录日志并同步当前真实状态给客户端。
-                if (!context.commit()) {
-                    log.warn("{}: item stack request {} commit partially failed", player.getName(), request.getRequestId());
+                if (!error) {
+                    // commit 副作用（经验扣除、实体生成、NBT 更新等）是不可逆的。
+                    // 如果 commit 部分失败，回滚库存只会制造新的不一致
+                    // （如经验已扣但物品也恢复），因此 commit 失败时不回滚，
+                    // 仅记录日志并同步当前真实状态给客户端。
+                    if (!context.commit()) {
+                        log.warn("{}: item stack request {} commit partially failed", player.getName(), request.getRequestId());
+                    }
                 }
-            }
 
-            if (error) {
-                rollbackSnapshots(snapshots, context.getPluginModifiedSlots());
-                resyncActor(player, snapshots.keySet());
-            }
+                if (error) {
+                    ownership.restoreMetadata();
+                    rollbackSnapshots(snapshots, context.getPluginModifiedSlots());
+                    resyncActor(player, snapshots.keySet());
+                }
 
-            syncAffectedInventories(player, affectedInventories);
-            syncAffectedBundleOuters(player, affectedBundleOuters);
-            ItemStackResponseStatus status = error ? ItemStackResponseStatus.ERROR : ItemStackResponseStatus.OK;
-            responses.add(new ItemStackResponse(
-                    status,
-                    request.getRequestId(),
-                    error ? List.of() : compactContainers(responseContainers)
-            ));
+                syncAffectedInventories(player, affectedInventories);
+                syncAffectedBundleOuters(player, affectedBundleOuters, !error);
+                ItemStackResponseStatus status = error ? ItemStackResponseStatus.ERROR : ItemStackResponseStatus.OK;
+                responses.add(new ItemStackResponse(
+                        status,
+                        request.getRequestId(),
+                        error ? List.of() : compactContainers(responseContainers)
+                ));
+            }
         }
 
         ItemStackResponsePacket packet = new ItemStackResponsePacket();
@@ -360,14 +384,20 @@ public final class ItemStackRequestHandler {
         }
     }
 
-    private static void syncAffectedBundleOuters(Player actor, Set<NetworkMapping.BundleHolderRef> refs) {
+    private static void syncAffectedBundleOuters(
+            Player actor,
+            Set<NetworkMapping.BundleHolderRef> refs,
+            boolean saveChainNbt
+    ) {
         for (NetworkMapping.BundleHolderRef ref : refs) {
             try {
-                // Cascade saveNBT from leaf to root so the root bundle's storage NBT
-                // reflects every nested change before the outer slot is re-sent.
-                List<ItemBundle> chain = ref.chain();
-                for (int i = chain.size() - 1; i >= 0; i--) {
-                    chain.get(i).saveNBT();
+                if (saveChainNbt) {
+                    // Cascade saveNBT from leaf to root so the root bundle's storage NBT
+                    // reflects every nested change before the outer slot is re-sent.
+                    List<ItemBundle> chain = ref.chain();
+                    for (int i = chain.size() - 1; i >= 0; i--) {
+                        chain.get(i).saveNBT();
+                    }
                 }
                 InventoryObserverSync.resendOuterSlot(actor, ref.outer(), ref.outerSlot());
             } catch (Throwable t) {
