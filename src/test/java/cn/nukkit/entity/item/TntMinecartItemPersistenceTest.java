@@ -23,7 +23,6 @@ import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.*;
 import org.junit.jupiter.api.*;
 import org.mockito.ArgumentCaptor;
-import java.lang.reflect.Field;
 import java.util.Collections;
 import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
@@ -183,13 +182,7 @@ class TntMinecartItemPersistenceTest {
         lenient().when(level.getVibrationManager()).thenReturn(mock(VibrationManager.class));
         lenient().when(serverMock.getTick()).thenReturn(0);
         lenient().doNothing().when(level).addEntity(any());
-        try {
-            Field f = Level.class.getDeclaredField("isBeingConverted");
-            f.setAccessible(true);
-            f.setBoolean(level, true);
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
+        level.isBeingConverted = true;
         return level;
     }
 
