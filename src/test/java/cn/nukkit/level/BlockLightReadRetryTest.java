@@ -134,7 +134,7 @@ class BlockLightReadRetryTest {
             when(replacement.isOffThreadChunkReadSupported()).thenReturn(true);
             when(replacement.getLoadedChunk(anyLong())).thenAnswer(call -> f.chunks.get(call.getArgument(0)));
             doThrow(new AssertionError("stale provider retry must not open a ticket")).when(replacement).openChunkRead(anyInt(), anyInt());
-            field(f.level, "provider", replacement); f.freeExecutor(); f.advance(100);
+            f.level.setProviderForTest(replacement); f.freeExecutor(); f.advance(100);
             verify(replacement, never()).openChunkRead(anyInt(), anyInt());
             f.assertNoReadOrPending(); assertEquals(1, f.opens.get()); f.assertNoRetryState();
         }
@@ -144,7 +144,7 @@ class BlockLightReadRetryTest {
     void closingLevelCancelsDueWorkWithoutOpeningAnotherTicket() throws Exception {
         try (Fixture f = new Fixture()) {
             f.saturate(); f.boundary.mounted(f.chunks.get(A), true);
-            field(f.level, "chunkLoadsClosing", true); f.freeExecutor(); f.advance(100);
+            f.level.setChunkLoadsClosingForTest(true); f.freeExecutor(); f.advance(100);
             f.assertNoReadOrPending(); assertEquals(1, f.opens.get()); f.assertNoRetryState();
         }
     }
@@ -182,13 +182,13 @@ class BlockLightReadRetryTest {
     @Test
     void disabledReadAndAcceptedDuplicateHaveNoRetryStateOrFutureListener() throws Exception {
         try (Fixture f = new Fixture()) {
-            Server server = (Server) value(f.level, "server"); server.asyncChunkLoadCompletion = false;
+            Server server = f.level.getServer(); server.asyncChunkLoadCompletion = false;
             f.boundary.mounted(f.chunks.get(A), true); assertEquals(0, f.opens.get());
-            assertNull(value(f.boundary, "rejectedReads")); f.advance(100); assertEquals(0, f.opens.get());
+            assertNull(f.boundary.rejectedReads); f.advance(100); assertEquals(0, f.opens.get());
         }
         try (Fixture f = new Fixture()) {
             f.blockOnly(); f.boundary.mounted(f.chunks.get(A), true);
-            assertEquals(1, f.opens.get()); assertNull(value(f.boundary, "rejectedReads"));
+            assertEquals(1, f.opens.get()); assertNull(f.boundary.rejectedReads);
             f.boundary.mounted(f.chunks.get(A), true); assertEquals(1, f.opens.get());
             assertEquals(1, f.level.pendingChunkLoads.get(B).completion.getNumberOfDependents(), "only the original minimal stage depends on completion");
             f.freeExecutor(); f.advance(100); assertNotNull(f.chunks.get(B));
@@ -203,7 +203,7 @@ class BlockLightReadRetryTest {
             when(replacement.getLevel()).thenReturn(f.level);
             when(replacement.isOffThreadChunkReadSupported()).thenReturn(true);
             when(replacement.getLoadedChunk(anyLong())).thenAnswer(call -> f.chunks.get(call.getArgument(0)));
-            field(f.level, "provider", replacement); f.freeExecutor(); f.advance(30);
+            f.level.setProviderForTest(replacement); f.freeExecutor(); f.advance(30);
             verify(replacement, never()).openChunkRead(anyInt(), anyInt());
             assertEquals(0, f.reads.get()); assertEquals(1, f.opens.get()); f.assertNoRetryState();
             FixtureChunk newRoot = new FixtureChunk(replacement, 0, 0);
@@ -238,7 +238,7 @@ class BlockLightReadRetryTest {
         }
         try (Fixture f = new Fixture()) {
             f.saturate(); f.boundary.mounted(f.chunks.get(A), true);
-            Server server = (Server) value(f.level, "server"); server.asyncChunkLoadCompletion = false;
+            Server server = f.level.getServer(); server.asyncChunkLoadCompletion = false;
             f.freeExecutor(); f.advance(100);
             assertEquals(1, f.opens.get()); assertEquals(0, f.reads.get()); f.assertNoRetryState();
         }
@@ -261,7 +261,7 @@ class BlockLightReadRetryTest {
                 };
             });
             doAnswer(call -> {
-                f.opens.incrementAndGet(); field(f.level, "provider", replacement);
+                f.opens.incrementAndGet(); f.level.setProviderForTest(replacement);
                 return new ChunkReadTicket() {
                     @Override public BaseFullChunk read() { throw new AssertionError("old provider ticket must not read"); }
                     @Override public BaseFullChunk tryMount(BaseFullChunk chunk) { throw new AssertionError("old provider ticket must not mount"); }
@@ -278,28 +278,14 @@ class BlockLightReadRetryTest {
         }
     }
 
-    // New ownership overloads are GREEN-only checks. Baseline native retry cases use existing entrypoints.
     private static void deferOwned(BlockLightBoundary boundary, int x, int y, int z,
-            List<Long> roots, BaseFullChunk source) throws Exception {
-        var method = assertDoesNotThrow(() -> BlockLightBoundary.class.getDeclaredMethod(
-                "defer", int.class, int.class, int.class, List.class, BaseFullChunk.class));
-        method.setAccessible(true);
-        method.invoke(boundary, x, y, z, roots, source);
+            List<Long> roots, BaseFullChunk source) {
+        boundary.defer(x, y, z, roots, source);
     }
 
     private static void requestOwned(BlockLightBoundary boundary, long hash,
-            Map<Long, Set<Integer>> bucket) throws Exception {
-        var method = assertDoesNotThrow(() -> BlockLightBoundary.class.getDeclaredMethod(
-                "request", long.class, Map.class));
-        method.setAccessible(true);
-        method.invoke(boundary, hash, bucket);
-    }
-
-    private static Object value(Object target, String name) throws Exception {
-        Field field;
-        try { field = target.getClass() == BlockLightBoundary.class ? BlockLightBoundary.class.getDeclaredField(name) : Level.class.getDeclaredField(name); }
-        catch (NoSuchFieldException baseline) { if (name.equals("rejectedReads")) return null; throw baseline; }
-        field.setAccessible(true); return field.get(target);
+            Map<Long, Set<Integer>> bucket) {
+        boundary.request(hash, bucket);
     }
     private static final class FixtureChunk extends LightingFixture {
         final LevelProvider owner;
@@ -337,13 +323,18 @@ class BlockLightReadRetryTest {
             when(server.getLogger()).thenReturn(mock(MainLogger.class));
             when(server.getPluginManager()).thenReturn(mock(PluginManager.class));
             provider = mock(LevelProvider.class, withSettings().stubOnly());
-            level = mock(Level.class, withSettings().defaultAnswer(CALLS_REAL_METHODS).stubOnly());
-            field(level, "server", server); field(level, "provider", provider);
-            field(level, "pendingChunkLoads", new ConcurrentHashMap<>());
-            field(level, "completedChunkLoads", new ConcurrentLinkedQueue<>());
-            field(level, "chunkLoadFailures", Caffeine.newBuilder().maximumSize(1024).build());
-            field(level, "chunkLoaders", new Long2ObjectNonBlockingMap<>());
-            field(level, "unloadQueue", Level.class.getDeclaredField("unloadQueue").getType().getDeclaredConstructor().newInstance());
+            ThreadFactory threads = action -> new Thread(action, "external-light-retry-proof-worker");
+            ThreadPoolExecutor pool;
+            try {
+                Class<?> type = Class.forName("cn.nukkit.level.ChunkReadExecutor");
+                Constructor<?> constructor = type.getDeclaredConstructor(int.class, ThreadFactory.class);
+                constructor.setAccessible(true);
+                pool = (ThreadPoolExecutor) constructor.newInstance(16, threads);
+            } catch (ClassNotFoundException baseline) {
+                pool = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(16), threads);
+            }
+            executor = pool;
+            level = spy(new Level(server, provider, executor, 16) {});
             doReturn(DimensionEnum.OVERWORLD.getDimensionData()).when(level).getDimensionData();
             // Pure cache/range predicates are fixture state; update/queue/read/mount/tick stay native.
             doAnswer(call -> chunks.get(Level.chunkHash(call.getArgument(0), call.getArgument(1)))).when(level).getChunkIfLoaded(anyInt(), anyInt());
@@ -380,20 +371,7 @@ class BlockLightReadRetryTest {
                 };
                 tickets.add(ticket); return ticket;
             });
-            ThreadFactory threads = action -> new Thread(action, "external-light-retry-proof-worker");
-            ThreadPoolExecutor pool;
-            try {
-                Class<?> type = Class.forName("cn.nukkit.level.ChunkReadExecutor");
-                Constructor<?> constructor = type.getDeclaredConstructor(int.class, ThreadFactory.class);
-                constructor.setAccessible(true);
-                pool = (ThreadPoolExecutor) constructor.newInstance(16, threads);
-            } catch (ClassNotFoundException baseline) {
-                pool = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(16), threads);
-            }
-            executor = pool; field(level, "asyncChunkLoadExecutor", executor);
-            field(level, "asyncChunkLoadSlots", new java.util.concurrent.Semaphore(16));
-            field(level, "runningAsyncChunkLoads", new java.util.concurrent.atomic.AtomicInteger());
-            boundary = new BlockLightBoundary(level); field(level, "blockLightBoundary", boundary);
+            boundary = new BlockLightBoundary(level); level.setBlockLightBoundaryForTest(boundary);
             for (int x = -1; x <= 2; x++) for (int z = -1; z <= 1; z++) {
                 long hash = Level.chunkHash(x, z);
                 if (!expectedCold.contains(hash)) chunks.put(hash, chunk(x, z));
@@ -433,6 +411,8 @@ class BlockLightReadRetryTest {
         void freeExecutor() throws Exception {
             release.countDown();
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!executor.getQueue().isEmpty() && System.nanoTime() < deadline) Thread.sleep(1);
+            executor.submit(() -> {}).get(5, TimeUnit.SECONDS);
             while ((executor.getActiveCount() != 0 || !executor.getQueue().isEmpty()) && System.nanoTime() < deadline) Thread.sleep(1);
             assertEquals(16, executor.getQueue().remainingCapacity()); assertEquals(0, executor.getActiveCount());
         }
@@ -462,9 +442,8 @@ class BlockLightReadRetryTest {
                 if (!level.pendingChunkLoads.isEmpty()) Thread.sleep(1);
             }
         }
-        void assertNoRetryState() throws Exception {
-            Object value = value(boundary, "rejectedReads");
-            assertTrue(value == null || ((Map<?, ?>) value).isEmpty());
+        void assertNoRetryState() {
+            assertTrue(boundary.rejectedReads == null || boundary.rejectedReads.isEmpty());
         }
         void drainLight() {
             for (int i = 0; i < 1000 && boundary.hasWork(); i++) lightingTick(new HashMap<>());
@@ -475,8 +454,5 @@ class BlockLightReadRetryTest {
             try { assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS)); }
             catch (InterruptedException failure) { Thread.currentThread().interrupt(); throw new AssertionError(failure); }
         }
-    }
-    private static void field(Level target, String name, Object value) throws Exception {
-        Field field = Level.class.getDeclaredField(name); field.setAccessible(true); field.set(target, value);
     }
 }

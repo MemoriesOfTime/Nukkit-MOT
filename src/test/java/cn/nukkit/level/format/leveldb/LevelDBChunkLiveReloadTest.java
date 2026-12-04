@@ -67,16 +67,18 @@ class LevelDBChunkLiveReloadTest {
     private boolean previousCompletion;
     private LevelDBProvider provider;
     private ExecutorService readers;
-    private Level level;
-    private final Long2ObjectNonBlockingMap<Entity> liveEntities = new Long2ObjectNonBlockingMap<>();
-    private final Long2ObjectNonBlockingMap<BlockEntity> liveBlockEntities = new Long2ObjectNonBlockingMap<>();
+    private LiveReloadLevel level;
     private final List<Entity> spawned = new ArrayList<>();
-    private Map<String, Class<? extends Entity>> entityRegistry;
-    private Map<String, Class<? extends Entity>> originalEntityRegistry;
-    private Map<String, String> entityNames;
-    private Map<String, String> originalEntityNames;
-    private Map<String, Class<? extends BlockEntity>> tileRegistry;
-    private Map<String, Class<? extends BlockEntity>> originalTileRegistry;
+
+    private static final class LiveReloadLevel extends Level {
+        LiveReloadLevel(Server server) {
+            super(server, null, null, 1);
+        }
+
+        void attachProvider(cn.nukkit.level.format.LevelProvider provider) {
+            super.setProviderForTest(provider);
+        }
+    }
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -101,32 +103,18 @@ class LevelDBChunkLiveReloadTest {
             return null;
         }).when(plugins).callEvent(any(Event.class));
 
-        this.entityRegistry = (Map<String, Class<? extends Entity>>) field(Entity.class, null, "knownEntities");
-        this.originalEntityRegistry = new HashMap<>(this.entityRegistry);
-        this.entityNames = (Map<String, String>) field(Entity.class, null, "shortNames");
-        this.originalEntityNames = new HashMap<>(this.entityNames);
-        this.tileRegistry = (Map<String, Class<? extends BlockEntity>>) field(BlockEntity.class, null, "knownBlockEntities");
-        this.originalTileRegistry = new HashMap<>(this.tileRegistry);
-        assertTrue(Entity.registerEntity("Item", EntityItem.class));
+        assertTrue(Entity.registerEntity("Item", EntityItem.class, true));
         assertTrue(BlockEntity.registerBlockEntity(BlockEntity.CHEST, BlockEntityChest.class));
 
-        this.level = mock(Level.class);
-        when(this.level.getServer()).thenReturn(this.server);
-        when(this.level.getDimensionData()).thenReturn(DimensionEnum.OVERWORLD.getDimensionData());
-        when(this.level.getDimension()).thenReturn(Level.DIMENSION_OVERWORLD);
-        when(this.level.getChunkPlayers(anyInt(), anyInt())).thenReturn(Map.of());
-        field(Level.class, this.level, "entities", this.liveEntities);
-        field(Level.class, this.level, "blockEntities", this.liveBlockEntities);
-        field(Level.class, this.level, "updateEntities", new Long2ObjectNonBlockingMap<Entity>());
-        field(Level.class, this.level, "updateBlockEntities", new ConcurrentLinkedQueue<BlockEntity>());
-        doCallRealMethod().when(this.level).addEntity(any(Entity.class));
-        doCallRealMethod().when(this.level).removeEntity(any(Entity.class));
-        doCallRealMethod().when(this.level).addBlockEntity(any(BlockEntity.class));
-        doCallRealMethod().when(this.level).removeBlockEntity(any(BlockEntity.class));
-        doCallRealMethod().when(this.level).scheduleBlockEntityUpdate(any(BlockEntity.class));
+        this.level = spy(new LiveReloadLevel(this.server));
+        doReturn(DimensionEnum.OVERWORLD.getDimensionData()).when(this.level).getDimensionData();
+        doReturn(Level.DIMENSION_OVERWORLD).when(this.level).getDimension();
+        doReturn(Map.of()).when(this.level).getChunkPlayers(anyInt(), anyInt());
+        doReturn(null).when(this.level).getChunk(anyInt(), anyInt(), anyBoolean());
+        doNothing().when(this.level).updateComparatorOutputLevel(any());
         LevelDBProvider.generate(this.directory.toString(), "live-reload", 404L, Flat.class);
         this.provider = new LevelDBProvider(this.level, this.directory.toString());
-        when(this.level.getProvider()).thenReturn(this.provider);
+        this.level.attachProvider(this.provider);
         this.readers = Executors.newSingleThreadExecutor();
     }
 
@@ -140,18 +128,6 @@ class LevelDBChunkLiveReloadTest {
                 this.server.asyncChunkSending = this.previousAsync;
                 this.server.asyncChunkLoadCompletion = this.previousCompletion;
                 when(this.server.getPluginManager()).thenReturn(this.originalPlugins);
-            }
-            if (this.originalEntityRegistry != null) {
-                this.entityRegistry.clear();
-                this.entityRegistry.putAll(this.originalEntityRegistry);
-            }
-            if (this.originalEntityNames != null) {
-                this.entityNames.clear();
-                this.entityNames.putAll(this.originalEntityNames);
-            }
-            if (this.originalTileRegistry != null) {
-                this.tileRegistry.clear();
-                this.tileRegistry.putAll(this.originalTileRegistry);
             }
         }
     }
@@ -226,7 +202,7 @@ class LevelDBChunkLiveReloadTest {
             real.write(call.getArgument(0, WriteBatch.class));
             return null;
         }).when(delayed).write(any(WriteBatch.class));
-        field(LevelDBProvider.class, this.provider, "db", delayed);
+        this.provider.db = delayed;
         try {
             assertTrue(assertTimeout(Duration.ofMillis(500), () -> this.provider.unloadChunk(X, Z, false)));
             assertTrue(writing.await(5, TimeUnit.SECONDS));
@@ -236,8 +212,8 @@ class LevelDBChunkLiveReloadTest {
             assertNull(old.getProvider());
             assertTrue(old.getEntities().isEmpty());
             assertTrue(old.getBlockEntities().isEmpty());
-            assertTrue(this.liveEntities.isEmpty());
-            assertTrue(this.liveBlockEntities.isEmpty());
+            assertEquals(0, this.level.getEntities().length);
+            assertTrue(this.level.getBlockEntities().isEmpty());
             assertTrue(this.level.updateEntities.isEmpty());
             assertNull(this.provider.getLoadedChunk(HASH));
             try (ChunkReadTicket ticket = this.provider.openChunkRead(X, Z)) {
@@ -253,8 +229,8 @@ class LevelDBChunkLiveReloadTest {
                 assertFalse(decoded.isInitialized());
                 assertTrue(decoded.getEntities().isEmpty(), "disk decode must not instantiate live entities");
                 assertTrue(decoded.getBlockEntities().isEmpty());
-                assertTrue(this.liveEntities.isEmpty());
-                assertTrue(this.liveBlockEntities.isEmpty());
+                assertEquals(0, this.level.getEntities().length);
+                assertTrue(this.level.getBlockEntities().isEmpty());
                 assertSame(decoded, ticket.tryMount(decoded));
                 decoded.initChunk();
                 assertTrue(decoded.isInitialized());
@@ -262,9 +238,9 @@ class LevelDBChunkLiveReloadTest {
             }
         } finally {
             release.countDown();
-            ExecutorService writer = (ExecutorService) field(LevelDBProvider.class, this.provider, "executor");
+            ExecutorService writer = this.provider.getExecutorForTest();
             writer.submit(() -> { }).get(10, TimeUnit.SECONDS);
-            field(LevelDBProvider.class, this.provider, "db", real);
+            this.provider.db = real;
         }
     }
 
@@ -273,14 +249,14 @@ class LevelDBChunkLiveReloadTest {
         assertEquals(1, this.provider.getLoadedChunks().size());
         assertEquals(1, chunk.getEntities().size());
         assertEquals(1, chunk.getBlockEntities().size());
-        assertEquals(1, this.liveEntities.size());
-        assertEquals(1, this.liveBlockEntities.size());
+        assertEquals(1, this.level.getEntities().length);
+        assertEquals(1, this.level.getBlockEntities().size());
         assertEquals(1, this.level.updateEntities.size());
         assertSame(entity, chunk.getEntities().get(entity.getId()));
-        assertSame(entity, this.liveEntities.get(entity.getId()));
+        assertSame(entity, this.level.getEntity(entity.getId()));
         assertSame(entity, this.level.updateEntities.get(entity.getId()));
         assertSame(chest, chunk.getBlockEntities().get(chest.getId()));
-        assertSame(chest, this.liveBlockEntities.get(chest.getId()));
+        assertSame(chest, this.level.getBlockEntities().get(chest.getId()));
         assertSame(chunk, entity.chunk);
         assertSame(chunk, chest.chunk);
         assertFalse(entity.isClosed());
@@ -294,17 +270,5 @@ class LevelDBChunkLiveReloadTest {
         Map<Integer, CompoundTag> items = new HashMap<>();
         chest.getRealInventory().getContents().forEach((slot, item) -> items.put(slot, NBTIO.putItemHelper(item, slot)));
         return items;
-    }
-
-    private static Object field(Class<?> owner, Object target, String name) throws Exception {
-        Field field = owner.getDeclaredField(name);
-        field.setAccessible(true);
-        return field.get(target);
-    }
-
-    private static void field(Class<?> owner, Object target, String name, Object value) throws Exception {
-        Field field = owner.getDeclaredField(name);
-        field.setAccessible(true);
-        field.set(target, value);
     }
 }

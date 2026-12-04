@@ -47,22 +47,7 @@ class ReviewTicketlessProviderProbeTest {
             public boolean awaitTermination(long t, TimeUnit u) { return true; }
             public void execute(Runnable task) { tasks.add(task); }
         };
-        level = mock(Level.class, Mockito.CALLS_REAL_METHODS);
-        field("server", server);
-        field("provider", provider);
-        field("asyncChunkLoadExecutor", executor);
-        field("asyncChunkLoadSlots", new java.util.concurrent.Semaphore(16));
-        field("runningAsyncChunkLoads", new java.util.concurrent.atomic.AtomicInteger());
-        field("asyncChuckExecutor", executor);
-        field("pendingChunkLoads", new ConcurrentHashMap<>());
-        field("completedChunkLoads", new ConcurrentLinkedQueue<>());
-        field("chunkLoadFailures", Caffeine.newBuilder().maximumSize(1024).build());
-    }
-
-    private void field(String name, Object value) throws Exception {
-        Field f = Level.class.getDeclaredField(name);
-        f.setAccessible(true);
-        f.set(level, value);
+        level = spy(new Level(server, provider, executor, 16) {});
     }
 
     @Test

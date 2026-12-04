@@ -11,16 +11,10 @@ import static org.mockito.Mockito.*;
 
 /** Quarantine must not enter population/generation queues, including through a neighbour. */
 class QuarantinedChunkAdmissionTest {
-    private Level level(BaseFullChunk centre) throws Exception {
-        Level level = mock(Level.class, CALLS_REAL_METHODS);
+    private Level level(BaseFullChunk centre) {
         Server server = mock(Server.class);
         server.asyncChunkLoadCompletion = true;
-        field(level, "server", server);
-        field(level, "chunkPopulationQueue", new Long2ObjectOpenHashMap<>());
-        field(level, "chunkPopulationLock", new Long2ObjectOpenHashMap<>());
-        field(level, "chunkGenerationQueue", new Long2ObjectOpenHashMap<>());
-        field(level, "chunkPopulationQueueSize", 100);
-        field(level, "chunkGenerationQueueSize", 100);
+        Level level = spy(new Level(server, null, null, 1) {});
         doReturn(centre).when(level).getChunk(anyInt(), anyInt(), eq(true));
         doReturn(centre).when(level).getChunkIfLoaded(anyInt(), anyInt());
         return level;
@@ -30,12 +24,6 @@ class QuarantinedChunkAdmissionTest {
         BaseFullChunk chunk = mock(BaseFullChunk.class);
         when(chunk.isReadFailurePlaceholder()).thenReturn(true);
         return chunk;
-    }
-
-    private static void field(Level level, String name, Object value) throws Exception {
-        var field = Level.class.getDeclaredField(name);
-        field.setAccessible(true);
-        field.set(level, value);
     }
 
     @Test

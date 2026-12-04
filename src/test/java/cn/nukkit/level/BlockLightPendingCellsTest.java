@@ -40,15 +40,9 @@ class BlockLightPendingCellsTest {
             assertTrue(baseline.remove(cell));
         }
         assertTrue(baseline.isEmpty());
-        Field sections = BlockLightPendingCells.class.getDeclaredField("sections");
-        sections.setAccessible(true);
-        assertTrue(((Map<?, ?>) sections.get(candidate)).isEmpty(), "idle sections release their occupancy");
-        Field overflow = BlockLightPendingCells.class.getDeclaredField("sparseOverflow");
-        overflow.setAccessible(true);
-        assertTrue(((LongOpenHashSet) overflow.get(candidate)).isEmpty());
-        Field buckets = BlockLightPendingCells.class.getDeclaredField("activeBuckets");
-        buckets.setAccessible(true);
-        for (short count : (short[]) buckets.get(candidate)) assertEquals(0, count);
+        assertTrue(candidate.sections.isEmpty(), "idle sections release their occupancy");
+        assertTrue(candidate.sparseOverflow.isEmpty());
+        for (short count : candidate.activeBuckets) assertEquals(0, count);
     }
 
     @Test void pendingCoordinatesSurviveUnloadReplacementAndPackedAliases() {

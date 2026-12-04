@@ -13,20 +13,15 @@ import static org.mockito.Mockito.*;
 
 /** Regression from round-3 review: failed chunks cannot starve healthy sends. */
 class ReviewFailedChunkStarvationTest {
-    private static void set(Class<?> type, Object target, String name, Object value) throws Exception {
-        var field = type.getDeclaredField(name);
-        field.setAccessible(true);
-        field.set(target, value);
-    }
-
     private Player player(Level level, Server server) throws Exception {
         Player player = mock(Player.class);
-        set(cn.nukkit.entity.Entity.class, player, "server", server);
+        doCallRealMethod().when(player).initChunkSendStateForTest(any(), anyBoolean());
+        player.initChunkSendStateForTest(server, true);
         player.level = level;
         player.connected = true;
-        set(Player.class, player, "hasSpawnChunks", true);
-        set(Player.class, player, "usedChunks", new Long2ObjectOpenHashMap<>());
-        set(Player.class, player, "loadQueue", new LongLinkedOpenHashSet());
+        var usedChunks = Player.class.getField("usedChunks");
+        usedChunks.setAccessible(true);
+        usedChunks.set(player, new Long2ObjectOpenHashMap<>());
         doCallRealMethod().when(player).sendNextChunk();
         return player;
     }

@@ -233,7 +233,7 @@ class LightPopulationTaskTest {
         task.onCompletion(server);
         assertSame(original, mounted.get());
         assertFalse(original.isLightPopulated());
-        verify(scheduler, never()).scheduleDelayedTask(any(Plugin.class), any(Runnable.class), anyInt());
+        verify(scheduler).scheduleDelayedTask(any(Plugin.class), any(Runnable.class), eq(20));
         LightPopulationTask.schedule(level, original);
         verify(scheduler).scheduleAsyncTask(any(Plugin.class), any(AsyncTask.class));
     }
@@ -293,25 +293,42 @@ class LightPopulationTaskTest {
         assertEquals(8, live.getBlockLight(2, 2, 2));
     }
 
-    private Long2ObjectOpenHashMap<Boolean> generationMap(String name) throws Exception {
-        Field field = Level.class.getDeclaredField(name);
-        field.setAccessible(true);
-        Long2ObjectOpenHashMap<Boolean> map = new Long2ObjectOpenHashMap<>();
-        field.set(level, map);
-        return map;
+    private static final class GenerationQueueLevel extends Level {
+        GenerationQueueLevel(Server server, LevelDBProvider provider) {
+            super(server, provider, null, 1);
+        }
+
+        Long2ObjectOpenHashMap<Boolean> generationQueue() {
+            return super.getChunkGenerationQueueForTest();
+        }
+
+        Long2ObjectOpenHashMap<Boolean> populationQueue() {
+            return super.getChunkPopulationQueueForTest();
+        }
+
+        it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap populationLock() {
+            return super.getChunkPopulationLockForTest();
+        }
     }
 
-    private Long2ObjectOpenHashMap<Boolean> useRealGenerationQueues() throws Exception {
-        generationMap("chunkGenerationQueue");
-        generationMap("chunkPopulationLock");
-        Long2ObjectOpenHashMap<Boolean> population = generationMap("chunkPopulationQueue");
-        doCallRealMethod().when(level).isChunkGenerationPending(anyInt(), anyInt());
-        return population;
+    private GenerationQueueLevel useRealGenerationQueues() {
+        GenerationQueueLevel real = spy(new GenerationQueueLevel(server, provider));
+        doReturn(41).when(real).getId();
+        doReturn(0).when(real).getMinBlockY();
+        doReturn(15).when(real).getMaxBlockY();
+        doReturn(new DimensionData(0, 0, 15)).when(real).getDimensionData();
+        doReturn(new ChunkLoader[]{loader}).when(real).getChunkLoaders(3, 4);
+        doAnswer(ignored -> mounted.get()).when(real).getChunkIfLoaded(3, 4);
+        when(server.getLevel(41)).thenReturn(real);
+        when(provider.getLevel()).thenReturn(real);
+        level = real;
+        return real;
     }
 
     @Test
-    void generationQueryCoversEveryPopulationNeighbourEvenAfterItsLockWasRemoved() throws Exception {
-        Long2ObjectOpenHashMap<Boolean> population = useRealGenerationQueues();
+    void generationQueryCoversEveryPopulationNeighbourEvenAfterItsLockWasRemoved() {
+        GenerationQueueLevel real = useRealGenerationQueues();
+        Long2ObjectOpenHashMap<Boolean> population = real.populationQueue();
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
                 population.clear();
@@ -322,7 +339,7 @@ class LightPopulationTaskTest {
         population.clear();
         population.put(Level.chunkHash(5, 4), Boolean.TRUE);
         assertFalse(level.isChunkGenerationPending(3, 4));
-        Long2ObjectOpenHashMap<Boolean> generation = generationMap("chunkGenerationQueue");
+        Long2ObjectOpenHashMap<Boolean> generation = real.generationQueue();
         generation.put(Level.chunkHash(3, 4), Boolean.TRUE);
         assertTrue(level.isChunkGenerationPending(3, 4));
         generation.clear();
@@ -331,14 +348,14 @@ class LightPopulationTaskTest {
         assertTrue(level.isChunkGenerationPending(3, 4));
         generation.clear();
         assertFalse(level.isChunkGenerationPending(3, 4));
-        Long2ObjectOpenHashMap<Boolean> locks = generationMap("chunkPopulationLock");
-        locks.put(Level.chunkHash(3, 4), Boolean.TRUE);
+        it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap locks = real.populationLock();
+        locks.put(Level.chunkHash(3, 4), Level.chunkHash(3, 4));
         assertTrue(level.isChunkGenerationPending(3, 4));
     }
 
     @Test
     void busyGenerationDefersOneSnapshotWithoutWaitingForTheChunkMonitor() throws Exception {
-        Long2ObjectOpenHashMap<Boolean> population = useRealGenerationQueues();
+        Long2ObjectOpenHashMap<Boolean> population = useRealGenerationQueues().populationQueue();
         population.put(Level.chunkHash(4, 4), Boolean.TRUE);
         CountDownLatch held = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
@@ -374,8 +391,8 @@ class LightPopulationTaskTest {
     }
 
     @Test
-    void populationStartingAfterSnapshotDefersCompletionUntilItsCallback() throws Exception {
-        Long2ObjectOpenHashMap<Boolean> population = useRealGenerationQueues();
+    void populationStartingAfterSnapshotDefersCompletionUntilItsCallback() {
+        Long2ObjectOpenHashMap<Boolean> population = useRealGenerationQueues().populationQueue();
         LightPopulationTask task = new LightPopulationTask(level, original);
         task.onRun();
         population.put(Level.chunkHash(4, 4), Boolean.TRUE);

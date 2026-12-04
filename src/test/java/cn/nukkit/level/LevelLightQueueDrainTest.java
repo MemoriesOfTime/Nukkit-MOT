@@ -53,7 +53,8 @@ class LevelLightQueueDrainTest {
                 };
             }
         });
-        Field field = Level.class.getDeclaredField("lightQueue"); field.setAccessible(true); field.set(level, queue);
+        doCallRealMethod().when(level).setLightQueueForTest(anyMap());
+        level.setLightQueueForTest(queue);
         when(level.getDimensionData()).thenReturn(dimension);
         doCallRealMethod().when(level).addLightUpdate(anyInt(), anyInt(), anyInt());
         doCallRealMethod().when(level).updateBlockLight(anyMap());
