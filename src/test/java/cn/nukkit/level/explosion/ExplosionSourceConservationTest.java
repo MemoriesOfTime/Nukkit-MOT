@@ -264,7 +264,18 @@ class ExplosionSourceConservationTest {
                         .add(new FloatTag("", 0f))
                         .add(new FloatTag("", 0f)))
                 .putInt("Invul", 0);
-        EntityWither wither = new EntityWither(world.chunk, witherNbt);
+        class TestWither extends EntityWither {
+            TestWither() {
+                super(world.chunk, witherNbt);
+            }
+
+            void resetHurtWindow() {
+                this.noDamageTicks = 0;
+                this.attackTime = 0;
+                this.knockBackTime = 0;
+            }
+        }
+        TestWither wither = new TestWither();
         Player damager = mock(Player.class);
         lenient().when(damager.getBoundingBox()).thenReturn(new SimpleAxisAlignedBB(0, 64, 0, 1, 66, 1));
         lenient().when(damager.getLevel()).thenReturn(world.level);
@@ -283,8 +294,8 @@ class ExplosionSourceConservationTest {
         // Utils.rand() has 50% chance per hit; run up to 64 hits until prime fires.
         for (int attempt = 0; attempt < 64 && primeEvents.get() == 0; attempt++) {
             wither.setHealth(wither.getMaxHealth());
-            wither.noDamageTicks = 0;
-            wither.attack(new EntityDamageByEntityEvent(damager, wither, EntityDamageEvent.DamageCause.ENTITY_ATTACK, 1f));
+            wither.resetHurtWindow();
+            assertTrue(wither.attack(new EntityDamageByEntityEvent(damager, wither, EntityDamageEvent.DamageCause.ENTITY_ATTACK, 1f)));
         }
 
         assertTrue(primeEvents.get() >= 1, "Wither damage block break must fire EntityExplosionPrimeEvent");
@@ -298,8 +309,8 @@ class ExplosionSourceConservationTest {
         int primesBefore = primeEvents.get();
         for (int attempt = 0; attempt < 32; attempt++) {
             wither.setHealth(wither.getMaxHealth());
-            wither.noDamageTicks = 0;
-            wither.attack(new EntityDamageByEntityEvent(damager, wither, EntityDamageEvent.DamageCause.ENTITY_ATTACK, 1f));
+            wither.resetHurtWindow();
+            assertTrue(wither.attack(new EntityDamageByEntityEvent(damager, wither, EntityDamageEvent.DamageCause.ENTITY_ATTACK, 1f)));
         }
         assertEquals(primesBefore, primeEvents.get(),
                 "explosionBreakBlocks=false must prevent Wither damage block breaking");
