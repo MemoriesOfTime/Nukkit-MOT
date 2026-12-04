@@ -37,9 +37,9 @@ final class PickupEntityIndex extends AbstractMap<Long, Entity> implements Concu
     private record Presence(long revision, int kinds) { }
 
     private volatile Presence cached = new Presence(-1, 0);
-    private Collection<Entity> valuesView;
-    private Set<Long> keySetView;
-    private Set<Entry<Long, Entity>> entrySetView;
+    private volatile Collection<Entity> valuesView;
+    private volatile Set<Long> keySetView;
+    private volatile Set<Entry<Long, Entity>> entrySetView;
 
     PickupEntityIndex(Long2ObjectNonBlockingMap<Entity> backing) {
         this.backing = backing;

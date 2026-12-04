@@ -166,10 +166,10 @@ public class Long2ObjectNonBlockingMap<TypeV>
 
     // Count of reprobes
     private transient ConcurrentAutoLongTable _reprobes = new ConcurrentAutoLongTable();
-    private transient Collection<TypeV> _values;
-    private transient LongSet _keySet;
-    private transient Set<Entry<Long, TypeV>> _entrySet;
-    private transient Set<LongObjectEntry<TypeV>> _fastEntrySet;
+    private transient volatile Collection<TypeV> _values;
+    private transient volatile LongSet _keySet;
+    private transient volatile Set<Entry<Long, TypeV>> _entrySet;
+    private transient volatile Set<LongObjectEntry<TypeV>> _fastEntrySet;
 
     /**
      * Get and clear the current count of reprobes.  Reprobes happen on key

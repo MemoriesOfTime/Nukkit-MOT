@@ -207,11 +207,6 @@ public interface FullChunk extends Cloneable {
 
     Map<Long, Entity> getEntities();
 
-    default boolean hasEntities() {
-        Map<Long, Entity> map = getEntities();
-        return map instanceof EntityPresenceIndex indexed ? indexed.hasAnyEntities() : !map.isEmpty();
-    }
-
     /** Conservative fallback for chunk implementations without a pickup-presence index. */
     default boolean hasPickupEntities(boolean itemsOnly) {
         Map<Long, Entity> map = getEntities();
