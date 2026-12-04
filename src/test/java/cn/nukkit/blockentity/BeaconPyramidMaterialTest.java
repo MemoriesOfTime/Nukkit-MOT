@@ -5,6 +5,7 @@ import cn.nukkit.block.Block;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.LevelProvider;
+import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.nbt.tag.CompoundTag;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -79,17 +80,40 @@ class BeaconPyramidMaterialTest {
         Level level = mock(Level.class);
         when(level.getServer()).thenReturn(MockServer.get());
         when(level.getMaxBlockY()).thenReturn(65);
+        when(level.isYInRange(anyInt())).thenAnswer(invocation -> {
+            int y = invocation.getArgument(0);
+            return y >= 0 && y <= 65;
+        });
         when(level.getChunkPlayers(anyInt(), anyInt())).thenReturn(Map.of());
         when(level.getPlayers()).thenReturn(Map.of());
         when(level.getBlockIdAt(anyInt(), anyInt(), anyInt())).thenAnswer(invocation ->
                 blocks.getOrDefault(new Pos(invocation.getArgument(0), invocation.getArgument(1),
                         invocation.getArgument(2)), Block.AIR));
+        when(level.getBlockIdAt(any(FullChunk.class), anyInt(), anyInt(), anyInt())).thenAnswer(invocation ->
+                blocks.getOrDefault(new Pos(invocation.getArgument(1), invocation.getArgument(2),
+                        invocation.getArgument(3)), Block.AIR));
         LevelProvider provider = mock(LevelProvider.class);
         when(provider.getLevel()).thenReturn(level);
-        FullChunk chunk = mock(FullChunk.class);
-        when(chunk.getProvider()).thenReturn(provider);
+        Map<Long, BaseFullChunk> chunks = new HashMap<>();
+        when(level.getChunkIfLoaded(anyInt(), anyInt())).thenAnswer(invocation -> {
+            int cx = invocation.getArgument(0);
+            int cz = invocation.getArgument(1);
+            return chunks.computeIfAbsent(Level.chunkHash(cx, cz), k -> chunkAt(cx, cz, provider, blocks));
+        });
+        BaseFullChunk chunk = chunks.computeIfAbsent(Level.chunkHash(0, 0), k -> chunkAt(0, 0, provider, blocks));
         BlockEntityBeacon beacon = new BlockEntityBeacon(chunk, new CompoundTag()
                 .putString("id", BlockEntity.BEACON).putInt("x", 0).putInt("y", 64).putInt("z", 0));
         return new Fixture(beacon, blocks);
+    }
+
+    private static BaseFullChunk chunkAt(int cx, int cz, LevelProvider provider, Map<Pos, Integer> blocks) {
+        BaseFullChunk chunk = mock(BaseFullChunk.class);
+        when(chunk.getProvider()).thenReturn(provider);
+        when(chunk.getX()).thenReturn(cx);
+        when(chunk.getZ()).thenReturn(cz);
+        when(chunk.getBlockId(anyInt(), anyInt(), anyInt())).thenAnswer(invocation ->
+                blocks.getOrDefault(new Pos((cx << 4) + (int) invocation.getArgument(0),
+                        invocation.getArgument(1), (cz << 4) + (int) invocation.getArgument(2)), Block.AIR));
+        return chunk;
     }
 }
