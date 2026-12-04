@@ -38,6 +38,10 @@ public class RuntimeItems {
 
     private static Map<String, MappingEntry> mappingEntries = new HashMap<>();
 
+    static Map<String, MappingEntry> getMappingEntries() {
+        return mappingEntries;
+    }
+
     /**
      * 按锚点 GameVersion 懒构建的运行时物品映射，没有客户端连接过的协议不占常驻内存。
      * <p>
