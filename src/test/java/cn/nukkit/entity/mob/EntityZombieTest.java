@@ -2,6 +2,7 @@ package cn.nukkit.entity.mob;
 
 import cn.nukkit.Player;
 import cn.nukkit.entity.Entity;
+import cn.nukkit.entity.EntityLiving;
 import cn.nukkit.event.entity.EntityDamageByEntityEvent;
 import cn.nukkit.event.entity.EntityDamageEvent;
 import cn.nukkit.inventory.PlayerInventory;
@@ -72,7 +73,7 @@ class EntityZombieTest {
             assertSame(fixture.target, event.getEntity());
             assertEquals(EntityDamageEvent.DamageCause.ENTITY_ATTACK, event.getCause());
             assertSame(Enchantment.EMPTY_ARRAY, event.getWeaponEnchantments());
-            sameBits(0.3f, event.getKnockBack());
+            sameBits((float) EntityLiving.DEFAULT_KNOCKBACK, event.getKnockBack());
             sameBits(7f, event.getDamage(BASE));
             sameBits(armorDamage, event.getDamage(ARMOR));
             sameBits(-2.8f, event.getDamage(RESISTANCE));
