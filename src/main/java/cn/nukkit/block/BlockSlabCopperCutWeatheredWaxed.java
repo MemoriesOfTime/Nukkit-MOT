@@ -22,8 +22,18 @@ public class BlockSlabCopperCutWeatheredWaxed extends BlockSlabCopperCut {
     }
 
     @Override
+    public boolean isWaxed() {
+        return true;
+    }
+
+    @Override
     public int getCopperAge() {
         return 2;
+    }
+
+    @Override
+    public int getWaxedBlockId() {
+        throw new UnsupportedOperationException();
     }
 
     @Override

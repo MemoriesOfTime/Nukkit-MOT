@@ -71,6 +71,9 @@ public class BlockDoubleSlabCopperCut extends BlockDoubleSlab implements CopperB
     @Override
     public boolean onActivate(Item item, Player player) {
         if (item.getId() == Item.HONEYCOMB) {
+            if (isWaxed()) {
+                return false;
+            }
             if (player != null && !player.isCreative()) {
                 item.count--;
             }
@@ -81,13 +84,28 @@ public class BlockDoubleSlabCopperCut extends BlockDoubleSlab implements CopperB
             return true;
         }
 
-        if (item.isAxe() && getCopperAge() > 0) {
-            item.useOn(this);
+        if (item.isAxe()) {
+            if (isWaxed()) {
+                if (player == null || !player.isCreative()) {
+                    item.useOn(this);
+                }
 
-            level.addLevelEvent(this, LevelEventPacket.EVENT_PARTICLE_SCRAPE);
+                level.addLevelEvent(this, LevelEventPacket.EVENT_PARTICLE_WAX_OFF);
 
-            level.setBlock(this, get(getDecrementAgeBlockId(), getDamage()), true);
-            return true;
+                level.setBlock(this, get(getDewaxedBlockId(), getDamage()), true);
+                return true;
+            }
+
+            if (getCopperAge() > 0) {
+                if (player == null || !player.isCreative()) {
+                    item.useOn(this);
+                }
+
+                level.addLevelEvent(this, LevelEventPacket.EVENT_PARTICLE_SCRAPE);
+
+                level.setBlock(this, get(getDecrementAgeBlockId(), getDamage()), true);
+                return true;
+            }
         }
 
         return false;
@@ -96,6 +114,9 @@ public class BlockDoubleSlabCopperCut extends BlockDoubleSlab implements CopperB
     @Override
     public int onUpdate(int type) {
         if (type == Level.BLOCK_UPDATE_RANDOM) {
+            if (isWaxed() || getCopperAge() >= 3) {
+                return 0;
+            }
             ThreadLocalRandom random = ThreadLocalRandom.current();
             if (random.nextFloat() >= 1638.4f * 0.000041666666f) {
                 return 0;
