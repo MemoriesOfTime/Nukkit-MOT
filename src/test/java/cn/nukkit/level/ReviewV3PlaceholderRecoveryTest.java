@@ -82,26 +82,14 @@ class ReviewV3PlaceholderRecoveryTest {
             assertSame(main, Thread.currentThread(), "lifecycle must run on the server thread");
             return null;
         }).when(plugins).callEvent(any(ChunkLoadEvent.class));
-        level = mock(Level.class, CALLS_REAL_METHODS);
-        field("server", server);
-        field("asyncChunkLoadExecutor", executor);
-        field("asyncChunkLoadSlots", new java.util.concurrent.Semaphore(16));
-        field("runningAsyncChunkLoads", new java.util.concurrent.atomic.AtomicInteger());
-        field("pendingChunkLoads", new ConcurrentHashMap<>());
-        field("completedChunkLoads", new ConcurrentLinkedQueue<>());
-        field("chunkLoadFailures", Caffeine.newBuilder().build());
-        field("unloadQueue", new Long2ObjectNonBlockingMap<Long>());
-        field("chunkLoaders", new Long2ObjectNonBlockingMap<>());
-        field("playerLoaders", new Long2ObjectNonBlockingMap<>());
-        field("loaders", new Int2ObjectOpenHashMap<>());
-        field("loaderCounter", new Int2IntOpenHashMap());
+        level = spy(new Level(server, null, executor, 16) {});
         doReturn(DimensionEnum.OVERWORLD.getDimensionData()).when(level).getDimensionData();
         doReturn(Level.DIMENSION_OVERWORLD).when(level).getDimension();
         doReturn(java.util.Set.of()).when(level).getPendingBlockUpdates(any(cn.nukkit.level.format.FullChunk.class));
         doAnswer(ignored -> clock.get()).when(level).chunkLoadRetryClock();
         LevelDBProvider.generate(directory.toString(), "occupied-placeholder", 404L, Flat.class);
         provider = new LevelDBProvider(level, directory.toString());
-        field("provider", provider);
+        level.setProviderForTest(provider);
         LevelDBChunk seed = provider.getEmptyChunk(X, Z);
         seed.setGenerated(true);
         seed.setPopulated(true);
@@ -331,11 +319,6 @@ class ReviewV3PlaceholderRecoveryTest {
         level.mountChunk(level.completedChunkLoads.remove());
     }
 
-    private void field(String name, Object value) throws Exception {
-        Field field = Level.class.getDeclaredField(name);
-        field.setAccessible(true);
-        field.set(level, value);
-    }
 
     private static final class QueuedExecutor extends AbstractExecutorService {
         private final Queue<Runnable> tasks = new ArrayDeque<>();
