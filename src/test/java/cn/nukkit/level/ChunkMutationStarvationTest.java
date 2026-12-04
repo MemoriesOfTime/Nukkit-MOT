@@ -9,28 +9,27 @@ import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.anvil.Anvil;
 import cn.nukkit.level.format.anvil.Chunk;
 import cn.nukkit.level.format.generic.BaseChunk;
+import cn.nukkit.level.format.generic.BaseLevelProviderTestHelper;
 import cn.nukkit.level.format.generic.serializer.NetworkChunkSerializer.NetworkChunkSerializerCallbackData;
 import cn.nukkit.level.format.leveldb.LevelDBProvider;
+import cn.nukkit.level.format.leveldb.LevelDBProviderTestHelper;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
+import cn.nukkit.network.SourceInterface;
 import cn.nukkit.network.protocol.DataPacket;
 import cn.nukkit.utils.MainLogger;
-import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
-import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
+import java.net.InetSocketAddress;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
-import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
@@ -115,7 +114,8 @@ class ChunkMutationStarvationTest {
         when(f.server.getTick()).thenReturn(1);
         f.process();
         f.work.remove().run();
-        Object old = ((Queue<?>) field(f.level, "asyncChunkRequestCallbackQueue")).remove();
+        NetworkChunkSerializerCallbackData old = f.level.pollAsyncChunkRequestCallback();
+        assertNotNull(old);
         when(f.server.getTick()).thenReturn(300);
         f.level.requestChunk(X, Z, f.player);
         f.process();
@@ -196,7 +196,7 @@ class ChunkMutationStarvationTest {
     }
 
     private static final class Fixture {
-        final Level level = mock(Level.class, CALLS_REAL_METHODS);
+        final Level level;
         final Server server = mock(Server.class);
         final Player player;
         final BaseChunk source;
@@ -206,33 +206,33 @@ class ChunkMutationStarvationTest {
         final Queue<Runnable> work = new ArrayDeque<>();
         final AtomicInteger sent = new AtomicInteger(), asyncSubmissions = new AtomicInteger();
 
-        Fixture(String kind, boolean cached, int protocol) throws Exception {
-            assertEquals(Level.class, level.getClass());
+        Fixture(String kind, boolean cached, int protocol) {
             server.asyncChunkSending = true;
             server.cacheChunks = cached;
             when(server.getLogger()).thenReturn(mock(MainLogger.class));
-            set(level, "server", server);
-            set(level, "dimensionData", new DimensionData(0, 0, 15));
+            ExecutorService executor = mock(ExecutorService.class);
+            doAnswer(call -> { asyncSubmissions.incrementAndGet(); work.add(call.getArgument(0)); return null; })
+                    .when(executor).execute(any(Runnable.class));
+            level = spy(Level.createForChunkSendTest(server, "starvation-test", new DimensionData(0, 0, 15), executor));
+            assertEquals(Level.class, level.getClass());
             doReturn(0).when(level).getDimension();
             doReturn(new DimensionData(0, 0, 15)).when(level).getDimensionData();
             if (kind.equals("LEVELDB")) {
                 LevelDBProvider db = mock(LevelDBProvider.class, CALLS_REAL_METHODS);
-                set(db, "level", level);
+                LevelDBProviderTestHelper.bindLevel(db, level);
                 doReturn(0).when(db).getMinBlockY();
                 doReturn(15).when(db).getMaxBlockY();
                 provider = db;
                 source = LevelDBChunk.getEmptyChunk(X, Z, db);
             } else {
                 Anvil anvil = mock(Anvil.class, CALLS_REAL_METHODS);
-                set(anvil, "level", level);
-                set(anvil, "lastChunk", new ThreadLocal<>());
-                set(anvil, "chunks", new java.util.concurrent.ConcurrentHashMap<>());
+                BaseLevelProviderTestHelper.bindLevel(anvil, level);
                 provider = anvil;
                 source = Chunk.getEmptyChunk(X, Z, anvil);
             }
             source.setBlock(1, 1, 1, BlockID.STONE);
             terrain.put(INDEX, source);
-            set(level, "provider", provider);
+            level.setProviderForTest(provider);
             doAnswer(call -> terrain.get(Level.chunkHash(call.getArgument(0), call.getArgument(1))))
                     .when(provider).getChunk(anyInt(), anyInt(), eq(false));
             doAnswer(call -> terrain.get(Level.chunkHash(call.getArgument(0), call.getArgument(1))))
@@ -244,19 +244,10 @@ class ChunkMutationStarvationTest {
             doReturn(new DimensionData(0, 0, 15)).when(level).getDimensionData();
             doReturn(false).when(level).antiXrayEnabled();
             doReturn(false).when(level).isClientCacheDeliveryWanted();
-            for (String name : new String[]{"chunkSendQueues", "chunkSendTasks", "pendingChunkRequests", "chunkRequestEpochs"})
-                set(level, name, new Object2ObjectOpenHashMap<>());
-            set(level, "chunkSendTaskStartTick", new Long2LongOpenHashMap());
-            set(level, "asyncChunkRequestCallbackQueue", new ConcurrentLinkedQueue<>());
-            set(level, "asyncChunkRequestFailedQueue", new ConcurrentLinkedQueue<>());
-            ExecutorService executor = mock(ExecutorService.class);
-            doAnswer(call -> { asyncSubmissions.incrementAndGet(); work.add(call.getArgument(0)); return null; })
-                    .when(executor).execute(any(Runnable.class));
-            set(level, "asyncChuckExecutor", executor);
             player = addPlayer(X, Z, protocol, 1);
         }
 
-        Player addPlayer(int x, int z, int protocol, int loader) throws Exception {
+        Player addPlayer(int x, int z, int protocol, int loader) {
             long index = Level.chunkHash(x, z);
             if (!terrain.containsKey(index)) {
                 BaseChunk chunk = provider instanceof LevelDBProvider db ? LevelDBChunk.getEmptyChunk(x, z, db)
@@ -264,8 +255,8 @@ class ChunkMutationStarvationTest {
                 chunk.setBlock(1, 1, 1, BlockID.STONE);
                 terrain.put(index, chunk);
             }
-            Player recipient = mock(Player.class);
-            set(recipient, "usedChunks", new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<Boolean>());
+            Player recipient = mock(Player.class, withSettings().useConstructor(
+                    mock(SourceInterface.class), (long) loader, new InetSocketAddress("127.0.0.1", 19132 + loader)));
             recipient.usedChunks.put(index, false);
             when(recipient.getLoaderId()).thenReturn(loader);
             when(recipient.getGameVersion()).thenReturn(GameVersion.byProtocol(protocol, false));
@@ -278,7 +269,7 @@ class ChunkMutationStarvationTest {
             return recipient;
         }
 
-        void advance(int tick) throws Exception {
+        void advance(int tick) {
             when(server.getTick()).thenReturn(tick);
             process();
             while (!work.isEmpty()) work.remove().run();
@@ -288,36 +279,17 @@ class ChunkMutationStarvationTest {
             deliverResults();
         }
 
-        void process() throws Exception {
-            Method method = Level.class.getDeclaredMethod("processChunkRequest");
-            method.setAccessible(true);
-            method.invoke(level);
+        void process() {
+            level.processChunkRequest();
         }
 
-        void deliverResults() throws Exception {
-            Queue<?> queue = (Queue<?>) field(level, "asyncChunkRequestCallbackQueue");
-            Object item;
-            while ((item = queue.poll()) != null) deliver(item);
+        void deliverResults() {
+            NetworkChunkSerializerCallbackData item;
+            while ((item = level.pollAsyncChunkRequestCallback()) != null) deliver(item);
         }
 
-        void deliver(Object item) {
-            level.handleChunkRequestCallback((NetworkChunkSerializerCallbackData) item);
+        void deliver(NetworkChunkSerializerCallbackData item) {
+            level.handleChunkRequestCallback(item);
         }
-    }
-
-    private static Object field(Object target, String name) throws Exception {
-        for (Class<?> type = target.getClass(); type != null; type = type.getSuperclass()) {
-            try { Field field = type.getDeclaredField(name); field.setAccessible(true); return field.get(target); }
-            catch (NoSuchFieldException ignored) { }
-        }
-        throw new NoSuchFieldException(name);
-    }
-
-    private static void set(Object target, String name, Object value) throws Exception {
-        for (Class<?> type = target.getClass(); type != null; type = type.getSuperclass()) {
-            try { Field field = type.getDeclaredField(name); field.setAccessible(true); field.set(target, value); return; }
-            catch (NoSuchFieldException ignored) { }
-        }
-        throw new NoSuchFieldException(name);
     }
 }

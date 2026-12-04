@@ -5,19 +5,20 @@ import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.level.format.ChunkSection;
 import cn.nukkit.level.format.LevelProvider;
+import cn.nukkit.level.format.anvil.AnvilChunkSectionLockHelper;
 import cn.nukkit.level.format.generic.BaseChunk;
 import cn.nukkit.level.format.generic.serializer.ChunkRequestSnapshot;
 import cn.nukkit.level.format.leveldb.LevelDBProvider;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
+import cn.nukkit.level.format.leveldb.structure.LevelDBChunkSection;
+import cn.nukkit.level.format.leveldb.structure.LevelDBChunkSectionLockHelper;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
-import java.lang.reflect.Field;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Lock;
-import java.util.concurrent.locks.ReadWriteLock;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -42,16 +43,9 @@ class ChunkNetworkRevisionTest {
                 : cn.nukkit.level.format.anvil.Chunk.getEmptyChunk(3, 5, provider);
         original.setBlock(1, 1, 1, BlockID.STONE);
         ChunkSection section = original.getSection(0);
-        Lock readLock;
-        if (type.equals("leveldb")) {
-            Field field = section.getClass().getDeclaredField("readLock");
-            field.setAccessible(true);
-            readLock = (Lock) field.get(section);
-        } else {
-            Field field = section.getClass().getDeclaredField("sectionLock");
-            field.setAccessible(true);
-            readLock = ((ReadWriteLock) field.get(section)).readLock();
-        }
+        Lock readLock = type.equals("leveldb")
+                ? LevelDBChunkSectionLockHelper.readLock((LevelDBChunkSection) section)
+                : AnvilChunkSectionLockHelper.readLock((cn.nukkit.level.format.anvil.ChunkSection) section);
         var executor = Executors.newSingleThreadExecutor();
         java.util.concurrent.Future<?> writer = null;
         ChunkRequestSnapshot token;
