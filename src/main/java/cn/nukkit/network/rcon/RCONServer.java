@@ -30,14 +30,14 @@ public class RCONServer extends Thread {
 
     private volatile boolean running;
 
-    private ServerSocketChannel serverChannel;
-    private Selector selector;
+    ServerSocketChannel serverChannel;
+    Selector selector;
 
     private String password;
     private final Set<SocketChannel> rconSessions = new HashSet<>();
 
     private final List<RCONCommand> receiveQueue = new ArrayList<>();
-    private final Map<SocketChannel, List<RCONPacket>> sendQueues = new HashMap<>();
+    final Map<SocketChannel, List<RCONPacket>> sendQueues = new HashMap<>();
 
     public RCONServer(String address, int port, String password) throws IOException {
         this.setName("RCON");
@@ -179,7 +179,7 @@ public class RCONServer extends Thread {
         }
     }
 
-    private void write(SelectionKey key) throws IOException {
+    void write(SelectionKey key) throws IOException {
         SocketChannel channel = (SocketChannel) key.channel();
         List<RCONPacket> queue;
         RCONPacket packet;

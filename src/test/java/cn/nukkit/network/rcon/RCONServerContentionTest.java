@@ -3,13 +3,8 @@ package cn.nukkit.network.rcon;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
-import java.lang.reflect.Field;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.channels.SelectionKey;
-import java.nio.channels.Selector;
-import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -184,48 +179,34 @@ class RCONServerContentionTest {
         private Fixture() throws IOException {
         }
 
-        private SocketChannel channel() throws Exception {
+        private SocketChannel channel() {
             SocketChannel channel = mock(SocketChannel.class);
             SelectionKey key = mock(SelectionKey.class);
             when(key.channel()).thenReturn(channel);
             when(key.isValid()).thenReturn(true);
             when(key.interestOps(anyInt())).thenReturn(key);
-            when(channel.keyFor((Selector) field("selector"))).thenReturn(key);
+            when(channel.keyFor(server.selector)).thenReturn(key);
             keys.put(channel, key);
             return channel;
         }
 
-        @SuppressWarnings("unchecked")
-        private Map<SocketChannel, List<RCONPacket>> queues() throws Exception {
-            return (Map<SocketChannel, List<RCONPacket>>) field("sendQueues");
+        private Map<SocketChannel, List<RCONPacket>> queues() {
+            return server.sendQueues;
         }
 
-        private List<RCONPacket> queue(SocketChannel channel) throws Exception {
+        private List<RCONPacket> queue(SocketChannel channel) {
             return queues().computeIfAbsent(channel, ignored -> new ArrayList<>());
         }
 
-        private Object field(String name) throws Exception {
-            Field field = RCONServer.class.getDeclaredField(name);
-            field.setAccessible(true);
-            return field.get(server);
-        }
-
-        private void write(SocketChannel channel) throws Exception {
-            Method write = RCONServer.class.getDeclaredMethod("write", SelectionKey.class);
-            write.setAccessible(true);
-            try {
-                write.invoke(server, keys.get(channel));
-            } catch (InvocationTargetException failure) {
-                if (failure.getCause() instanceof Exception exception) throw exception;
-                throw failure;
-            }
+        private void write(SocketChannel channel) throws IOException {
+            server.write(keys.get(channel));
         }
 
         @Override
-        public void close() throws Exception {
+        public void close() throws IOException {
             server.close();
-            ((ServerSocketChannel) field("serverChannel")).close();
-            ((Selector) field("selector")).close();
+            server.serverChannel.close();
+            server.selector.close();
         }
     }
 }
