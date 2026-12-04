@@ -114,22 +114,16 @@ class BundleInventoryTest {
     }
 
     @Test
-    @SuppressWarnings("unchecked")
-    void clickAirDropsStoredItemAndUpdatesNbt() throws ReflectiveOperationException {
+    void clickAirDropsStoredItemAndUpdatesNbt() {
         cn.nukkit.Server server = cn.nukkit.Server.getInstance();
         boolean previousPrimary = server.isPrimaryThread();
         Mockito.when(server.isPrimaryThread()).thenReturn(true);
         try {
             // Exercise the accepted canonical carrier and prepared native world item.
-            Class<?> fixtureType = Class.forName(
-                    "cn.nukkit.inventory.transaction.InventoryTransactionPreparedWorldDropTest$Fixture");
-            var constructor = fixtureType.getDeclaredConstructor(cn.nukkit.Server.class);
-            constructor.setAccessible(true);
-            Object fixture = constructor.newInstance(server);
-            Player player = (Player) bundleFixtureField(fixture, "source");
-            PlayerInventory held = (PlayerInventory) bundleFixtureField(fixture, "sourceInventory");
-            var entities = (java.util.Map<Long, cn.nukkit.entity.Entity>)
-                    bundleFixtureField(fixture, "levelEntities");
+            var fixture = new cn.nukkit.inventory.transaction.InventoryTransactionPreparedWorldDropTest.Fixture(server);
+            Player player = fixture.source;
+            PlayerInventory held = fixture.sourceInventory;
+            var entities = fixture.levelEntities;
             Level level = player.getLevel();
 
             ItemBundle bundle = new ItemBundle();
@@ -156,13 +150,6 @@ class BundleInventoryTest {
         } finally {
             Mockito.when(server.isPrimaryThread()).thenReturn(previousPrimary);
         }
-    }
-
-    private static Object bundleFixtureField(Object fixture, String name)
-            throws ReflectiveOperationException {
-        var field = fixture.getClass().getDeclaredField(name);
-        field.setAccessible(true);
-        return field.get(fixture);
     }
 
     @Test

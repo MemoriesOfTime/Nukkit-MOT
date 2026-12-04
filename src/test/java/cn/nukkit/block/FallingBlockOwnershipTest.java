@@ -510,7 +510,7 @@ class FallingBlockOwnershipTest {
 
     static class CustomLevel extends Level {
         int writes;
-        CustomLevel() { super(null, "unused", "unused", LevelDBProvider.class); }
+        CustomLevel(cn.nukkit.Server server, cn.nukkit.level.format.LevelProvider provider) { super(server, provider, true); }
         @Override public boolean setBlock(Vector3 pos, Block block, boolean direct, boolean update) {
             writes++;
             return false;
@@ -525,17 +525,10 @@ class FallingBlockOwnershipTest {
 
     static final class Fixture {
         final Level level;
-        private Level makeLevel(Class<? extends Level> type) { return mock(type, invocation -> {
-            // Baseline calls only public entry points. Future coordinator helpers delegate to native code.
-            if (invocation.getMethod().getName().equals("prepareFallingCell")
-                    || invocation.getMethod().getName().equals("prepareFallingItemDrop")) return invocation.callRealMethod();
-            return org.mockito.Answers.RETURNS_DEFAULTS.answer(invocation);
-        }); }
         final PluginManager plugins = Server.getInstance().getPluginManager();
         final LevelDBProvider provider = mock(LevelDBProvider.class);
         final GameRules rules = GameRules.getDefault();
-        final cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap<Entity> live =
-                new cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap<>();
+        final cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap<Entity> live;
         LevelDBChunk chunk;
         EntityFallingBlock falling;
         Consumer<Event> events = e -> {};
@@ -546,9 +539,19 @@ class FallingBlockOwnershipTest {
         Runnable factoryHook = () -> {};
         final BlockSand source = spy(new BlockSand());
 
+        private Level makeLevel(Class<? extends Level> type) {
+            return cn.nukkit.level.LevelEntityTestHelper.createMockLevel(type, Server.getInstance(), provider, invocation -> {
+                // Baseline calls only public entry points. Future coordinator helpers delegate to native code.
+                if (invocation.getMethod().getName().equals("prepareFallingCell")
+                        || invocation.getMethod().getName().equals("prepareFallingItemDrop")) return invocation.callRealMethod();
+                return org.mockito.Answers.RETURNS_DEFAULTS.answer(invocation);
+            }, Server.getInstance(), provider);
+        }
+
         Fixture() { this(Level.class); }
         Fixture(Class<? extends Level> type) {
             level = makeLevel(type);
+            live = cn.nukkit.level.LevelEntityTestHelper.entities(level);
             reset(plugins);
             assertEquals(type, level.getClass());
             assertEquals(BlockSand.class, source.getClass());
@@ -577,10 +580,6 @@ class FallingBlockOwnershipTest {
             when(provider.getLevel()).thenReturn(level);
             when(provider.getMaximumLayer()).thenReturn(1);
             when(level.getProvider()).thenReturn(provider);
-            set(level, Level.class, "server", Server.getInstance());
-            set(level, Level.class, "provider", provider);
-            set(level, Level.class, "entities", live);
-            set(level, Level.class, "updateEntities", new cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap<Entity>());
             when(level.requireProvider()).thenCallRealMethod();
             chunk = new LevelDBChunk(provider, 0, 0);
             when(level.getChunkIfLoaded(0, 0)).thenReturn(chunk);
@@ -604,9 +603,7 @@ class FallingBlockOwnershipTest {
             when(level.setBlock(any(Vector3.class), any(Block.class), anyBoolean(), anyBoolean())).thenCallRealMethod();
             when(level.setBlock(any(Vector3.class), anyInt(), any(Block.class), anyBoolean(), anyBoolean())).thenCallRealMethod();
             when(level.setBlock(anyInt(), anyInt(), anyInt(), anyInt(), any(Block.class), anyBoolean(), anyBoolean())).thenCallRealMethod();
-            Int2ObjectOpenHashMap<BiConsumer<Block, Block>> callbacks = new Int2ObjectOpenHashMap<>();
-            callbacks.put(1, (before, after) -> afterWrite.accept(before, after));
-            set(level, Level.class, "callbackBlockSet", callbacks);
+            level.addCallbackBlockSet((before, after) -> afterWrite.accept(before, after));
             doAnswer(i -> { events.accept(i.getArgument(0)); return null; }).when(plugins).callEvent(any());
             chunk.setBlock(0, 80, 0, Block.SAND);
             chunk.setBlock(0, 63, 0, Block.STONE);
@@ -641,10 +638,6 @@ class FallingBlockOwnershipTest {
             }).when(batch).put(any(byte[].class), any(byte[].class));
             EntitySerializer.snapshotEntities(batch, chunk);
             return actors[0] + (block(80).getId() == Block.SAND ? 1 : 0) + (block(64).getId() == Block.SAND ? 1 : 0);
-        }
-        static void set(Object target, Class<?> owner, String field, Object value) {
-            try { Field f = owner.getDeclaredField(field); f.setAccessible(true); f.set(target, value); }
-            catch (ReflectiveOperationException error) { throw new AssertionError(error); }
         }
     }
 }

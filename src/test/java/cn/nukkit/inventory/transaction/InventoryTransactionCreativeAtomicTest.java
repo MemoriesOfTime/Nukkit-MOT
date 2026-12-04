@@ -379,9 +379,8 @@ class InventoryTransactionCreativeAtomicTest {
         doAnswer(call -> { callback.run(); return null; })
                 .when(plugins).callEvent(any(InventoryTransactionEvent.class));
     }
-    private static void setType(CreativeInventoryAction action, int type) throws ReflectiveOperationException {
-        Field field = CreativeInventoryAction.class.getDeclaredField("actionType");
-        field.setAccessible(true); field.setInt(action, type);
+    private static void setType(CreativeInventoryAction action, int type) {
+        cn.nukkit.inventory.transaction.action.CreativeInventoryActionTestHelper.setActionType(action, type);
     }
     private static void assertOriginal(Fixture f, InventoryTransaction tx) {
         assertEquals(4, f.inventory.getItem(0).getCount());
@@ -410,8 +409,7 @@ class InventoryTransactionCreativeAtomicTest {
         Fixture(boolean observed) throws Exception {
             PlayerInventory actual = new PlayerInventory(player);
             inventory = observed ? spy(actual) : actual;
-            Field field = Entity.class.getDeclaredField("server");
-            field.setAccessible(true); field.set(player, Server.getInstance());
+            cn.nukkit.entity.EntityTestHelper.setServer(player, Server.getInstance());
             doAnswer(call -> creative.get()).when(player).isCreative();
             doAnswer(call -> version.get()).when(player).getGameVersion();
             doReturn(true).when(player).dataPacket(any(DataPacket.class));

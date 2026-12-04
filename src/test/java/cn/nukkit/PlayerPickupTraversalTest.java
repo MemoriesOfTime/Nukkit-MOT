@@ -22,8 +22,7 @@ import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.*;
 
 class PlayerPickupTraversalTest {
@@ -73,10 +72,7 @@ class PlayerPickupTraversalTest {
         EntityItem delayed = f.add(EntityItem.class, 1);
         when(delayed.getPickupDelay()).thenReturn(10);
         EntityItem deferred = f.add(EntityItem.class, 2);
-        when(deferred.isPublicationDeferred()).thenCallRealMethod();
-        Field publicationDeferred = Entity.class.getDeclaredField("publicationDeferred");
-        publicationDeferred.setAccessible(true);
-        publicationDeferred.setBoolean(deferred, true);
+        when(deferred.isPublicationDeferred()).thenReturn(true);
         f.player.checkNearEntities();
         verify(delayed, never()).close();
         verify(deferred, never()).close();

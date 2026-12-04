@@ -37,14 +37,11 @@ public final class BundleOutputNativeConservationTest {
     private static Server previousServer;
 
     @org.junit.jupiter.api.BeforeAll static void captureServer() {
-        previousServer = Server.getInstance();
         MockServer.init();
     }
 
-    @org.junit.jupiter.api.AfterAll static void restoreServer() throws Exception {
-        Field instance = Server.class.getDeclaredField("instance");
-        instance.setAccessible(true);
-        instance.set(null, previousServer);
+    @org.junit.jupiter.api.AfterAll static void restoreServer() {
+        MockServer.restore();
     }
     private PluginManager previous;
     private boolean previousPrimary;
@@ -54,17 +51,12 @@ public final class BundleOutputNativeConservationTest {
     private Map<Long,Entity> entities;
     private byte[] opaque;
     private final List<RegisteredListener> listeners=new ArrayList<>();
-    private static Object field(Object value,String name) throws Exception {
-        Field f=value.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(value);
-    }
-    @SuppressWarnings("unchecked")
-    @BeforeEach void setup() throws Exception {
+    @BeforeEach void setup() {
         MockServer.init();Server server=Server.getInstance();previousPrimary=server.isPrimaryThread();when(server.isPrimaryThread()).thenReturn(true);previous=server.getPluginManager();
         when(server.getPluginManager()).thenReturn(new PluginManager(server,null));
-        Class<?> type=Class.forName("cn.nukkit.inventory.transaction.InventoryTransactionPreparedWorldDropTest$Fixture");
-        var constructor=type.getDeclaredConstructor(Server.class);constructor.setAccessible(true);Object f=constructor.newInstance(server);
-        player=(Player)field(f,"source");held=(PlayerInventory)field(f,"sourceInventory");
-        destination=(PlayerInventory)field(f,"pickerInventory");entities=(Map<Long,Entity>)field(f,"levelEntities");
+        var f = new cn.nukkit.inventory.transaction.InventoryTransactionPreparedWorldDropTest.Fixture(server);
+        player=f.source;held=f.sourceInventory;
+        destination=f.pickerInventory;entities=f.levelEntities;
         Item unit=Item.get(Item.DIAMOND,0,5);
         unit.setNamedTag(new CompoundTag().putString("opaque","bundle-native-source").putByteArray("bytes",new byte[]{-1,0,42}));opaque=unit.getCompoundTag().clone();
         ItemBundle carrier=new ItemBundle();assertTrue(carrier.getInventory().setItem(0,unit,false));held.setItemForce(0,carrier);
@@ -100,11 +92,9 @@ public final class BundleOutputNativeConservationTest {
         for(Entity entity:entities.values())if(!entity.isClosed()&&entity instanceof EntityItem dropped)count+=units(dropped.getItem());
         System.out.println("BUNDLE_NATIVE_CONSERVATION total="+count);return count;
     }
-    @Test void bundleOutputResetsNativeUsingStartAction() throws Exception {
-        var metadata = new cn.nukkit.entity.data.EntityMetadata()
+    @Test void bundleOutputResetsNativeUsingStartAction() {
+        cn.nukkit.entity.EntityTestHelper.dataProperties(player)
                 .putLong(Entity.DATA_FLAGS, 1L << Entity.DATA_FLAG_ACTION);
-        Field data = Entity.class.getDeclaredField("dataProperties");
-        data.setAccessible(true); data.set(player, metadata);
         doNothing().when(player).setDataFlag(Entity.DATA_FLAGS, Entity.DATA_FLAG_ACTION, false);
         doCallRealMethod().when(player).setUsingItem(anyBoolean());
         player.setUsingItem(true);
@@ -128,10 +118,9 @@ public final class BundleOutputNativeConservationTest {
         assertFalse(clickLikeNativeCaller());assertEquals(5,total());assertTrue(entities.isEmpty());
         assertEquals(5,units(held.getItemInHand()));
     }
-    @Test void throwingCanonicalCarrierWriteDiscardsPreparedOutput() throws Exception {
+    @Test void throwingCanonicalCarrierWriteDiscardsPreparedOutput() {
         held=spy(held);
-        Field inventory=cn.nukkit.entity.EntityHumanType.class.getDeclaredField("inventory");
-        inventory.setAccessible(true);inventory.set(player,held);
+        cn.nukkit.entity.EntityTestHelper.setInventory(player, held);
         doAnswer(call->{call.callRealMethod();throw new IllegalStateException("bundle-write-refused");})
                 .when(held).setItem(anyInt(),any(Item.class),eq(false));
         assertThrows(IllegalStateException.class,this::clickLikeNativeCaller);
