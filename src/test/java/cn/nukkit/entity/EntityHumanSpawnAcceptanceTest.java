@@ -36,7 +36,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
-import java.lang.reflect.Field;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.List;
@@ -62,15 +61,13 @@ class EntityHumanSpawnAcceptanceTest {
     private Consumer<DataPacket> transport = packet -> { };
 
     @BeforeEach
-    void setUp() throws ReflectiveOperationException {
+    void setUp() {
         MockServer.reset();
         server = MockServer.get();
         level = server.getDefaultLevel();
         when(level.getServer()).thenReturn(server);
         when(server.getViewDistance()).thenReturn(2);
-        Field converting = Level.class.getDeclaredField("isBeingConverted");
-        converting.setAccessible(true);
-        converting.setBoolean(level, true);
+        level.isBeingConverted = true;
         doCallRealMethod().when(server).updatePlayerListData(
                 any(UUID.class), anyLong(), anyString(), any(Skin.class), any(Player[].class));
         doCallRealMethod().when(server).updatePlayerListData(
