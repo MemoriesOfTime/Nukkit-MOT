@@ -12,6 +12,7 @@ import cn.nukkit.level.vibration.VibrationManager;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.plugin.PluginManager;
 import cn.nukkit.potion.Effect;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -25,7 +26,13 @@ class EntityEndermanTest {
     @BeforeEach
     void initialize() {
         MockServer.init();
+        MockServer.reset();
         Effect.init();
+    }
+
+    @AfterEach
+    void tearDown() {
+        MockServer.reset();
     }
 
     @Test
@@ -44,6 +51,9 @@ class EntityEndermanTest {
         assertFalse(enderman.attack(hit));
         assertTrue(hit.isCancelled());
         assertEquals(health, enderman.getHealth(), 0.0001f);
+        assertNull(enderman.getLastDamageCause());
+        assertEquals(0, enderman.motionX, 0.0001);
+        assertEquals(0, enderman.motionZ, 0.0001);
         assertTrue(enderman.isAngry());
         verify(enderman).teleport();
         verify(pluginManager).callEvent(hit);
@@ -62,9 +72,10 @@ class EntityEndermanTest {
         float health = enderman.getHealth();
         EntityDamageEvent hit = projectileHit(enderman, 10f);
 
-        assertTrue(enderman.attack(hit));
+        assertFalse(enderman.attack(hit));
         assertTrue(hit.isCancelled());
         assertEquals(health, enderman.getHealth(), 0.0001f);
+        assertNull(enderman.getLastDamageCause());
         assertFalse(enderman.isAngry());
         verify(enderman, never()).teleport();
         verify(pluginManager).callEvent(hit);
@@ -72,13 +83,16 @@ class EntityEndermanTest {
 
     @Test
     void repeatedProjectilesNeverKillTheEnderman() {
-        EntityEnderman enderman = enderman();
+        EntityEnderman enderman = spy(enderman());
+        doNothing().when(enderman).teleport();
         for (int i = 0; i < 20; i++) {
-            enderman.attack(projectileHit(enderman, 9f));
+            assertFalse(enderman.attack(projectileHit(enderman, 9f)));
         }
 
         assertTrue(enderman.isAlive());
         assertEquals(enderman.getMaxHealth(), enderman.getHealth(), 0.0001f);
+        assertNull(enderman.getLastDamageCause());
+        verify(enderman, times(20)).teleport();
     }
 
     @Test
