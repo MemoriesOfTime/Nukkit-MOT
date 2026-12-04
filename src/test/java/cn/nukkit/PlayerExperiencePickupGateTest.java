@@ -1,7 +1,5 @@
 package cn.nukkit;
 
-import cn.nukkit.entity.Entity;
-import cn.nukkit.entity.EntityHumanType;
 import cn.nukkit.entity.item.EntityXPOrb;
 import cn.nukkit.event.inventory.InventoryPickupExperienceEvent;
 import cn.nukkit.inventory.PlayerInventory;
@@ -12,7 +10,6 @@ import cn.nukkit.level.Level;
 import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.plugin.PluginManager;
 import org.junit.jupiter.api.Test;
-import java.lang.reflect.Field;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -197,21 +194,31 @@ class PlayerExperiencePickupGateTest {
         verifyNoInteractions(f.inventory, f.offhand);
     }
 
+    private static class TestPlayer extends Player {
+        private TestPlayer() {
+            super(null, null, null);
+        }
+
+        void configurePickupFixture(Server server, PlayerInventory inventory, PlayerOffhandInventory offhand) {
+            this.server = server;
+            this.inventory = inventory;
+            this.offhandInventory = offhand;
+        }
+    }
+
     private static class Fixture {
         final Server server = mock(Server.class);
         final Level level = mock(Level.class);
-        final Player player = mock(Player.class, CALLS_REAL_METHODS);
+        final TestPlayer player = mock(TestPlayer.class, CALLS_REAL_METHODS);
         final PlayerInventory inventory = mock(PlayerInventory.class);
         final PlayerOffhandInventory offhand = mock(PlayerOffhandInventory.class);
         final EntityXPOrb orb = mock(EntityXPOrb.class);
         final PluginManager plugins = mock(PluginManager.class);
-        Fixture() throws Exception {
+        Fixture() {
             server.experiencePickupEvent = true;
             when(server.getTick()).thenReturn(1);
             when(server.getPluginManager()).thenReturn(plugins);
-            set(Entity.class, player, "server", server);
-            set(EntityHumanType.class, player, "inventory", inventory);
-            set(EntityHumanType.class, player, "offhandInventory", offhand);
+            player.configurePickupFixture(server, inventory, offhand);
             player.spawned = true;
             player.boundingBox = mock(AxisAlignedBB.class);
             when(player.boundingBox.isVectorInside(orb)).thenReturn(true);
@@ -226,11 +233,6 @@ class PlayerExperiencePickupGateTest {
             when(inventory.getArmorItem(anyInt())).thenReturn(Item.AIR_ITEM);
             when(inventory.getItemInHandFast()).thenReturn(Item.AIR_ITEM);
             when(offhand.getItem(0)).thenReturn(Item.AIR_ITEM);
-        }
-        static void set(Class<?> owner, Object target, String name, Object value) throws Exception {
-            Field field = owner.getDeclaredField(name);
-            field.setAccessible(true);
-            field.set(target, value);
         }
     }
 }
