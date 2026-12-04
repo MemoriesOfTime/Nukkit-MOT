@@ -92,15 +92,11 @@ public class InventoryTransaction {
                 return;
             }
 
-            if (!source.isCreative()) {
-                int slot = slotChangeAction.getSlot();
-                if (slotChangeAction.getInventory() == source.getInventory()
-                        && (slot == 36 || slot == 37 || slot == 38 || slot == 39)) {
-                    if (sourceItem.hasEnchantment(Enchantment.ID_BINDING_CURSE)) {
-                        invalid = true;
-                        Server.getInstance().getLogger().debug("Failed to add SlotChangeAction for " + source.getName() + ": armor has binding curse");
-                        return;
-                    }
+            if (!source.isCreative() && isSourcePlayerArmorSlot(slotChangeAction)) {
+                if (sourceItem.hasEnchantment(Enchantment.ID_BINDING_CURSE)) {
+                    invalid = true;
+                    Server.getInstance().getLogger().debug("Failed to add SlotChangeAction for " + source.getName() + ": armor has binding curse");
+                    return;
                 }
             }
 
@@ -317,15 +313,11 @@ public class InventoryTransaction {
                 this.sendInventories();
                 return true;
             }
-            if (action instanceof SlotChangeAction) {
-                if (!source.isCreative()) {
-                    int slot = ((SlotChangeAction) action).getSlot();
-                    if (((SlotChangeAction) action).getInventory() == source.getInventory()
-                            && (slot == 36 || slot == 37 || slot == 38 || slot == 39)) {
-                        if (action.getSourceItem().hasEnchantment(Enchantment.ID_BINDING_CURSE)) {
-                            this.sendInventories();
-                            return false;
-                        }
+            if (action instanceof SlotChangeAction slotChangeAction) {
+                if (!source.isCreative() && isSourcePlayerArmorSlot(slotChangeAction)) {
+                    if (action.getSourceItem().hasEnchantment(Enchantment.ID_BINDING_CURSE)) {
+                        this.sendInventories();
+                        return false;
                     }
                 }
             }
@@ -349,5 +341,18 @@ public class InventoryTransaction {
 
     public boolean checkForItemPart(List<InventoryAction> actions) {
         return false;
+    }
+
+    private boolean isSourcePlayerArmorSlot(SlotChangeAction slotChangeAction) {
+        int slot = slotChangeAction.getSlot();
+        if (slot < 36 || slot > 39) {
+            return false;
+        }
+        Inventory inventory = slotChangeAction.getInventory();
+        if (inventory == null) {
+            return false;
+        }
+        return inventory == this.source.getInventory()
+                || (inventory instanceof PlayerInventory && inventory.getHolder() == this.source);
     }
 }
