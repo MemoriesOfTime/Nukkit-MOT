@@ -1931,6 +1931,9 @@ public abstract class Entity extends Location implements Metadatable {
                         inv.decreaseCount(inv.getHeldItemIndex());
                     }
 
+                    // EntityLiving.attack cannot start its hurt window when rescue returns false.
+                    p.attackTime = Math.max(p.attackTime, source.getAttackCooldown());
+                    this.scheduleUpdate();
                     source.setCancelled(true);
                     return false;
                 }
@@ -3165,6 +3168,13 @@ public abstract class Entity extends Location implements Metadatable {
         return true;
     }
 
+    protected void handleBlockCollision(Block block) {
+        block.onEntityCollide(this);
+        if (block.getLevel().getBlockIdAt(block.getFloorX(), block.getFloorY(), block.getFloorZ(), 1) != Block.AIR) {
+            block.getLevelBlockAtLayer(1).onEntityCollide(this);
+        }
+    }
+
     protected void checkBlockCollision() {
         if (this.noClip) {
             return;
@@ -3172,7 +3182,6 @@ public abstract class Entity extends Location implements Metadatable {
 
         Vector3 vector = new Vector3(0, 0, 0);
         boolean portal = false;
-        boolean powderSnow = false;
 
         for (Block block : getCollisionHelper().getCollisionBlocks()) {
             if (block.getId() == Block.NETHER_PORTAL) {
@@ -3180,13 +3189,7 @@ public abstract class Entity extends Location implements Metadatable {
                 continue;
             }
 
-            if (block.getId() == Block.POWDER_SNOW) {
-                portal = true;
-                continue;
-            }
-
-            block.onEntityCollide(this);
-            block.getLevelBlockAtLayer(1).onEntityCollide(this);
+            this.handleBlockCollision(block);
             block.addVelocityToEntity(this, vector);
         }
 
@@ -3835,17 +3838,13 @@ public abstract class Entity extends Location implements Metadatable {
     }
 
     public void setFreezingTicks(int ticks) {
-        if (ticks < 0) this.freezingTicks = 0;
-        else if (ticks > 140) this.freezingTicks = 140;
-        else this.freezingTicks = ticks;
-        setFreezingEffectStrength(ticks / 140f);
+        int clamped = Math.max(0, Math.min(140, ticks));
+        this.freezingTicks = clamped;
+        setFreezingEffectStrength(clamped / 140f);
     }
 
     public void addFreezingTicks(int increments) {
-        if (freezingTicks + increments < 0) this.freezingTicks = 0;
-        else if (freezingTicks + increments > 140) this.freezingTicks = 140;
-        else this.freezingTicks += increments;
-        setFreezingEffectStrength(this.freezingTicks / 140f);
+        setFreezingTicks(this.freezingTicks + increments);
     }
 
     private boolean validateAndSetIntProperty(String identifier, int value) {
