@@ -1,16 +1,13 @@
 package cn.nukkit.inventory.request;
 
 import cn.nukkit.Player;
-import cn.nukkit.inventory.CraftingRecipe;
 import cn.nukkit.inventory.MultiRecipe;
 import cn.nukkit.inventory.PlayerUIComponent;
 import cn.nukkit.inventory.Recipe;
 import cn.nukkit.item.Item;
 import cn.nukkit.network.protocol.types.inventory.ContainerSlotType;
 import cn.nukkit.network.protocol.types.inventory.FullContainerName;
-import cn.nukkit.network.protocol.types.inventory.itemstack.request.action.CraftRecipeAction;
 import cn.nukkit.network.protocol.types.inventory.itemstack.request.action.CreateAction;
-import cn.nukkit.network.protocol.types.inventory.itemstack.request.action.ItemStackRequestAction;
 import cn.nukkit.network.protocol.types.inventory.itemstack.request.action.ItemStackRequestActionType;
 import cn.nukkit.network.protocol.types.inventory.itemstack.response.ItemStackResponseContainer;
 import cn.nukkit.network.protocol.types.inventory.itemstack.response.ItemStackResponseSlot;
@@ -35,6 +32,16 @@ public class CreateActionProcessor implements ItemStackRequestActionProcessor<Cr
     /** 本请求内已被 Create 的输出下标，防止重复 Create+Place 复制产物 */
     public static final String CREATED_SLOTS_KEY = "createdSlots";
 
+    /** Marks slot 0 as already materialized directly in CREATED_OUTPUT by a single-output craft/workstation action. */
+    static void markSingleOutputCreated(ItemStackRequestContext context) {
+        Set<Integer> createdSlots = context.get(CREATED_SLOTS_KEY);
+        if (createdSlots == null) {
+            createdSlots = new HashSet<>();
+            context.put(CREATED_SLOTS_KEY, createdSlots);
+        }
+        createdSlots.add(0);
+    }
+
     @Override
     public ItemStackRequestActionType getType() {
         return ItemStackRequestActionType.CREATE;
@@ -44,18 +51,7 @@ public class CreateActionProcessor implements ItemStackRequestActionProcessor<Cr
     public ActionResponse handle(CreateAction action, Player player, ItemStackRequestContext context) {
         Recipe recipe = context.get(RECIPE_DATA_KEY);
         if (recipe == null) {
-            // Look back through the request for a CraftRecipeAction
-            Optional<ItemStackRequestAction> cra = Arrays.stream(context.getItemStackRequest().getActions())
-                    .filter(a -> a instanceof CraftRecipeAction)
-                    .findFirst();
-            if (cra.isEmpty()) {
-                return context.error();
-            }
-            int recipeNetId = ((CraftRecipeAction) cra.get()).getRecipeNetworkId();
-            recipe = player.getServer().getCraftingManager().getRecipeByNetworkId(recipeNetId);
-            if (recipe == null) {
-                return context.error();
-            }
+            return context.error();
         }
 
         List<Item> results;
@@ -66,17 +62,25 @@ public class CreateActionProcessor implements ItemStackRequestActionProcessor<Cr
             }
         } else {
             List<Item> storedOutputs = context.get(RECIPE_OUTPUTS_KEY);
-            if (storedOutputs != null) {
-                results = storedOutputs;
-            } else if (recipe instanceof CraftingRecipe craftingRecipe) {
-                results = craftingRecipe.getAllResults();
-            } else {
-                results = List.of(recipe.getResult());
+            if (storedOutputs == null || storedOutputs.isEmpty()) {
+                return context.error();
             }
+            results = storedOutputs;
         }
         int slot = action.getSlot();
         if (slot < 0 || slot >= results.size()) {
             return context.error();
+        }
+
+        if (recipe instanceof MultiRecipe
+                && slot == 0
+                && context.has(CraftResultDeprecatedActionProcessor.DEPRECATED_STAGED_NET_ID_KEY)) {
+            int stagedNetId = context.get(CraftResultDeprecatedActionProcessor.DEPRECATED_STAGED_NET_ID_KEY);
+            int stagedCount = context.get(CraftResultDeprecatedActionProcessor.DEPRECATED_STAGED_COUNT_KEY);
+            Item current = player.getUIInventory().getItem(PlayerUIComponent.CREATED_ITEM_OUTPUT_UI_SLOT);
+            if (current.isNull() || current.getStackNetId() != stagedNetId || current.getCount() != stagedCount) {
+                return context.error();
+            }
         }
 
         Set<Integer> createdSlots = context.get(CREATED_SLOTS_KEY);
