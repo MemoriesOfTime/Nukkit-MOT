@@ -54,6 +54,10 @@ class LevelGeneratorRetentionTest {
         set(level, "provider", provider);
         set(level, "providerLock", new ReentrantReadWriteLock());
         set(level, "pendingChunkLoads", new java.util.concurrent.ConcurrentHashMap<>());
+        // Objenesis 不跑字段初始化器：并行 tick 关闭路径依赖的锁与重试计数器须显式补齐
+        // Objenesis skips field initializers: the parallel-tick close path needs its lock and retry counter
+        set(level, "lifecycleLock", new Object());
+        set(level, "closeRetries", new AtomicInteger());
         set(level, "generatorClass", TestGenerator.class);
         set(level, "generators", new WeakHashMap<Thread, Generator>());
         set(level, "dimensionData", new DimensionData(0, -64, 319));

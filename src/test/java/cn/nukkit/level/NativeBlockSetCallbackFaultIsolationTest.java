@@ -157,6 +157,9 @@ public final class NativeBlockSetCallbackFaultIsolationTest {
 
         private Fixture() throws ReflectiveOperationException {
             field(level, "callbackBlockSet", callbacks);
+            // mock 不跑字段初始化器：回调快照为空数组而非 null（空注册表也要能安全迭代）
+            // The mock skips field initializers: the callback snapshot must be an empty array, not null
+            field(level, "callbackBlockSetSnapshot", new BiConsumer[0]);
             field(level, "provider", provider);
             doCallRealMethod().when(level).addCallbackBlockSet(
                     org.mockito.ArgumentMatchers.<BiConsumer<Block, Block>>any());

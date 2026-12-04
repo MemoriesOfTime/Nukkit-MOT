@@ -155,13 +155,9 @@ public class PopulationTask extends AsyncTask {
         if (level != null) {
             if (!this.state) {
                 BaseFullChunk centerChunk = this.centerChunk;
-                // Decorated but unlit: retry light only
-                if (!this.isPopulated && centerChunk != null && centerChunk.isPopulated()
-                        && !centerChunk.isLightPopulated()) {
-                    level.scheduleChunkLightRetry(this.centerX, this.centerZ, centerChunk);
-                    return;
-                }
-                level.abandonChunkPopulation(this.centerX, this.centerZ);
+                // 失败收敛会改 population 记账/3×3 锁，与 populateChunk 一样须在世界线程执行
+                // Failure settling mutates population bookkeeping and 3x3 locks; hop to the level thread like populateChunk
+                level.runGenerationCallbacks(() -> this.settleFailedPopulation(level, centerChunk));
                 return;
             }
 
@@ -171,13 +167,30 @@ public class PopulationTask extends AsyncTask {
                 return;
             }
 
-            for (BaseFullChunk chunk : this.chunks) {
-                if (chunk != null) {
-                    level.generateChunkCallback(chunk.getX(), chunk.getZ(), chunk);
+            // 9 个回调捆绑为单任务投递：逐个投递时世界线程可在邻居与中心回调之间插入完整
+            // tick，丢失 master 同线程连续执行的序列原子性
+            // Bundle all callbacks into one task: offered one by one, the level thread can
+            // run a full tick between neighbour and center callbacks, losing the sequence
+            // atomicity master had on a single thread
+            level.runGenerationCallbacks(() -> {
+                for (BaseFullChunk chunk : this.chunks) {
+                    if (chunk != null) {
+                        level.generateChunkCallback(chunk.getX(), chunk.getZ(), chunk, true);
+                    }
                 }
-            }
 
-            level.generateChunkCallback(centerChunk.getX(), centerChunk.getZ(), centerChunk, isPopulated);
+                level.generateChunkCallback(centerChunk.getX(), centerChunk.getZ(), centerChunk, isPopulated);
+            });
         }
+    }
+
+    private void settleFailedPopulation(Level level, BaseFullChunk centerChunk) {
+        // Decorated but unlit: retry light only
+        if (!this.isPopulated && centerChunk != null && centerChunk.isPopulated()
+                && !centerChunk.isLightPopulated()) {
+            level.scheduleChunkLightRetry(this.centerX, this.centerZ, centerChunk);
+            return;
+        }
+        level.abandonChunkPopulation(this.centerX, this.centerZ);
     }
 }

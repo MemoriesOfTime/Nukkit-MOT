@@ -79,6 +79,12 @@ public class AsyncChunkLoadTest {
         setField(level, "playerLoaders", new Long2ObjectNonBlockingMap<>());
         setField(level, "loaders", new Int2ObjectOpenHashMap<>());
         setField(level, "loaderCounter", new Int2IntOpenHashMap());
+        setField(level, "chunkLoaderRegistryLock", new Object());
+        // mock 不跑字段初始化器：并行 tick 关闭路径依赖的锁/重试计数器/generator 缓存须显式补齐
+        // The mock skips field initializers: the parallel-tick close path needs the lock, retry counter and generator cache
+        setField(level, "lifecycleLock", new Object());
+        setField(level, "closeRetries", new AtomicInteger());
+        setField(level, "generators", new java.util.WeakHashMap<>());
         return level;
     }
 

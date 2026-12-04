@@ -55,6 +55,10 @@ class LevelClosePendingReadTest {
         set(level, "pendingChunkLoads", new ConcurrentHashMap<>());
         set(level, "completedChunkLoads", new ConcurrentLinkedQueue<>());
         set(level, "generators", java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>()));
+        // mock 不跑字段初始化器：并行 tick 关闭路径依赖的锁与重试计数器须显式补齐
+        // The mock skips field initializers: the parallel-tick close path needs its lock and retry counter
+        set(level, "lifecycleLock", new Object());
+        set(level, "closeRetries", new java.util.concurrent.atomic.AtomicInteger());
         set(level, "autoSave", true);
         doReturn(true).when(level).save(true);
 

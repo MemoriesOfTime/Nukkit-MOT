@@ -43,6 +43,12 @@ class LightPopulationTaskTest {
         when(live.isPopulated()).thenReturn(true);
         when(level.getChunkIfLoaded(3, 5)).thenReturn(live);
         when(level.completeChunkLightRetry(eq(3), eq(5), any(), same(populationReceipt))).thenReturn(true);
+        // runGenerationCallbacks 是并行 tick 的派发器；mock 下须内联执行，否则完成回调永不到达
+        // runGenerationCallbacks is the parallel-tick dispatcher; the mock must run it inline
+        doAnswer(call -> {
+            ((Runnable) call.getArgument(0)).run();
+            return null;
+        }).when(level).runGenerationCallbacks(any());
     }
 
     @Test
