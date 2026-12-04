@@ -13,11 +13,12 @@ import cn.nukkit.item.ItemSwordWood;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.vibration.VibrationManager;
 import cn.nukkit.math.SimpleAxisAlignedBB;
+import cn.nukkit.network.SourceInterface;
 import cn.nukkit.potion.Effect;
 import com.google.gson.Gson;
 import java.io.InputStreamReader;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
 import java.util.List;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
@@ -102,13 +103,12 @@ class VanillaMeleeWeaponDamageTest {
     }
 
     private static Player player() {
-        Player player = mock(Player.class);
+        Player player = mock(Player.class, withSettings().useConstructor(
+                mock(SourceInterface.class), 1L, new InetSocketAddress("127.0.0.1", 1)));
         Entity entity = player;
         entity.server = MockServer.get();
         entity.health = 20;
         entity.absorption = 0;
-        field(player, "hasSpawned", new HashMap<>());
-        field(player, "effects", new HashMap<>());
         player.protocol = 2193;
         Level level = mock(Level.class);
         entity.level = level;
@@ -129,21 +129,5 @@ class VanillaMeleeWeaponDamageTest {
         doCallRealMethod().when(player).setLastDamageCause(any());
         when(player.getLastDamageCause()).thenCallRealMethod();
         return player;
-    }
-
-    private static void field(Object target, String name, Object value) {
-        for (Class<?> owner = target.getClass(); owner != null; owner = owner.getSuperclass()) {
-            try {
-                var field = owner.getDeclaredField(name);
-                field.setAccessible(true);
-                field.set(target, value);
-                return;
-            } catch (NoSuchFieldException ignored) {
-                // The native owner may sit above Mockito's generated class.
-            } catch (IllegalAccessException failure) {
-                throw new AssertionError(failure);
-            }
-        }
-        throw new AssertionError(name);
     }
 }
