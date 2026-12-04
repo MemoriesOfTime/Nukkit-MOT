@@ -4,6 +4,7 @@ import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemBlock;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.Position;
+import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
 import cn.nukkit.math.BlockFace.Axis;
@@ -269,6 +270,7 @@ public class BlockNetherPortal extends BlockFlowable implements Faceable {
     }
 
     public static Position getSafePortal(Position portal) {
+        clearPortalExit(portal);
         Level level = portal.getLevel();
         Vector3 down = portal.down();
         while (level.getBlockIdAt(down.getFloorX(), down.getFloorY(), down.getFloorZ()) == NETHER_PORTAL) {
@@ -278,18 +280,50 @@ public class BlockNetherPortal extends BlockFlowable implements Faceable {
         return Position.fromObject(down.up(), portal.getLevel());
     }
 
+    /**
+     * How far, in blocks along X and Z, an existing portal is searched on the other side.
+     */
+    private static final int PORTAL_SEARCH_RADIUS = 128;
+
+    /**
+     * Maximum Chebyshev chunk ring around the origin where the main thread may load
+     * inactive chunks from disk.
+     *
+     * <p>Coordinate scaling loses at most seven blocks, so a portal on the return side
+     * always lies in the origin chunk or an immediate neighbour (3x3 = at most 9 chunks).
+     */
+    private static final int PORTAL_DISK_LOAD_CHUNK_RADIUS = 1;
+
+    /**
+     * Searches chunks in expanding Chebyshev rings around {@code pos} (within the
+     * {@value #PORTAL_SEARCH_RADIUS}-block horizontal window) and returns the closest
+     * portal block found in the first matching chunk.
+     *
+     * <p>Off the server thread, only already-loaded generated chunks are inspected via
+     * {@link Level#getChunkIfLoaded(int, int)}; no chunks are loaded from disk and no
+     * world state is mutated. On the server thread, cold disk loads are strictly bounded
+     * to {@value #PORTAL_DISK_LOAD_CHUNK_RADIUS} chunk rings around the origin and
+     * ungenerated chunks are never generated on the spot.
+     */
     public static Position findNearestPortal(Position pos) {
         Level level = pos.getLevel();
-        Position found = null;
+        int originX = pos.getFloorX();
+        int originY = pos.getFloorY();
+        int originZ = pos.getFloorZ();
+        int originChunkX = originX >> 4;
+        int originChunkZ = originZ >> 4;
+        int chunkRadius = (PORTAL_SEARCH_RADIUS >> 4) + 1;
 
-        for (int xx = -128; xx <= 128; xx++) {
-            for (int zz = -128; zz <= 128; zz++) {
-                for (int y = 0; y  < level.getMaxBlockY(); y++) {
-                    int x = pos.getFloorX() + xx, z = pos.getFloorZ() + zz;
-                    if (level.getBlockIdAt(x, y, z) == NETHER_PORTAL) {
-                        found = new Position(x, y, z, level);
-                        break;
+        Position found = null;
+        for (int ring = 0; ring <= chunkRadius && found == null; ring++) {
+            for (int chunkX = originChunkX - ring; chunkX <= originChunkX + ring && found == null; chunkX++) {
+                for (int chunkZ = originChunkZ - ring; chunkZ <= originChunkZ + ring && found == null; chunkZ++) {
+                    if (Math.max(Math.abs(chunkX - originChunkX), Math.abs(chunkZ - originChunkZ)) != ring) {
+                        continue;
                     }
+                    found = findPortalInChunk(
+                            level, chunkX, chunkZ, originX, originY, originZ,
+                            ring <= PORTAL_DISK_LOAD_CHUNK_RADIUS);
                 }
             }
         }
@@ -297,27 +331,150 @@ public class BlockNetherPortal extends BlockFlowable implements Faceable {
         if (found == null) {
             return null;
         }
-        Vector3 up = found.up();
+        // Only the server thread may mutate live block state. Async player lookups
+        // defer exit clearing to getSafePortal on the main thread after revalidation.
+        if (level.getServer().isPrimaryThread()) {
+            clearPortalExit(found);
+        }
+        return found;
+    }
+
+    /** Revalidate a portal candidate without loading a chunk or trusting a stale frame. */
+    public static boolean isPortalLoaded(Position portal) {
+        if (portal == null || portal.level == null) {
+            return false;
+        }
+        BaseFullChunk chunk = portal.level.getChunkIfLoaded(portal.getFloorX() >> 4, portal.getFloorZ() >> 4);
+        return usablePortalChunk(chunk)
+                && chunk.getBlockId(portal.getFloorX() & 15, portal.getFloorY(), portal.getFloorZ() & 15) == NETHER_PORTAL;
+    }
+
+    /**
+     * Checks that the 3x3 chunk footprint around {@code portal} is mounted and generated
+     * before inspecting terrain or constructing a new portal frame.
+     */
+    public static boolean isPortalDestinationReady(Position portal) {
+        if (portal == null || portal.level == null) {
+            return false;
+        }
+        int cx = portal.getFloorX() >> 4;
+        int cz = portal.getFloorZ() >> 4;
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                if (!usablePortalChunk(portal.level.getChunkIfLoaded(cx + dx, cz + dz))) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static boolean usablePortalChunk(BaseFullChunk chunk) {
+        return chunk != null && chunk.isGenerated();
+    }
+
+    private static void clearPortalExit(Position portal) {
+        Level level = portal.level;
+        if (!level.getServer().isPrimaryThread()) {
+            throw new IllegalStateException("Portal exits require the server thread");
+        }
+        Vector3 up = portal.up();
         int x = up.getFloorX(), y = up.getFloorY(), z = up.getFloorZ();
         int id = level.getBlockIdAt(x, y, z);
         if (id != AIR && id != OBSIDIAN && id != NETHER_PORTAL) {
             for (int xx = -1; xx < 4; xx++) {
-                for (int yy = 1; yy < 4; yy++)  {
+                for (int yy = 1; yy < 4; yy++) {
                     for (int zz = -1; zz < 3; zz++) {
                         level.setBlockAt(x + xx, y + yy, z + zz, AIR);
                     }
                 }
             }
         }
-        return found;
     }
 
+    private static Position findPortalInChunk(
+            Level level, int chunkX, int chunkZ,
+            int originX, int originY, int originZ, boolean mayLoadFromDisk) {
+        // Level#getChunk(..., false) synchronously loads and mounts cold chunks from disk.
+        // Worker threads must never load or mount chunks; even on the server thread, disk
+        // loads are strictly limited to the immediate origin neighbourhood.
+        BaseFullChunk chunk = level.getChunkIfLoaded(chunkX, chunkZ);
+        if (chunk == null) {
+            if (!mayLoadFromDisk || !level.getServer().isPrimaryThread()
+                    || !level.loadChunk(chunkX, chunkZ, false)) {
+                return null;
+            }
+            chunk = level.getChunkIfLoaded(chunkX, chunkZ);
+        }
+        if (!usablePortalChunk(chunk)) {
+            return null;
+        }
+
+        int baseX = chunkX << 4;
+        int baseZ = chunkZ << 4;
+        int minY = level.getMinBlockY();
+        int maxY = level.getMaxBlockY();
+        Position best = null;
+        long bestDistSq = Long.MAX_VALUE;
+        for (int x = 0; x < 16; x++) {
+            int wx = baseX + x;
+            long dx = (long) wx - originX;
+            if (Math.abs(dx) > PORTAL_SEARCH_RADIUS) {
+                continue;
+            }
+            for (int z = 0; z < 16; z++) {
+                int wz = baseZ + z;
+                long dz = (long) wz - originZ;
+                if (Math.abs(dz) > PORTAL_SEARCH_RADIUS) {
+                    continue;
+                }
+                for (int y = minY; y < maxY; y++) {
+                    if (chunk.getBlockId(x, y, z) == NETHER_PORTAL) {
+                        long dy = (long) y - originY;
+                        long distSq = dx * dx + dy * dy + dz * dz;
+                        if (distSq < bestDistSq) {
+                            bestDistSq = distSq;
+                            best = new Position(wx, y, wz, level);
+                        }
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
+    /**
+     * How far up and down a footing for a freshly built portal is searched.
+     */
+    private static final int PORTAL_GROUND_SEARCH = 96;
+
+    /**
+     * Builds a portal frame around the given position.
+     *
+     * <p>Preserves the original {@code void} signature for plugin binary compatibility;
+     * callers that need the actual ground-adjusted frame origin should use
+     * {@link #spawnPortalAndGetPosition(Position)}.
+     */
     public static void spawnPortal(Position pos) {
+        spawnPortalAndGetPosition(pos);
+    }
+
+    /**
+     * Builds a portal frame around the given position and returns the actual frame origin.
+     *
+     * <p>The incoming Y is the mirrored entry height and may sit in mid-air or inside lava.
+     * The frame is therefore lowered onto the first solid footing below {@code pos}, or
+     * raised onto the first footing above it, and stays at the clamped height only when no
+     * footing is found within {@value #PORTAL_GROUND_SEARCH} blocks.
+     */
+    public static Position spawnPortalAndGetPosition(Position pos) {
         Level lvl = pos.level;
-        int x = pos.getFloorX(), y = pos.getFloorY(), z = pos.getFloorZ();
+        int x = pos.getFloorX(), z = pos.getFloorZ();
+        int y = frameHeightFor(lvl, x, pos.getFloorY(), z);
+        Position spawned = new Position(x, y, z, lvl);
 
         for (int xx = -1; xx < 4; xx++) {
-            for (int yy = 1; yy < 4; yy++)  {
+            for (int yy = 1; yy < 4; yy++) {
                 for (int zz = -1; zz < 3; zz++) {
                     lvl.setBlockAt(x + xx, y + yy, z + zz, AIR);
                 }
@@ -361,6 +518,107 @@ public class BlockNetherPortal extends BlockFlowable implements Faceable {
         lvl.setBlockAt(x + 1, y, z, OBSIDIAN);
         lvl.setBlockAt(x + 2, y, z, OBSIDIAN);
         lvl.setBlockAt(x + 3, y, z, OBSIDIAN);
+
+        sealPortalSite(lvl, spawned.getFloorX(), spawned.getFloorY(), spawned.getFloorZ());
+
+        return spawned;
+    }
+
+    /**
+     * Makes the ground a fresh frame stands on safe to arrive at.
+     *
+     * <p>Lays a solid obsidian platform beneath the cleared arrival box and replaces
+     * surrounding liquids with solid rock while draining liquid inside the arrival box.
+     */
+    private static void sealPortalSite(Level level, int x, int y, int z) {
+        for (int xx = -1; xx < 4; xx++) {
+            for (int zz = -1; zz < 3; zz++) {
+                if (!isSolidAt(level, x + xx, y, z + zz)) {
+                    level.setBlockAt(x + xx, y, z + zz, OBSIDIAN);
+                }
+            }
+        }
+
+        int filler = level.getDimension() == Level.DIMENSION_NETHER ? NETHERRACK : STONE;
+        for (int xx = -2; xx < 5; xx++) {
+            for (int zz = -2; zz < 4; zz++) {
+                for (int yy = 0; yy <= 5; yy++) {
+                    int id = level.getBlockIdAt(x + xx, y + yy, z + zz);
+                    if (!Block.isLava(id) && !Block.isWater(id)) {
+                        continue;
+                    }
+                    boolean shell = xx == -2 || xx == 4 || zz == -2 || zz == 3 || yy == 0 || yy == 5;
+                    level.setBlockAt(x + xx, y + yy, z + zz, shell ? filler : AIR);
+                }
+            }
+        }
+    }
+
+    /**
+     * Computes the portal floor Y for a frame requested at the given position.
+     *
+     * <p>The portal frame spans {@code [floorY, floorY + 4]}, so in the Nether the floor
+     * is capped at {@code 122} (footing {@code <= 121}) to keep the top obsidian cap at
+     * {@code <= 126} strictly beneath the bedrock roof at {@code Y = 127}.
+     */
+    private static int frameHeightFor(Level level, int x, int y, int z) {
+        int minFloorY = level.getMinBlockY() + 1;
+        int maxFloorY = level.getMaxBlockY() - 5;
+        if (level.getDimension() == Level.DIMENSION_NETHER) {
+            maxFloorY = Math.min(maxFloorY, 122);
+        }
+        if (maxFloorY <= minFloorY) {
+            return y;
+        }
+
+        int maxFootingY = maxFloorY - 1;
+        int minFootingY = level.getMinBlockY();
+        int fallbackFloorY = Math.max(minFloorY, Math.min(maxFloorY, y));
+        int startFooting = Math.max(minFootingY, Math.min(maxFootingY, y));
+
+        for (int yy = startFooting; yy >= Math.max(minFootingY, startFooting - PORTAL_GROUND_SEARCH); yy--) {
+            if (hasFooting(level, x, yy, z)) {
+                return yy + 1;
+            }
+        }
+        for (int yy = startFooting + 1; yy <= Math.min(maxFootingY, startFooting + PORTAL_GROUND_SEARCH); yy++) {
+            if (hasFooting(level, x, yy, z)) {
+                return yy + 1;
+            }
+        }
+        return fallbackFloorY;
+    }
+
+    /**
+     * Checks whether the portal columns have solid ground at {@code y} and four blocks
+     * of non-solid, non-liquid headroom above it.
+     */
+    private static boolean hasFooting(Level level, int x, int y, int z) {
+        if (!isSolidAt(level, x + 1, y, z + 1) && !isSolidAt(level, x + 2, y, z + 1)) {
+            return false;
+        }
+        for (int yy = 1; yy <= 4; yy++) {
+            if (isBlockedAt(level, x + 1, y + yy, z + 1) || isBlockedAt(level, x + 2, y + yy, z + 1)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isBlockedAt(Level level, int x, int y, int z) {
+        int id = level.getBlockIdAt(x, y, z);
+        if (id == AIR || id == NETHER_PORTAL) {
+            return false;
+        }
+        return Block.isBlockSolidById(id) || Block.isLava(id) || Block.isWater(id);
+    }
+
+    private static boolean isSolidAt(Level level, int x, int y, int z) {
+        int id = level.getBlockIdAt(x, y, z);
+        if (id == AIR || id == NETHER_PORTAL) {
+            return false;
+        }
+        return Block.isBlockSolidById(id);
     }
 
     @Override
