@@ -177,8 +177,11 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
     @Override
     public boolean setFullBlockId(int x, int y, int z, int layer, int fullId) {
         int Y = y >> 4;
+        if (fullId == 0 && canSkipEmptyAirWrite(Y)) {
+            removeInvalidTile(x, y, z);
+            return false;
+        }
         try {
-            if (fullId == 0 && canSkipEmptyAirWrite(Y)) return false;
             setChanged();
             return this.getSection(Y).setFullBlockId(x, y & 0x0f, z, layer, fullId);
         } catch (ChunkException e) {
@@ -201,8 +204,11 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
     @Override
     public boolean setBlockAtLayer(int x, int y, int z, int layer, int blockId, int meta) {
         int Y = y >> 4;
+        if (blockId == 0 && canSkipEmptyAirWrite(Y)) {
+            removeInvalidTile(x, y, z);
+            return false;
+        }
         try {
-            if (blockId == 0 && canSkipEmptyAirWrite(Y)) return false;
             setChanged();
             return this.getSection(Y).setBlockAtLayer(x, y & 0x0f, z, layer, blockId, meta);
         } catch (ChunkException e) {
