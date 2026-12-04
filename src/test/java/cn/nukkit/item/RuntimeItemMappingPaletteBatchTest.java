@@ -10,7 +10,6 @@ import cn.nukkit.utils.BinaryStream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -153,14 +152,8 @@ class RuntimeItemMappingPaletteBatchTest {
         return item;
     }
 
-    @SuppressWarnings("unchecked")
-    private static CountingMapping copyOf(RuntimeItemMapping source) throws Exception {
-        Field entries = RuntimeItems.class.getDeclaredField("mappingEntries");
-        entries.setAccessible(true);
-        Field version = RuntimeItemMapping.class.getDeclaredField("gameVersion");
-        version.setAccessible(true);
-        var mapping = new CountingMapping((Map<String, RuntimeItems.MappingEntry>) entries.get(null),
-                (GameVersion) version.get(source));
+    private static CountingMapping copyOf(RuntimeItemMapping source) {
+        var mapping = new CountingMapping(RuntimeItems.getMappingEntries(), source.getGameVersion());
         // Item.init may add vanilla string entries after the mapping constructor.
         mapping.getItemPaletteEntries().clear();
         mapping.getItemPaletteEntries().addAll(source.getItemPaletteEntries());
@@ -169,11 +162,8 @@ class RuntimeItemMappingPaletteBatchTest {
         return mapping;
     }
 
-    @SuppressWarnings("unchecked")
-    private static Map<String, CustomItemDefinition> definitions() throws Exception {
-        Field definitions = Item.class.getDeclaredField("CUSTOM_ITEM_DEFINITIONS");
-        definitions.setAccessible(true);
-        return (Map<String, CustomItemDefinition>) definitions.get(null);
+    private static Map<String, CustomItemDefinition> definitions() {
+        return Item.customItemDefinitions();
     }
 
     // Eager encoder contract before batching: entry order, IDs and component bits stay exact.

@@ -1079,6 +1079,10 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
         return CUSTOM_ITEM_DEFINITIONS.get(namespaceId);
     }
 
+    static Map<String, CustomItemDefinition> customItemDefinitions() {
+        return CUSTOM_ITEM_DEFINITIONS;
+    }
+
     public static Item get(int id) {
         return get(id, 0);
     }

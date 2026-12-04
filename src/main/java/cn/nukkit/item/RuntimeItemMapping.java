@@ -636,6 +636,10 @@ public class RuntimeItemMapping {
         return this.protocolId;
     }
 
+    GameVersion getGameVersion() {
+        return this.gameVersion;
+    }
+
     @Data
     public static class LegacyEntry {
         private final int legacyId;
