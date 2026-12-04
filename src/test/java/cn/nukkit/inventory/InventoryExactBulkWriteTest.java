@@ -11,7 +11,6 @@ import cn.nukkit.item.*;
 import cn.nukkit.level.Level;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.network.protocol.DataPacket;
-import java.lang.reflect.Field;
 import java.util.*;
 import java.util.concurrent.atomic.*;
 import org.junit.jupiter.api.*;
@@ -169,8 +168,8 @@ class InventoryExactBulkWriteTest {
   final Player player=mock(Player.class,CALLS_REAL_METHODS);final PlayerInventory inventory;final AtomicInteger dropped=new AtomicInteger();
   Fixture(boolean spying)throws Exception{
    inventory=spying?spy(new PlayerInventory(player)):new PlayerInventory(player);
-   Field srv=Entity.class.getDeclaredField("server");srv.setAccessible(true);srv.set(player,Server.getInstance());
-   Field inv=EntityHumanType.class.getDeclaredField("inventory");inv.setAccessible(true);inv.set(player,inventory);
+   EntityTestFixtureAccess.setServer(player, Server.getInstance());
+   EntityTestFixtureAccess.setInventory(player, inventory);
    player.spawned=true;doReturn(true).when(player).isAlive();doReturn(true).when(player).isOnline();doReturn(false).when(player).isSpectator();doReturn(false).when(player).isCreative();
    doReturn(true).when(player).dataPacket(any(DataPacket.class));doReturn(0).when(player).getWindowId(any());doReturn(Collections.emptyMap()).when(player).getViewers();
    Level level=mock(Level.class);player.level=level;doAnswer(c->{dropped.addAndGet(((Item)c.getArgument(1)).getCount());return null;}).when(level).dropItem(any(Vector3.class),any(Item.class));

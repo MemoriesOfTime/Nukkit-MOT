@@ -3,8 +3,7 @@ package cn.nukkit.inventory.transaction;
 import cn.nukkit.MockServer;
 import cn.nukkit.Player;
 import cn.nukkit.Server;
-import cn.nukkit.entity.Entity;
-import cn.nukkit.entity.EntityHumanType;
+import cn.nukkit.entity.EntityTestFixtureAccess;
 import cn.nukkit.entity.item.EntityItem;
 import cn.nukkit.blockentity.BlockEntityFurnace;
 import cn.nukkit.blockentity.BlockEntityChest;
@@ -28,7 +27,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Collections;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -496,12 +494,8 @@ class InventoryTransactionConservationTest {
 
         Fixture(boolean spyInventory) throws Exception {
             inventory = spyInventory ? spy(new PlayerInventory(player)) : new PlayerInventory(player);
-            Field server = Entity.class.getDeclaredField("server");
-            server.setAccessible(true);
-            server.set(player, Server.getInstance());
-            Field nativeInventory = EntityHumanType.class.getDeclaredField("inventory");
-            nativeInventory.setAccessible(true);
-            nativeInventory.set(player, inventory);
+            EntityTestFixtureAccess.setServer(player, Server.getInstance());
+            EntityTestFixtureAccess.setInventory(player, inventory);
             player.spawned = true;
             doReturn(true).when(player).isAlive();
             doReturn(true).when(player).isOnline();

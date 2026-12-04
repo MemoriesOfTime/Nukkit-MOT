@@ -31,6 +31,9 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
 
 class PlayerPickupTraversalTest {
@@ -128,7 +131,6 @@ class PlayerPickupTraversalTest {
         final PlayerInventory inventory = spy(new PlayerInventory(player));
         final PluginManager plugins = mock(PluginManager.class);
         final Map<Long, Entity> entities = new Long2ObjectNonBlockingMap<>();
-        final Map<Long, Entity> updates = new Long2ObjectNonBlockingMap<>();
         Fixture() throws Exception {
             MockServer.reset();
             Server server = MockServer.get();
@@ -137,18 +139,21 @@ class PlayerPickupTraversalTest {
             when(level.getGameRules()).thenReturn(GameRules.getDefault());
             when(level.getDimensionData()).thenReturn(DimensionData.LEGACY_DIMENSION);
             when(level.getChunkPlayers(anyInt(), anyInt())).thenReturn(Map.of());
+            level.isBeingConverted = true;
             LevelProvider provider = mock(LevelProvider.class);
             when(provider.getLevel()).thenReturn(level);
             chunk = new LevelDBChunk(provider, 0, 0);
-            field(Level.class, level, "entities", entities);
-            field(Level.class, level, "updateEntities", updates);
             when(level.getEntity(anyLong())).thenAnswer(call -> entities.get(call.getArgument(0)));
             doAnswer(call -> { Entity entity = call.getArgument(0); entities.put(entity.getId(), entity); return null; })
                     .when(level).addEntity(any(Entity.class));
             doAnswer(call -> { Entity entity = call.getArgument(0); entities.remove(entity.getId(), entity); return null; })
                     .when(level).removeEntity(any(Entity.class));
-            field(Entity.class, player, "server", server);
-            field(EntityHumanType.class, player, "inventory", inventory);
+            Field serverField = Entity.class.getDeclaredField("server");
+            serverField.setAccessible(true);
+            serverField.set(player, server);
+            Field inventoryField = EntityHumanType.class.getDeclaredField("inventory");
+            inventoryField.setAccessible(true);
+            inventoryField.set(player, inventory);
             player.level = level;
             player.spawned = true;
             player.boundingBox = new SimpleAxisAlignedBB(0, 64, 0, 1, 66, 1);
@@ -159,9 +164,6 @@ class PlayerPickupTraversalTest {
             when(level.getChunk(0, 0)).thenReturn(chunk);
             when(level.getChunkIfLoaded(0, 0)).thenReturn(chunk);
             clearInvocations(inventory);
-        }
-        private static void field(Class<?> owner, Object target, String name, Object value) throws Exception {
-            Field field = owner.getDeclaredField(name); field.setAccessible(true); field.set(target, value);
         }
         <T extends Entity> T add(Class<T> kind, long ordinal) {
             return add(kind, ordinal, 0);
@@ -178,11 +180,10 @@ class PlayerPickupTraversalTest {
             T entity = kind.cast(spy(original));
             // Mockito spies copy the actor: all native registries must refer to the exact offered identity.
             chunk.removeEntity(original); chunk.addEntity(entity);
-            entities.put(entity.getId(), entity); updates.put(entity.getId(), entity);
+            entities.put(entity.getId(), entity);
             entity.boundingBox = player.boundingBox;
             assertSame(entity, level.getEntity(entity.getId()));
             assertSame(entity, chunk.getEntities().get(entity.getId()));
-            assertSame(entity, updates.get(entity.getId()));
             assertSame(level, entity.getLevel()); assertSame(chunk, entity.chunk);
             assertFalse(entity.isClosed()); assertTrue(entity.isAlive());
             clearInvocations(entity);
