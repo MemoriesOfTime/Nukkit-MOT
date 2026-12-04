@@ -426,8 +426,13 @@ public class Explosion {
         Level targetLevel = currentBlock.getLevel() != null ? currentBlock.getLevel() : this.level;
         BlockEntity blockEntity = targetLevel.getBlockEntity(currentBlock);
         Item shulkerDrop = null;
+        Item[] blockDrops = null;
         if (blockEntity instanceof BlockEntityShulkerBox && allowContainerLoot) {
             shulkerDrop = currentBlock.toItem();
+        } else if (!(blockEntity instanceof InventoryHolder) && allowBlockDrops && random.nextDouble() * 100 < yield) {
+            // Capture drops before block removal and blockEntity.close() so entity-backed blocks
+            // (flower pot, decorated pot, item frame, etc.) can still read their block entity state.
+            blockDrops = currentBlock.getDrops(tool);
         }
 
         if (useSetBlockAt) {
@@ -467,8 +472,8 @@ public class Explosion {
             blockEntity.close();
         }
 
-        if (allowBlockDrops && random.nextDouble() * 100 < yield) {
-            for (Item drop : currentBlock.getDrops(tool)) {
+        if (blockDrops != null) {
+            for (Item drop : blockDrops) {
                 targetLevel.dropItem(dropPos, drop);
             }
         }

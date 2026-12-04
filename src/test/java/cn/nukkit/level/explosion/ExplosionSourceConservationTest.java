@@ -3,10 +3,12 @@ package cn.nukkit.level.explosion;
 import cn.nukkit.MockServer;
 import cn.nukkit.Player;
 import cn.nukkit.block.Block;
+import cn.nukkit.block.BlockFlowerPot;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.block.BlockTNT;
 import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.blockentity.BlockEntityChest;
+import cn.nukkit.blockentity.BlockEntityFlowerPot;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.item.EntityPrimedTNT;
 import cn.nukkit.entity.mob.EntityWither;
@@ -314,6 +316,45 @@ class ExplosionSourceConservationTest {
         }
         assertEquals(primesBefore, primeEvents.get(),
                 "explosionBreakBlocks=false must prevent Wither damage block breaking");
+    }
+
+    @Test
+    void explosionPreservesBlockEntityBackedFlowerPotDropsAfterBlockRemoval() {
+        WorldFixture world = new WorldFixture();
+        BlockFlowerPot pot = new BlockFlowerPot();
+        pot.position(new Position(1, 64, 0, world.level));
+        world.blocks.put(WorldFixture.posKey(1, 64, 0), pot);
+
+        BlockEntityFlowerPot potEntity = mock(BlockEntityFlowerPot.class);
+        potEntity.namedTag = new CompoundTag()
+                .putShort("item", BlockID.POPPY)
+                .putInt("data", 0);
+        doAnswer(inv -> {
+            world.blockEntities.remove(WorldFixture.posKey(1, 64, 0));
+            return null;
+        }).when(potEntity).close();
+        world.blockEntities.put(WorldFixture.posKey(1, 64, 0), potEntity);
+        world.onSetBlock = (pos, block) -> {
+            if (block.isAir()) {
+                world.blockEntities.remove(WorldFixture.posKey(pos.getFloorX(), pos.getFloorY(), pos.getFloorZ()));
+            }
+        };
+
+        eventHandler = event -> {
+            if (event instanceof EntityExplodeEvent explode) {
+                explode.setYield(100);
+                explode.setBlockList(new ArrayList<>(List.of(pot)));
+            }
+        };
+
+        Explosion explosion = new Explosion(new Position(0, 64, 0, world.level), 3, mock(Entity.class));
+        assertTrue(explosion.explodeB());
+        assertEquals(BlockID.AIR, world.blockAt(1, 64, 0).getId());
+        verify(potEntity).close();
+        assertTrue(world.dropped.stream().anyMatch(i -> i.getId() == Item.FLOWER_POT),
+                "exploded flower pot must drop the pot item");
+        assertTrue(world.dropped.stream().anyMatch(i -> i.getId() == BlockID.POPPY),
+                "exploded flower pot must preserve its potted plant drop read from BlockEntityFlowerPot");
     }
 
     @FunctionalInterface
