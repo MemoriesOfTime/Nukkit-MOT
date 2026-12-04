@@ -76,14 +76,9 @@ class EmptyAirChunkCacheTest {
         AtomicInteger serialized = new AtomicInteger();
         BatchPacket first = requestCached(chunk, dimension, serialized);
         assertNotNull(first);
-        // getUnknownTiles() 为非物化读取(null 时返回空集合)，可直接断言无 owner tile map；
-        // tiles/tileList 一旦被序列化创建，下方 AIR 写将走不到跳过路径，setChanged() 会推高
-        // getChanges() 并清空缓存包，由循环后的断言捕获。
-        // getUnknownTiles() is a non-materializing read (empty list when null); if tiles/tileList
-        // were created by serialization, the AIR-write skip path below would be disabled, tripping
-        // the getChanges()/packet-identity asserts after the loop.
         assertTrue(chunk.getUnknownTiles().isEmpty(), "Native serialization must not create owner tile maps");
         long changes = chunk.getChanges();
+        long revision = chunk.getMutationRevision();
         for (int i = 0; i < 64; i++) {
             boolean changed = fullId ? chunk.setFullBlockId(1, 1, 1, i & 1, 0)
                     : chunk.setBlockAtLayer(1, 1, 1, i & 1, 0, i & 15);
@@ -94,6 +89,7 @@ class EmptyAirChunkCacheTest {
                 + " serializations=" + serialized.get() + " writes=64");
         assertEquals(1, serialized.get(), "No-op AIR must not repeat native serialization/compression");
         assertSame(first, chunk.getChunkPacket(VERSION));
+        assertEquals(revision, chunk.getMutationRevision());
         assertEquals(changes, chunk.getChanges());
         assertEquals(0, chunk.getChanges());
     }
@@ -249,6 +245,7 @@ class EmptyAirChunkCacheTest {
                 assertSame(LevelDBChunk.class, chunk.getClass());
                 cache(chunk);
                 long changes = chunk.getChanges();
+                long revision = chunk.getMutationRevision();
                 var start = new java.util.concurrent.CyclicBarrier(3);
                 var emptyWrite = workers.submit(() -> {
                     start.await(5, java.util.concurrent.TimeUnit.SECONDS);
@@ -263,6 +260,7 @@ class EmptyAirChunkCacheTest {
                 assertTrue(realWrite.get(5, java.util.concurrent.TimeUnit.SECONDS));
                 assertEquals(0, chunk.getBlockId(1, 1, 1));
                 assertEquals(BlockID.STONE, chunk.getBlockId(2, 1, 1));
+                assertTrue(chunk.getMutationRevision() > revision);
                 assertTrue(chunk.getChanges() > changes);
                 assertTrue(chunk.hasChanged());
                 assertNull(chunk.getChunkPacket(VERSION));

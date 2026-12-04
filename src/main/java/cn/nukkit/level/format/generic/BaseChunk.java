@@ -98,27 +98,36 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
     }
 
     /**
-     * 原生共享空 section 的空气写入是无操作；真实写入方负责物化和缓存失效。
-     * <p>
-     * Air writes to a native shared empty section are no-ops; real writers handle materialization and cache invalidation.
+     * An initialized native empty section cannot change when a primitive setter writes air;
+     * real writers handle materialization and cache invalidation.
      */
     private boolean canSkipEmptyAirWrite(int sectionY) {
-        if (getClass() != cn.nukkit.level.format.leveldb.structure.LevelDBChunk.class || !this.isInit
-                || this.tiles != null || this.tileList != null || this.unknownTiles != null) {
+        if (getClass() != cn.nukkit.level.format.leveldb.structure.LevelDBChunk.class || !this.isInit) {
+            return false;
+        }
+        // Retain the acquire used by setChanged before observing a published section replacement.
+        long revision = getMutationRevision();
+        if (this.tiles != null || this.tileList != null || this.unknownTiles != null) {
             return false;
         }
         var chunk = (cn.nukkit.level.format.leveldb.structure.LevelDBChunk) this;
         if (!chunk.hasStableSectionOffset()) {
             return false;
         }
-        ChunkSection[] sections = this.sections;
+        ChunkSection[] captured = this.sections;
         // Match getSection(float), including its conversion before adding the offset.
         int index = (int) (chunk.getSectionOffset() + (float) sectionY);
-        if (sections == null || index < 0 || index >= sections.length) {
+        if (captured == null || index < 0 || index >= captured.length
+                || captured[index] == null || captured[index].getClass() != EmptyChunkSection.class) {
             return false;
         }
-        ChunkSection section = sections[index];
-        return section != null && section.getClass() == EmptyChunkSection.class;
+        // The same monitor orders first-writer materialization. Release it before tile cleanup.
+        synchronized (captured) {
+            return this.sections == captured && this.isInit
+                    && this.tiles == null && this.tileList == null && this.unknownTiles == null
+                    && captured[index] != null && captured[index].getClass() == EmptyChunkSection.class
+                    && getMutationRevision() == revision;
+        }
     }
 
     @Override
@@ -321,6 +330,75 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
             this.getSection(Y).setBlockLight(x, y & 0x0f, z, level);
             setChanged();
         }
+    }
+
+    /** Merge raw section light without LevelDB's implicit-sky height scans. */
+    @Override
+    public void applyLightingFrom(BaseFullChunk snapshot) {
+        if (!(snapshot instanceof BaseChunk source)) {
+            super.applyLightingFrom(snapshot);
+            return;
+        }
+        if (sections.length != source.sections.length || getSectionOffset() != source.getSectionOffset()) {
+            throw new IllegalArgumentException("Lighting snapshot has a different section range");
+        }
+        for (int x = 0; x < 16; x++) {
+            for (int z = 0; z < 16; z++) {
+                int height = source.getHeightMap(x, z);
+                if (getHeightMap(x, z) != height) {
+                    setHeightMap(x, z, height);
+                }
+            }
+        }
+        for (int i = 0; i < sections.length; i++) {
+            ChunkSection from = source.sections[i];
+            ChunkSection into = sections[i];
+            byte[] sourceSky = from.getSkyLightArray();
+            byte[] targetSky = into.getSkyLightArray();
+            byte[] sourceBlock = from.getLightArray();
+            byte[] targetBlock = into.getLightArray();
+            boolean skyChanged = !Arrays.equals(sourceSky, targetSky);
+            boolean blockChanged = !Arrays.equals(sourceBlock, targetBlock);
+            if (!skyChanged && !blockChanged) {
+                continue;
+            }
+            if (into instanceof EmptyChunkSection) {
+                int sectionY = i - getSectionOffset();
+                // A block writer may have published a section since the initial read.
+                // Use the same guarded first-write path, then merge into its current result.
+                materializeSectionIfEmpty(sectionY);
+                into = getSection(sectionY);
+                if (into instanceof EmptyChunkSection) {
+                    throw new IllegalStateException("Cannot materialize a lighting section");
+                }
+                targetSky = into.getSkyLightArray();
+                targetBlock = into.getLightArray();
+                skyChanged = !Arrays.equals(sourceSky, targetSky);
+                blockChanged = !Arrays.equals(sourceBlock, targetBlock);
+            }
+            for (int y = 0; y < 16; y++) {
+                for (int z = 0; z < 16; z++) {
+                    for (int x = 0; x < 16; x++) {
+                        int index = (y << 7) | (z << 3) | (x >> 1);
+                        int shift = (x & 1) << 2;
+                        if (skyChanged) {
+                            int light = (sourceSky[index] >> shift) & 0xf;
+                            if (((targetSky[index] >> shift) & 0xf) != light) {
+                                into.setBlockSkyLight(x, y, z, light);
+                            }
+                        }
+                        if (blockChanged) {
+                            int light = (sourceBlock[index] >> shift) & 0xf;
+                            if (((targetBlock[index] >> shift) & 0xf) != light) {
+                                into.setBlockLight(x, y, z, light);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        setLightPopulated();
+        setChanged();
     }
 
     @Override
