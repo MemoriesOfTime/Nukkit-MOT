@@ -368,6 +368,7 @@ public class NetworkChunkSerializer {
          */
         private long sequence;
         private cn.nukkit.level.Level.ChunkRequestOwner requestOwner;
+        private final ChunkRequestSnapshot snapshot;
 
         public NetworkChunkSerializerCallbackData(GameVersion gameVersion, long timestamp, int x, int z, int subChunkCount, byte[] payload) {
             this(gameVersion, timestamp, x, z, subChunkCount, payload, null, null, null);
@@ -380,13 +381,27 @@ public class NetworkChunkSerializer {
 
         public NetworkChunkSerializerCallbackData(GameVersion gameVersion, long timestamp, int x, int z, int subChunkCount, byte[] payload,
                                                   List<byte[]> subChunkBlobs, byte[] biomes, byte[] blockEntities, long sequence) {
-            this(gameVersion, timestamp, x, z, subChunkCount, payload, subChunkBlobs, biomes, blockEntities, sequence, null);
+            this(gameVersion, timestamp, x, z, subChunkCount, payload, subChunkBlobs, biomes, blockEntities, sequence, null, null);
         }
 
         public NetworkChunkSerializerCallbackData(GameVersion gameVersion, long timestamp, int x, int z, int subChunkCount, byte[] payload,
                                                   List<byte[]> subChunkBlobs, byte[] biomes, byte[] blockEntities, long sequence,
                                                   cn.nukkit.level.Level.ChunkRequestOwner requestOwner) {
+            this(gameVersion, timestamp, x, z, subChunkCount, payload, subChunkBlobs, biomes, blockEntities, sequence, requestOwner, null);
+        }
+
+        public NetworkChunkSerializerCallbackData(GameVersion gameVersion, long timestamp, int x, int z, int subChunkCount, byte[] payload,
+                                                  List<byte[]> subChunkBlobs, byte[] biomes, byte[] blockEntities, long sequence,
+                                                  ChunkRequestSnapshot snapshot) {
+            this(gameVersion, timestamp, x, z, subChunkCount, payload, subChunkBlobs, biomes, blockEntities, sequence, null, snapshot);
+        }
+
+        public NetworkChunkSerializerCallbackData(GameVersion gameVersion, long timestamp, int x, int z, int subChunkCount, byte[] payload,
+                                                  List<byte[]> subChunkBlobs, byte[] biomes, byte[] blockEntities, long sequence,
+                                                  cn.nukkit.level.Level.ChunkRequestOwner requestOwner,
+                                                  ChunkRequestSnapshot snapshot) {
             this.requestOwner = requestOwner;
+            this.snapshot = snapshot;
             this.gameVersion = gameVersion;
             this.timestamp = timestamp;
             this.x = x;
