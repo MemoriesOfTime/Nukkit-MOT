@@ -9,14 +9,13 @@ import cn.nukkit.utils.serverconfig.ServerConfig;
 import eu.okaeri.configs.ConfigManager;
 import eu.okaeri.configs.yaml.snakeyaml.YamlSnakeYamlConfigurer;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
-import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.longs.LongSet;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
-import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -88,9 +87,7 @@ class LevelBlockEntityTickingRangeTest {
         f.loader(-9, -9);
         CountingBlockEntity be = f.entity(-10, -10);
         // Legacy tickChunks can retain positive entries; they must not keep BE active.
-        Long2IntOpenHashMap stale = new Long2IntOpenHashMap();
-        stale.put(Level.chunkHash(-10, -10), 2);
-        set(f.level, "chunkTickList", stale);
+        f.level.chunkTickList.put(Level.chunkHash(-10, -10), 2);
         f.level.tickBlockEntities();
         assertEquals(1, be.updates);
         f.loaders.clear();
@@ -213,18 +210,17 @@ class LevelBlockEntityTickingRangeTest {
     }
 
     @Test
-    void stationaryLoadersReuseCoverageAndChangedInputsUseInclusiveUnion() throws Exception {
-        Fixture f = new Fixture(8, 40);
-        ChunkLoader first = f.loader(0, 0);
-        f.loader(0, 0); // Duplicate centres still affect effective radius through loader count.
-        CountingBlockEntity be = f.entity(0, 0);
+    void stationaryLoadersReuseCoverageAndChangedInputsUseInclusiveUnion() {
         class CountedCoverage extends LongOpenHashSet {
             int writes;
             @Override public boolean add(long value) { writes++; return super.add(value); }
             @Override public void clear() { writes++; super.clear(); }
         }
         CountedCoverage coverage = new CountedCoverage();
-        set(f.level, "blockEntityTickingChunks", coverage);
+        Fixture f = new Fixture(8, 40, coverage);
+        ChunkLoader first = f.loader(0, 0);
+        f.loader(0, 0); // Duplicate centres still affect effective radius through loader count.
+        CountingBlockEntity be = f.entity(0, 0);
         f.level.tickBlockEntities();
         int initialWrites = coverage.writes;
         LongOpenHashSet initial = new LongOpenHashSet(coverage);
@@ -246,10 +242,10 @@ class LevelBlockEntityTickingRangeTest {
         for (int dx = -4; dx <= 4; dx++) for (int dz = -4; dz <= 4; dz++)
             expected.add(Level.chunkHash(-1 + dx, dz));
         assertEquals(expected, coverage);
-        set(f.level, "chunksPerTicks", 0);
+        f.level.chunksPerTicks = 0;
         f.level.tickBlockEntities();
         assertTrue(coverage.isEmpty());
-        set(f.level, "chunksPerTicks", 40);
+        f.level.chunksPerTicks = 40;
         f.level.tickBlockEntities();
         assertEquals(expected, coverage);
         f.loaders.clear();
@@ -257,27 +253,22 @@ class LevelBlockEntityTickingRangeTest {
         assertTrue(coverage.isEmpty());
     }
 
-    private static void set(Level level, String name, Object value) throws Exception {
-        Field field = Level.class.getDeclaredField(name);
-        field.setAccessible(true);
-        field.set(level, value);
-    }
-
     private static final class Fixture {
-        final Level level = mock(Level.class, CALLS_REAL_METHODS);
         final Server server = mock(Server.class);
-        final Int2ObjectOpenHashMap<ChunkLoader> loaders = new Int2ObjectOpenHashMap<>();
-        final ConcurrentLinkedQueue<BlockEntity> queue = new ConcurrentLinkedQueue<>();
+        final Level level;
+        final Int2ObjectOpenHashMap<ChunkLoader> loaders;
+        final ConcurrentLinkedQueue<BlockEntity> queue;
         final FullChunk chunk = mock(FullChunk.class);
 
-        Fixture(int radius, int budget) throws Exception {
+        Fixture(int radius, int budget) {
+            this(radius, budget, new LongOpenHashSet());
+        }
+
+        Fixture(int radius, int budget, LongSet coverage) {
             server.blockEntityTickingRange = true;
-            set(level, "server", server);
-            set(level, "chunkTickRadius", radius);
-            set(level, "chunksPerTicks", budget);
-            set(level, "loaders", loaders);
-            set(level, "updateBlockEntities", queue);
-            set(level, "blockEntityTickingChunks", new LongOpenHashSet());
+            level = spy(new Level(server, radius, budget, coverage));
+            loaders = level.loaders;
+            queue = level.updateBlockEntities;
             LevelProvider provider = mock(LevelProvider.class);
             when(chunk.getProvider()).thenReturn(provider);
             when(provider.getLevel()).thenReturn(level);
