@@ -3705,6 +3705,14 @@ public class Level implements ChunkManager, Metadatable {
         entityNearbyCacheDirty.put(chunkKey, true);
     }
 
+    void invalidateNearbyEntitiesCacheForTesting(long entityId) {
+        this.nearbyEntitiesCache.invalidate(entityId);
+    }
+
+    Entity[] getCachedNearbyEntitiesForTesting(long entityId) {
+        return this.nearbyEntitiesCache.getIfPresent(entityId);
+    }
+
     /**
      * 骑乘检测专用查询：与 bb 相交的存活 EntityRideable。
      * <p>
