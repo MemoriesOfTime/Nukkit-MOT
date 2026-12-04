@@ -195,6 +195,7 @@ class NetheriteKnockBackResistanceTest {
         when(inventory.getArmorContents()).thenReturn(armour);
         doCallRealMethod().when(player).getKnockBackResistance();
         doCallRealMethod().when(player).knockBack(nullable(Entity.class), anyDouble(), anyDouble(), anyDouble(), anyDouble());
+        doCallRealMethod().when(player).knockBack(nullable(Entity.class), anyDouble(), anyDouble(), anyDouble(), anyDouble(), anyDouble());
         return player;
     }
 
