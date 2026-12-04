@@ -853,7 +853,7 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
         if (this.blockEntitiesBySection == null || this.blockEntitiesBySectionRevision != revision) {
             Int2ObjectOpenHashMap<List<BlockEntity>> index = new Int2ObjectOpenHashMap<>();
             for (BlockEntity blockEntity : this.tiles.values()) {
-                index.computeIfAbsent((int) blockEntity.y >> 4, k -> new ArrayList<>()).add(blockEntity);
+                index.computeIfAbsent(blockEntity.getFloorY() >> 4, k -> new ArrayList<>()).add(blockEntity);
             }
             this.blockEntitiesBySection = index;
             this.blockEntitiesBySectionRevision = revision;
