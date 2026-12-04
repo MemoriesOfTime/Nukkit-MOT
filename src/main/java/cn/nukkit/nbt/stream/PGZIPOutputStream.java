@@ -41,6 +41,18 @@ public class PGZIPOutputStream extends FilterOutputStream {
         return def;
     }
 
+    int getLevel() {
+        return level;
+    }
+
+    int getStrategy() {
+        return strategy;
+    }
+
+    boolean usesDefaultDeflater() {
+        return getClass() == PGZIPOutputStream.class;
+    }
+
     public void setStrategy(int strategy) {
         this.strategy = strategy;
     }
@@ -224,7 +236,12 @@ public class PGZIPOutputStream extends FilterOutputStream {
         if (bytesWritten >= 0) {
             flush();
 
-            newDeflaterOutputStream(out, newDeflater()).finish();
+            Deflater finisher = newDeflater();
+            try {
+                newDeflaterOutputStream(out, finisher).finish();
+            } finally {
+                finisher.end();
+            }
 
             ByteBuffer buf = ByteBuffer.allocate(8);
             buf.order(ByteOrder.LITTLE_ENDIAN);
