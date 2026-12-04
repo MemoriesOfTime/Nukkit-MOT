@@ -304,7 +304,7 @@ public class Level implements ChunkManager, Metadatable {
     @NonComputationAtomic
     private final Long2ObjectNonBlockingMap<Entity> entities = new Long2ObjectNonBlockingMap<>();
 
-    private final ConcurrentLinkedQueue<BlockEntity> updateBlockEntities = new ConcurrentLinkedQueue<>();
+    final ConcurrentLinkedQueue<BlockEntity> updateBlockEntities = new ConcurrentLinkedQueue<>();
 
     private final Server server;
 
@@ -316,7 +316,7 @@ public class Level implements ChunkManager, Metadatable {
      */
     public final ReentrantReadWriteLock providerLock = new ReentrantReadWriteLock();
 
-    private final Int2ObjectOpenHashMap<ChunkLoader> loaders = new Int2ObjectOpenHashMap<>();
+    final Int2ObjectOpenHashMap<ChunkLoader> loaders = new Int2ObjectOpenHashMap<>();
 
     private final Int2IntMap loaderCounter = new Int2IntOpenHashMap();
 
@@ -449,8 +449,12 @@ public class Level implements ChunkManager, Metadatable {
     public int sleepTicks = 0;
 
     private final int chunkTickRadius;
-    private final Long2IntMap chunkTickList = new Long2IntOpenHashMap();
-    private final int chunksPerTicks;
+    final Long2IntMap chunkTickList = new Long2IntOpenHashMap();
+    private final LongSet blockEntityTickingChunks;
+    private LongSet blockEntityTickingLoaderChunks;
+    private LongSet blockEntityTickingLoaderScratch;
+    private int cachedBlockEntityTickRange;
+    int chunksPerTicks;
     private final boolean clearChunksOnTick;
 
     private int updateLCG = ThreadLocalRandom.current().nextInt();
@@ -646,6 +650,7 @@ public class Level implements ChunkManager, Metadatable {
         this.updateQueue = new BlockUpdateScheduler(this, levelCurrentTick);
 
         this.chunkTickRadius = Math.min(this.server.getViewDistance(), Math.max(1, this.server.getServerConfig().chunkSettings().tickingRadius()));
+        this.blockEntityTickingChunks = new LongOpenHashSet();
         this.chunksPerTicks = this.server.getServerConfig().chunkSettings().tickingPerTick();
         this.chunkGenerationQueueSize = this.server.getServerConfig().chunkSettings().generationQueueSize();
         this.chunkPopulationQueueSize = this.server.getServerConfig().chunkSettings().generationPopulationQueueSize();
@@ -675,6 +680,27 @@ public class Level implements ChunkManager, Metadatable {
 
         // 注册方块变更回调，用于清理红石 override 标记 (issue #782)
         this.addCallbackBlockSet(RedstoneToggleHelper::onBlockChanged);
+    }
+
+    // Package-private lightweight constructor for unit tests.
+    Level(Server server, int chunkTickRadius, int chunksPerTicks, LongSet blockEntityTickingChunks) {
+        this.levelId = levelIdCounter++;
+        this.server = server;
+        this.folderName = "test";
+        this.updateQueue = null;
+        this.chunkGenerationQueueSize = 0;
+        this.chunkPopulationQueueSize = 0;
+        this.useSections = false;
+        this.temporalVector = new Vector3(0, 0, 0);
+        this.chunkTickRadius = chunkTickRadius;
+        this.blockEntityTickingChunks = blockEntityTickingChunks;
+        this.chunksPerTicks = chunksPerTicks;
+        this.clearChunksOnTick = false;
+        this.isNether = false;
+        this.isEnd = false;
+        this.generatorClass = null;
+        this.randomTickingEnabled = false;
+        this.antiXray = false;
     }
 
     public static long chunkHash(int x, int z) {
@@ -1455,17 +1481,7 @@ public class Level implements ChunkManager, Metadatable {
 
         this.tickEntities(currentTick);
 
-        var updateBlockEntities = this.updateBlockEntities.iterator();
-        while (updateBlockEntities.hasNext()) {
-            BlockEntity be = updateBlockEntities.next();
-            if (!be.isValid()) {
-                be.scheduledForBlockEntityUpdate.set(false);
-                updateBlockEntities.remove();
-            } else if (!be.onUpdate()) {
-                be.scheduledForBlockEntityUpdate.set(false);
-                updateBlockEntities.remove();
-            }
-        }
+        this.tickBlockEntities();
 
         this.tickChunks();
 
@@ -1854,6 +1870,71 @@ public class Level implements ChunkManager, Metadatable {
         }
     }
 
+    void tickBlockEntities() {
+        if (this.updateBlockEntities.isEmpty()) {
+            return;
+        }
+
+        boolean limitToTickingChunks = this.server.blockEntityTickingRange;
+        if (limitToTickingChunks) this.refreshBlockEntityTickingChunks();
+
+        var updateBlockEntities = this.updateBlockEntities.iterator();
+        while (updateBlockEntities.hasNext()) {
+            BlockEntity be = updateBlockEntities.next();
+            if (be.closed || !be.isValid()) {
+                be.scheduledForBlockEntityUpdate.set(false);
+                updateBlockEntities.remove();
+            } else if (limitToTickingChunks && !be.alwaysTick()
+                    && !this.blockEntityTickingChunks.contains(chunkHash(be.getChunkX(), be.getChunkZ()))) {
+                // Keep both the queue entry and the scheduled flag for resumption.
+                continue;
+            } else if (!be.onUpdate()) {
+                be.scheduledForBlockEntityUpdate.set(false);
+                updateBlockEntities.remove();
+            }
+        }
+    }
+
+    private void refreshBlockEntityTickingChunks() {
+        if (this.blockEntityTickingLoaderScratch == null) {
+            this.blockEntityTickingLoaderScratch = new LongOpenHashSet();
+        }
+        LongSet centres = this.blockEntityTickingLoaderScratch;
+        centres.clear();
+        int range = 0;
+        if (this.chunksPerTicks > 0 && !this.loaders.isEmpty()) {
+            range = this.getChunkTickRange(this.getChunksPerLoader());
+            for (ChunkLoader loader : this.loaders.values()) {
+                // Preserve tickChunks' cast-before-shift conversion at negative fractions.
+                centres.add(chunkHash((int) loader.getX() >> 4, (int) loader.getZ() >> 4));
+            }
+        }
+        if (this.blockEntityTickingLoaderChunks != null && range == this.cachedBlockEntityTickRange
+                && centres.equals(this.blockEntityTickingLoaderChunks)) return;
+
+        this.blockEntityTickingChunks.clear();
+        for (var iterator = centres.iterator(); iterator.hasNext();) {
+            long centre = iterator.nextLong();
+            int chunkX = getHashX(centre), chunkZ = getHashZ(centre);
+            for (int dx = -range; dx <= range; ++dx) {
+                for (int dz = -range; dz <= range; ++dz) {
+                    this.blockEntityTickingChunks.add(chunkHash(chunkX + dx, chunkZ + dz));
+                }
+            }
+        }
+        this.blockEntityTickingLoaderScratch = this.blockEntityTickingLoaderChunks;
+        this.blockEntityTickingLoaderChunks = centres;
+        this.cachedBlockEntityTickRange = range;
+    }
+
+    private int getChunksPerLoader() {
+        return Math.min(200, Math.max(1, (int) ((double) (this.chunksPerTicks - this.loaders.size()) / this.loaders.size() + 0.5)));
+    }
+
+    private int getChunkTickRange(int chunksPerLoader) {
+        return Math.min(3 + chunksPerLoader / 30, this.chunkTickRadius);
+    }
+
     public static boolean isRandomTickBlock(int blockId) {
         return blockId >= 0 && blockId < randomTickBlocks.length && randomTickBlocks[blockId];
     }
@@ -1864,9 +1945,8 @@ public class Level implements ChunkManager, Metadatable {
             return;
         }
 
-        int chunksPerLoader = Math.min(200, Math.max(1, (int) ((double) (this.chunksPerTicks - this.loaders.size()) / this.loaders.size() + 0.5)));
-        int randRange = 3 + chunksPerLoader / 30;
-        randRange = Math.min(randRange, this.chunkTickRadius);
+        int chunksPerLoader = this.getChunksPerLoader();
+        int randRange = this.getChunkTickRange(chunksPerLoader);
 
         for (ChunkLoader loader : this.loaders.values()) {
             int chunkX = (int) loader.getX() >> 4;
