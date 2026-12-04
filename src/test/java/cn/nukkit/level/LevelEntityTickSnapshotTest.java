@@ -265,10 +265,13 @@ class LevelEntityTickSnapshotTest {
     }
 
     private static void set(Level level, String name, Object value) throws Exception {
-        Field f = Level.class.getDeclaredField(name); f.setAccessible(true); f.set(level, value);
+        set(Level.class, level, name, value);
     }
     private static void setEntityField(Entity entity, String name, Object value) throws Exception {
-        Field f = Entity.class.getDeclaredField(name); f.setAccessible(true); f.set(entity, value);
+        set(Entity.class, entity, name, value);
+    }
+    private static void set(Class<?> owner, Object target, String name, Object value) throws Exception {
+        Field f = owner.getDeclaredField(name); f.setAccessible(true); f.set(target, value);
     }
     private static <T extends CountingEntity> T newEntity(Fixture f, Class<T> type, long id) throws Exception {
         T entity = allocate(type);
