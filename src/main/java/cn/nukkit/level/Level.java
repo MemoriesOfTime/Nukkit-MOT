@@ -192,6 +192,10 @@ public class Level implements ChunkManager, Metadatable {
         randomTickBlocks[Block.MANGROVE_LEAVES] = true;
         randomTickBlocks[Block.CHERRY_SAPLING] = true;
         randomTickBlocks[Block.CHERRY_LEAVES] = true;
+        randomTickBlocks[Block.POPLAR_SAPLING] = true;
+        randomTickBlocks[Block.ORANGE_POPLAR_LEAVES] = true;
+        randomTickBlocks[Block.RED_POPLAR_LEAVES] = true;
+        randomTickBlocks[Block.YELLOW_POPLAR_LEAVES] = true;
         randomTickBlocks[Block.CHORUS_FLOWER] = true;
 
         xrayableBlocks[Block.GOLD_ORE] = true;
@@ -2427,14 +2431,18 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     public int getFullLight(Vector3 pos) {
+        int y = (int) pos.y;
+        if (!this.isYInRange(y)) {
+            return 0;
+        }
         FullChunk chunk = this.getChunk((int) pos.x >> 4, (int) pos.z >> 4, false);
         int level = 0;
         if (chunk != null) {
-            level = chunk.getBlockSkyLight((int) pos.x & 0x0f, (int) pos.y & 0xff, (int) pos.z & 0x0f);
+            level = chunk.getBlockSkyLight((int) pos.x & 0x0f, y, (int) pos.z & 0x0f);
             level -= this.skyLightSubtracted;
 
             if (level < 15) {
-                level = Math.max(chunk.getBlockLight((int) pos.x & 0x0f, (int) pos.y & 0xff, (int) pos.z & 0x0f), level);
+                level = Math.max(chunk.getBlockLight((int) pos.x & 0x0f, y, (int) pos.z & 0x0f), level);
             }
         }
 
