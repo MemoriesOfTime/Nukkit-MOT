@@ -1215,6 +1215,9 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
     }
 
     public static Item fromString(String str) {
+        if (str == null) {
+            return AIR_ITEM.clone();
+        }
         String normalized = str.trim().replace(' ', '_').toLowerCase(Locale.ROOT);
         Matcher matcher = ITEM_STRING_PATTERN.matcher(normalized);
         if (!matcher.matches()) {
@@ -1230,7 +1233,11 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
             metaGroup = matcher.group(5);
         }
         if (metaGroup != null) {
-            meta = OptionalInt.of(Short.parseShort(metaGroup));
+            try {
+                meta = OptionalInt.of(Short.parseShort(metaGroup));
+            } catch (NumberFormatException ignored) {
+                return AIR_ITEM.clone();
+            }
         }
 
         String numericIdGroup = matcher.group(4);
@@ -1280,7 +1287,12 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
                 return Item.AIR_ITEM.clone();
             }
         } else if (numericIdGroup != null) {
-            int id = Integer.parseInt(numericIdGroup);
+            final int id;
+            try {
+                id = Integer.parseInt(numericIdGroup);
+            } catch (NumberFormatException ignored) {
+                return AIR_ITEM.clone();
+            }
             return get(id, meta.orElse(0));
         }
 
