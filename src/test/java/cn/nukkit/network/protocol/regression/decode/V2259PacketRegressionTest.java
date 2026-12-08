@@ -184,6 +184,39 @@ public class V2259PacketRegressionTest {
                 "2225 must end after Playback Position Seconds (absent presence byte)");
     }
 
+    @Test
+    void playAudioContentWritesOptionalStartDelayAndAttachOptions() {
+        ClientboundPlayAudioContentPacket packet = new ClientboundPlayAudioContentPacket();
+        packet.protocol = V2259;
+        packet.gameVersion = version(V2259);
+        packet.startDelaySeconds = 1.5f;
+        packet.attachOptions = new SoundAttachOptions(7);
+        packet.encode();
+
+        byte[] buffer = packet.getBuffer();
+        int length = buffer.length;
+        assertEquals(7, buffer[length - 1], "attach runtime id 7 is a one-byte varuint");
+        assertEquals(1, buffer[length - 2], "attach options presence marker");
+        assertEquals(0x3F, buffer[length - 3] & 0xff);
+        assertEquals(0xC0, buffer[length - 4] & 0xff);
+        assertEquals(0x00, buffer[length - 5] & 0xff);
+        assertEquals(0x00, buffer[length - 6] & 0xff);
+        assertEquals(1, buffer[length - 7], "start delay presence marker");
+    }
+
+    @Test
+    void playAudioContentOmitsNewOptionalsBefore2259() {
+        ClientboundPlayAudioContentPacket packet = new ClientboundPlayAudioContentPacket();
+        packet.protocol = V2225;
+        packet.gameVersion = version(V2225);
+        packet.startDelaySeconds = 1.5f;
+        packet.attachOptions = new SoundAttachOptions(7);
+        packet.encode();
+
+        byte[] buffer = packet.getBuffer();
+        assertEquals(0, buffer[buffer.length - 1], "2225 ends after the absent playback-position presence marker");
+    }
+
     // ==================== Text：Queue? ====================
 
     @Test

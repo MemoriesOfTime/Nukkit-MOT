@@ -558,31 +558,31 @@ public interface ProtocolInfo {
      */
     int SERVERBOUND_REGISTER_AUDIO_CONTENT_PACKET = 360;
     /**
-     * @since v2235 1.26.70.20
+     * @since v2259 1.26.70
      */
     int CHAT_PACKET = 361;
     /**
-     * @since v2238 1.26.70.21
+     * @since v2259 1.26.70
      */
     int SERVERBOUND_REQUEST_ONLINE_MUSIC_PLAYBACK_PACKET = 362;
     /**
-     * @since v2238 1.26.70.21
+     * @since v2259 1.26.70
      */
     int CLIENTBOUND_ONLINE_MUSIC_PLAYBACK_RESPONSE_PACKET = 363;
     /**
-     * @since v2250 1.26.70.23
+     * @since v2259 1.26.70
      */
     int PLAYER_TOGGLE_ARMOR_VISIBILITY_REQUEST_PACKET = 364;
     /**
-     * @since v2250 1.26.70.23
+     * @since v2259 1.26.70
      */
     int CLIENTBOUND_MUSIC_PLAYBACK_FAILURE_PACKET = 365;
     /**
-     * @since v2250 1.26.70.23
+     * @since v2259 1.26.70
      */
     int VIRTUAL_CONTAINER_OPEN_PACKET = 366;
     /**
-     * @since v2250 1.26.70.23
+     * @since v2259 1.26.70
      */
     int VIRTUAL_CONTAINER_CLOSE_PACKET = 367;
 
