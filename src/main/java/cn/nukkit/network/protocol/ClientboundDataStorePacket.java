@@ -1,6 +1,7 @@
 package cn.nukkit.network.protocol;
 
 import cn.nukkit.network.protocol.types.datastore.*;
+import com.google.gson.Gson;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -17,6 +18,8 @@ public class ClientboundDataStorePacket extends DataPacket {
     private static final int TYPE_STRING = 4;
     private static final int TYPE_LIST = 5;
     private static final int TYPE_OBJECT = 6;
+
+    private static final Gson GSON = new Gson();
 
     private List<DataStoreAction> updates = new ArrayList<>();
 
@@ -65,6 +68,12 @@ public class ClientboundDataStorePacket extends DataPacket {
     }
 
     private void writeDataStoreUpdate(DataStoreUpdate update) {
+        if (this.protocol >= ProtocolInfo.v1_26_70) {
+            this.putString(update.resolveVariableName());
+            this.writeVariableValue2259(update.getData());
+            this.putLInt(update.getPropertyUpdateCount());
+            return;
+        }
         this.putString(update.getDataStoreName());
         this.putString(update.getProperty());
         this.putString(update.getPath());
@@ -121,13 +130,21 @@ public class ClientboundDataStorePacket extends DataPacket {
     }
 
     private void writeDataStoreChange(DataStoreChange change) {
-        this.putString(change.getDataStoreName());
-        this.putString(change.getProperty());
+        if (this.protocol >= ProtocolInfo.v1_26_70) {
+            this.putString(change.resolveVariableName());
+        } else {
+            this.putString(change.getDataStoreName());
+            this.putString(change.getProperty());
+        }
         this.putLInt(change.getUpdateCount());
         writeChangeValue(change.getNewValue());
     }
 
     private void writeChangeValue(Object value) {
+        if (this.protocol >= ProtocolInfo.v1_26_70) {
+            this.writeVariableValue2259(value);
+            return;
+        }
         if (value == null) {
             this.putLInt(TYPE_NONE);
         } else if (value instanceof Boolean b) {
@@ -160,7 +177,32 @@ public class ClientboundDataStorePacket extends DataPacket {
         }
     }
 
+    /**
+     * v2259 值变体只有 double/bool/string（uvarint 0/1/2）；DDUI 结构化值以 JSON 塞进 string 变体。
+     * <p>
+     * Since v2259 values are double/bool/string (uvarint 0/1/2); DDUI structured values go as JSON in the string variant.
+     */
+    private void writeVariableValue2259(Object value) {
+        if (value instanceof Boolean b) {
+            this.putUnsignedVarInt(1);
+            this.putBoolean(b);
+        } else if (value instanceof Number n) {
+            this.putUnsignedVarInt(0);
+            this.putLDouble(n.doubleValue());
+        } else if (value instanceof String s) {
+            this.putUnsignedVarInt(2);
+            this.putString(s);
+        } else if (value instanceof Map || value instanceof List) {
+            this.putUnsignedVarInt(2);
+            this.putString(GSON.toJson(value));
+        } else {
+            throw new IllegalStateException("Invalid data store change value for v2259: " + value);
+        }
+    }
+
     private void writeDataStoreRemoval(DataStoreRemoval removal) {
-        this.putString(removal.getDataStoreName());
+        this.putString(this.protocol >= ProtocolInfo.v1_26_70
+                ? removal.resolveVariableName()
+                : removal.getDataStoreName());
     }
 }
