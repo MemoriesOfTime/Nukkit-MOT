@@ -139,7 +139,7 @@ jobs:
             - name: Check mergeability and auto-merge
               if: steps.pr.outputs.skip != 'true' && steps.pr.outputs.pr_number != ''
               env:
-                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                  GH_TOKEN: ${{ secrets.TOKEN_JAVA25 }}
                   PR: ${{ steps.pr.outputs.pr_number }}
                   DST: feature/java-25
               run: |
