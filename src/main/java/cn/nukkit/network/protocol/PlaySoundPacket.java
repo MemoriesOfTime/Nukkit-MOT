@@ -31,18 +31,10 @@ public class PlaySoundPacket extends DataPacket {
      */
     public Float playbackPositionSeconds;
     /**
-     * 可选播放起点延迟（秒）。
-     * <p>
-     * Optional playback timeline start delay in seconds.
-     *
      * @since v2259 1.26.70
      */
     public Float startDelaySeconds;
     /**
-     * 可选挂载目标，取代裸 Entity To Attach To 字段。
-     * <p>
-     * Optional attach target, replacing the bare Entity To Attach To field.
-     *
      * @since v2259 1.26.70
      */
     public SoundAttachOptions attachOptions;

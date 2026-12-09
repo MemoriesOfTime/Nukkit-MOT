@@ -67,8 +67,6 @@ public class ServerboundDataStorePacket extends DataPacket {
         }
         update.setPropertyUpdateCount(this.getLInt());
         if (this.protocol >= ProtocolInfo.v1_26_70) {
-            // v2259 只保留一个变量级计数
-            // v2259 keeps a single variable-level update count
             update.setPathUpdateCount(update.getPropertyUpdateCount());
         } else if (this.protocol >= ProtocolInfo.v1_26_0) {
             update.setPathUpdateCount(this.getLInt());

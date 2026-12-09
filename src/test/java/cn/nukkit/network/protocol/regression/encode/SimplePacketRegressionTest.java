@@ -193,7 +193,9 @@ public class SimplePacketRegressionTest extends AbstractPacketRegressionTest {
                 org.cloudburstmc.protocol.bedrock.packet.ClientboundUpdateSoundDataPacket.class);
 
         assertEquals(0x0102030405060708L, cbPacket.getServerSoundHandle());
-        assertEquals("music", cbPacket.getType());
+        // CB 不再暴露 v1001 的 type 字符串，deserialize 一律映射为 stop 事件
+        // CB no longer exposes the v1001 type string; deserialize always maps to a stop event
+        assertTrue(cbPacket.getEvent() instanceof org.cloudburstmc.protocol.bedrock.data.sound.StopSoundData);
     }
 
     static Stream<Arguments> versionsFrom2168() {
@@ -1990,38 +1992,63 @@ public class SimplePacketRegressionTest extends AbstractPacketRegressionTest {
 
         assertEquals(5, cbPacket.getUpdates().size());
 
+        boolean v2259 = protocolVersion >= ProtocolInfo.v1_26_70;
         var cbUpdate = (org.cloudburstmc.protocol.bedrock.data.datastore.DataStoreUpdate) cbPacket.getUpdates().get(0);
-        assertEquals("ui_state", cbUpdate.getDataStoreName());
-        assertEquals("volume", cbUpdate.getProperty());
-        assertEquals("audio.master", cbUpdate.getPath());
-        assertEquals(12.5d, (Double) cbUpdate.getData(), 0.0001d);
-        assertEquals(7, cbUpdate.getUpdateCount());
-        if (protocolVersion >= ProtocolInfo.v1_26_0) {
-            assertEquals(9, cbUpdate.getPathUpdateCount());
-        } else {
+        if (v2259) {
+            // v2259 单变量名 wire / single variable-name wire since v2259
+            assertEquals("ui_state:volume/audio.master", cbUpdate.getDataStoreName());
+            assertNull(cbUpdate.getProperty());
+            assertNull(cbUpdate.getPath());
+            assertEquals(12.5d, (Double) cbUpdate.getData(), 0.0001d);
+            assertEquals(7, cbUpdate.getUpdateCount());
             assertEquals(0, cbUpdate.getPathUpdateCount());
+        } else {
+            assertEquals("ui_state", cbUpdate.getDataStoreName());
+            assertEquals("volume", cbUpdate.getProperty());
+            assertEquals("audio.master", cbUpdate.getPath());
+            assertEquals(12.5d, (Double) cbUpdate.getData(), 0.0001d);
+            assertEquals(7, cbUpdate.getUpdateCount());
+            if (protocolVersion >= ProtocolInfo.v1_26_0) {
+                assertEquals(9, cbUpdate.getPathUpdateCount());
+            } else {
+                assertEquals(0, cbUpdate.getPathUpdateCount());
+            }
         }
 
         var cbChange = (org.cloudburstmc.protocol.bedrock.data.datastore.DataStoreChange) cbPacket.getUpdates().get(1);
-        assertEquals("ui_state", cbChange.getDataStoreName());
-        assertEquals("metadata", cbChange.getProperty());
         assertEquals(3, cbChange.getUpdateCount());
-        assertInstanceOf(Map.class, cbChange.getNewValue());
-        Map<?, ?> changeValue = (Map<?, ?>) cbChange.getNewValue();
-        assertEquals(true, changeValue.get("enabled"));
-        assertEquals("main", changeValue.get("title"));
-        assertTrue(changeValue.containsKey("optional"));
-        assertNull(changeValue.get("optional"));
+        if (v2259) {
+            assertEquals("ui_state:metadata", cbChange.getDataStoreName());
+            Map<?, ?> changeValue = new com.google.gson.Gson().fromJson((String) cbChange.getNewValue(), Map.class);
+            assertEquals(true, changeValue.get("enabled"));
+            assertEquals("main", changeValue.get("title"));
+            assertFalse(changeValue.containsKey("optional"));
+        } else {
+            assertEquals("ui_state", cbChange.getDataStoreName());
+            assertEquals("metadata", cbChange.getProperty());
+            assertInstanceOf(Map.class, cbChange.getNewValue());
+            Map<?, ?> changeValue = (Map<?, ?>) cbChange.getNewValue();
+            assertEquals(true, changeValue.get("enabled"));
+            assertEquals("main", changeValue.get("title"));
+            assertTrue(changeValue.containsKey("optional"));
+            assertNull(changeValue.get("optional"));
+        }
 
         var cbDoubleChange = (org.cloudburstmc.protocol.bedrock.data.datastore.DataStoreChange) cbPacket.getUpdates().get(2);
-        assertEquals("telemetry", cbDoubleChange.getDataStoreName());
+        assertEquals(v2259 ? "telemetry:ratio" : "telemetry", cbDoubleChange.getDataStoreName());
         assertEquals(5, cbDoubleChange.getUpdateCount());
         assertEquals(0.25d, (Double) cbDoubleChange.getNewValue(), 0.0001d);
 
         var cbListChange = (org.cloudburstmc.protocol.bedrock.data.datastore.DataStoreChange) cbPacket.getUpdates().get(3);
-        assertEquals("history", cbListChange.getProperty());
-        assertInstanceOf(List.class, cbListChange.getNewValue());
-        List<?> listValue = (List<?>) cbListChange.getNewValue();
+        List<?> listValue;
+        if (v2259) {
+            assertEquals("telemetry:history", cbListChange.getDataStoreName());
+            listValue = new com.google.gson.Gson().fromJson((String) cbListChange.getNewValue(), List.class);
+        } else {
+            assertEquals("history", cbListChange.getProperty());
+            assertInstanceOf(List.class, cbListChange.getNewValue());
+            listValue = (List<?>) cbListChange.getNewValue();
+        }
         assertEquals(3, listValue.size());
         assertEquals(1.5d, (Double) listValue.get(0), 0.0001d);
         assertEquals("ready", listValue.get(1));

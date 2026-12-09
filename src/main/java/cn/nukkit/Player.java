@@ -4483,6 +4483,17 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                                     }
                                 }
                             }
+                            for (RuntimeItemMapping.RuntimeEntry paletteEntry : RuntimeItems.getMapping(this.gameVersion).getItemPaletteEntries()) {
+                                if (paletteEntry.isCustomItem() && Item.getCustomItemDefinition(paletteEntry.getIdentifier()) == null) {
+                                    entries.add(new ItemComponentPacket.ItemDefinition(
+                                            paletteEntry.getIdentifier(),
+                                            paletteEntry.getRuntimeId(),
+                                            false,
+                                            2, // ItemVersion.NONE: 方块物品形态 / block item form
+                                            null
+                                    ));
+                                }
+                            }
                             itemComponentPacket.setEntries(entries);
                         } else {
                             if (!Item.getCustomItemDefinition().isEmpty()) {

@@ -359,11 +359,28 @@ public class ComplexPacketRegressionTest extends AbstractPacketRegressionTest {
         assertTrue(duplicateNames.isEmpty(), "Duplicate LevelSoundEventPacket v1001 sound names: " + duplicateNames);
 
         java.util.Set<String> nukkitNameSet = new java.util.TreeSet<>(nukkitNames);
-        java.util.Set<String> cloudburstNameSet = java.util.Arrays.stream(SoundEvent.values())
-                .map(SoundEvent::getSerializeName)
-                .filter(name -> !"undefined".equals(name))
-                .collect(java.util.stream.Collectors.toCollection(java.util.TreeSet::new));
-        assertEquals(cloudburstNameSet, nukkitNameSet);
+        // 用 v1_26_30 codec 注册的 TypeMap 而非全局 SoundEvent 枚举：Beta15 起枚举包含
+        // 1.26.70 新增声音，但不属于 v1001 / use the v1_26_30 codec's TypeMap instead of the
+        // global SoundEvent enum, which now contains 1.26.70-only sounds
+        var serializer = (org.cloudburstmc.protocol.bedrock.codec.v332.serializer.LevelSoundEventSerializer_v332)
+                cn.nukkit.network.protocol.regression.ProtocolCodecMapping
+                        .getCodec(ProtocolInfo.v1_26_30)
+                        .getPacketDefinition(org.cloudburstmc.protocol.bedrock.packet.LevelSoundEventPacket.class)
+                        .getSerializer();
+        java.util.Set<String> cloudburstNameSet = new java.util.TreeSet<>();
+        serializer.getTypeMap().forEach((id, sound) -> {
+            String name = sound.getSerializeName();
+            if (!"undefined".equals(name)) {
+                cloudburstNameSet.add(name);
+            }
+        });
+        // Nukkit 的名称表是全局的（可写出晚于 v1001 的名称，如 1.26.40 的 mount），
+        // 因此只要求 v1001 codec 的全部名称均可编码，允许 Nukkit 多出更新版本的名字
+        // Nukkit's name table is global (it can emit names newer than v1001, e.g. mount
+        // from 1.26.40), so require full v1001 codec coverage and allow the extras
+        java.util.Set<String> missing = new java.util.TreeSet<>(cloudburstNameSet);
+        missing.removeAll(nukkitNameSet);
+        assertTrue(missing.isEmpty(), "Missing v1001 Cloudburst sound names: " + missing);
     }
 
     private void assertLevelSoundEventEncodesTo(int protocolVersion, int sound, SoundEvent expectedSound) {
@@ -1577,10 +1594,6 @@ public class ComplexPacketRegressionTest extends AbstractPacketRegressionTest {
     @ParameterizedTest(name = "ClientboundAttributeLayerSyncPacket UpdateLayers v{0}")
     @MethodSource("versionsFrom944")
     void testClientboundAttributeLayerSyncPacketUpdateLayers(int protocolVersion) {
-        // CB Beta14-20261006 没有 v2225 环境属性变体的序列化器，跳过交叉验证；
-        // 该版本由 V2225PacketRegressionTest 做字节级覆盖
-        org.junit.jupiter.api.Assumptions.assumeTrue(protocolVersion < cn.nukkit.network.protocol.ProtocolInfo.v1_26_60,
-                "CB v2225 codec lacks the EAS variant layout");
         var nukkitPacket = new cn.nukkit.network.protocol.ClientboundAttributeLayerSyncPacket();
         nukkitPacket.protocol = protocolVersion;
         nukkitPacket.gameVersion = cn.nukkit.GameVersion.byProtocol(protocolVersion, false);

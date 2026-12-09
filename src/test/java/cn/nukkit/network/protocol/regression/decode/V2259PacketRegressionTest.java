@@ -7,6 +7,7 @@ import cn.nukkit.math.BlockVector3;
 import cn.nukkit.math.Vector3f;
 import cn.nukkit.network.protocol.*;
 import cn.nukkit.network.protocol.types.*;
+import cn.nukkit.network.protocol.types.camera.*;
 import cn.nukkit.network.protocol.types.datastore.DataStoreChange;
 import cn.nukkit.network.protocol.types.datastore.DataStorePropertyType;
 import cn.nukkit.network.protocol.types.datastore.DataStoreRemoval;
@@ -864,6 +865,117 @@ public class V2259PacketRegressionTest {
         packet.decode();
 
         assertTrue(packet.hideArmor);
+    }
+
+    @Test
+    void disconnectFailReasonOrdinalsMatchProtocolDocs2259() {
+        assertEquals(142, DisconnectFailReason.NETHER_NET_IDENTITY_NOT_ALLOWED.ordinal());
+        assertEquals(143, DisconnectFailReason.INVALID_NAME.ordinal());
+        assertEquals(144, DisconnectFailReason.EXPIRED_TOKEN.ordinal());
+        assertEquals(145, DisconnectFailReason.HOST_ACCEPTS_NO_TYPE_OF_AUTH.ordinal());
+        assertEquals(146, DisconnectFailReason.NOT_AUTHENTICATED_FAST_FAIL.ordinal());
+        assertEquals(147, DisconnectFailReason.EDITOR_NOT_ALLOWED.ordinal());
+        assertEquals(148, DisconnectFailReason.MISSING_STRUCTURE_DATA.ordinal());
+        assertEquals(151, DisconnectFailReason.SESSION_RUNTIME_ERROR.ordinal());
+        assertEquals(159, DisconnectFailReason.BROKEN_DATA.ordinal());
+        assertEquals(160, DisconnectFailReason.values().length);
+    }
+
+    @Test
+    void cameraAimAssistTargetModeIsByteSince2225() {
+        CameraPresetsPacket packet = cameraPresetsWithAimAssist();
+
+        packet.protocol = ProtocolInfo.v1_26_50_27;
+        packet.gameVersion = version(ProtocolInfo.v1_26_50_27);
+        packet.encode();
+        int intModeLength = packet.getBuffer().length;
+
+        packet.protocol = V2259;
+        packet.gameVersion = version(V2259);
+        packet.encode();
+        assertEquals(intModeLength - 3, packet.getBuffer().length,
+                "TargetMode shrinks from int32 to uint8 at v2225");
+
+        CameraPresetsPacket decoded = roundTrip(packet, V2259, CameraPresetsPacket::new);
+        assertEquals(AimAssistAction.DISTANCE,
+                decoded.getPresets().get(0).getAimAssistPreset().getTargetMode());
+    }
+
+    private static CameraPresetsPacket cameraPresetsWithAimAssist() {
+        CameraPreset preset = CameraPreset.builder()
+                .identifier("test:preset")
+                .parentPreset("free")
+                .aimAssistPreset(CameraAimAssistPreset.builder()
+                        .identifier("test:aim")
+                        .targetMode(AimAssistAction.DISTANCE)
+                        .build())
+                .build();
+        CameraPresetsPacket packet = new CameraPresetsPacket();
+        packet.getPresets().add(preset);
+        return packet;
+    }
+
+    @Test
+    void cameraSplineDropsTrailingFieldsSince2225() {
+        CameraSplinePacket packet = cameraSplineWithIdentifier();
+
+        packet.protocol = ProtocolInfo.v1_26_50;
+        packet.gameVersion = version(ProtocolInfo.v1_26_50);
+        packet.encode();
+        int withTrailingLength = packet.getBuffer().length;
+
+        packet.protocol = V2259;
+        packet.gameVersion = version(V2259);
+        packet.encode();
+        assertEquals(withTrailingLength - 5, packet.getBuffer().length,
+                "v2225 removed splineIdentifier and loadFromJson");
+
+        CameraSplinePacket decoded = roundTrip(packet, V2259, CameraSplinePacket::new);
+        CameraSplineInstruction instruction = decoded.splines.get(0).getInstruction();
+        assertEquals("", instruction.getSplineIdentifier());
+        assertFalse(instruction.isLoadFromJson());
+    }
+
+    private static CameraSplinePacket cameraSplineWithIdentifier() {
+        CameraSplineInstruction instruction = new CameraSplineInstruction();
+        instruction.setTotalTime(1f);
+        instruction.setType(CameraSplineType.CATMULL_ROM);
+        instruction.setCurve(new java.util.ArrayList<>());
+        instruction.setProgressKeyFrames(new java.util.ArrayList<>());
+        instruction.setRotationOption(new java.util.ArrayList<>());
+        instruction.setSplineIdentifier("abc");
+        instruction.setLoadFromJson(true);
+
+        CameraSplinePacket packet = new CameraSplinePacket();
+        packet.splines.add(new CameraSplineDefinition("test:spline", instruction));
+        return packet;
+    }
+
+    @Test
+    void movementEffectUsesSignedVarIntSince898() {
+        MovementEffectPacket packet = new MovementEffectPacket();
+        packet.targetRuntimeID = 5;
+        packet.effectType = MovementEffectType.DOLPHIN_BOOST;
+        packet.effectDuration = 20;
+        packet.tick = 7;
+
+        packet.protocol = ProtocolInfo.v1_21_130_28;
+        packet.gameVersion = version(ProtocolInfo.v1_21_130_28);
+        packet.encode();
+        BinaryStream legacy = body(packet);
+        legacy.getUnsignedVarLong();
+        assertEquals(1, legacy.getUnsignedVarInt());
+        assertEquals(20, legacy.getUnsignedVarInt());
+
+        packet.protocol = ProtocolInfo.v1_21_130;
+        packet.gameVersion = version(ProtocolInfo.v1_21_130);
+        packet.encode();
+        BinaryStream current = body(packet);
+        current.getUnsignedVarLong();
+        assertEquals(1, current.getVarInt());
+        assertEquals(20, current.getVarInt());
+        assertEquals(7, current.getUnsignedVarLong());
+        assertEquals(0, current.getBuffer().length - current.getOffset());
     }
 
     // ==================== 数据包 ID ====================

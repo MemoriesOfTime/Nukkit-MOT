@@ -58,11 +58,6 @@ public class StartGamePacket extends DataPacket {
      */
     private static final BlockPropertySet VANILLA_BLOCK_PROPERTIES_2193;
 
-    /**
-     * 1.26.70 (2259) 的 vanilla 数据驱动方块属性；2259 以下继续使用 2193 那份。
-     * <p>
-     * Data-driven block properties for 1.26.70 (2259); clients below 2259 keep the 2193 set.
-     */
     private static final BlockPropertySet VANILLA_BLOCK_PROPERTIES_2259;
 
     @Value
@@ -467,8 +462,6 @@ public class StartGamePacket extends DataPacket {
         }
         if (protocol > ProtocolInfo.v1_5_0) {
             if (protocol >= ProtocolInfo.v1_26_50_27) {
-                // v2192 起 vanilla 数据驱动方块属性与自定义方块合并在同一列表下发
-                // Since v2192 vanilla data-driven block properties and custom blocks share one list
                 BlockPropertySet vanillaBlockProperties = protocol >= ProtocolInfo.v1_26_70
                         ? VANILLA_BLOCK_PROPERTIES_2259
                         : VANILLA_BLOCK_PROPERTIES_2193;

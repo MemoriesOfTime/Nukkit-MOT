@@ -177,11 +177,6 @@ public class ClientboundDataStorePacket extends DataPacket {
         }
     }
 
-    /**
-     * v2259 值变体只有 double/bool/string（uvarint 0/1/2）；DDUI 结构化值以 JSON 塞进 string 变体。
-     * <p>
-     * Since v2259 values are double/bool/string (uvarint 0/1/2); DDUI structured values go as JSON in the string variant.
-     */
     private void writeVariableValue2259(Object value) {
         if (value instanceof Boolean b) {
             this.putUnsignedVarInt(1);
