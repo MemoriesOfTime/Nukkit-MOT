@@ -79,7 +79,6 @@ public abstract class ItemSpear extends StringItemToolBase {
         // fast enough. A charge that hits nothing costs no durability, like a jab or a sword swing.
         boolean hit = isChargeInWindow(ticksUsed, this.getChargeDelayTicks(), this.getChargeDamageTicks())
                 && this.chargeStab(player);
-        this.applyLunge(player);
 
         int sound = hit ? this.getHitSound() : this.getMissSound();
         if (sound > 0) {
@@ -93,8 +92,10 @@ public abstract class ItemSpear extends StringItemToolBase {
     }
 
     /**
-     * Jab through the attack button ({@code USE_ITEM_ACTION_USE_AS_ATTACK}, 1.21.110+ clients).
-     * A jab that hits wears the spear down like any melee weapon hit; a miss costs nothing.
+     * 攻击键戳刺（{@code USE_ITEM_ACTION_USE_AS_ATTACK}，1.21.110+ 客户端）；Lunge 附魔只随戳刺突进。
+     * <p>
+     * Jab through the attack button; vanilla Lunge ({@code minecraft:post_piercing_attack})
+     * rides every jab, hit or miss. A jab that hits wears the spear down like any melee hit.
      *
      * @return whether the jab hit a target
      */
@@ -102,7 +103,9 @@ public abstract class ItemSpear extends StringItemToolBase {
         if (this.getDamage() >= this.getMaxDurability()) {
             return false;
         }
-        if (!this.stab(player)) {
+        boolean hit = this.stab(player);
+        this.applyLunge(player);
+        if (!hit) {
             return false;
         }
         this.damageSpear(player);
@@ -332,8 +335,8 @@ public abstract class ItemSpear extends StringItemToolBase {
         }
 
         direction = direction.normalize().multiply(0.5 + lungeLevel * 0.4);
-        // The charged hit has already finished and may have entered combat. Only the lunge
-        // is cancellable here; neither the charged damage nor the ordinary jab is cancelled.
+        // The jab has already been resolved. Only the impulse is cancellable here; the jab
+        // and its damage stay.
         PlayerSpearLungeEvent event = new PlayerSpearLungeEvent(player, this);
         player.getServer().getPluginManager().callEvent(event);
         if (event.isCancelled()) {

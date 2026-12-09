@@ -195,6 +195,16 @@ class ItemSpearTest {
         }
 
         @Test
+        void jabWithoutLungeKeepsStill() {
+            Player player = player(false);
+            ItemSpear spear = spear(true);
+
+            assertTrue(spear.onJab(player));
+
+            verify(player, never()).setMotion(any(Vector3.class));
+        }
+
+        @Test
         void jabCoolDownFollowsVanillaSwingDuration() {
             assertEquals(13, new ItemSpearWood().getJabCooldownTicks());
             assertEquals(19, new ItemSpearIron().getJabCooldownTicks());
@@ -236,26 +246,44 @@ class ItemSpearTest {
         }
 
         @Test
-        void chargedHitEntersCombatBeforeLungeCancellationAndStillWearsSpear() throws Exception {
+        void jabLungesEvenWhenItMisses() {
             Fixture fixture = new Fixture();
-            java.util.concurrent.atomic.AtomicBoolean inCombat = new java.util.concurrent.atomic.AtomicBoolean();
+            when(fixture.spear.getMaxDurability()).thenReturn(100);
+            doCallRealMethod().when(fixture.spear).onJab(fixture.player);
+
+            assertFalse(fixture.spear.onJab(fixture.player));
+
+            verify(fixture.spear).stab(fixture.player);
+            verify(fixture.player).setMotion(new Vector3(0.2, 0.3, 1.3));
+            verify(fixture.level).addSound(fixture.player, Sound.ITEM_SPEAR_LUNGE);
+            verify(fixture.food).updateFoodExpLevel(4);
+        }
+
+        @Test
+        void jabThatHitsStillLungesAndWearsTheSpear() {
+            Fixture fixture = new Fixture();
+            when(fixture.spear.getMaxDurability()).thenReturn(100);
+            when(fixture.spear.stab(fixture.player)).thenReturn(true);
+            doCallRealMethod().when(fixture.spear).onJab(fixture.player);
+
+            assertTrue(fixture.spear.onJab(fixture.player));
+
+            verify(fixture.player).setMotion(new Vector3(0.2, 0.3, 1.3));
+            verify(fixture.spear).damageSpear(fixture.player);
+        }
+
+        @Test
+        void chargeAttackNeverLunges() {
+            Fixture fixture = new Fixture();
             when(fixture.spear.getMaxDurability()).thenReturn(100);
             when(fixture.spear.getChargeDamageTicks()).thenReturn(100);
-            when(fixture.spear.chargeStab(fixture.player)).thenAnswer(ignored -> {
-                inCombat.set(true);
-                return true;
-            });
+            when(fixture.spear.chargeStab(fixture.player)).thenReturn(true);
             doCallRealMethod().when(fixture.spear).onRelease(fixture.player, 10);
-            doAnswer(call -> {
-                assertTrue(inCombat.get(), "charged damage must precede the lunge decision");
-                ((Cancellable) call.getArgument(0)).setCancelled(true);
-                return null;
-            }).when(fixture.events).callEvent(any(Event.class));
 
             assertTrue(fixture.spear.onRelease(fixture.player, 10));
 
             verify(fixture.spear).chargeStab(fixture.player);
-            verify(fixture.spear).damageSpear(fixture.player);
+            verify(fixture.events, never()).callEvent(any(Event.class));
             verify(fixture.player, never()).setMotion(any(Vector3.class));
             verify(fixture.food, never()).updateFoodExpLevel(anyDouble());
         }
