@@ -95,7 +95,7 @@ jobs:
             - name: Create or reuse PR master -> feature/java-25
               id: pr
               env:
-                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                  GH_TOKEN: ${{ secrets.TOKEN_JAVA25 }}
                   SRC: master
                   DST: feature/java-25
               run: |
