@@ -41,6 +41,6 @@ public class ItemArrow extends Item {
         if (damage == 43) {
             return protocolId.getProtocol() >= ProtocolInfo.v1_16_0;
         }
-        return protocolId.getProtocol() >= ProtocolInfo.v1_21_0;
+        return ItemPotion.isPotionMetaSupported(this.getPotionId(), protocolId);
     }
 }

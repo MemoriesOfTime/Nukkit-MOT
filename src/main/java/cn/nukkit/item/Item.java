@@ -621,7 +621,7 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
         clearCreativeItems();
 
         // Only load the latest version; runtime filtering via isSupportedOn per protocol
-        registerCreativeItemsNew(GameVersion.V1_26_60, GameVersion.V1_26_60, CREATIVE_ITEMS);
+        registerCreativeItemsNew(GameVersion.V1_26_70, GameVersion.V1_26_70, CREATIVE_ITEMS);
 
         isInitializingCreativeItems = false;
         creativeItemsInitialized = true;

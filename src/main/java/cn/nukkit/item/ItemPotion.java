@@ -114,6 +114,9 @@ public class ItemPotion extends Item {
         if (meta <= Potion.INFESTED) {
             return protocolId.getProtocol() >= ProtocolInfo.v1_21_0;
         }
+        if (meta <= Potion.FREEZING_LONG) {
+            return protocolId.getProtocol() >= ProtocolInfo.v1_26_70;
+        }
         return false;
     }
 
