@@ -399,6 +399,7 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
             list[BAMBOO_CHEST_RAFT] = ItemChestRaftBamboo.class; //648
             list[CHERRY_CHEST_BOAT] = ItemChestBoatCherry.class; //649
             list[PALE_OAK_CHEST_BOAT] = ItemChestBoatPaleOak.class; //650
+            list[POPLAR_CHEST_BOAT] = ItemChestBoatPoplar.class; //651
 
             list[GLOW_BERRIES] = ItemGlowBerries.class; //654
             list[RECORD_RELIC] = ItemRecordRelic.class; //701
@@ -439,6 +440,7 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
             list[BAMBOO_SIGN] = ItemBambooSign.class; //1006
             list[CHERRY_SIGN] = ItemCherrySign.class; //1007 //TODO rename to ItemSignCherry
             list[PALE_OAK_SIGN] = ItemSignPaleOak.class; //1008
+            list[POPLAR_SIGN] = ItemSignPoplar.class; //1009
 
             for (int i = 0; i < 256; ++i) {
                 if (Block.list[i] != null) {
@@ -456,6 +458,7 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
             registerNamespacedIdItem(ItemDoorMangrove.class);
             registerNamespacedIdItem(ItemDoorBamboo.class);
             registerNamespacedIdItem(ItemDoorCherry.class);
+            registerNamespacedIdItem(ItemDoorPoplar.class);
             registerNamespacedIdItem(ItemChiseledBookshelf.class);
             registerNamespacedIdItem(ItemCrafter.class);
             //TODO 修改类名格式为ItemSmithingTemplateXXX
@@ -618,7 +621,7 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
         clearCreativeItems();
 
         // Only load the latest version; runtime filtering via isSupportedOn per protocol
-        registerCreativeItemsNew(GameVersion.V1_21_130, GameVersion.V1_21_111, CREATIVE_ITEMS);
+        registerCreativeItemsNew(GameVersion.V1_26_70, GameVersion.V1_26_70, CREATIVE_ITEMS);
 
         isInitializingCreativeItems = false;
         creativeItemsInitialized = true;
@@ -1212,6 +1215,9 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
     }
 
     public static Item fromString(String str) {
+        if (str == null) {
+            return AIR_ITEM.clone();
+        }
         String normalized = str.trim().replace(' ', '_').toLowerCase(Locale.ROOT);
         Matcher matcher = ITEM_STRING_PATTERN.matcher(normalized);
         if (!matcher.matches()) {
@@ -1227,10 +1233,15 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
             metaGroup = matcher.group(5);
         }
         if (metaGroup != null) {
-            meta = OptionalInt.of(Short.parseShort(metaGroup));
+            try {
+                meta = OptionalInt.of(Short.parseShort(metaGroup));
+            } catch (NumberFormatException ignored) {
+                return AIR_ITEM.clone();
+            }
         }
 
         String numericIdGroup = matcher.group(4);
+        boolean explicitNamespace = name != null && matcher.group(1) != null;
         if (name != null) {
             String namespaceGroup = matcher.group(1);
             String namespacedId;
@@ -1272,11 +1283,16 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
                 return get(flattenedEntry[0], meta.orElse(flattenedEntry[1]));
             }
 
-            if (namespaceGroup != null && !namespaceGroup.equals("minecraft:")) {
+            if (namespaceGroup != null && !namespaceGroup.equals("minecraft")) {
                 return Item.AIR_ITEM.clone();
             }
         } else if (numericIdGroup != null) {
-            int id = Integer.parseInt(numericIdGroup);
+            final int id;
+            try {
+                id = Integer.parseInt(numericIdGroup);
+            } catch (NumberFormatException ignored) {
+                return AIR_ITEM.clone();
+            }
             return get(id, meta.orElse(0));
         }
 
@@ -1296,7 +1312,22 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
             } catch (Exception ignore1) {
             }
         }
+        // An explicit "minecraft:" name reaches this legacy constant fallback only after every
+        // registry missed it. Keep it only when the result has a runtime item mapping; otherwise a
+        // block-only constant (e.g. PALE_OAK_DOOR -> -990) would become an item no client can see.
+        if (explicitNamespace && id != 0 && !isRegisteredLegacyItem(id, meta.orElse(0))) {
+            return Item.AIR_ITEM.clone();
+        }
         return get(id, meta.orElse(0));
+    }
+
+    private static boolean isRegisteredLegacyItem(int id, int meta) {
+        try {
+            return RuntimeItems.getMapping(GameVersion.getLastVersion()).isRegistered(id, meta);
+        } catch (IllegalStateException notInitialized) {
+            // Before the runtime item tables are loaded keep the historical lookup result.
+            return true;
+        }
     }
 
     public static Item fromJson(Map<String, Object> data) {
@@ -2226,11 +2257,19 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
      * <p>
      * Returns whether the item supports the specified version
      *
-     * @param protocolId 协议版本 protocol version
+     * @param version 协议版本 protocol version
      * @return 是否支持 whether supported
      */
-    public boolean isSupportedOn(GameVersion protocolId) {
-        return this.isSupportedOnMapping(protocolId);
+    public boolean isSupportedOn(GameVersion version) {
+        int id = this.getId();
+        if (version.getProtocol() < ProtocolInfo.v1_2_0) {
+            boolean legacy113Item = id == AIR || (id > 0 && id != STRING_IDENTIFIED_ITEM
+                    && (id <= 463 || id == 466 || (id >= 500 && id <= 511)));
+            if (!legacy113Item) {
+                return false;
+            }
+        }
+        return this.isSupportedOnMapping(version);
     }
 
     private boolean isSupportedOnMapping(GameVersion protocolId) {

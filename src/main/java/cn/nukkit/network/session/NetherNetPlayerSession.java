@@ -17,7 +17,7 @@ import cn.nukkit.plugin.InternalPlugin;
 import cn.nukkit.utils.BinaryStream;
 import com.google.common.base.Preconditions;
 import io.netty.buffer.ByteBuf;
-import io.netty.buffer.Unpooled;
+import io.netty.buffer.PooledByteBufAllocator;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.SimpleChannelInboundHandler;
@@ -319,23 +319,7 @@ public class NetherNetPlayerSession extends SimpleChannelInboundHandler<ByteBuf>
             PacketBatcher.send(packets, batched -> this.sendPackets(batched, true));
             return;
         }
-        BinaryStream batched = new BinaryStream();
-        for (DataPacket packet : packets) {
-            if (packet instanceof BatchPacket) {
-                throw new IllegalArgumentException("Cannot batch BatchPacket");
-            }
-            packet.tryEncode();
-
-            byte[] buf = packet.getBuffer();
-            if (batched.getCount() + buf.length > 3145728) { // 3 * 1024 * 1024
-                this.sendPackets(batched);
-                batched = new BinaryStream();
-            }
-            batched.putUnsignedVarInt(buf.length);
-            batched.put(buf);
-        }
-
-        this.sendPackets(batched);
+        PacketBatcher.sendWithFreshBuffers(packets, this::sendPackets);
     }
 
     private void sendPackets(BinaryStream batched) {
@@ -371,7 +355,9 @@ public class NetherNetPlayerSession extends SimpleChannelInboundHandler<ByteBuf>
             return this.failUnsupportedPrefix();
         }
 
-        ByteBuf finalPayload = Unpooled.directBuffer((ci ? 1 : 0) + compressedPayload.length);
+        // 池化直连缓冲，避免每批次在 Cleaner 全局锁上排队。
+        // Pooled direct buffer; avoids queueing on the Cleaner global lock per batch.
+        ByteBuf finalPayload = PooledByteBufAllocator.DEFAULT.directBuffer((ci ? 1 : 0) + compressedPayload.length);
         if (ci) {
             finalPayload.writeByte(this.compressionOut.getPrefix());
         }

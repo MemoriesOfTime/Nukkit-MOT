@@ -46,6 +46,7 @@
         <leveldb-mcpe-java.version>1.1.0</leveldb-mcpe-java.version>
         <leveldb-mcpe-jni.version>0.0.12</leveldb-mcpe-jni.version>
         <block-state-updater.version>1.21.110-20250915.183018-1</block-state-updater.version>
+
         <netty.version>4.2.16.Final</netty.version>
 
         <maven.compiler.plugin.version>3.15.0</maven.compiler.plugin.version>
@@ -71,8 +72,8 @@
         <jose4j.version>0.9.6</jose4j.version>
         <nukkitx-natives.version>1.0.3</nukkitx-natives.version>
         <raknet.version>1.1.0.CR4-20261026.103812-1</raknet.version>
-        <cloudburst-common.version>3.0.0.Beta14-20261006.183140-3</cloudburst-common.version>
-        <cloudburst-codec.version>3.0.0.Beta14-20261006.183140-3</cloudburst-codec.version>
+        <cloudburst-common.version>3.0.0.Beta15-20261129.211426-8</cloudburst-common.version>
+        <cloudburst-codec.version>3.0.0.Beta15-20261129.211426-8</cloudburst-codec.version>
         <jackson-dataformat-toml.version>2.20.1</jackson-dataformat-toml.version>
         <eu.okaeri.version>6.1.0-beta.1</eu.okaeri.version>
 
@@ -86,6 +87,7 @@
         <objenesis.version>3.4</objenesis.version>
 
         <error-prone.version>2.41.0</error-prone.version>
+        <netty.version>4.2.21.Final</netty.version>
         <maven.shade.skip>false</maven.shade.skip>
         <!-- 分配/性能测量默认不进入 mvn test；-Pperf 反向选择 perf 标签 -->
         <test.groups></test.groups>
@@ -196,7 +198,7 @@
         <dependency>
             <groupId>org.cloudburstmc.netty</groupId>
             <artifactId>netty-transport-nethernet</artifactId>
-            <version>2.0.0.CR6-20261105.090937-25</version>
+            <version>2.0.0.CR6-20261127.150356-27</version>
             <scope>compile</scope>
             <exclusions>
                 <exclusion>
@@ -212,7 +214,7 @@
         <dependency>
             <groupId>org.cloudburstmc.netty</groupId>
             <artifactId>netty-transport-common</artifactId>
-            <version>2.0.0.CR6-20261105.090937-25</version>
+            <version>2.0.0.CR6-20261127.150356-27</version>
             <scope>compile</scope>
             <exclusions>
                 <exclusion>
@@ -224,13 +226,13 @@
         <dependency>
             <groupId>dev.opencollab</groupId>
             <artifactId>libdatachannel-java</artifactId>
-            <version>0.24.6.0-20261105.085043-11</version>
+            <version>0.24.6.0-20261127.134949-15</version>
             <scope>compile</scope>
         </dependency>
         <dependency>
             <groupId>dev.opencollab</groupId>
             <artifactId>libdatachannel-java-arch-detect</artifactId>
-            <version>0.24.6.0-20261105.085043-11</version>
+            <version>0.24.6.0-20261127.134949-15</version>
             <scope>compile</scope>
             <exclusions>
                 <exclusion>

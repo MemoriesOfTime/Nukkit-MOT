@@ -132,15 +132,6 @@ public class MultiReleaseJarTest {
         }
     }
 
-    private void assertClassMajor(String resource, int expectedMajor) throws Exception {
-        try (InputStream in = getClass().getClassLoader().getResourceAsStream(resource)) {
-            assertNotNull(in, "classpath 缺少 " + resource);
-            byte[] header = in.readNBytes(8);
-            int major = ((header[6] & 0xFF) << 8) | (header[7] & 0xFF);
-            assertEquals(expectedMajor, major, resource + " 字节码版本");
-        }
-    }
-
     private Path findRepoRoot() {
         Path current = Path.of(".").toAbsolutePath();
         while (current != null && !Files.exists(current.resolve("pom.xml"))) {
