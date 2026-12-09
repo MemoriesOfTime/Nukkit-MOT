@@ -56,10 +56,14 @@ public class StartGamePacket extends DataPacket {
      * <p>
      * Adapted from NukkitPetteriM1Edition (<a href="https://github.com/PetteriM1/NukkitPetteriM1Edition">Nukkit PM1E</a>)
      */
-    private static final List<Map.Entry<String, NbtMap>> vanillaBlockProperties;
+    private static final BlockPropertySet VANILLA_BLOCK_PROPERTIES_2193;
 
-    // Private, protocol-independent network NBT. Preserve JSON order and keep custom data dynamic.
-    private static final byte[] vanillaBlockPropertyBytes;
+    /**
+     * 1.26.70 (2259) 的 vanilla 数据驱动方块属性；2259 以下继续使用 2193 那份。
+     * <p>
+     * Data-driven block properties for 1.26.70 (2259); clients below 2259 keep the 2193 set.
+     */
+    private static final BlockPropertySet VANILLA_BLOCK_PROPERTIES_2259;
 
     @Value
     private static class BlockPropertyData {
@@ -67,26 +71,33 @@ public class StartGamePacket extends DataPacket {
         NbtMap properties;
     }
 
-    static {
-        EMPTY_UUID = Binary.writeUUID(new UUID(0, 0));
+    private record BlockPropertySet(List<Map.Entry<String, NbtMap>> entries, byte[] bytes) {
+    }
+
+    private static BlockPropertySet loadBlockProperties(String resource) {
         try (NBTInputStream reader = NbtUtils.createGZIPReader(
-                Objects.requireNonNull(StartGamePacket.class.getClassLoader().getResourceAsStream("data_driven_blocks_2193.nbt"),
-                        "data_driven_blocks_2193.nbt is missing"))) {
+                Objects.requireNonNull(StartGamePacket.class.getClassLoader().getResourceAsStream(resource),
+                        resource + " is missing"))) {
             NbtMap properties = (NbtMap) reader.readTag();
             List<Map.Entry<String, NbtMap>> entries = new ObjectArrayList<>(properties.size());
             for (Map.Entry<String, Object> entry : properties.entrySet()) {
                 entries.add(Map.entry(entry.getKey(), (NbtMap) entry.getValue()));
             }
-            vanillaBlockProperties = entries;
             BinaryStream compiled = new BinaryStream();
             for (Map.Entry<String, NbtMap> entry : entries) {
                 compiled.putString(entry.getKey());
                 compiled.putNbtTag(entry.getValue());
             }
-            vanillaBlockPropertyBytes = compiled.getBuffer();
+            return new BlockPropertySet(entries, compiled.getBuffer());
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
+    }
+
+    static {
+        EMPTY_UUID = Binary.writeUUID(new UUID(0, 0));
+        VANILLA_BLOCK_PROPERTIES_2193 = loadBlockProperties("data_driven_blocks_2193.nbt");
+        VANILLA_BLOCK_PROPERTIES_2259 = loadBlockProperties("data_driven_blocks_2259.nbt");
     }
 
     @Override
@@ -458,13 +469,16 @@ public class StartGamePacket extends DataPacket {
             if (protocol >= ProtocolInfo.v1_26_50_27) {
                 // v2192 起 vanilla 数据驱动方块属性与自定义方块合并在同一列表下发
                 // Since v2192 vanilla data-driven block properties and custom blocks share one list
+                BlockPropertySet vanillaBlockProperties = protocol >= ProtocolInfo.v1_26_70
+                        ? VANILLA_BLOCK_PROPERTIES_2259
+                        : VANILLA_BLOCK_PROPERTIES_2193;
                 boolean hasCustomBlocks = this.blockDefinitions != null && !this.blockDefinitions.isEmpty();
-                this.putUnsignedVarInt(vanillaBlockProperties.size() + (hasCustomBlocks ? this.blockDefinitions.size() : 0));
+                this.putUnsignedVarInt(vanillaBlockProperties.entries().size() + (hasCustomBlocks ? this.blockDefinitions.size() : 0));
                 if (this.getClass() == StartGamePacket.class) {
-                    this.put(vanillaBlockPropertyBytes);
+                    this.put(vanillaBlockProperties.bytes());
                 } else {
                     // Packet subclasses retain their existing virtual string/NBT writer hooks.
-                    for (Map.Entry<String, NbtMap> entry : vanillaBlockProperties) {
+                    for (Map.Entry<String, NbtMap> entry : vanillaBlockProperties.entries()) {
                         this.putString(entry.getKey());
                         this.putNbtTag(entry.getValue());
                     }
