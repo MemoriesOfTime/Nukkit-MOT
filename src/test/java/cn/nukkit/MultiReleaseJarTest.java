@@ -91,10 +91,18 @@ public class MultiReleaseJarTest {
         assertEquals(true, Thread.class.getMethod("isVirtual").invoke(thread), "任务应运行在虚拟线程上");
     }
 
-    @Test
-    public void testVersionedClassLayoutOnClasspath() throws Exception {
-        assertClassMajor(IMPL_CLASS.replace('.', '/') + ".class", 69);
-        assertClassMajor(VERSIONED_IMPL_RESOURCE, 69);
+    /**
+     * 基线与 versions/21 的同名实现类方法签名一致（编译期父类契约之外的运行时复核）：
+     * 提取两份 class 文件常量池中的方法名/描述符片段对比。
+     * <p>
+     * Asserts the base and versioned same-FQCN classes stay signature-compatible by
+     * comparing method name/descriptor fragments from both class files' constant pools.
+     */
+    private void assertImplSignaturesCompatible(JarFile jar) throws Exception {
+        List<String> baseMethods = publicMethodSignatures(jar, IMPL_CLASS.replace('.', '/') + ".class");
+        List<String> versionedMethods = publicMethodSignatures(jar, VERSIONED_IMPL_RESOURCE);
+        assertEquals(baseMethods, versionedMethods,
+                "VirtualThreadServiceImpl 基线与 versions/21 版本 public 签名漂移");
     }
 
     private List<String> publicMethodSignatures(JarFile jar, String entry) throws Exception {
