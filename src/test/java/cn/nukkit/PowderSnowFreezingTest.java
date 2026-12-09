@@ -21,6 +21,7 @@ import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.network.SourceInterface;
 import cn.nukkit.potion.Effect;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -35,6 +36,12 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PowderSnowFreezingTest {
+
+    @BeforeAll
+    static void initEffects() {
+        MockServer.init();
+        Effect.init();
+    }
 
     @BeforeEach
     void setUp() {
