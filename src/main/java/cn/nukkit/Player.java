@@ -557,6 +557,14 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
      */
     protected int lastSweetBerryBushDamageTick;
 
+    /**
+     * 当前风弹爆发或重锤猛击的冲击点高度（NaN 表示无）；落地时只结算该点以下的摔落。
+     * <p>
+     * Height of the active wind-charge burst or mace smash impulse (NaN when none);
+     * on landing only the drop below this height deals fall damage.
+     */
+    private double impulseImpactY = Double.NaN;
+
     private float speedToSend = DEFAULT_SPEED;
 
     private final Long2ObjectMap<ShapeInstance> shapes = new Long2ObjectOpenHashMap<>();
@@ -923,6 +931,35 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             this.startAirTicks = 5;
         }
         this.inAirTicks = 0;
+    }
+
+    /**
+     * 记录最新冲击点，冲击点以上部分的摔落不造成伤害。
+     * <p>
+     * Records the latest impulse impact; the drop above its height deals no fall damage.
+     */
+    public void setIgnoreFallDamageFromCurrentImpulse(double impactY) {
+        this.impulseImpactY = impactY;
+    }
+
+    /**
+     * 合并重锤猛击冲击点，保留较低高度以延续当前冲击的摔落结算。
+     * <p>
+     * Merges a mace smash impact, keeping the lower height for the active impulse.
+     */
+    public void setIgnoreFallDamageFromCurrentMaceSmash(double impactY) {
+        this.impulseImpactY = Double.isNaN(this.impulseImpactY) ? impactY : Math.min(this.impulseImpactY, impactY);
+    }
+
+    @Override
+    protected void updateFallState(boolean onGround) {
+        if (onGround && !Double.isNaN(this.impulseImpactY) && this.highestPosition > this.y) {
+            // 先把最高点收窄到冲击点，父类按收窄后的高度结算并重置
+            // Clamp the apex to the impulse height first; the superclass settles and resets from there
+            this.highestPosition = this.y + Math.max(0, Math.min(this.highestPosition - this.y, this.impulseImpactY - this.y));
+            this.impulseImpactY = Double.NaN;
+        }
+        super.updateFallState(onGround);
     }
 
     @Override
