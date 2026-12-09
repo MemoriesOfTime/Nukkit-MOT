@@ -70,13 +70,13 @@ public class CameraSplinePacket extends DataPacket {
             }
 
             CameraSplineInstruction instruction;
+            String splineIdentifier = "";
+            boolean loadFromJson = false;
             if (this.protocol >= ProtocolInfo.v1_26_10 && this.protocol < ProtocolInfo.v1_26_60) {
-                String splineIdentifier = this.getString();
-                boolean loadFromJson = this.getBoolean();
-                instruction = new CameraSplineInstruction(totalTime, type, curve, progressKeyFrames, rotationOptions, splineIdentifier, loadFromJson);
-            } else {
-                instruction = new CameraSplineInstruction(totalTime, type, curve, progressKeyFrames, rotationOptions);
+                splineIdentifier = this.getString();
+                loadFromJson = this.getBoolean();
             }
+            instruction = new CameraSplineInstruction(totalTime, type, curve, progressKeyFrames, rotationOptions, splineIdentifier, loadFromJson);
             this.splines.add(new CameraSplineDefinition(name, instruction));
         }
     }

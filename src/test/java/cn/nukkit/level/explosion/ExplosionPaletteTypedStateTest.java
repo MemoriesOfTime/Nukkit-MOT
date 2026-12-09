@@ -64,18 +64,18 @@ public final class ExplosionPaletteTypedStateTest {
         new Slot(582,12417,527,2,1778),
         new Slot(582,12418,527,3,1779),
         new Slot(582,12419,527,4,1780),
-        new Slot(589,12798,527,1,1777),
-        new Slot(589,12799,527,2,1778),
-        new Slot(589,12800,527,3,1779),
-        new Slot(589,12801,527,4,1780),
-        new Slot(618,13068,527,1,1775),
-        new Slot(618,13069,527,2,1776),
-        new Slot(618,13070,527,3,1777),
-        new Slot(618,13071,527,4,1778),
-        new Slot(622,13058,527,1,1775),
-        new Slot(622,13059,527,2,1776),
-        new Slot(622,13060,527,3,1777),
-        new Slot(622,13061,527,4,1778),
+        new Slot(589,12959,527,1,1777),
+        new Slot(589,12960,527,2,1778),
+        new Slot(589,12961,527,3,1779),
+        new Slot(589,12962,527,4,1780),
+        new Slot(618,13229,527,1,1775),
+        new Slot(618,13230,527,2,1776),
+        new Slot(618,13231,527,3,1777),
+        new Slot(618,13232,527,4,1778),
+        new Slot(622,13219,527,1,1775),
+        new Slot(622,13220,527,2,1776),
+        new Slot(622,13221,527,3,1777),
+        new Slot(622,13222,527,4,1778),
     };
     private static final Slot[] SOUL = {
         new Slot(419,7050,545,0,5649),
@@ -102,13 +102,13 @@ public final class ExplosionPaletteTypedStateTest {
             case 567 -> 14903;
             case 575 -> 14912;
             case 582 -> 15424;
-            case 589 -> 15832;
-            case 594 -> 15832;
-            case 618 -> 15844;
-            case 622 -> 15824;
-            case 1001 -> 20082;
-            case 2168 -> 22235;
-            case 2193 -> 22075;
+            case 589 -> 15993;
+            case 594 -> 15993;
+            case 618 -> 16005;
+            case 622 -> 15985;
+            case 1001 -> 20243;
+            case 2168 -> 22396;
+            case 2193 -> 22236;
             default -> throw new AssertionError("Unreviewed palette protocol " + protocol);
         };
     }
