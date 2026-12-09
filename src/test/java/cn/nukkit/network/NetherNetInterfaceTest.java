@@ -25,10 +25,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.DatagramSocket;
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
-import java.net.ServerSocket;
+import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -589,11 +586,11 @@ class NetherNetInterfaceTest {
     @Timeout(30)
     void plainServerPortSharesItWithASystemAssignedInternalPort() throws Exception {
         Server server = MockServer.get();
-        int port = freeTcpPort();
+        int port = freeTcpUdpPort();
         lenient().when(server.getPort()).thenReturn(port);
         lenient().when(server.getPropertyString(eq("server-udp-ports"), anyString())).thenReturn(String.valueOf(port));
 
-        try (RakNetStandIn rakNet = new RakNetStandIn()) {
+        try (RakNetStandIn rakNet = new RakNetStandIn(port)) {
             NetherNetInterface shared = new NetherNetInterface(server, new NetherNetSettings(), rakNet.rakNet);
             try {
                 assertNotNull(rakNet.listener.pipeline().get(NetherNetMediaRelay.HANDLER_NAME), "server-port alone switches the relay on");
@@ -665,6 +662,21 @@ class NetherNetInterfaceTest {
         }
     }
 
+    private static int freeTcpUdpPort() throws IOException {
+        for (int attempt = 0; attempt < 100; attempt++) {
+            try (ServerSocket probe = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+                int port = probe.getLocalPort();
+                try (DatagramSocket ignored = bindUdp(port)) {
+                    return port;
+                } catch (BindException inUse) {
+                    // TCP/UDP 命名空间独立，必须找到两侧同时空闲的端口。
+                    // TCP and UDP namespaces are independent; find a port that is free in both.
+                }
+            }
+        }
+        throw new IOException("No free loopback TCP/UDP port pair");
+    }
+
     private static int freeUdpPort() throws IOException {
         try (DatagramSocket probe = bindUdp(0)) {
             return probe.getLocalPort();
@@ -689,9 +701,13 @@ class NetherNetInterfaceTest {
         final RakNetInterface rakNet = mock(RakNetInterface.class);
 
         RakNetStandIn() {
+            this(0);
+        }
+
+        RakNetStandIn(int port) {
             this.listener = new Bootstrap().group(this.group).channel(NioDatagramChannel.class)
                     .handler(new ChannelInboundHandlerAdapter())
-                    .bind(new InetSocketAddress(LOOPBACK, 0)).syncUninterruptibly().channel();
+                    .bind(new InetSocketAddress(LOOPBACK, port)).syncUninterruptibly().channel();
             when(this.rakNet.getDatagramChannels()).thenReturn(List.of(this.listener));
         }
 

@@ -5,9 +5,7 @@ import cn.nukkit.Server;
 import cn.nukkit.block.Block;
 import cn.nukkit.event.entity.EntityPotionEffectEvent;
 import cn.nukkit.inventory.BeaconInventory;
-import cn.nukkit.inventory.Inventory;
-import cn.nukkit.item.Item;
-import cn.nukkit.item.ItemID;
+import cn.nukkit.level.Position;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.network.protocol.LevelSoundEventPacket;
@@ -254,58 +252,43 @@ public class BlockEntityBeacon extends BlockEntitySpawnable {
     }
 
     private static final IntSet ALLOWED_EFFECTS = new IntOpenHashSet(new int[]{Effect.SPEED, Effect.HASTE, Effect.DAMAGE_RESISTANCE, Effect.JUMP, Effect.STRENGTH, Effect.REGENERATION});
-    private static final IntSet PAYMENT_ITEMS = new IntOpenHashSet(new int[]{ItemID.NETHERITE_INGOT, ItemID.EMERALD, ItemID.DIAMOND, ItemID.GOLD_INGOT, ItemID.IRON_INGOT});
 
     public static boolean isAllowedEffect(int effectId) {
         return effectId == 0 || ALLOWED_EFFECTS.contains(effectId);
     }
 
     public static boolean isPaymentItem(int itemId) {
-        return PAYMENT_ITEMS.contains(itemId);
+        return BeaconInventory.PAYMENT_ITEMS.contains(itemId);
     }
 
     @Override
     public boolean updateCompoundTag(CompoundTag nbt, Player player) {
-        if (!nbt.getString("id").equals(BlockEntity.BEACON)) {
+        if (!BlockEntity.BEACON.equals(nbt.getString("id"))
+                || !(player.getTopWindow().orElse(null) instanceof BeaconInventory beaconInventory)) {
+            return false;
+        }
+        Position holder = beaconInventory.getHolder();
+        if (holder.getLevel() != this.getLevel() || holder.getFloorX() != this.getFloorX()
+                || holder.getFloorY() != this.getFloorY() || holder.getFloorZ() != this.getFloorZ()) {
             return false;
         }
 
         // Invalidate cache on player interaction
         this.cacheCounter = CACHE_RECALC_INTERVAL;
 
-        Inventory inv = player.getWindowById(Player.BEACON_WINDOW_ID);
-        if (inv instanceof BeaconInventory beaconInventory) {
-            int power = getPowerLevel();
-            if (power < 1) {
-                Server.getInstance().getLogger().debug(player.getName() + " beacon has no power");
-                return false;
-            }
-
-            int material = beaconInventory.useMaterial();
-            if (!isPaymentItem(material)) {
-                Server.getInstance().getLogger().debug(player.getName() + " tried to set effect but there's no payment in beacon inventory");
-                return false;
-            }
-            inv.setItem(0, Item.get(Item.AIR));
-        } else {
-            Server.getInstance().getLogger().debug(player.getName() + " tried to set effect but beacon inventory is null");
+        if (getPowerLevel() < 1) {
+            Server.getInstance().getLogger().debug(player.getName() + " beacon has no power");
             return false;
         }
 
         int primary = nbt.getInt("primary");
-        if (isAllowedEffect(primary)) {
-            this.setPrimaryPower(primary);
-        } else {
-            Server.getInstance().getLogger().debug(player.getName() + " tried to set an invalid primary effect to a beacon: " + primary);
-        }
-
         int secondary = nbt.getInt("secondary");
-        if (isAllowedEffect(secondary)) {
-            this.setSecondaryPower(secondary);
-        } else {
-            Server.getInstance().getLogger().debug(player.getName() + " tried to set an invalid secondary effect to a beacon: " + secondary);
+        if (!isAllowedEffect(primary) || !isAllowedEffect(secondary) || !beaconInventory.consumePayment()) {
+            return false;
         }
 
+        this.setPrimaryPower(primary);
+        this.setSecondaryPower(secondary);
         this.getLevel().addLevelSoundEvent(this, LevelSoundEventPacket.SOUND_BEACON_POWER);
         return true;
     }
