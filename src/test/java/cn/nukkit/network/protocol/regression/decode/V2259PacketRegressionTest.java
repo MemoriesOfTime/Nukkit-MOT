@@ -494,7 +494,7 @@ public class V2259PacketRegressionTest {
     // ==================== DataStore 变量名布局 ====================
 
     @Test
-    void clientboundDataStoreUpdateUsesVariableNameOn2259() {
+    void clientboundDataStoreUpdateUsesLegacyPathCountOn2259() {
         DataStoreUpdate update = new DataStoreUpdate();
         update.setDataStoreName("store");
         update.setProperty("prop");
@@ -515,7 +515,7 @@ public class V2259PacketRegressionTest {
         assertEquals("store:prop/path", stream.getString());
         assertEquals(0, stream.getUnsignedVarInt(), "double control");
         assertEquals(1.25d, Double.longBitsToDouble(stream.getLLong()));
-        assertEquals(3, stream.getLInt(), "single Update Count");
+        assertEquals(7, stream.getLInt(), "the variable update count follows the legacy path");
         assertEquals(0, stream.getBuffer().length - stream.getOffset(), "no trailing path count");
     }
 
@@ -601,12 +601,14 @@ public class V2259PacketRegressionTest {
         DataStoreUpdate update = new DataStoreUpdate();
         update.setDataStoreName("store");
         update.setProperty("prop");
-        update.setPath("path");
+        update.setPath("legacy_path");
+        update.setVariableName("store:prop/path");
         Map<String, Object> value = new LinkedHashMap<>();
         value.put("a", 1L);
         update.setData(value);
         update.setType(DataStorePropertyType.OBJECT);
         update.setPropertyUpdateCount(1);
+        update.setPathUpdateCount(4);
 
         ClientboundDataStorePacket packet = new ClientboundDataStorePacket();
         packet.protocol = V2259;
@@ -620,7 +622,7 @@ public class V2259PacketRegressionTest {
         assertEquals("store:prop/path", stream.getString());
         assertEquals(2, stream.getUnsignedVarInt(), "string variant");
         assertEquals("{\"a\":1}", stream.getString());
-        assertEquals(1, stream.getLInt());
+        assertEquals(1, stream.getLInt(), "the explicit variable uses its own update count");
         assertEquals(0, stream.getBuffer().length - stream.getOffset());
     }
 

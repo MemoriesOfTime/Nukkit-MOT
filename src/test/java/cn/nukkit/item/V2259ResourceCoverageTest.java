@@ -8,8 +8,11 @@ import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.ListTag;
 import cn.nukkit.network.protocol.BiomeDefinitionListPacket;
 import cn.nukkit.network.protocol.ProtocolInfo;
+import cn.nukkit.potion.Potion;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -65,5 +68,19 @@ class V2259ResourceCoverageTest {
         assertTrue(Item.getCreativeItems().stream()
                         .anyMatch(item -> "minecraft:apple".equals(item.getNamespaceId())),
                 "creative items must resolve through the 2259 mapping");
+    }
+
+    @Test
+    void creativeItemsOmitArrowsWithUnsupportedPotionTypes() {
+        Item.initCreativeItems();
+        for (GameVersion version : List.of(GameVersion.V1_21_0, GameVersion.V1_26_60, GameVersion.V1_26_70)) {
+            List<Integer> arrowVariants = Item.getCreativeItems(version).stream()
+                    .filter(ItemArrow.class::isInstance)
+                    .map(Item::getDamage)
+                    .toList();
+            assertTrue(arrowVariants.contains(Potion.INFESTED + ItemArrow.TIPPED_ARROW), version.toString());
+            assertFalse(arrowVariants.contains(48), version.toString());
+            assertFalse(arrowVariants.contains(49), version.toString());
+        }
     }
 }

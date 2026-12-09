@@ -13,6 +13,7 @@ import org.cloudburstmc.math.vector.Vector3i;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.*;
 import java.util.stream.Stream;
@@ -2000,7 +2001,7 @@ public class SimplePacketRegressionTest extends AbstractPacketRegressionTest {
             assertNull(cbUpdate.getProperty());
             assertNull(cbUpdate.getPath());
             assertEquals(12.5d, (Double) cbUpdate.getData(), 0.0001d);
-            assertEquals(7, cbUpdate.getUpdateCount());
+            assertEquals(9, cbUpdate.getUpdateCount());
             assertEquals(0, cbUpdate.getPathUpdateCount());
         } else {
             assertEquals("ui_state", cbUpdate.getDataStoreName());
@@ -2056,6 +2057,51 @@ public class SimplePacketRegressionTest extends AbstractPacketRegressionTest {
 
         var cbRemoval = (org.cloudburstmc.protocol.bedrock.data.datastore.DataStoreRemoval) cbPacket.getUpdates().get(4);
         assertEquals("legacy_state", cbRemoval.getDataStoreName());
+    }
+
+    @ParameterizedTest(name = "ClientboundDataStorePacket clear value followed by another change v{0}")
+    @ValueSource(ints = {ProtocolInfo.v1_26_60, ProtocolInfo.v1_26_70})
+    void testClientboundDataStorePacketClearsNullValue(int protocolVersion) {
+        var clear = new cn.nukkit.network.protocol.types.datastore.DataStoreChange();
+        clear.setDataStoreName("ui_state");
+        clear.setProperty("optional");
+        clear.setUpdateCount(3);
+        clear.setNewValue(null);
+
+        var change = new cn.nukkit.network.protocol.types.datastore.DataStoreChange();
+        change.setDataStoreName("ui_state");
+        change.setProperty("enabled");
+        change.setUpdateCount(4);
+        change.setNewValue(true);
+
+        var nukkitPacket = new cn.nukkit.network.protocol.ClientboundDataStorePacket();
+        nukkitPacket.protocol = protocolVersion;
+        nukkitPacket.gameVersion = cn.nukkit.GameVersion.byProtocol(protocolVersion, false);
+        nukkitPacket.setUpdates(List.of(clear, change));
+        nukkitPacket.tryEncode();
+
+        var cbPacket = crossDecode(nukkitPacket,
+                org.cloudburstmc.protocol.bedrock.packet.ClientboundDataStorePacket.class);
+
+        assertEquals(2, cbPacket.getUpdates().size());
+        boolean usesVariableNames = protocolVersion >= ProtocolInfo.v1_26_70;
+        if (usesVariableNames) {
+            var removal = assertInstanceOf(org.cloudburstmc.protocol.bedrock.data.datastore.DataStoreRemoval.class,
+                    cbPacket.getUpdates().get(0));
+            assertEquals("ui_state:optional", removal.getDataStoreName());
+        } else {
+            var nullChange = assertInstanceOf(org.cloudburstmc.protocol.bedrock.data.datastore.DataStoreChange.class,
+                    cbPacket.getUpdates().get(0));
+            assertEquals("ui_state", nullChange.getDataStoreName());
+            assertEquals("optional", nullChange.getProperty());
+            assertEquals(3, nullChange.getUpdateCount());
+            assertNull(nullChange.getNewValue());
+        }
+        var nextChange = assertInstanceOf(org.cloudburstmc.protocol.bedrock.data.datastore.DataStoreChange.class,
+                cbPacket.getUpdates().get(1));
+        assertEquals(usesVariableNames ? "ui_state:enabled" : "ui_state", nextChange.getDataStoreName());
+        assertEquals(4, nextChange.getUpdateCount());
+        assertEquals(true, nextChange.getNewValue());
     }
 
     // ==================== ClientboundDataDrivenUIShowScreenPacket ====================

@@ -39,6 +39,12 @@ public class ClientboundDataStorePacket extends DataPacket {
         this.reset();
         this.putUnsignedVarInt(updates.size());
         for (DataStoreAction action : updates) {
+            if (this.protocol >= ProtocolInfo.v1_26_70 && action instanceof DataStoreChange change
+                    && change.getNewValue() == null) {
+                this.putUnsignedVarInt(DataStoreAction.Type.REMOVAL.ordinal());
+                this.putString(change.resolveVariableName());
+                continue;
+            }
             this.putUnsignedVarInt(action.getType().ordinal());
             switch (action.getType()) {
                 case UPDATE:
@@ -71,7 +77,9 @@ public class ClientboundDataStorePacket extends DataPacket {
         if (this.protocol >= ProtocolInfo.v1_26_70) {
             this.putString(update.resolveVariableName());
             this.writeVariableValue2259(update.getData());
-            this.putLInt(update.getPropertyUpdateCount());
+            String path = update.getPath();
+            boolean legacyPath = update.getVariableName() == null && path != null && !path.isEmpty();
+            this.putLInt(legacyPath ? update.getPathUpdateCount() : update.getPropertyUpdateCount());
             return;
         }
         this.putString(update.getDataStoreName());
