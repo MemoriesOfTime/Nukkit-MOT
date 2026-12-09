@@ -1785,6 +1785,7 @@ public abstract class Entity extends Location implements Metadatable {
         if (this instanceof EntityLiving
                 && source instanceof EntityDamageByEntityEvent damageByEntityEvent
                 && !(source instanceof EntityDamageByChildEntityEvent)
+                && damageByEntityEvent.isAutomaticCriticalHitAllowed()
                 && !source.isApplicable(EntityDamageEvent.DamageModifier.CRITICAL)
                 && damageByEntityEvent.getDamager() instanceof Player damager
                 && canCriticalHit(damager)) {
