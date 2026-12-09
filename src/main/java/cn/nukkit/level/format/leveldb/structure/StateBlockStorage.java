@@ -12,12 +12,7 @@ import cn.nukkit.level.format.anvil.util.BlockStorage;
 import cn.nukkit.level.format.anvil.util.NibbleArray;
 import cn.nukkit.level.format.leveldb.BlockStateMapping;
 import cn.nukkit.level.format.leveldb.updater.BlockStateUpdaterVanilla;
-import cn.nukkit.level.util.BitArray;
-import cn.nukkit.level.util.BitArrayVersion;
-import cn.nukkit.level.util.PaddedBitArray;
-import cn.nukkit.level.util.PalettedBlockStorage;
-import cn.nukkit.level.util.Pow2BitArray;
-import cn.nukkit.level.util.SingletonBitArray;
+import cn.nukkit.level.util.*;
 import cn.nukkit.math.BlockVector3;
 import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.utils.BinaryStream;
@@ -287,6 +282,8 @@ public class StateBlockStorage {
                         if (Nukkit.DEBUG > 1 && blockState.getRuntimeId() == BlockStateMapping.get().getDefaultRuntimeId()) {
                             log.info("[{}] Chunk contains unknown block {}  => {}", chunkBuilder.debugString(), state, updatedState);
                         }
+                    } else if (BlockStateUpdaterVanilla.needsBorderConnectionRecompute(state)) {
+                        chunkBuilder.needsLegacyConnectionFix();
                     }
 
                     if (Nukkit.DEBUG > 1 && this.palette.contains(blockState)) {
