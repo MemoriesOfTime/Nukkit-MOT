@@ -71,16 +71,30 @@ class V2259ResourceCoverageTest {
     }
 
     @Test
-    void creativeItemsOmitArrowsWithUnsupportedPotionTypes() {
+    void creativeItemsFollowPotionSupportByVersion() {
         Item.initCreativeItems();
-        for (GameVersion version : List.of(GameVersion.V1_21_0, GameVersion.V1_26_60, GameVersion.V1_26_70)) {
+        for (GameVersion version : List.of(GameVersion.V1_21_0, GameVersion.V1_26_60)) {
             List<Integer> arrowVariants = Item.getCreativeItems(version).stream()
                     .filter(ItemArrow.class::isInstance)
                     .map(Item::getDamage)
                     .toList();
             assertTrue(arrowVariants.contains(Potion.INFESTED + ItemArrow.TIPPED_ARROW), version.toString());
-            assertFalse(arrowVariants.contains(48), version.toString());
-            assertFalse(arrowVariants.contains(49), version.toString());
+            assertFalse(arrowVariants.contains(Potion.FREEZING + ItemArrow.TIPPED_ARROW), version.toString());
+            assertFalse(arrowVariants.contains(Potion.FREEZING_LONG + ItemArrow.TIPPED_ARROW), version.toString());
         }
+
+        List<Item> latestItems = Item.getCreativeItems(GameVersion.V1_26_70);
+        List<Integer> latestArrows = latestItems.stream()
+                .filter(ItemArrow.class::isInstance)
+                .map(Item::getDamage)
+                .toList();
+        assertTrue(latestArrows.contains(Potion.FREEZING + ItemArrow.TIPPED_ARROW));
+        assertTrue(latestArrows.contains(Potion.FREEZING_LONG + ItemArrow.TIPPED_ARROW));
+        List<Integer> latestPotions = latestItems.stream()
+                .filter(ItemPotion.class::isInstance)
+                .map(Item::getDamage)
+                .toList();
+        assertTrue(latestPotions.contains(Potion.FREEZING));
+        assertTrue(latestPotions.contains(Potion.FREEZING_LONG));
     }
 }

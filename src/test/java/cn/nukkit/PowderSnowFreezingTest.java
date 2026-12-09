@@ -20,6 +20,7 @@ import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.network.SourceInterface;
+import cn.nukkit.potion.Effect;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -317,6 +318,47 @@ class PowderSnowFreezingTest {
         player.entityBaseTick(200);
 
         assertEquals(1, player.damages.size(), "a caught-up update must not burst all missed hits at once");
+    }
+
+    @Test
+    void freezingEffectAccumulatesWithoutPowderSnow() {
+        TestPlayer player = new TestPlayer();
+        player.addEffect(Effect.getEffect(Effect.FREEZING).setDuration(20 * 45));
+
+        player.entityBaseTick(1);
+        player.entityBaseTick(1);
+        player.entityBaseTick(1);
+        assertEquals(3, player.getFreezingTicks());
+
+        player.removeEffect(Effect.FREEZING);
+        player.entityBaseTick(1);
+        assertEquals(1, player.getFreezingTicks(), "expiring the effect thaws two ticks per tick");
+    }
+
+    @Test
+    void burningEntityNullifiesFreezingEffect() {
+        TestPlayer player = new TestPlayer();
+        player.addEffect(Effect.getEffect(Effect.FREEZING).setDuration(20 * 45));
+        player.fireTicks = 10;
+
+        player.entityBaseTick(1);
+
+        assertEquals(0, player.getFreezingTicks(), "being on fire nullifies the Freezing effect");
+    }
+
+    @Test
+    void freezingEffectDealsDamageOutsidePowderSnow() {
+        TestPlayer player = new TestPlayer();
+        player.addEffect(Effect.getEffect(Effect.FREEZING).setDuration(20 * 45));
+        player.setFreezingTicks(140);
+        Mockito.when(MockServer.get().getTick()).thenReturn(40);
+
+        player.entityBaseTick(1);
+
+        assertEquals(1, player.damages.size());
+        EntityDamageEvent event = player.damages.get(0);
+        assertFalse(event instanceof EntityDamageByBlockEvent, "effect damage has no powder snow source block");
+        assertEquals(DamageCause.FREEZING, event.getCause());
     }
 
     @Test
