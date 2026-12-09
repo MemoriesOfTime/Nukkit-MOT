@@ -2667,6 +2667,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
      * <p>
      * Wind Charged / Weaving / Oozing / Infested were introduced in 1.21.0
      * (protocol v685); sending them to older clients crashes the client.
+     * Freezing was introduced in 1.26.70 (protocol v2259).
      *
      * @param effectId effect id to check
      * @return whether the player's client can receive a packet for this effect
@@ -2676,9 +2677,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             return effectId != Effect.WIND_CHARGED
                     && effectId != Effect.WEAVING
                     && effectId != Effect.OOZING
-                    && effectId != Effect.INFESTED;
+                    && effectId != Effect.INFESTED
+                    && effectId != Effect.FREEZING;
         }
-        return true;
+        return this.protocol >= ProtocolInfo.v1_26_70 || effectId != Effect.FREEZING;
     }
 
     @Override
@@ -4481,6 +4483,17 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                                     } catch (Exception e) {
                                         log.error("ItemComponentPacket encoding error", e);
                                     }
+                                }
+                            }
+                            for (RuntimeItemMapping.RuntimeEntry paletteEntry : RuntimeItems.getMapping(this.gameVersion).getItemPaletteEntries()) {
+                                if (paletteEntry.isCustomItem() && Item.getCustomItemDefinition(paletteEntry.getIdentifier()) == null) {
+                                    entries.add(new ItemComponentPacket.ItemDefinition(
+                                            paletteEntry.getIdentifier(),
+                                            paletteEntry.getRuntimeId(),
+                                            false,
+                                            2, // ItemVersion.NONE: 方块物品形态 / block item form
+                                            null
+                                    ));
                                 }
                             }
                             itemComponentPacket.setEntries(entries);

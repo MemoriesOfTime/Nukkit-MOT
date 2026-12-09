@@ -192,6 +192,7 @@ class PlayerSessionStateTest {
             assertFalse(player.canReceiveEffectPacket(Effect.WEAVING));
             assertFalse(player.canReceiveEffectPacket(Effect.OOZING));
             assertFalse(player.canReceiveEffectPacket(Effect.INFESTED));
+            assertFalse(player.canReceiveEffectPacket(Effect.FREEZING));
         }
 
         @Test
@@ -203,6 +204,17 @@ class PlayerSessionStateTest {
             assertTrue(player.canReceiveEffectPacket(Effect.WEAVING));
             assertTrue(player.canReceiveEffectPacket(Effect.OOZING));
             assertTrue(player.canReceiveEffectPacket(Effect.INFESTED));
+            assertFalse(player.canReceiveEffectPacket(Effect.FREEZING));
+        }
+
+        @Test
+        void v12670AllowsFreezingEffectPacket() {
+            TestPlayer player = createPlayer();
+            player.protocol = ProtocolInfo.v1_26_60;
+            assertFalse(player.canReceiveEffectPacket(Effect.FREEZING));
+
+            player.protocol = ProtocolInfo.v1_26_70;
+            assertTrue(player.canReceiveEffectPacket(Effect.FREEZING));
         }
 
         /**

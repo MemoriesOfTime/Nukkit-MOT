@@ -43,7 +43,7 @@ class BlockPaletteTest {
      * (e.g. 1.26.44/1.26.45 over 1.26.40) ship no resource and reuse this version's
      * palette in production via GlobalBlockPalette's threshold fallback.
      */
-    private static final GameVersion LAST_PALETTE_VERSION = GameVersion.V1_26_40;
+    private static final GameVersion LAST_PALETTE_VERSION = GameVersion.V1_26_70;
 
     @BeforeAll
     /**
