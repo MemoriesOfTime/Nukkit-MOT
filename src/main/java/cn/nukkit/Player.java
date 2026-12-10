@@ -1073,14 +1073,11 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
      * @return commands enabled
      */
     public boolean isEnableClientCommand() {
-        return this.enableClientCommand && this.protocol >= ProtocolInfo.v1_2_0;
+        return this.enableClientCommand;
     }
 
     public void setEnableClientCommand(boolean enable) {
         this.enableClientCommand = enable;
-        if (this.protocol < ProtocolInfo.v1_2_0) {
-            return;
-        }
         SetCommandsEnabledPacket pk = new SetCommandsEnabledPacket();
         pk.enabled = enable;
         this.dataPacket(pk);
@@ -1088,10 +1085,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     public void sendCommandData() {
-        if (this.protocol < ProtocolInfo.v1_2_0) {
-            return;
-        }
-        Map<String, CommandDataVersions> data = new HashMap<>();
+        Map<String, CommandDataVersions> data = new LinkedHashMap<>();
 
         for (Command command : this.server.getCommandMap().getCommands().values()) {
             //1.20.0+客户端自带help命令
@@ -4810,6 +4804,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             this.inventory.sendCreativeContents();
             this.server.sendFullPlayerListData(this);
             this.server.sendRecipeList(this);
+
+            if (this.isEnableClientCommand()) {
+                this.sendCommandData();
+            }
 
             if (this.isOp() || this.hasPermission("nukkit.textcolor")) {
                 this.setRemoveFormat(false);
