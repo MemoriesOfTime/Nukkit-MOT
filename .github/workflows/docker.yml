@@ -81,9 +81,14 @@ jobs:
           images: memoriesoftime/nukkit-mot
           # master: :latest（无后缀，JRE 21 默认变体，滚动覆盖）
           # tag:    :<version>（不打 latest）
+          # latest 必须用显式 raw tag：flavor 的 latest 开关只给命中的规则追加别名，
+          # 分支推送若无任何规则命中则 tags 为空，push 因缺 tag 失败。
+          # latest needs an explicit raw tag: the flavor switch only aliases matched
+          # rules; a branch push with no matching rule yields zero tags and push fails.
           flavor: |
-            latest=${{ github.ref_type == 'branch' && github.ref_name == 'master' }}
+            latest=false
           tags: |
+            type=raw,value=latest,enable=${{ github.ref_type == 'branch' && github.ref_name == 'master' }}
             type=ref,event=tag
           labels: |
             org.opencontainers.image.title=Nukkit-MOT
