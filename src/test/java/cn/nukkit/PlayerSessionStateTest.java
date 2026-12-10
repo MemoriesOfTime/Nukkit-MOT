@@ -1,5 +1,8 @@
 package cn.nukkit;
 
+import cn.nukkit.command.Command;
+import cn.nukkit.command.SimpleCommandMap;
+import cn.nukkit.command.data.*;
 import cn.nukkit.inventory.PlayerInventory;
 import cn.nukkit.inventory.PlayerOffhandInventory;
 import cn.nukkit.item.Item;
@@ -10,10 +13,7 @@ import cn.nukkit.level.Position;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.network.SourceInterface;
 import cn.nukkit.network.process.processor.v113.PlayerActionProcessor_v113;
-import cn.nukkit.network.protocol.DataPacket;
-import cn.nukkit.network.protocol.MobEquipmentPacket;
-import cn.nukkit.network.protocol.PlayerActionPacket;
-import cn.nukkit.network.protocol.ProtocolInfo;
+import cn.nukkit.network.protocol.*;
 import cn.nukkit.network.protocol.v113.ContainerSetContentPacket_v113;
 import cn.nukkit.network.session.NetworkPlayerSession;
 import cn.nukkit.potion.Effect;
@@ -355,6 +355,83 @@ class PlayerSessionStateTest {
 
             @Override
             public void spawnToAll() {
+            }
+        }
+    }
+
+    /**
+     * 1.1 客户端也认 SetCommandsEnabledPacket(0x3b)，命令开关必须与 1.2+ 一致生效；命令表由
+     * {@code AvailableCommandsPacket} 在编码时转成 JSON，没有它客户端会把所有命令当未知指令。
+     * <p>
+     * 1.1 clients also understand SetCommandsEnabledPacket (0x3b), so the toggle must work like
+     * 1.2+; the command table is converted to JSON at encode time and is required by the client.
+     */
+    @Nested
+    class ClientCommandSwitch {
+
+        @Test
+        void legacyClientFollowsToggleAndReceivesCommandTable() {
+            MockServer.reset();
+
+            CommandDataVersions versions = new CommandDataVersions();
+            CommandData commandData = new CommandData();
+            CommandOverload overload = new CommandOverload();
+            overload.input.parameters = new CommandParameter[]{new CommandParameter("count", CommandParamType.INT, true)};
+            commandData.overloads.put("default", overload);
+            versions.versions.add(commandData);
+
+            Command command = Mockito.mock(Command.class);
+            Mockito.when(command.getName()).thenReturn("test");
+            Mockito.when(command.isRegistered()).thenReturn(true);
+            Mockito.when(command.testPermissionSilent(Mockito.any())).thenReturn(true);
+            Mockito.when(command.generateCustomCommandData(Mockito.any(Player.class))).thenReturn(versions);
+
+            SimpleCommandMap commandMap = Mockito.mock(SimpleCommandMap.class);
+            Mockito.when(commandMap.getCommands()).thenReturn(Collections.singletonMap("test", command));
+            Mockito.when(MockServer.get().getCommandMap()).thenReturn(commandMap);
+
+            SourceInterface sourceInterface = Mockito.mock(SourceInterface.class);
+            Mockito.when(sourceInterface.getSession(Mockito.any(InetSocketAddress.class)))
+                    .thenReturn(Mockito.mock(NetworkPlayerSession.class));
+
+            TestPlayer player = new TestPlayer(sourceInterface);
+            player.protocol = ProtocolInfo.v1_1_0;
+            player.gameVersion = GameVersion.V1_1_0;
+
+            assertTrue(player.isEnableClientCommand());
+
+            player.setEnableClientCommand(false);
+            assertFalse(player.isEnableClientCommand());
+
+            player.setEnableClientCommand(true);
+            assertTrue(player.isEnableClientCommand());
+
+            assertEquals(2, player.sentPackets.stream()
+                    .filter(SetCommandsEnabledPacket.class::isInstance)
+                    .count());
+
+            AvailableCommandsPacket commandsPacket = player.sentPackets.stream()
+                    .filter(AvailableCommandsPacket.class::isInstance)
+                    .map(AvailableCommandsPacket.class::cast)
+                    .findFirst()
+                    .orElseThrow();
+            assertNotNull(commandsPacket.commands);
+            assertTrue(commandsPacket.commands.containsKey("test"));
+            assertEquals(1, commandsPacket.commands.get("test").versions.size());
+        }
+
+        private static final class TestPlayer extends Player {
+
+            private final List<DataPacket> sentPackets = new ArrayList<>();
+
+            private TestPlayer(SourceInterface sourceInterface) {
+                super(sourceInterface, 1L, new InetSocketAddress("127.0.0.1", 19132));
+            }
+
+            @Override
+            public boolean dataPacket(DataPacket packet) {
+                this.sentPackets.add(packet);
+                return true;
             }
         }
     }
