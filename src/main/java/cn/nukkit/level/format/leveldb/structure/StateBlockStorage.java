@@ -340,6 +340,27 @@ public class StateBlockStorage {
         return this.getBlockState(elementIndex(x, y, z));
     }
 
+    /**
+     * 调色板是否可能含指定 legacy id，已替换的条目可能残留。
+     * <p>
+     * Whether the palette may hold {@code legacyId}; replaced entries can linger.
+     */
+    public boolean paletteMayContain(int legacyId) {
+        long stamp = this.cellsLock.readLock();
+        try {
+            List<BlockStateSnapshot> palette = this.palette;
+            for (int i = 0, size = palette.size(); i < size; i++) {
+                BlockStateSnapshot state = palette.get(i);
+                if (state != null && state.getLegacyId() == legacyId) {
+                    return true;
+                }
+            }
+            return false;
+        } finally {
+            this.cellsLock.unlockRead(stamp);
+        }
+    }
+
     public int get(int index) {
         long stamp = this.cellsLock.tryOptimisticRead();
         try {
