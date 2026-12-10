@@ -40,7 +40,7 @@ docker run -d --name nukkit-mot \
   --restart unless-stopped \
   memoriesoftime/nukkit-mot:latest
 ```
-- `:latest` and `:<short-sha>` are development snapshots built from the master branch.
+- `:latest` is a development snapshot built from the master branch, overwritten on every push. To pin an exact build, use its digest (`memoriesoftime/nukkit-mot@sha256:...`); the image labels carry the full commit SHA.
 - `:1.26.30-R1` style tags are stable releases mirroring Maven Central.
 - All worlds, plugins, players and `server.properties` live under the `/data` volume.
 - `19132/udp` is RakNet; `19132/tcp` is the NetherNet (WebRTC) signaling. NetherNet media reuses the same UDP port, so these two mappings cover a default setup. Keep NetherNet enabled: clients 1.26.60+ dropped RakNet and can only join over it.
