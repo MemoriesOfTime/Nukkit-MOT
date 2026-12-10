@@ -108,6 +108,9 @@ public class ItemPotion extends Item {
         if (meta < 0) {
             return false;
         }
+        if (protocolId.getProtocol() < ProtocolInfo.v1_2_0) {
+            return meta <= Potion.WITHER_II;
+        }
         if (meta <= Potion.SLOWNESS_IV) {
             return true;
         }
