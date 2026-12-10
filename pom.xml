@@ -1084,6 +1084,12 @@
             </build>
         </profile>
         <profile>
+            <id>deploy-thin</id>
+            <properties>
+                <maven.shade.skip>true</maven.shade.skip>
+            </properties>
+        </profile>
+        <profile>
             <id>skip-tests</id>
             <properties>
                 <maven.test.skip>true</maven.test.skip>
