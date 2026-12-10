@@ -40,7 +40,7 @@ docker run -d --name nukkit-mot \
   --restart unless-stopped \
   memoriesoftime/nukkit-mot:latest
 ```
-- `:latest` 和 `:<短SHA>` 是基于 master 分支构建的开发快照。
+- `:latest` 是基于 master 分支构建的开发快照，每次推送覆盖更新；需要固定某个构建时请用其 digest（`memoriesoftime/nukkit-mot@sha256:...`），镜像 label 中保留了完整 commit SHA。
 - `:1.26.30-R1` 这种 tag 是与 Maven Central 对应的稳定发布版。
 - 所有 worlds、plugins、players、`server.properties` 都存放在 `/data` 卷下。
 - `19132/udp` 为 RakNet 游戏端口，`19132/tcp` 为 NetherNet（WebRTC）信令端口；NetherNet 媒体复用同一个 UDP 端口，默认映射这两个端口即可。如不使用 NetherNet，可在 `nukkit-mot.yml` 关闭 `network-settings.nethernet`。

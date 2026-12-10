@@ -10,12 +10,16 @@ name: Docker
 #   Java 17 and runs on any JRE ≥17. Maven is built once, runtime stage fans out to JREs.
 #
 # Triggers / 触发条件：
-#   - push to master  -> :latest, :java25, :<short-sha>（开发快照）
+#   - push to master  -> :latest, :java25（滚动覆盖的开发快照，不新增 tag）
 #   - push of a release tag (e.g. 1.26.30-R1) -> :<version>, :<version>-java25（稳定版）
 #
 # Tag 矩阵 / Tag matrix（默认 Java 21 无后缀；Java 25 加 -java25 后缀）:
-#   Java 21: :latest(仅master), :<sha>, :<version>(仅tag)
-#   Java 25: :java25(仅master), :java25-<sha>, :<version>-java25(仅tag)
+#   Java 21: :latest(仅master), :<version>(仅tag)
+#   Java 25: :java25(仅master), :<version>-java25(仅tag)
+# 按提交固定快照请用 digest（docker pull memoriesoftime/nukkit-mot@sha256:...），
+# 不额外占用 tag；镜像 label 中保留了完整 commit sha。
+# Pin an exact build by digest (docker pull memoriesoftime/nukkit-mot@sha256:...)
+# instead of per-commit tags; the image labels carry the full commit SHA.
 #
 # Job 拓扑 / Job topology:
 #   build-21 完整构建 + 推 21 镜像；build-25 依赖它，复用 build 层 cache（不重跑 Maven）。
@@ -45,8 +49,8 @@ concurrency:
 
 jobs:
   # ──────────────────────────────────────────────────────────────────────────
-  # Java 21：默认变体（无后缀）。完整 Maven 构建 + runtime JRE 21，产出 :latest / :<sha> / ...
-  # Java 21: default variant (no suffix). Full Maven build + runtime JRE 21 -> :latest / :<sha> / ...
+  # Java 21：默认变体（无后缀）。完整 Maven 构建 + runtime JRE 21，产出 :latest / :<version> / ...
+  # Java 21: default variant (no suffix). Full Maven build + runtime JRE 21 -> :latest / :<version> / ...
   # ──────────────────────────────────────────────────────────────────────────
   build-21:
     if: github.repository == 'MemoriesOfTime/Nukkit-MOT'
@@ -75,12 +79,11 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: memoriesoftime/nukkit-mot
-          # master: :latest + :<sha>（无后缀，JRE 21 默认变体）
+          # master: :latest（无后缀，JRE 21 默认变体，滚动覆盖）
           # tag:    :<version>（不打 latest）
           flavor: |
             latest=${{ github.ref_type == 'branch' && github.ref_name == 'master' }}
           tags: |
-            type=sha,format=short
             type=ref,event=tag
           labels: |
             org.opencontainers.image.title=Nukkit-MOT
@@ -149,11 +152,14 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: memoriesoftime/nukkit-mot
-          # master: :java25 + :java25-<sha>（不打 latest）
+          # master: :java25（滚动覆盖，不打 latest）
           # tag:    :<version>-java25
+          # java25 变体不顶替默认镜像的 latest。
+          # The java25 variant never claims latest.
+          flavor: |
+            latest=false
           tags: |
             type=raw,value=java25,enable=${{ github.ref_type == 'branch' }}
-            type=raw,value=java25-{{sha}},enable=${{ github.ref_type == 'branch' }}
             type=ref,event=tag,suffix=-java25
           labels: |
             org.opencontainers.image.title=Nukkit-MOT
