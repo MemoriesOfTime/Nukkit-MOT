@@ -562,18 +562,24 @@ public abstract class EntityLiving extends Entity implements EntityDamageable {
 
             if (this.riding == null && this.age % 2 == 1 && !this.closed && this.isAlive()
                     && (level.getClass() != Level.class || level.hasRideableEntities())) {
-                SimpleAxisAlignedBB queryBox = this.rideableScanBox;
-                if (queryBox == null) {
-                    this.rideableScanBox = queryBox = new SimpleAxisAlignedBB(0, 0, 0, 0, 0, 0);
+                AxisAlignedBB queryBox;
+                if (level.getClass() == Level.class && this.boundingBox.getClass() == SimpleAxisAlignedBB.class) {
+                    SimpleAxisAlignedBB scratch = this.rideableScanBox;
+                    if (scratch == null) {
+                        this.rideableScanBox = scratch = new SimpleAxisAlignedBB(0, 0, 0, 0, 0, 0);
+                    }
+                    scratch.setBounds(
+                            this.boundingBox.getMinX() - 0.20000000298023224,
+                            this.boundingBox.getMinY(),
+                            this.boundingBox.getMinZ() - 0.20000000298023224,
+                            this.boundingBox.getMaxX() + 0.20000000298023224,
+                            this.boundingBox.getMaxY(),
+                            this.boundingBox.getMaxZ() + 0.20000000298023224
+                    );
+                    queryBox = scratch;
+                } else {
+                    queryBox = this.boundingBox.grow(0.20000000298023224, 0.0D, 0.20000000298023224);
                 }
-                queryBox.setBounds(
-                        this.boundingBox.getMinX() - 0.20000000298023224,
-                        this.boundingBox.getMinY(),
-                        this.boundingBox.getMinZ() - 0.20000000298023224,
-                        this.boundingBox.getMaxX() + 0.20000000298023224,
-                        this.boundingBox.getMaxY(),
-                        this.boundingBox.getMaxZ()
-                );
                 for (Entity entity : level.getNearbyRideables(queryBox, this)) {
                     this.collidingWith(entity);
                 }
