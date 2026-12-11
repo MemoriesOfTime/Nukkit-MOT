@@ -118,6 +118,17 @@ class RuntimeBlockStatesNewBlocksTest {
             expected.put("minecraft:yellow_poplar_leaves", 4);
             expected.put("minecraft:poplar_shelf", 32);
         }
+        if (!netease && version >= 2225) {
+            expected.put("minecraft:fire", 512);
+            expected.put("minecraft:redstone_wire", 1296);
+            expected.put("minecraft:chorus_plant", 64);
+            expected.put("minecraft:soul_fire", 16);
+        }
+        if (!netease && version >= 2259) {
+            expected.put("minecraft:powered_repeater", 32);
+            expected.put("minecraft:unpowered_repeater", 32);
+            expected.put("minecraft:scaffolding", 32);
+        }
         if (!netease && version >= 2193) {
             // 1.26.50 羊毛台阶 / 楼梯 / 双台阶（16 色）
             String[] coloredFamilies = {
