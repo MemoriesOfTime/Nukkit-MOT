@@ -541,6 +541,23 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
             registerNamespacedIdItem(ItemNautilusArmorGold.class);
             registerNamespacedIdItem(ItemNautilusArmorDiamond.class);
             registerNamespacedIdItem(ItemNautilusArmorNetherite.class);
+            registerNamespacedIdItem(ItemSulfurCubeBucket.class);
+            registerNamespacedIdItem(ItemCushionWhite.class);
+            registerNamespacedIdItem(ItemCushionLightGray.class);
+            registerNamespacedIdItem(ItemCushionGray.class);
+            registerNamespacedIdItem(ItemCushionBlack.class);
+            registerNamespacedIdItem(ItemCushionBrown.class);
+            registerNamespacedIdItem(ItemCushionRed.class);
+            registerNamespacedIdItem(ItemCushionOrange.class);
+            registerNamespacedIdItem(ItemCushionYellow.class);
+            registerNamespacedIdItem(ItemCushionLime.class);
+            registerNamespacedIdItem(ItemCushionGreen.class);
+            registerNamespacedIdItem(ItemCushionCyan.class);
+            registerNamespacedIdItem(ItemCushionLightBlue.class);
+            registerNamespacedIdItem(ItemCushionBlue.class);
+            registerNamespacedIdItem(ItemCushionPurple.class);
+            registerNamespacedIdItem(ItemCushionMagenta.class);
+            registerNamespacedIdItem(ItemCushionPink.class);
 
             registerNamespacedIdItem(ItemSwordCopper.class);
             registerNamespacedIdItem(ItemAxeCopper.class);
