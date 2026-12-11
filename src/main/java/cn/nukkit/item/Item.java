@@ -541,6 +541,23 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
             registerNamespacedIdItem(ItemNautilusArmorGold.class);
             registerNamespacedIdItem(ItemNautilusArmorDiamond.class);
             registerNamespacedIdItem(ItemNautilusArmorNetherite.class);
+            registerNamespacedIdItem(ItemSulfurCubeBucket.class);
+            registerNamespacedIdItem(ItemCushionWhite.class);
+            registerNamespacedIdItem(ItemCushionLightGray.class);
+            registerNamespacedIdItem(ItemCushionGray.class);
+            registerNamespacedIdItem(ItemCushionBlack.class);
+            registerNamespacedIdItem(ItemCushionBrown.class);
+            registerNamespacedIdItem(ItemCushionRed.class);
+            registerNamespacedIdItem(ItemCushionOrange.class);
+            registerNamespacedIdItem(ItemCushionYellow.class);
+            registerNamespacedIdItem(ItemCushionLime.class);
+            registerNamespacedIdItem(ItemCushionGreen.class);
+            registerNamespacedIdItem(ItemCushionCyan.class);
+            registerNamespacedIdItem(ItemCushionLightBlue.class);
+            registerNamespacedIdItem(ItemCushionBlue.class);
+            registerNamespacedIdItem(ItemCushionPurple.class);
+            registerNamespacedIdItem(ItemCushionMagenta.class);
+            registerNamespacedIdItem(ItemCushionPink.class);
 
             registerNamespacedIdItem(ItemSwordCopper.class);
             registerNamespacedIdItem(ItemAxeCopper.class);
@@ -621,7 +638,7 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
         clearCreativeItems();
 
         // Only load the latest version; runtime filtering via isSupportedOn per protocol
-        registerCreativeItemsNew(GameVersion.V1_26_60, GameVersion.V1_26_60, CREATIVE_ITEMS);
+        registerCreativeItemsNew(GameVersion.V1_26_70, GameVersion.V1_26_70, CREATIVE_ITEMS);
 
         isInitializingCreativeItems = false;
         creativeItemsInitialized = true;
@@ -1215,6 +1232,9 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
     }
 
     public static Item fromString(String str) {
+        if (str == null) {
+            return AIR_ITEM.clone();
+        }
         String normalized = str.trim().replace(' ', '_').toLowerCase(Locale.ROOT);
         Matcher matcher = ITEM_STRING_PATTERN.matcher(normalized);
         if (!matcher.matches()) {
@@ -1230,7 +1250,11 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
             metaGroup = matcher.group(5);
         }
         if (metaGroup != null) {
-            meta = OptionalInt.of(Short.parseShort(metaGroup));
+            try {
+                meta = OptionalInt.of(Short.parseShort(metaGroup));
+            } catch (NumberFormatException ignored) {
+                return AIR_ITEM.clone();
+            }
         }
 
         String numericIdGroup = matcher.group(4);
@@ -1280,7 +1304,12 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
                 return Item.AIR_ITEM.clone();
             }
         } else if (numericIdGroup != null) {
-            int id = Integer.parseInt(numericIdGroup);
+            final int id;
+            try {
+                id = Integer.parseInt(numericIdGroup);
+            } catch (NumberFormatException ignored) {
+                return AIR_ITEM.clone();
+            }
             return get(id, meta.orElse(0));
         }
 
