@@ -127,4 +127,21 @@ public interface ItemNamespaceId {
     String PURPLE_BUNDLE = "minecraft:purple_bundle";
     String MAGENTA_BUNDLE = "minecraft:magenta_bundle";
     String PINK_BUNDLE = "minecraft:pink_bundle";
+
+    String WHITE_CUSHION = "minecraft:white_cushion";
+    String LIGHT_GRAY_CUSHION = "minecraft:light_gray_cushion";
+    String GRAY_CUSHION = "minecraft:gray_cushion";
+    String BLACK_CUSHION = "minecraft:black_cushion";
+    String BROWN_CUSHION = "minecraft:brown_cushion";
+    String RED_CUSHION = "minecraft:red_cushion";
+    String ORANGE_CUSHION = "minecraft:orange_cushion";
+    String YELLOW_CUSHION = "minecraft:yellow_cushion";
+    String LIME_CUSHION = "minecraft:lime_cushion";
+    String GREEN_CUSHION = "minecraft:green_cushion";
+    String CYAN_CUSHION = "minecraft:cyan_cushion";
+    String LIGHT_BLUE_CUSHION = "minecraft:light_blue_cushion";
+    String BLUE_CUSHION = "minecraft:blue_cushion";
+    String PURPLE_CUSHION = "minecraft:purple_cushion";
+    String MAGENTA_CUSHION = "minecraft:magenta_cushion";
+    String PINK_CUSHION = "minecraft:pink_cushion";
 }
