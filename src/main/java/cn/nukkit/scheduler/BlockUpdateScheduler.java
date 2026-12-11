@@ -8,11 +8,11 @@ import cn.nukkit.math.NukkitMath;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.utils.BlockUpdateEntry;
 import cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 
 import java.util.Collections;
 import java.util.HashSet;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -27,7 +27,7 @@ public class BlockUpdateScheduler {
     // PNX localizes the scheduler to a chunk. Keep MOT's world timeline, but index each
     // chunk's queued buckets so a save only visits its 18x18 snapshot area.
     // Guarded by this; no block callback runs while holding the index lock.
-    private final Map<Long, Map<Long, Set<BlockUpdateEntry>>> chunkUpdates = new HashMap<>();
+    private final Long2ObjectOpenHashMap<Long2ObjectOpenHashMap<Set<BlockUpdateEntry>>> chunkUpdates = new Long2ObjectOpenHashMap<>();
 
     private Set<BlockUpdateEntry> pendingUpdates;
 
@@ -114,9 +114,10 @@ public class BlockUpdateScheduler {
         long chunkCount = ((long) maxChunkX - minChunkX + 1) * ((long) maxChunkZ - minChunkZ + 1);
         if (chunkCount > chunkUpdates.size()) {
             // Preserve the general AABB API without walking every coordinate of a huge area.
-            for (Map.Entry<Long, Map<Long, Set<BlockUpdateEntry>>> chunk : chunkUpdates.entrySet()) {
-                int x = Level.getHashX(chunk.getKey());
-                int z = Level.getHashZ(chunk.getKey());
+            for (var iterator = chunkUpdates.long2ObjectEntrySet().fastIterator(); iterator.hasNext(); ) {
+                var chunk = iterator.next();
+                int x = Level.getHashX(chunk.getLongKey());
+                int z = Level.getHashZ(chunk.getLongKey());
                 if (x >= minChunkX && x <= maxChunkX && z >= minChunkZ && z <= maxChunkZ) {
                     collectPending(chunk.getValue(), boundingBox, set);
                 }
@@ -131,7 +132,7 @@ public class BlockUpdateScheduler {
         return set;
     }
 
-    private void collectPending(Map<Long, Set<BlockUpdateEntry>> buckets, AxisAlignedBB boundingBox,
+    private void collectPending(Long2ObjectOpenHashMap<Set<BlockUpdateEntry>> buckets, AxisAlignedBB boundingBox,
                                 Set<BlockUpdateEntry> result) {
         if (buckets == null) return;
         for (Set<BlockUpdateEntry> updates : buckets.values()) {
@@ -147,7 +148,7 @@ public class BlockUpdateScheduler {
 
     private void removeFromChunkIndex(long tick, BlockUpdateEntry entry) {
         long chunkHash = Level.chunkHash(entry.pos.getFloorX() >> 4, entry.pos.getFloorZ() >> 4);
-        Map<Long, Set<BlockUpdateEntry>> buckets = chunkUpdates.get(chunkHash);
+        Long2ObjectOpenHashMap<Set<BlockUpdateEntry>> buckets = chunkUpdates.get(chunkHash);
         if (buckets == null) return;
         Set<BlockUpdateEntry> updates = buckets.get(tick);
         if (updates != null && updates.remove(entry) && updates.isEmpty()) {
@@ -175,7 +176,7 @@ public class BlockUpdateScheduler {
         }
         if (updateSet.add(entry)) {
             long chunkHash = Level.chunkHash(entry.pos.getFloorX() >> 4, entry.pos.getFloorZ() >> 4);
-            chunkUpdates.computeIfAbsent(chunkHash, ignored -> new HashMap<>())
+            chunkUpdates.computeIfAbsent(chunkHash, ignored -> new Long2ObjectOpenHashMap<>(2))
                     .computeIfAbsent(time, ignored -> new HashSet<>()).add(entry);
         }
         globalIndex.add(entry);
@@ -203,11 +204,11 @@ public class BlockUpdateScheduler {
         for (Map.Entry<Long, Set<BlockUpdateEntry>> tickUpdateSet : queuedUpdates.entrySet()) {
             if (tickUpdateSet.getValue().remove(pos)) {
                 long chunkHash = Level.chunkHash(pos.getFloorX() >> 4, pos.getFloorZ() >> 4);
-                Map<Long, Set<BlockUpdateEntry>> buckets = chunkUpdates.get(chunkHash);
+                Long2ObjectOpenHashMap<Set<BlockUpdateEntry>> buckets = chunkUpdates.get(chunkHash);
                 if (buckets != null) {
-                    Set<BlockUpdateEntry> updates = buckets.get(tickUpdateSet.getKey());
+                    Set<BlockUpdateEntry> updates = buckets.get(tickUpdateSet.getKey().longValue());
                     if (updates != null && updates.remove(pos) && updates.isEmpty()) {
-                        buckets.remove(tickUpdateSet.getKey());
+                        buckets.remove(tickUpdateSet.getKey().longValue());
                     }
                     if (buckets.isEmpty()) chunkUpdates.remove(chunkHash);
                 }
