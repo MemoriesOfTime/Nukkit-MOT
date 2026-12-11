@@ -1621,17 +1621,28 @@ public class Level implements ChunkManager, Metadatable {
 
     void performThunderForLoadedChunks() {
         LevelProvider provider = this.requireProvider();
-        long[] hashes = provider.getLoadedChunkHashes();
-        int next = 0;
-        while (next < hashes.length) {
-            int selected = nextThunderChunkIndex(next, hashes.length,
-                    THUNDER_CHUNK_PROBABILITY, Utils.random.nextDouble());
-            if (selected == hashes.length) return;
-
+        int selected;
+        long[] hashes;
+        if (provider.getClass() == cn.nukkit.level.format.leveldb.LevelDBProvider.class
+                || provider.getClass() == Anvil.class) {
+            // Native providers can reject a miss without allocating a snapshot.
+            int count = provider.getLoadedChunkCount();
+            if (count <= 0) return;
+            selected = nextThunderChunkIndex(0, count, THUNDER_CHUNK_PROBABILITY, Utils.random.nextDouble());
+            if (selected >= count) return;
+            hashes = provider.getLoadedChunkHashes();
+        } else {
+            hashes = provider.getLoadedChunkHashes();
+            if (hashes.length == 0) return;
+            selected = nextThunderChunkIndex(0, hashes.length, THUNDER_CHUNK_PROBABILITY, Utils.random.nextDouble());
+        }
+        while (selected < hashes.length) {
             long hash = hashes[selected];
             FullChunk chunk = provider.getLoadedChunk(hash);
             if (chunk != null) this.performThunder(hash, chunk, 0);
-            next = selected + 1;
+            int next = selected + 1;
+            if (next >= hashes.length) return;
+            selected = nextThunderChunkIndex(next, hashes.length, THUNDER_CHUNK_PROBABILITY, Utils.random.nextDouble());
         }
     }
 
