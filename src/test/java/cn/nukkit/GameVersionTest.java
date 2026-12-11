@@ -59,10 +59,8 @@ class GameVersionTest {
     }
 
     @Test
-    void featureVersionHoldsAtV1_26_50() {
-        // 存储基线暂停在 1.26.50，存储升级后再与 LAST_VERSION 一起前进
-        // Storage baseline holds at 1.26.50; advance with LAST_VERSION once storage upgrades
-        assertEquals(GameVersion.V1_26_50, GameVersion.getFeatureVersion());
+    void featureVersionIsV1_26_70() {
+        assertEquals(GameVersion.V1_26_70, GameVersion.getFeatureVersion());
     }
 
     @Test

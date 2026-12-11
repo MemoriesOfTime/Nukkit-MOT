@@ -125,7 +125,7 @@ public enum GameVersion {
     V1_21_130_NETEASE(898, true, "1.21.130_NetEase"),
     ;
 
-    private static GameVersion FEATURE_VERSION = GameVersion.V1_26_50;
+    private static GameVersion FEATURE_VERSION = GameVersion.V1_26_70;
     private static final GameVersion LAST_VERSION = GameVersion.V1_26_70; //TODO MultiVersion
     private static final GameVersion LAST_NETEASE_VERSION = GameVersion.V1_21_130_NETEASE; //TODO MultiVersion
 

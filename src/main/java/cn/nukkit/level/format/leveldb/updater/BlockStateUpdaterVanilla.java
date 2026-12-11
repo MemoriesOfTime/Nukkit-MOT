@@ -230,7 +230,6 @@ public class BlockStateUpdaterVanilla implements BlockStateUpdater {
     @Override
     public void registerUpdaters(CompoundTagUpdaterContext ctx) {
         this.addProperty(ctx, "minecraft:water", "liquid_depth", (int) 0);
-        this.addProperty(ctx, "minecraft:polished_blackstone_double_slab", "top_slot_bit", (byte) 0);
         this.addProperty(ctx, "minecraft:bedrock", "infiniburn_bit", (byte) 0);
         this.addProperty(ctx,"minecraft:snow_layer", "covered_bit", (byte) 0);
 

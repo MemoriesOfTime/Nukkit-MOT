@@ -17,6 +17,11 @@ import org.jetbrains.annotations.NotNull;
  */
 public abstract class BlockRedstoneDiode extends BlockFlowable implements Faceable {
 
+    protected static final int DIRECTION_MASK = 0x3;
+    protected static final int REPEATER_DELAY_SHIFT = 2;
+    protected static final int REPEATER_DELAY_MASK = 0x3 << REPEATER_DELAY_SHIFT;
+    private static final int LOCKED_BIT = 0x10;
+
     protected boolean isPowered = false;
 
     public BlockRedstoneDiode() {
@@ -56,6 +61,9 @@ public abstract class BlockRedstoneDiode extends BlockFlowable implements Faceab
         }
 
         this.setDamage(player != null ? player.getDirection().getOpposite().getHorizontalIndex() : 0);
+        if (this.isLocked()) {
+            this.setDamage(this.getDamage() | LOCKED_BIT);
+        }
         this.level.setBlock(block, this, true, true);
 
         if (shouldBePowered()) {
@@ -67,7 +75,9 @@ public abstract class BlockRedstoneDiode extends BlockFlowable implements Faceab
     @Override
     public int onUpdate(int type) {
         if (type == Level.BLOCK_UPDATE_SCHEDULED) {
-            if (!this.isLocked()) {
+            boolean locked = this.isLocked();
+            this.syncLockedState(locked);
+            if (!locked) {
                 Vector3 pos = getLocation();
                 boolean shouldBePowered = this.shouldBePowered();
 
@@ -106,7 +116,9 @@ public abstract class BlockRedstoneDiode extends BlockFlowable implements Faceab
         if (this.level.isBlockTickPending(this, this) || this.level.isUpdateScheduled(this, this)) {
             return;
         }
-        if (!this.isLocked()) {
+        boolean locked = this.isLocked();
+        this.syncLockedState(locked);
+        if (!locked) {
             boolean shouldPowered = this.shouldBePowered();
 
             if (this.isPowered && !shouldPowered || !this.isPowered && shouldPowered) {
@@ -125,6 +137,23 @@ public abstract class BlockRedstoneDiode extends BlockFlowable implements Faceab
 
     public boolean isLocked() {
         return false;
+    }
+
+    private void syncLockedState(boolean locked) {
+        int lockedBit = locked ? LOCKED_BIT : 0;
+        if ((this.getDamage() & LOCKED_BIT) != lockedBit) {
+            this.setDamage((this.getDamage() & ~LOCKED_BIT) | lockedBit);
+            this.level.setBlock(this, this, true, true);
+        }
+    }
+
+    protected void cycleRepeaterDelay() {
+        int nextDelay = (this.getDamage() + (1 << REPEATER_DELAY_SHIFT)) & REPEATER_DELAY_MASK;
+        this.setDamage((this.getDamage() & ~REPEATER_DELAY_MASK) | nextDelay);
+    }
+
+    protected int getRepeaterDelay() {
+        return (1 + ((this.getDamage() & REPEATER_DELAY_MASK) >> REPEATER_DELAY_SHIFT)) << 1;
     }
 
     protected int calculateInputStrength() {
