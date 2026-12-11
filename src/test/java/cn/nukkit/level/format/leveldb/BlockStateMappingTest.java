@@ -6,6 +6,9 @@ import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockStairs;
 import cn.nukkit.block.BlockThin;
 import cn.nukkit.level.format.leveldb.structure.BlockStateSnapshot;
+import cn.nukkit.level.format.leveldb.structure.ChunkBuilder;
+import cn.nukkit.level.format.leveldb.structure.StateBlockStorage;
+import io.netty.buffer.Unpooled;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import org.cloudburstmc.nbt.NbtMap;
 import org.junit.jupiter.api.Assertions;
@@ -13,8 +16,10 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
+import java.util.List;
 import java.util.Map;
 
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 
 class BlockStateMappingTest {
@@ -25,6 +30,114 @@ class BlockStateMappingTest {
     @BeforeAll
     static void initServer() {
         MockServer.init();
+    }
+
+    @Test
+    void legacyScaffoldingGetsTheNewBottomStateWithoutLosingStability() {
+        NbtMap oldState = NbtMap.builder()
+                .putString("name", "minecraft:scaffolding")
+                .putCompound("states", NbtMap.builder().putInt("stability", 3).putByte("stability_check", (byte) 1).build())
+                .putInt("version", (1 << 24) | (26 << 16) | (50 << 8))
+                .build();
+
+        BlockStateSnapshot snapshot = BlockStateMapping.get().getUpdatedOrCustom(oldState);
+
+        Assertions.assertFalse(snapshot.isCustom());
+        Assertions.assertEquals(Block.SCAFFOLDING, snapshot.getLegacyId());
+        Assertions.assertEquals(NbtMap.builder().putInt("stability", 3).putByte("stability_check", (byte) 1)
+                .putByte("bottom", (byte) 0).build(), snapshot.getVanillaState().getCompound("states"));
+    }
+
+    @Test
+    void newPersistentStateVariantsSurviveSubChunkRoundTrip() {
+        BlockStateMapping mapping = BlockStateMapping.get();
+        StateBlockStorage section = new StateBlockStorage();
+        NbtMap wire = NbtMap.builder().putString("name", "minecraft:redstone_wire")
+                .putCompound("states", NbtMap.builder().putInt("redstone_signal", 7)
+                        .putString("redstone_north", "side").putString("redstone_east", "none")
+                        .putString("redstone_south", "none").putString("redstone_west", "up").build())
+                .putInt("version", 18168865).build();
+        section.set(0, 0, 0, mapping.getUpdatedOrCustom(wire));
+        section.set(1, 0, 0, mapping.getState(Block.SCAFFOLDING, 19));
+        section.set(2, 0, 0, mapping.getState(Block.UNPOWERED_REPEATER, 31));
+        section.set(3, 0, 0, mapping.getState(Block.POWERED_REPEATER, 31));
+
+        var buffer = Unpooled.buffer();
+        try {
+            section.writeToStorage(buffer);
+            StateBlockStorage loaded = new StateBlockStorage();
+            loaded.readFromStorage(buffer, new ChunkBuilder(0, 0, mock(LevelDBProvider.class)));
+            BlockStateSnapshot wireSnapshot = loaded.getBlockState(0, 0, 0);
+            Assertions.assertEquals(Block.REDSTONE_WIRE, wireSnapshot.getLegacyId());
+            Assertions.assertEquals(7, wireSnapshot.getLegacyData());
+            Assertions.assertEquals(wire.getCompound("states"), wireSnapshot.getVanillaState().getCompound("states"));
+            Assertions.assertTrue(loaded.getBlockState(1, 0, 0).getVanillaState().getCompound("states").getBoolean("bottom"));
+            for (int x : new int[]{2, 3}) {
+                BlockStateSnapshot repeater = loaded.getBlockState(x, 0, 0);
+                Assertions.assertEquals(31, repeater.getLegacyData());
+                Assertions.assertTrue(repeater.getVanillaState().getCompound("states").getBoolean("locked"));
+            }
+            Assertions.assertFalse(buffer.isReadable());
+        } finally {
+            buffer.release();
+        }
+    }
+
+    @Test
+    void pre12660ConnectionStatesGetDefaultsAndKeepLegacyData() {
+        int oldVersion = (1 << 24) | (26 << 16) | (50 << 8);
+        NbtMap fire = oldState("minecraft:fire", NbtMap.builder().putInt("age", 5).build(), oldVersion);
+        NbtMap chorus = oldState("minecraft:chorus_plant", NbtMap.EMPTY, oldVersion);
+        NbtMap wire = oldState("minecraft:redstone_wire",
+                NbtMap.builder().putInt("redstone_signal", 7).build(), oldVersion);
+
+        BlockStateSnapshot fireSnapshot = BlockStateMapping.get().getUpdatedOrCustom(fire);
+        Assertions.assertFalse(fireSnapshot.isCustom());
+        Assertions.assertEquals(Block.FIRE, fireSnapshot.getLegacyId());
+        Assertions.assertEquals(5, fireSnapshot.getLegacyData());
+        Assertions.assertEquals(0, fireSnapshot.getVanillaState().getCompound("states").getByte("minecraft:connection_up"));
+
+        BlockStateSnapshot chorusSnapshot = BlockStateMapping.get().getUpdatedOrCustom(chorus);
+        Assertions.assertFalse(chorusSnapshot.isCustom());
+        Assertions.assertEquals(Block.CHORUS_PLANT, chorusSnapshot.getLegacyId());
+        Assertions.assertEquals(0, chorusSnapshot.getVanillaState().getCompound("states").getByte("minecraft:connection_down"));
+
+        BlockStateSnapshot wireSnapshot = BlockStateMapping.get().getUpdatedOrCustom(wire);
+        Assertions.assertFalse(wireSnapshot.isCustom());
+        Assertions.assertEquals(Block.REDSTONE_WIRE, wireSnapshot.getLegacyId());
+        Assertions.assertEquals(7, wireSnapshot.getLegacyData());
+        Assertions.assertEquals("none", wireSnapshot.getVanillaState().getCompound("states").getString("redstone_north"));
+    }
+
+    @Test
+    void soulFireAgeKeepsItsLegacyIdAndData() {
+        NbtMap soulFire = oldState("minecraft:soul_fire",
+                NbtMap.builder().putInt("age", 5).build(), LevelDBConstants.STATE_VERSION);
+
+        BlockStateSnapshot snapshot = BlockStateMapping.get().getUpdatedOrCustom(soulFire);
+
+        Assertions.assertFalse(snapshot.isCustom());
+        Assertions.assertEquals(Block.SOUL_FIRE, snapshot.getLegacyId());
+        Assertions.assertEquals(5, snapshot.getLegacyData());
+    }
+
+    @Test
+    void polishedBlackstoneDoubleSlabsStayInTheStoragePalette() {
+        List<NbtMap> slabs = NukkitLegacyMapper.loadBlockPalette().stream()
+                .filter(state -> "minecraft:polished_blackstone_double_slab".equals(state.getString("name")))
+                .toList();
+        Assertions.assertEquals(2, slabs.size());
+
+        for (NbtMap slab : slabs) {
+            Assertions.assertEquals(slab, BlockStateMapping.get().updateVanillaState(slab));
+            BlockStateSnapshot snapshot = BlockStateMapping.get().getUpdatedOrCustom(slab);
+            Assertions.assertFalse(snapshot.isCustom());
+            Assertions.assertNotEquals(Block.INFO_UPDATE, snapshot.getLegacyId());
+        }
+    }
+
+    private static NbtMap oldState(String name, NbtMap states, int version) {
+        return NbtMap.builder().putString("name", name).putCompound("states", states).putInt("version", version).build();
     }
 
     @Test

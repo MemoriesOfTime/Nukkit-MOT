@@ -108,7 +108,7 @@ public class CraftRecipeAutoProcessor implements ItemStackRequestActionProcessor
             return context.error();
         }
         if (recipe instanceof UserDataShapelessRecipe) {
-            CraftRecipeActionProcessor.applyInputNbt(recipeResult, consumedItems);
+            UserDataShapelessRecipe.applyInputNbt(recipeResult, consumedItems);
         }
         recipeResult = CraftRecipeActionProcessor.fireCraftItemEvent(
                 player, recipe, recipeResult, consumedItems, times);
