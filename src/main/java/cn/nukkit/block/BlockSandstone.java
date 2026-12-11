@@ -1,8 +1,10 @@
 package cn.nukkit.block;
 
+import cn.nukkit.GameVersion;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemBlock;
 import cn.nukkit.item.ItemTool;
+import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.utils.BlockColor;
 
 /**
@@ -38,16 +40,21 @@ public class BlockSandstone extends BlockSolidMeta {
         return 0.8;
     }
 
+    private static final String[] NAMES = new String[]{
+            "Sandstone",
+            "Chiseled Sandstone",
+            "Smooth Sandstone",
+            ""
+    };
+
     @Override
     public String getName() {
-        String[] names = new String[]{
-                "Sandstone",
-                "Chiseled Sandstone",
-                "Smooth Sandstone",
-                ""
-        };
+        return NAMES[this.getDamage() & 0x03];
+    }
 
-        return names[this.getDamage() & 0x03];
+    @Override
+    public boolean isStateSupportedOn(GameVersion version) {
+        return version.getProtocol() >= ProtocolInfo.v1_2_0 || (this.getDamage() & 0x03) <= 2;
     }
 
     @Override
