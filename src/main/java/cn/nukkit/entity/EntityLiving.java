@@ -124,7 +124,8 @@ public abstract class EntityLiving extends Entity implements EntityDamageable {
 
     @Override
     public boolean canBeAffected(int effectId) {
-        return !(this instanceof EntitySmite) || effectId != Effect.REGENERATION && effectId != Effect.POISON;
+        return !(this instanceof EntitySmite)
+                || effectId != Effect.REGENERATION && effectId != Effect.POISON && effectId != Effect.FREEZING;
     }
 
     @Override
@@ -306,13 +307,31 @@ public abstract class EntityLiving extends Entity implements EntityDamageable {
 
         int elapsed = Math.max(1, tickDiff);
         int current = this.freezingTicks;
-        int target = this.inPowderSnow && this.canFreeze()
+        int target = this.shouldFreeze()
                 ? (int) Math.min(140L, (long) current + elapsed)
                 : (int) Math.max(0L, current - 2L * elapsed);
         if (target != current) {
             this.setFreezingTicks(target);
         }
         return target == 140 ? elapsed - Math.max(0, 140 - current - 1) : 0;
+    }
+
+    /**
+     * 冰冻药水与细雪同样累积冻结值；着火、火焰与岩浆会抵消药水的冰冻。
+     * <p>
+     * The Freezing effect accumulates like powder snow; being on fire, standing in fire or lava nullifies it.
+     */
+    private boolean shouldFreeze() {
+        if (!this.canFreeze()) {
+            return false;
+        }
+        if (this.inPowderSnow) {
+            return true;
+        }
+        return this.hasEffect(Effect.FREEZING)
+                && this.fireTicks <= 0
+                && !this.isInsideOfFire()
+                && !this.isInsideOfLava();
     }
 
     private void meltPowderSnow() {
