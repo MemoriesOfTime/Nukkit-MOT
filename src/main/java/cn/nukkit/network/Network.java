@@ -607,7 +607,7 @@ public class Network {
             .registerPacket(ProtocolInfo_v113.DISCONNECT_PACKET, DisconnectPacket.class)
             .registerPacket(ProtocolInfo_v113.DROP_ITEM_PACKET, DropItemPacket_v113.class)
             .registerPacket(ProtocolInfo_v113.ENTITY_EVENT_PACKET, EntityEventPacket.class)
-            .refisterPacket(ProtocolInfo_v113.MOB_EFFECT_PACKET, MobEffectPacket.class)
+            .registerPacket(ProtocolInfo_v113.MOB_EFFECT_PACKET, MobEffectPacket.class)
             .registerPacket(ProtocolInfo_v113.UPDATE_ATTRIBUTES_PACKET, UpdateAttributesPacket.class)
             .registerPacket(ProtocolInfo_v113.ENTITY_FALL_PACKET, EntityFallPacket.class)
             .registerPacket(ProtocolInfo_v113.EXPLODE_PACKET, ExplodePacket_v113.class)
