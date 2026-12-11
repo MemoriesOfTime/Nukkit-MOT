@@ -152,7 +152,12 @@ public class CameraPresetsPacket extends DataPacket {
 
     protected void putCameraAimAssist(CameraAimAssistPreset aimAssist) {
         this.putOptionalNull(aimAssist.getIdentifier(), this::putString);
-        this.putOptionalNull(aimAssist.getTargetMode() == null? null: aimAssist.getTargetMode().ordinal(), this::putLInt);
+        Integer targetMode = aimAssist.getTargetMode() == null ? null : aimAssist.getTargetMode().ordinal();
+        if (this.protocol >= ProtocolInfo.v1_26_60) {
+            this.putOptionalNull(targetMode, mode -> this.putByte((byte) (int) mode));
+        } else {
+            this.putOptionalNull(targetMode, this::putLInt);
+        }
         this.putOptionalNull(aimAssist.getAngle(), vector2f -> this.putVector2f(vector2f));
         this.putOptionalNull(aimAssist.getDistance(), this::putLFloat);
     }
@@ -233,7 +238,12 @@ public class CameraPresetsPacket extends DataPacket {
 
     protected CameraAimAssistPreset getCameraAimAssist() {
         String identifier = this.getOptional(null, BinaryStream::getString);
-        Integer targetMode = this.getOptional(null, BinaryStream::getLInt);
+        Integer targetMode;
+        if (this.protocol >= ProtocolInfo.v1_26_60) {
+            targetMode = this.getOptional(null, b -> b.getByte() & 0xff);
+        } else {
+            targetMode = this.getOptional(null, BinaryStream::getLInt);
+        }
         Vector2f angle = this.getOptional(null, BinaryStream::getVector2f);
         Float distance = this.getOptional(null, BinaryStream::getLFloat);
         return new CameraAimAssistPreset(identifier, AimAssistAction.values()[targetMode], angle, distance);

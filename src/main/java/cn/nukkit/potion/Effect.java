@@ -66,6 +66,7 @@ public class Effect implements Cloneable {
     public static final int OOZING = 34;
     public static final int INFESTED = 35;
     public static final int RAID_OMEN = 36;
+    public static final int FREEZING = 38;
 
 
     protected static Effect[] effects;
@@ -110,6 +111,7 @@ public class Effect implements Cloneable {
         effects[Effect.OOZING] = new Effect(Effect.OOZING, "%effect.oozing", 153, 255, 163).setVisible(false);
         effects[Effect.INFESTED] = new Effect(Effect.INFESTED, "%effect.infested", 140, 155, 140, true).setVisible(false);
         effects[Effect.RAID_OMEN] = new Effect(Effect.RAID_OMEN, "%effect.raid_omen", 222, 64, 88).setVisible(false);
+        effects[Effect.FREEZING] = new Effect(Effect.FREEZING, "%effect.freezing", 158, 238, 238, true);
     }
 
     public static Effect getEffect(int id) {
@@ -215,12 +217,12 @@ public class Effect implements Cloneable {
                 }
                 return true;
             case Effect.WITHER:
-                if ((interval = (50 >> this.amplifier)) > 0) {
+                if ((interval = (40 >> this.amplifier)) > 0) {
                     return (this.duration % interval) == 0;
                 }
                 return true;
             case Effect.REGENERATION:
-                if ((interval = (40 >> this.amplifier)) > 0) {
+                if ((interval = (50 >> this.amplifier)) > 0) {
                     return (this.duration % interval) == 0;
                 }
                 return true;
@@ -299,7 +301,7 @@ public class Effect implements Cloneable {
                     player.setMovementSpeed(player.getMovementSpeed() / (1 + 0.2f * (oldEffect.amplifier + 1)), false);
                 }
                 player.setMovementSpeed(player.getMovementSpeed() * (1 + 0.2f * (this.amplifier + 1)));*/
-                entityLiving.addMovementSpeedModifier(new EntityMovementSpeedModifier(EntityMovementSpeedModifier.EFFECT_SPEED, 1 + 0.2f * this.amplifier, EntityMovementSpeedModifier.Operation.MULTIPLY));
+                entityLiving.addMovementSpeedModifier(new EntityMovementSpeedModifier(EntityMovementSpeedModifier.EFFECT_SPEED, 1 + 0.2f * (this.amplifier + 1), EntityMovementSpeedModifier.Operation.MULTIPLY));
             }
 
             if (this.id == Effect.SLOWNESS) {
@@ -307,7 +309,7 @@ public class Effect implements Cloneable {
                     player.setMovementSpeed(player.getMovementSpeed() / (1 - 0.15f * (oldEffect.amplifier + 1)), false);
                 }
                 player.setMovementSpeed(player.getMovementSpeed() * (1 - 0.15f * (this.amplifier + 1)));*/
-                entityLiving.addMovementSpeedModifier(new EntityMovementSpeedModifier(EntityMovementSpeedModifier.EFFECT_SLOWNESS, 1 - 0.15f * this.amplifier, EntityMovementSpeedModifier.Operation.MULTIPLY));
+                entityLiving.addMovementSpeedModifier(new EntityMovementSpeedModifier(EntityMovementSpeedModifier.EFFECT_SLOWNESS, 1 - 0.15f * (this.amplifier + 1), EntityMovementSpeedModifier.Operation.MULTIPLY));
             }
         }
 

@@ -1,16 +1,28 @@
 package cn.nukkit;
 
+import cn.nukkit.blockentity.BlockEntity;
+import cn.nukkit.blockentity.BlockEntityBeacon;
 import cn.nukkit.entity.passive.EntityVillager;
+import cn.nukkit.event.entity.EntityInventoryChangeEvent;
 import cn.nukkit.event.player.PlayerGameModeChangeEvent;
 import cn.nukkit.inventory.*;
 import cn.nukkit.item.Item;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.Position;
+import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.level.format.LevelProvider;
+import cn.nukkit.math.Vector3;
+import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.network.SourceInterface;
+import cn.nukkit.network.protocol.BlockEntityDataPacket;
 import cn.nukkit.network.protocol.DataPacket;
+import cn.nukkit.network.protocol.InventoryTransactionPacket;
+import cn.nukkit.network.protocol.ProtocolInfo;
+import cn.nukkit.network.protocol.types.NetworkInventoryAction;
 import cn.nukkit.network.session.NetworkPlayerSession;
 import cn.nukkit.plugin.PluginManager;
+import cn.nukkit.potion.Effect;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -19,7 +31,9 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
+import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.List;
 import java.util.function.BiFunction;
@@ -193,6 +207,7 @@ class PlayerCreativeUiResetTest {
 
     private static List<Station> stations() {
         return List.of(
+                new Station("anvil", Player.ANVIL_WINDOW_ID, AnvilInventory::new, 2),
                 new Station("enchant", Player.ENCHANT_WINDOW_ID, EnchantInventory::new, 2),
                 new Station("grindstone", Player.GRINDSTONE_WINDOW_ID, GrindstoneInventory::new, 2),
                 new Station("smithing", Player.SMITHING_WINDOW_ID, SmithingInventory::new, 3),
@@ -350,6 +365,130 @@ class PlayerCreativeUiResetTest {
         ArgumentCaptor<Item> drops = ArgumentCaptor.forClass(Item.class);
         verify(level, times(1)).dropItem(any(), drops.capture());
         assertEquals(3, drops.getValue().getCount());
+    }
+
+    @Test
+    void connectedBeaconCloseReturnsPaymentToInventory() {
+        TestPlayer finite = player(Player.SURVIVAL, 2169, false);
+        BeaconInventory beacon = new BeaconInventory(finite.getUIInventory(), new Position(0, 64, 0, level));
+        assertTrue(beacon.setItem(0, Item.get(Item.IRON_INGOT, 0, 3), false));
+
+        finite.removeWindow(beacon);
+
+        assertTrue(beacon.getContents().isEmpty());
+        assertEquals(3, count(finite));
+        verify(level, never()).dropItem(any(), any());
+    }
+
+    @Test
+    void cancelledBeaconCloseKeepsPaymentAvailableForOneLaterRefund() {
+        TestPlayer player = player(Player.SURVIVAL, 2169, false);
+        BeaconInventory beacon = new BeaconInventory(player.getUIInventory(), new Position(0, 64, 0, level));
+        Item ingot = Item.get(Item.IRON_INGOT);
+        assertTrue(beacon.setItem(0, ingot, false));
+        PluginManager plugins = MockServer.get().getPluginManager();
+        doAnswer(invocation -> {
+            if (invocation.getArgument(0) instanceof EntityInventoryChangeEvent change
+                    && ingot.equalsExact(change.getOldItem()) && change.getNewItem().isNull()) {
+                change.setCancelled(true);
+            }
+            return null;
+        }).when(plugins).callEvent(any());
+
+        player.removeWindow(beacon);
+        player.resetCraftingGridType();
+
+        assertTrue(ingot.equalsExact(beacon.getItem(0)));
+        assertEquals(0, count(player));
+
+        doNothing().when(plugins).callEvent(any());
+        player.resetCraftingGridType();
+        player.resetCraftingGridType();
+
+        assertTrue(beacon.getItem(0).isNull());
+        assertEquals(1, count(player));
+        verify(level, never()).dropItem(any(), any());
+    }
+
+    @Test
+    void legacyBeaconConfirmationConsumesOnePaymentBeforeClearingUi() throws IOException {
+        TestPlayer player = player(Player.SURVIVAL, ProtocolInfo.v1_16_0, false);
+        player.loggedIn = player.loginVerified = player.spawned = true;
+        player.temporalVector = new Vector3();
+        BlockEntityBeacon beacon = poweredBeacon();
+        BeaconInventory payment = new BeaconInventory(player.getUIInventory(), beacon);
+        assertEquals(Player.BEACON_WINDOW_ID, player.addWindow(payment, Player.BEACON_WINDOW_ID));
+        assertTrue(payment.setItem(0, Item.get(Item.IRON_INGOT, 0, 3), false));
+
+        player.handleDataPacket(beaconConfirmation(player, Effect.SPEED));
+
+        assertEquals(Effect.SPEED, beacon.getPrimaryPower());
+        assertTrue(payment.getItem(0).isNull());
+        assertEquals(2, count(player));
+    }
+
+    @Test
+    void legacyBeaconPaymentSignalLeavesPaymentInCustodyUntilConfirmation() throws IOException {
+        TestPlayer player = player(Player.SURVIVAL, ProtocolInfo.v1_16_0, false);
+        player.loggedIn = player.loginVerified = player.spawned = true;
+        player.temporalVector = new Vector3();
+        BlockEntityBeacon beacon = poweredBeacon();
+        BeaconInventory payment = new BeaconInventory(player.getUIInventory(), beacon);
+        assertEquals(Player.BEACON_WINDOW_ID, player.addWindow(payment, Player.BEACON_WINDOW_ID));
+        Item ingot = Item.get(Item.IRON_INGOT);
+        assertTrue(payment.setItem(0, ingot, false));
+
+        InventoryTransactionPacket packet = new InventoryTransactionPacket();
+        packet.protocol = player.protocol;
+        packet.gameVersion = player.getGameVersion();
+        packet.transactionType = InventoryTransactionPacket.TYPE_NORMAL;
+        packet.isRepairItemPart = true;
+        packet.actions = new NetworkInventoryAction[]{
+                beaconAction(NetworkInventoryAction.SOURCE_TYPE_BEACON, ingot, Item.AIR_ITEM),
+                beaconAction(NetworkInventoryAction.SOURCE_TYPE_ANVIL_INPUT, Item.AIR_ITEM, ingot)
+        };
+        player.handleInventoryTransactionPacket(packet);
+
+        assertTrue(ingot.equalsExact(payment.getItem(0)));
+        assertEquals(0, count(player));
+
+        player.handleDataPacket(beaconConfirmation(player, Effect.SPEED));
+
+        assertEquals(Effect.SPEED, beacon.getPrimaryPower());
+        assertTrue(payment.getItem(0).isNull());
+        assertEquals(0, count(player));
+    }
+
+    private static NetworkInventoryAction beaconAction(int windowId, Item before, Item after) {
+        NetworkInventoryAction action = new NetworkInventoryAction();
+        action.sourceType = NetworkInventoryAction.SOURCE_TODO;
+        action.windowId = windowId;
+        action.inventorySlot = 0;
+        action.oldItem = before;
+        action.newItem = after;
+        return action;
+    }
+
+    private BlockEntityBeacon poweredBeacon() {
+        FullChunk chunk = mock(FullChunk.class);
+        LevelProvider provider = mock(LevelProvider.class);
+        when(chunk.getProvider()).thenReturn(provider);
+        when(provider.getLevel()).thenReturn(level);
+        when(level.getServer()).thenReturn(MockServer.get());
+        BlockEntityBeacon beacon = new BlockEntityBeacon(chunk, new CompoundTag()
+                .putString("id", BlockEntity.BEACON).putInt("y", 64).putInt("Level", 1));
+        when(level.getBlockEntity(any(Vector3.class))).thenReturn(beacon);
+        return beacon;
+    }
+
+    private static BlockEntityDataPacket beaconConfirmation(Player player, int primaryEffect) throws IOException {
+        BlockEntityDataPacket packet = new BlockEntityDataPacket();
+        packet.protocol = player.protocol;
+        packet.gameVersion = player.getGameVersion();
+        packet.y = 64;
+        packet.namedTag = NBTIO.write(new CompoundTag().putString("id", BlockEntity.BEACON)
+                .putInt("primary", primaryEffect), ByteOrder.LITTLE_ENDIAN, true);
+        return packet;
     }
 
     @Test

@@ -15,6 +15,11 @@ import org.jetbrains.annotations.NotNull;
 
 public class BlockScaffolding extends BlockFallable {
 
+    private static final BlockFace[] STABILITY_FACES = BlockFace.values();
+    private static final int STABILITY_MASK = 0x7;
+    private static final int STABILITY_CHECK_BIT = 0x8;
+    private static final int BOTTOM_BIT = 0x10;
+
     private int meta = 0;
 
     public BlockScaffolding() {
@@ -51,22 +56,30 @@ public class BlockScaffolding extends BlockFallable {
     }
 
     public int getStability() {
-        return this.getDamage() & 0x7;
+        return this.getDamage() & STABILITY_MASK;
     }
 
     public void setStability(int stability) {
-        this.setDamage(stability & 0x7 | (this.getDamage() & 0x8));
+        this.setDamage((this.getDamage() & ~STABILITY_MASK) | (stability & STABILITY_MASK));
     }
 
     public boolean getStabilityCheck() {
-        return (this.getDamage() & 0x8) > 0;
+        return (this.getDamage() & STABILITY_CHECK_BIT) != 0;
     }
 
     public void setStabilityCheck(boolean check) {
         if (check) {
-            this.setDamage(this.getDamage() | 0x8);
+            this.setDamage(this.getDamage() | STABILITY_CHECK_BIT);
         } else {
-            this.setDamage(this.getDamage() & 0x7);
+            this.setDamage(this.getDamage() & ~STABILITY_CHECK_BIT);
+        }
+    }
+
+    private void updateBottom(int stability) {
+        if (stability > 0 && this.down().getId() != SCAFFOLDING) {
+            this.setDamage(this.getDamage() | BOTTOM_BIT);
+        } else {
+            this.setDamage(this.getDamage() & ~BOTTOM_BIT);
         }
     }
 
@@ -174,7 +187,8 @@ public class BlockScaffolding extends BlockFallable {
             }
         }
 
-        this.setDamage(0x8);
+        this.setDamage(STABILITY_CHECK_BIT);
+        this.updateBottom(this.calculateStability());
         this.getLevel().setBlock(this, this, true, true);
         return true;
     }
@@ -192,6 +206,7 @@ public class BlockScaffolding extends BlockFallable {
             }
 
             int stability = calculateStability();
+            this.updateBottom(stability);
 
             if (stability >= 7) {
                 if (this.getStabilityCheck()) {
@@ -226,7 +241,7 @@ public class BlockScaffolding extends BlockFallable {
         }
 
         int stability = 7;
-        for (BlockFace face : BlockFace.values()) {
+        for (BlockFace face : STABILITY_FACES) {
             if (face == BlockFace.UP) {
                 continue;
             }

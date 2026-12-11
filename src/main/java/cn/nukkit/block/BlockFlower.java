@@ -1,13 +1,15 @@
 package cn.nukkit.block;
 
-import cn.nukkit.utils.BlockRefusalDiagnostics;
+import cn.nukkit.GameVersion;
 import cn.nukkit.Player;
 import cn.nukkit.item.Item;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.particle.BoneMealParticle;
 import cn.nukkit.math.BlockFace;
 import cn.nukkit.math.Vector3;
+import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.utils.BlockColor;
+import cn.nukkit.utils.BlockRefusalDiagnostics;
 import cn.nukkit.utils.Utils;
 import org.jetbrains.annotations.NotNull;
 
@@ -69,6 +71,11 @@ public class BlockFlower extends BlockFlowable {
     @Override
     public String getName() {
         return names[this.getDamage() & 0x0f];
+    }
+
+    @Override
+    public boolean isStateSupportedOn(GameVersion version) {
+        return version.getProtocol() >= ProtocolInfo.v1_2_0 || (this.getDamage() & 0x0f) <= 8;
     }
 
     @Override
