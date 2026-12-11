@@ -1521,7 +1521,8 @@ public class Level implements ChunkManager, Metadatable {
                     continue;
                 }
                 this.chunkRequestCallback(data.getGameVersion(), data.getTimestamp(), data.getX(), data.getZ(), data.getSubChunkCount(), data.getPayload(),
-                        data.getSubChunkBlobs(), data.getBiomes(), data.getBlockEntities(), data.getSequence(), data.getRequestOwner());
+                        data.getSubChunkBlobs(), data.getBiomes(), data.getBlockEntities(), data.getBorderBlocks(),
+                        data.getSequence(), data.getRequestOwner());
             }
         }
 
@@ -4990,7 +4991,7 @@ public class Level implements ChunkManager, Metadatable {
 
     public void asyncChunkRequestCallback(GameVersion gameVersion, long timestamp, int x, int z, int subChunkCount, byte[] payload,
                                           List<byte[]> subChunkBlobs, byte[] biomes, byte[] blockEntities) {
-        this.asyncChunkRequestCallback(gameVersion, timestamp, x, z, subChunkCount, payload, subChunkBlobs, biomes, blockEntities, 0L);
+        this.asyncChunkRequestCallback(gameVersion, timestamp, x, z, subChunkCount, payload, subChunkBlobs, biomes, blockEntities, null, 0L);
     }
 
     /**
@@ -4998,9 +4999,18 @@ public class Level implements ChunkManager, Metadatable {
      */
     public void asyncChunkRequestCallback(GameVersion gameVersion, long timestamp, int x, int z, int subChunkCount, byte[] payload,
                                           List<byte[]> subChunkBlobs, byte[] biomes, byte[] blockEntities, long sequence) {
+        byte[] borderBlocks = this.scopedChunkCallbackBorder(gameVersion, Level.chunkHash(x, z), sequence);
         this.asyncChunkRequestCallbackQueue.add(new NetworkChunkSerializer.NetworkChunkSerializerCallbackData(
-                gameVersion, timestamp, x, z, subChunkCount, payload, subChunkBlobs, biomes, blockEntities, sequence,
+                gameVersion, timestamp, x, z, subChunkCount, payload, subChunkBlobs, biomes, blockEntities, borderBlocks, sequence,
                 this.scopedChunkCallbackOwner(gameVersion, x, z, sequence)));
+    }
+
+    public void asyncChunkRequestCallback(GameVersion gameVersion, long timestamp, int x, int z, int subChunkCount, byte[] payload,
+                                          List<byte[]> subChunkBlobs, byte[] biomes, byte[] blockEntities, byte[] borderBlocks,
+                                          long sequence) {
+        this.withChunkCallbackBorder(new ChunkCallbackBorder(this, gameVersion, Level.chunkHash(x, z), sequence, null, borderBlocks),
+                () -> this.asyncChunkRequestCallback(gameVersion, timestamp, x, z, subChunkCount, payload,
+                        subChunkBlobs, biomes, blockEntities, sequence));
     }
 
     public void asyncChunkRequestCallback(GameVersion gameVersion, long timestamp, int x, int z, int subChunkCount, byte[] payload,
@@ -5009,6 +5019,14 @@ public class Level implements ChunkManager, Metadatable {
         this.withChunkCallbackContext(gameVersion, x, z, sequence, owner,
                 () -> this.asyncChunkRequestCallback(gameVersion, timestamp, x, z, subChunkCount, payload,
                         subChunkBlobs, biomes, blockEntities, sequence));
+    }
+
+    public void asyncChunkRequestCallback(GameVersion gameVersion, long timestamp, int x, int z, int subChunkCount, byte[] payload,
+                                          List<byte[]> subChunkBlobs, byte[] biomes, byte[] blockEntities, byte[] borderBlocks,
+                                          long sequence, ChunkRequestOwner owner) {
+        this.withChunkCallbackBorder(new ChunkCallbackBorder(this, gameVersion, Level.chunkHash(x, z), sequence, owner, borderBlocks),
+                () -> this.asyncChunkRequestCallback(gameVersion, timestamp, x, z, subChunkCount, payload,
+                        subChunkBlobs, biomes, blockEntities, sequence, owner));
     }
 
     /**
@@ -5031,6 +5049,40 @@ public class Level implements ChunkManager, Metadatable {
     private record ChunkFailureContext(Level level, FailedChunkRequest request) { }
 
     private static final ThreadLocal<ChunkFailureContext> CHUNK_FAILURE_CONTEXT = new ThreadLocal<>();
+
+    /**
+     * 旧虚方法调用期间携带的 border 列表，按回调身份隔离。
+     * <p>
+     * Border list carried across legacy virtual calls, scoped by callback identity.
+     */
+    private record ChunkCallbackBorder(Level level, GameVersion protocol, long index, long sequence,
+                                       ChunkRequestOwner owner, byte[] borderBlocks) { }
+
+    private static final ThreadLocal<ChunkCallbackBorder> CHUNK_CALLBACK_BORDER = new ThreadLocal<>();
+
+    private static void withChunkCallbackBorder(ChunkCallbackBorder border, Runnable hook) {
+        ChunkCallbackBorder previous = CHUNK_CALLBACK_BORDER.get();
+        CHUNK_CALLBACK_BORDER.set(border);
+        try {
+            hook.run();
+        } finally {
+            if (previous == null) CHUNK_CALLBACK_BORDER.remove();
+            else CHUNK_CALLBACK_BORDER.set(previous);
+        }
+    }
+
+    private byte[] scopedChunkCallbackBorder(GameVersion protocol, long index, long sequence) {
+        ChunkCallbackBorder border = CHUNK_CALLBACK_BORDER.get();
+        if (border == null || border.level != this || border.protocol != protocol
+                || border.index != index || border.sequence != sequence) {
+            return null;
+        }
+        ChunkCallbackContext context = CHUNK_CALLBACK_CONTEXT.get();
+        ChunkRequestOwner owner = context != null && context.level == this && context.protocol == protocol
+                && context.sequence == sequence && Level.chunkHash(context.x, context.z) == index
+                ? context.owner : null;
+        return border.owner == owner ? border.borderBlocks : null;
+    }
 
     private boolean matchesChunkFailureContext(ChunkFailureContext context, GameVersion protocol, int x, int z) {
         return context != null && context.level == this && context.request.protocol == protocol
@@ -5072,7 +5124,7 @@ public class Level implements ChunkManager, Metadatable {
     public void chunkRequestCallback(GameVersion protocol, long timestamp, int x, int z, int subChunkCount, byte[] payload,
                                      List<byte[]> subChunkBlobs, byte[] biomes, byte[] blockEntities, ChunkRequestOwner owner) {
         this.chunkRequestCallback(protocol, timestamp, x, z, subChunkCount, payload,
-                subChunkBlobs, biomes, blockEntities, 0L, owner);
+                subChunkBlobs, biomes, blockEntities, null, 0L, owner);
     }
 
     public void chunkRequestCallback(GameVersion protocol, long timestamp, int x, int z, int subChunkCount, byte[] payload,
@@ -5082,6 +5134,14 @@ public class Level implements ChunkManager, Metadatable {
         this.withChunkCallbackContext(protocol, x, z, sequence, owner,
                 () -> this.chunkRequestCallback(protocol, timestamp, x, z, subChunkCount, payload,
                         subChunkBlobs, biomes, blockEntities, sequence));
+    }
+
+    public void chunkRequestCallback(GameVersion protocol, long timestamp, int x, int z, int subChunkCount, byte[] payload,
+                                     List<byte[]> subChunkBlobs, byte[] biomes, byte[] blockEntities, byte[] borderBlocks,
+                                     long sequence, ChunkRequestOwner owner) {
+        this.withChunkCallbackBorder(new ChunkCallbackBorder(this, protocol, Level.chunkHash(x, z), sequence, owner, borderBlocks),
+                () -> this.chunkRequestCallback(protocol, timestamp, x, z, subChunkCount, payload,
+                        subChunkBlobs, biomes, blockEntities, sequence, owner));
     }
 
     @Deprecated
@@ -5107,6 +5167,7 @@ public class Level implements ChunkManager, Metadatable {
     public void chunkRequestCallback(GameVersion protocol, long timestamp, int x, int z, int subChunkCount, byte[] payload,
                                      List<byte[]> subChunkBlobs, byte[] biomes, byte[] blockEntities, long sequence) {
         long index = Level.chunkHash(x, z);
+        byte[] borderBlocks = this.scopedChunkCallbackBorder(protocol, index, sequence);
         ChunkRequestOwner scopedOwner = this.scopedChunkCallbackOwner(protocol, x, z, sequence);
         if (scopedOwner != null && !scopedOwner.isCurrent(this, protocol, index)) return;
         if (!this.isChunkRequestCurrent(protocol, index, sequence)) return;
@@ -5164,7 +5225,7 @@ public class Level implements ChunkManager, Metadatable {
                             }
                             if (player.tryTrackClientCacheBlob(biomeBlobHash, biomes)) {
                                 if (pullCachePacket == null) {
-                                    pullCachePacket = this.buildPullLevelChunkPacket(protocol, x, z, subChunkCount, true, biomeBlobHash, null);
+                                    pullCachePacket = this.buildPullLevelChunkPacket(protocol, x, z, subChunkCount, true, biomeBlobHash, null, borderBlocks);
                                 }
                                 if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
                                 player.sendChunk(x, z, pullCachePacket);
@@ -5174,7 +5235,7 @@ public class Level implements ChunkManager, Metadatable {
                         }
                         if (biomes != null) {
                             if (pullRawPacket == null) {
-                                pullRawPacket = this.buildPullLevelChunkPacket(protocol, x, z, subChunkCount, false, 0, biomes);
+                                pullRawPacket = this.buildPullLevelChunkPacket(protocol, x, z, subChunkCount, false, 0, biomes, borderBlocks);
                             }
                             if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
                             player.sendChunk(x, z, pullRawPacket);
@@ -5187,7 +5248,7 @@ public class Level implements ChunkManager, Metadatable {
                         }
                     } else if (player.isClientBlobCacheActive() && subChunkBlobs != null) {
                         if (blobPacket == null) {
-                            blobPacket = this.buildBlobLevelChunkPacket(protocol, x, z, subChunkCount, subChunkBlobs, biomes, blockEntities);
+                            blobPacket = this.buildBlobLevelChunkPacket(protocol, x, z, subChunkCount, subChunkBlobs, biomes, blockEntities, borderBlocks);
                         }
                         if (player.tryOpenBlobTransaction(blobPacket.blobIds)) {
                             if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
@@ -5208,6 +5269,14 @@ public class Level implements ChunkManager, Metadatable {
         }
     }
 
+    public void chunkRequestCallback(GameVersion protocol, long timestamp, int x, int z, int subChunkCount, byte[] payload,
+                                     List<byte[]> subChunkBlobs, byte[] biomes, byte[] blockEntities, byte[] borderBlocks,
+                                     long sequence) {
+        this.withChunkCallbackBorder(new ChunkCallbackBorder(this, protocol, Level.chunkHash(x, z), sequence, null, borderBlocks),
+                () -> this.chunkRequestCallback(protocol, timestamp, x, z, subChunkCount, payload,
+                        subChunkBlobs, biomes, blockEntities, sequence));
+    }
+
     /**
      * 是否需要捕获结构化产物（blob/子区块装配原料）。
      * <p>
@@ -5219,15 +5288,21 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     /**
-     * 缓存模式整列装配：blobIds = 逐子区块哈希 + biomes 哈希，data = border 字节 + 方块实体 NBT。
+     * 缓存模式整列装配：blobIds = 逐子区块哈希 + biomes 哈希，data = border 列表 + 方块实体 NBT。
      * <p>
      * Cached full-column assembly: blobIds = per-sub-chunk hashes + the biomes hash;
-     * data = border byte + block entity NBT.
+     * data = border list + block entity NBT.
      */
     // 包级可见供装配层单测（LevelBlobAssemblyPacketTest）/ package-private for the
     // assembly-layer unit test (LevelBlobAssemblyPacketTest)
     LevelChunkPacket buildBlobLevelChunkPacket(GameVersion protocol, int x, int z, int subChunkCount,
                                                List<byte[]> subChunkBlobs, byte[] biomes, byte[] blockEntities) {
+        return this.buildBlobLevelChunkPacket(protocol, x, z, subChunkCount, subChunkBlobs, biomes, blockEntities, null);
+    }
+
+    LevelChunkPacket buildBlobLevelChunkPacket(GameVersion protocol, int x, int z, int subChunkCount,
+                                               List<byte[]> subChunkBlobs, byte[] biomes, byte[] blockEntities,
+                                               byte[] borderBlocks) {
         ClientCacheBlobStore store = this.server.getClientCacheBlobStore();
         long[] hashes = new long[subChunkBlobs.size() + 1];
         for (int i = 0; i < subChunkBlobs.size(); i++) {
@@ -5238,10 +5313,11 @@ public class Level implements ChunkManager, Metadatable {
         hashes[subChunkBlobs.size()] = XXHash64.hash(biomes);
         store.put(hashes[subChunkBlobs.size()], biomes);
 
+        byte[] border = borderBlocks == null || borderBlocks.length == 0 ? new byte[]{0} : borderBlocks;
         byte[] entities = blockEntities == null ? new byte[0] : blockEntities;
-        byte[] data = new byte[1 + entities.length];
-        data[0] = 0; // border blocks
-        System.arraycopy(entities, 0, data, 1, entities.length);
+        byte[] data = new byte[border.length + entities.length];
+        System.arraycopy(border, 0, data, 0, border.length);
+        System.arraycopy(entities, 0, data, border.length, entities.length);
 
         LevelChunkPacket pk = new LevelChunkPacket();
         pk.chunkX = x;
@@ -5262,6 +5338,12 @@ public class Level implements ChunkManager, Metadatable {
      */
     LevelChunkPacket buildPullLevelChunkPacket(GameVersion protocol, int x, int z, int subChunkCount,
                                                boolean cacheMode, long biomeBlobHash, byte[] biomes) {
+        return this.buildPullLevelChunkPacket(protocol, x, z, subChunkCount, cacheMode, biomeBlobHash, biomes, null);
+    }
+
+    LevelChunkPacket buildPullLevelChunkPacket(GameVersion protocol, int x, int z, int subChunkCount,
+                                               boolean cacheMode, long biomeBlobHash, byte[] biomes, byte[] borderBlocks) {
+        byte[] border = borderBlocks == null || borderBlocks.length == 0 ? new byte[]{0} : borderBlocks;
         LevelChunkPacket pk = new LevelChunkPacket();
         pk.chunkX = x;
         pk.chunkZ = z;
@@ -5272,12 +5354,13 @@ public class Level implements ChunkManager, Metadatable {
         if (cacheMode) {
             pk.cacheEnabled = true;
             pk.blobIds = new long[]{biomeBlobHash};
-            pk.data = new byte[]{0}; // border blocks
+            pk.data = border;
         } else {
-            byte[] data = new byte[1 + (biomes == null ? 0 : biomes.length)];
+            byte[] data = new byte[(biomes == null ? 0 : biomes.length) + border.length];
             if (biomes != null) {
                 System.arraycopy(biomes, 0, data, 0, biomes.length);
             }
+            System.arraycopy(border, 0, data, data.length - border.length, border.length);
             pk.data = data;
         }
         return pk;
@@ -6915,7 +6998,9 @@ public class Level implements ChunkManager, Metadatable {
             return GameVersion.V1_20_50_NETEASE;
         }
 
-        if (protocol >= GameVersion.V1_26_60.getProtocol()) {
+        if (protocol >= GameVersion.V1_26_70.getProtocol()) {
+            return GameVersion.V1_26_70;
+        } else if (protocol >= GameVersion.V1_26_60.getProtocol()) {
             return GameVersion.V1_26_60;
         } else if (protocol >= GameVersion.V1_26_50_27.getProtocol()) {
             return GameVersion.V1_26_50;
@@ -7089,6 +7174,8 @@ public class Level implements ChunkManager, Metadatable {
             if (player >= GameVersion.V1_26_50_27.getProtocol()) if (player < GameVersion.V1_26_60.getProtocol()) return true;
         if (chunk == GameVersion.V1_26_60.getProtocol())
             if (player >= GameVersion.V1_26_60.getProtocol()) return true;
+        if (chunk == GameVersion.V1_26_70.getProtocol())
+            if (player >= GameVersion.V1_26_70.getProtocol()) return true;
         return false; //TODO Multiversion  Remember to update when block palette changes
     }
 
