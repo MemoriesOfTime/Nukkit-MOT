@@ -71,6 +71,8 @@ public class Potion implements Cloneable {
     public static final int WEAVING = 44;
     public static final int OOZING = 45;
     public static final int INFESTED = 46;
+    public static final int FREEZING = 47;
+    public static final int FREEZING_LONG = 48;
 
     protected static Potion[] potions;
 
@@ -124,6 +126,8 @@ public class Potion implements Cloneable {
         potions[Potion.WEAVING] = new Potion(Potion.WEAVING);
         potions[Potion.OOZING] = new Potion(Potion.OOZING);
         potions[Potion.INFESTED] = new Potion(Potion.INFESTED);
+        potions[Potion.FREEZING] = new Potion(Potion.FREEZING);
+        potions[Potion.FREEZING_LONG] = new Potion(Potion.FREEZING_LONG);
     }
 
     public static Potion getPotion(int id) {
@@ -370,6 +374,10 @@ public class Potion implements Cloneable {
             case INFESTED:
                 effect = Effect.getEffect(Effect.INFESTED);
                 break;
+            case FREEZING:
+            case FREEZING_LONG:
+                effect = Effect.getEffect(Effect.FREEZING);
+                break;
             default:
                 return null;
         }
@@ -469,6 +477,8 @@ public class Potion implements Cloneable {
             case SLOW_FALLING_LONG -> 240;
             case SLOWNESS_IV -> 20;
             case WIND_CHARGED, WEAVING, OOZING, INFESTED -> 180;
+            case FREEZING -> 45;
+            case FREEZING_LONG -> 90;
             default -> 0;
         };
     }
