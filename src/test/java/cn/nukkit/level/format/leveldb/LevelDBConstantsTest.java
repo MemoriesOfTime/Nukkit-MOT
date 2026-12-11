@@ -105,7 +105,7 @@ public class LevelDBConstantsTest {
         assertEquals(LevelDBConstants.STATE_VERSION, updated.getInt("version"));
 
         BlockStateSnapshot snapshot = BlockStateMapping.get().getStateUnsafe(updated);
-        assertNotNull(snapshot, "Upgraded stairs state must exist in the 1.26.50 palette");
+        assertNotNull(snapshot, "Upgraded stairs state must exist in the storage palette");
         assertFalse(snapshot.isCustom());
     }
 
@@ -144,13 +144,13 @@ public class LevelDBConstantsTest {
 
     @Test
     public void testCurrentStorageMetadataVersions() {
-        assertEquals(9, LevelDBConstants.CURRENT_STORAGE_VERSION);
-        assertEquals(41, LevelDBConstants.CURRENT_LEVEL_CHUNK_VERSION);
+        assertEquals(10, LevelDBConstants.CURRENT_STORAGE_VERSION);
+        assertEquals(42, LevelDBConstants.CURRENT_LEVEL_CHUNK_VERSION);
         assertEquals(9, LevelDBConstants.CURRENT_LEVEL_SUBCHUNK_VERSION);
-        assertEquals(List.of(1, 26, 50, 0, 0), LevelDBConstants.CURRENT_LEVEL_VERSION.stream().map(IntTag::getData).toList());
+        assertEquals(List.of(1, 26, 70, 0, 0), LevelDBConstants.CURRENT_LEVEL_VERSION.stream().map(IntTag::getData).toList());
         assertArrayEquals(new byte[]{7}, LevelDBConstants.LEGACY_CHUNK_VERSION_SAVE_DATA);
         assertArrayEquals(new byte[]{0}, LevelDBConstants.GENERATED_PRE_CAVES_AND_CLIFFS_BLENDING_SAVE_DATA);
-        assertArrayEquals(new byte[]{0, 8}, LevelDBConstants.BLENDING_DATA_SAVE_DATA);
+        assertArrayEquals(new byte[]{0, 12}, LevelDBConstants.BLENDING_DATA_SAVE_DATA);
     }
 
     @Test

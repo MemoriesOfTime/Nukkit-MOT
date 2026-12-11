@@ -171,6 +171,11 @@ public class LevelDBChunkSection implements ChunkSection {
         return storage == null ? BlockID.AIR : storage.getBlockState(x, y, z).getLegacyId();
     }
 
+    public boolean mayContainBlockId(int legacyId) {
+        StateBlockStorage storage = this.storageForLayer(0);
+        return storage != null && storage.paletteMayContain(legacyId);
+    }
+
     @Override
     public void setBlockId(int x, int y, int z, int id) {
         this.setBlockId(x, y, z, 0, id);
