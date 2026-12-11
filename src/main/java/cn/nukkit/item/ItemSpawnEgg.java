@@ -156,6 +156,14 @@ public class ItemSpawnEgg extends Item {
     @Override
     public boolean isSupportedOn(GameVersion protocolId) {
         int meta = this.getDamage();
+        if (protocolId.getProtocol() < ProtocolInfo.v1_2_0) {
+            return (meta >= 10 && meta <= 19)
+                    || (meta >= 22 && meta <= 29)   // 20/21（铁傀儡/雪傀儡）1.19.60 才有
+                    || (meta >= 32 && meta <= 43)
+                    || (meta >= 45 && meta <= 50)
+                    || meta == 54 || meta == 55 || meta == 57
+                    || meta == 104 || meta == 105;
+        }
         return switch (meta) {
             case 20, 21 -> protocolId.getProtocol() >= ProtocolInfo.v1_19_60;
             case 131 -> protocolId.getProtocol() >= ProtocolInfo.v1_18_30;
@@ -166,6 +174,9 @@ public class ItemSpawnEgg extends Item {
             case 141, 143, 145, 146 -> protocolId.getProtocol() >= ProtocolInfo.v1_21_50;
             case 147 -> protocolId.getProtocol() >= ProtocolInfo.v1_21_90;
             case 148 -> protocolId.getProtocol() >= ProtocolInfo.v1_21_100;
+            case 149, 150, 151, 152 -> protocolId.getProtocol() >= ProtocolInfo.v1_21_130;
+            case 153 -> protocolId.getProtocol() >= ProtocolInfo.v1_26_20;
+            case 157 -> protocolId.getProtocol() >= ProtocolInfo.v1_19_10;
             default -> meta < 138;
         };
     }
