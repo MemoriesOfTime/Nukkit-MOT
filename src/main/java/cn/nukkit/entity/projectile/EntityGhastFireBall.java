@@ -15,6 +15,8 @@ public class EntityGhastFireBall extends EntityProjectile implements EntityExplo
     public static final int NETWORK_ID = 85;
 
     private boolean canExplode;
+    private boolean resolvingImpact;
+    private boolean impactAccepted;
 
     public Player directionChanged;
 
@@ -66,12 +68,12 @@ public class EntityGhastFireBall extends EntityProjectile implements EntityExplo
 
     @Override
     public boolean onUpdate(int currentTick) {
-        if (this.closed) {
+        if (this.closed || this.resolvingImpact) {
             return false;
         }
 
-        if (this.age > 1200 || this.isCollided || this.hadCollision) {
-            if (this.isCollided && this.canExplode) {
+        if (this.age > 1200 || this.impactAccepted || this.isCollided || this.hadCollision) {
+            if ((this.impactAccepted || this.isCollided) && this.canExplode) {
                 this.explode();
             } else {
                 this.close();
@@ -85,33 +87,45 @@ public class EntityGhastFireBall extends EntityProjectile implements EntityExplo
 
     @Override
     public void onCollideWithEntity(Entity entity) {
-        ProjectileHitEvent hitEvent = new ProjectileHitEvent(this, MovingObjectPosition.fromEntity(entity));
-        this.server.getPluginManager().callEvent(hitEvent);
-        if (hitEvent.isCancelled()) {
+        if (this.closed || this.impactAccepted || this.isCollided || this.hadCollision || this.resolvingImpact) {
             return;
         }
-
-        float damage = this.getResultDamage();
-        EntityDamageEvent ev;
-        if (this.shootingEntity == null) {
-            ev = new EntityDamageByEntityEvent(this, entity, EntityDamageEvent.DamageCause.PROJECTILE, damage);
-        } else {
-            ev = new EntityDamageByChildEntityEvent(this.shootingEntity, this, entity, EntityDamageEvent.DamageCause.PROJECTILE, damage);
-        }
-
-        boolean damaged = entity.attack(ev);
-        this.isCollided = true;
-        if (damaged) {
-            EntityCombustByEntityEvent combustEvent = new EntityCombustByEntityEvent(this, entity, 5);
-            this.server.getPluginManager().callEvent(combustEvent);
-            if (!combustEvent.isCancelled()) {
-                entity.setOnFire(combustEvent.getDuration());
+        this.resolvingImpact = true;
+        try {
+            ProjectileHitEvent hitEvent = new ProjectileHitEvent(this, MovingObjectPosition.fromEntity(entity));
+            this.server.getPluginManager().callEvent(hitEvent);
+            if (hitEvent.isCancelled() || this.closed || this.impactAccepted || this.isCollided || this.hadCollision) {
+                return;
             }
+
+            // Seal this physical source before damage/combustion listeners can reenter it.
+            this.impactAccepted = true;
+            this.isCollided = true;
+            float damage = this.getResultDamage();
+            EntityDamageEvent ev;
+            if (this.shootingEntity == null) {
+                ev = new EntityDamageByEntityEvent(this, entity, EntityDamageEvent.DamageCause.PROJECTILE, damage);
+            } else {
+                ev = new EntityDamageByChildEntityEvent(this.shootingEntity, this, entity, EntityDamageEvent.DamageCause.PROJECTILE, damage);
+            }
+
+            if (entity.attack(ev)) {
+                EntityCombustByEntityEvent combustEvent = new EntityCombustByEntityEvent(this, entity, 5);
+                this.server.getPluginManager().callEvent(combustEvent);
+                if (!combustEvent.isCancelled()) {
+                    entity.setOnFire(combustEvent.getDuration());
+                }
+            }
+        } finally {
+            this.resolvingImpact = false;
         }
     }
 
     @Override
     public boolean attack(EntityDamageEvent source) {
+        if (this.closed || this.resolvingImpact || this.impactAccepted) {
+            return false;
+        }
         if (this.directionChanged == null && source instanceof EntityDamageByEntityEvent) {
             if (((EntityDamageByEntityEvent) source).getDamager() instanceof Player player) {
                 this.directionChanged = player;
