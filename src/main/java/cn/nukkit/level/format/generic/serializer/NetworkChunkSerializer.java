@@ -145,15 +145,18 @@ public class NetworkChunkSerializer {
                 }
                 stream.put(chunk.getBiomeIdArray());
             }
-            // Border blocks
-            stream.putByte((byte) 0);
+            int borderStart = stream.getCount();
+            chunk.writeBorderBlocks(stream);
+            byte[] borderBlocks = subChunkBlobs != null
+                    ? Arrays.copyOfRange(stream.getBufferUnsafe(), borderStart, stream.getCount())
+                    : null;
             if (protocolId < ProtocolInfo.v1_16_100) {
                 // There is no extra data anymore but idk when it was removed
                 stream.putVarInt(0);
             }
             stream.put(blockEntities);
 
-            callback.accept(new NetworkChunkSerializerCallback(gameVersion, stream, networkChunkData.getChunkSections(), subChunkBlobs, biomes, blockEntities));
+            callback.accept(new NetworkChunkSerializerCallback(gameVersion, stream, networkChunkData.getChunkSections(), subChunkBlobs, biomes, blockEntities, borderBlocks));
         }
     }
 
@@ -189,7 +192,6 @@ public class NetworkChunkSerializer {
         byte[] biomePalettes = blobSink != null
                 ? Arrays.copyOfRange(stream.getBufferUnsafe(), biomeStart, stream.getCount())
                 : null;
-        stream.putByte((byte) 0); // Border blocks
 
         chunkData.setChunkSections(writtenSections);
         return biomePalettes;
@@ -226,7 +228,6 @@ public class NetworkChunkSerializer {
         byte[] biomePalettes = blobSink != null
                 ? Arrays.copyOfRange(stream.getBufferUnsafe(), biomeStart, stream.getCount())
                 : null;
-        stream.putByte((byte) 0); // Border blocks
 
         chunkData.setChunkSections(writtenSections);
         return biomePalettes;
@@ -343,9 +344,20 @@ public class NetworkChunkSerializer {
          * (possibly empty; null when not captured).
          */
         private byte[] blockEntities;
+        /**
+         * ≥v1_18_0 捕获开启时的 border 列表字节；否则 null。
+         * <p>
+         * Border-list bytes when capture is on for ≥v1_18_0; null otherwise.
+         */
+        private byte[] borderBlocks;
 
         public NetworkChunkSerializerCallback(GameVersion gameVersion, BinaryStream stream, Integer subchunks) {
-            this(gameVersion, stream, subchunks, null, null, null);
+            this(gameVersion, stream, subchunks, null, null, null, null);
+        }
+
+        public NetworkChunkSerializerCallback(GameVersion gameVersion, BinaryStream stream, Integer subchunks,
+                                              List<byte[]> subChunkBlobs, byte[] biomes, byte[] blockEntities) {
+            this(gameVersion, stream, subchunks, subChunkBlobs, biomes, blockEntities, null);
         }
     }
 
@@ -360,6 +372,12 @@ public class NetworkChunkSerializer {
         private List<byte[]> subChunkBlobs;
         private byte[] biomes;
         private byte[] blockEntities;
+        /**
+         * 序列化时捕获的 LevelChunk 尾部 border 列表字节；未捕获时为 null。
+         * <p>
+         * LevelChunk-tail border list bytes captured during serialization; null when not captured.
+         */
+        private byte[] borderBlocks;
         /**
          * 提交代次：主线程据此丢弃被超时重试取代的旧结果；0 表示未携带，不参与校验。
          * <p>
@@ -386,6 +404,13 @@ public class NetworkChunkSerializer {
         public NetworkChunkSerializerCallbackData(GameVersion gameVersion, long timestamp, int x, int z, int subChunkCount, byte[] payload,
                                                   List<byte[]> subChunkBlobs, byte[] biomes, byte[] blockEntities, long sequence,
                                                   cn.nukkit.level.Level.ChunkRequestOwner requestOwner) {
+            this(gameVersion, timestamp, x, z, subChunkCount, payload, subChunkBlobs, biomes, blockEntities, null,
+                    sequence, requestOwner);
+        }
+
+        public NetworkChunkSerializerCallbackData(GameVersion gameVersion, long timestamp, int x, int z, int subChunkCount, byte[] payload,
+                                                  List<byte[]> subChunkBlobs, byte[] biomes, byte[] blockEntities, byte[] borderBlocks,
+                                                  long sequence, cn.nukkit.level.Level.ChunkRequestOwner requestOwner) {
             this.requestOwner = requestOwner;
             this.gameVersion = gameVersion;
             this.timestamp = timestamp;
@@ -396,6 +421,7 @@ public class NetworkChunkSerializer {
             this.subChunkBlobs = subChunkBlobs;
             this.biomes = biomes;
             this.blockEntities = blockEntities;
+            this.borderBlocks = borderBlocks;
             this.sequence = sequence;
         }
     }
