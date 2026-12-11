@@ -8,6 +8,7 @@ import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.network.protocol.types.ContainerIds;
 import cn.nukkit.network.protocol.types.inventory.ContainerSlotType;
 import cn.nukkit.network.protocol.types.inventory.FullContainerName;
+import org.jetbrains.annotations.ApiStatus;
 
 import java.util.HashMap;
 
@@ -18,6 +19,7 @@ public class PlayerUIInventory extends BaseInventory {
     private final PlayerCursorInventory cursorInventory;
     private final CraftingGrid craftingGrid;
     private final BigCraftingGrid bigCraftingGrid;
+    private boolean takingBeaconPayment;
 
     public PlayerUIInventory(Player player) {
         super(player, InventoryType.UI, new HashMap<>(), 54);
@@ -39,6 +41,54 @@ public class PlayerUIInventory extends BaseInventory {
 
     public BigCraftingGrid getBigCraftingGrid() {
         return bigCraftingGrid;
+    }
+
+    Item takeBeaconPayment(int maxCount) {
+        int slot = BeaconInventory.PAYMENT_UI_SLOT;
+        Item payment = this.getItem(slot);
+        if (this.takingBeaconPayment || payment.isNull()) {
+            return Item.AIR_ITEM;
+        }
+
+        int count = Math.min(maxCount, payment.getCount());
+        Item remainder = payment.decrement(count);
+        // 库存事件可能再次触发工作站清理，同一份付款只能取出一次。
+        // Inventory events can reenter workstation cleanup. Take each payment only once.
+        this.takingBeaconPayment = true;
+        try {
+            if (!this.setItem(slot, remainder.clone(), false)) {
+                return Item.AIR_ITEM;
+            }
+            Item actual = this.getItemFast(slot);
+            boolean removed = remainder.isNull() ? actual.isNull() : remainder.equalsExact(actual);
+            if (!removed) {
+                this.setItemForce(slot, payment);
+            }
+            this.sendSlot(slot, this.player);
+            if (!removed) {
+                return Item.AIR_ITEM;
+            }
+            payment.setCount(count);
+            return payment;
+        } finally {
+            this.takingBeaconPayment = false;
+        }
+    }
+
+    @ApiStatus.Internal
+    public void resetContents() {
+        boolean creative = this.player.isCreative();
+        Item payment = this.takeBeaconPayment(Integer.MAX_VALUE);
+        if (!creative && !payment.isNull()) {
+            this.player.giveItem(payment);
+        }
+        // 保留被插件取消取出的付款，后续重置可以重试。
+        // Keep a vetoed payment in the slot for a later reset to recover.
+        for (int slot : this.getContents().keySet()) {
+            if (slot != BeaconInventory.PAYMENT_UI_SLOT) {
+                this.clear(slot);
+            }
+        }
     }
 
     @Override
@@ -146,7 +196,7 @@ public class PlayerUIInventory extends BaseInventory {
             case 15 -> ContainerSlotType.ENCHANTING_MATERIAL;
             case 16 -> ContainerSlotType.GRINDSTONE_INPUT;
             case 17 -> ContainerSlotType.GRINDSTONE_ADDITIONAL;
-            case 27 -> ContainerSlotType.BEACON_PAYMENT;
+            case BeaconInventory.PAYMENT_UI_SLOT -> ContainerSlotType.BEACON_PAYMENT;
             case 51 -> ContainerSlotType.SMITHING_TABLE_INPUT;
             case 52 -> ContainerSlotType.SMITHING_TABLE_MATERIAL;
             case 53 -> ContainerSlotType.SMITHING_TABLE_TEMPLATE;
