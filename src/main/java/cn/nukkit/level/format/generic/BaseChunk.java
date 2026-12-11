@@ -139,7 +139,19 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
     /** Used only after a native receipt was checked on the main thread. No lifecycle callbacks. */
     public final boolean writeFallingCell(int x, int y, int z, int layer, int fullId) {
         boolean changed = getSection(y >> 4).setFullBlockId(x, y & 15, z, layer, fullId);
-        if (changed) setChanged();
+        if (changed) {
+            // Do not call a neighbouring section while committing the receipt.
+            // Invalidate only a column that may have gained or lost a border.
+            long[] bits = this.borderBlockBits;
+            if (layer == 0 && bits != null) {
+                int index = ((x & 15) << 4) | (z & 15);
+                if ((fullId >> Block.DATA_BITS) == BlockID.BORDER_BLOCK
+                        || (bits[index >>> 6] & (1L << (index & 63))) != 0) {
+                    this.borderBlockBits = null;
+                }
+            }
+            setChanged();
+        }
         return changed;
     }
 
