@@ -85,7 +85,7 @@ public class EntityMinecartTNT extends EntityMinecartAbstract implements EntityE
             if (fuse <= 0) {
                 if (this.level.getGameRules().getBoolean(GameRule.TNT_EXPLODES)) {
                     this.explode(ThreadLocalRandom.current().nextInt(5));
-                    if (!this.closed) {
+                    if (!this.closed && this.fuse <= 0) {
                         // A cancelled prime retains the cart; accepted explosions close it.
                         this.fuse = -1;
                         setDataProperty(new IntEntityData(DATA_FUSE_LENGTH, -1));
@@ -93,18 +93,21 @@ public class EntityMinecartTNT extends EntityMinecartAbstract implements EntityE
                 } else {
                     this.close();
                 }
-                return hasUpdate;
+                return hasUpdate || this.fuse > 0;
             }
         }
 
-        return hasUpdate;
+        return hasUpdate || this.fuse > 0;
     }
 
     @Override
     public void activate(int x, int y, int z, boolean flag) {
         this.namedTag.remove("TntIgniter");
-        level.addLevelSoundEvent(this, LevelSoundEventPacket.SOUND_IGNITE);
+        if (this.fuse > 0) {
+            return;
+        }
         this.fuse = 80;
+        level.addLevelSoundEvent(this, LevelSoundEventPacket.SOUND_IGNITE);
     }
 
     /**
