@@ -103,7 +103,7 @@ public class CraftRecipeActionProcessor implements ItemStackRequestActionProcess
                 return context.error();
             }
             if (recipe instanceof UserDataShapelessRecipe) {
-                applyInputNbt(recipeResult, consumedItems);
+                UserDataShapelessRecipe.applyInputNbt(recipeResult, consumedItems);
             }
             recipeResult = fireCraftItemEvent(player, recipe, recipeResult, consumedItems,
                     Math.max(1, action.getNumberOfRequestedCrafts()));
@@ -470,18 +470,6 @@ public class CraftRecipeActionProcessor implements ItemStackRequestActionProcess
             }
         }
         return items;
-    }
-
-    /**
-     * Copies the NBT of the first NBT-carrying input onto the output, so {@link UserDataShapelessRecipe} dyeing keeps container contents.
-     */
-    static void applyInputNbt(Item output, List<Item> inputs) {
-        for (Item inputItem : inputs) {
-            if (inputItem != null && !inputItem.isNull() && inputItem.hasCompoundTag()) {
-                output.setCompoundTag(inputItem.getCompoundTag());
-                return;
-            }
-        }
     }
 
     private static CraftingGrid getActiveCraftingGrid(Player player) {
