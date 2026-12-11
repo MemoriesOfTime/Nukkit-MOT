@@ -55,7 +55,7 @@ public class CameraSplinePacket extends DataPacket {
             for (int j = 0; j < progressCount; j++) {
                 float value = this.getLFloat();
                 float time = this.getLFloat();
-                CameraEase easingFunc = CameraEase.fromName(this.getString());
+                CameraEase easingFunc = this.getEase();
                 progressKeyFrames.add(new CameraSplineInstruction.SplineProgressOption(value, time, easingFunc));
             }
 
@@ -65,18 +65,18 @@ public class CameraSplinePacket extends DataPacket {
             for (int j = 0; j < rotationCount; j++) {
                 Vector3f keyFrameValues = this.getVector3f();
                 float keyFrameTimes = this.getLFloat();
-                CameraEase ease = CameraEase.fromName(this.getString());
+                CameraEase ease = this.getEase();
                 rotationOptions.add(new CameraSplineInstruction.SplineRotationOption(keyFrameValues, keyFrameTimes, ease));
             }
 
             CameraSplineInstruction instruction;
-            if (this.protocol >= ProtocolInfo.v1_26_10) {
-                String splineIdentifier = this.getString();
-                boolean loadFromJson = this.getBoolean();
-                instruction = new CameraSplineInstruction(totalTime, type, curve, progressKeyFrames, rotationOptions, splineIdentifier, loadFromJson);
-            } else {
-                instruction = new CameraSplineInstruction(totalTime, type, curve, progressKeyFrames, rotationOptions);
+            String splineIdentifier = "";
+            boolean loadFromJson = false;
+            if (this.protocol >= ProtocolInfo.v1_26_10 && this.protocol < ProtocolInfo.v1_26_60) {
+                splineIdentifier = this.getString();
+                loadFromJson = this.getBoolean();
             }
+            instruction = new CameraSplineInstruction(totalTime, type, curve, progressKeyFrames, rotationOptions, splineIdentifier, loadFromJson);
             this.splines.add(new CameraSplineDefinition(name, instruction));
         }
     }
@@ -104,8 +104,7 @@ public class CameraSplinePacket extends DataPacket {
             for (CameraSplineInstruction.SplineProgressOption progress : instruction.getProgressKeyFrames()) {
                 this.putLFloat(progress.getValue());
                 this.putLFloat(progress.getTime());
-                CameraEase easingFunc = progress.getEasingFunc() != null ? progress.getEasingFunc() : CameraEase.LINEAR;
-                this.putString(easingFunc.getSerializeName());
+                this.putEase(progress.getEasingFunc());
             }
 
             // Write rotation options
@@ -113,14 +112,31 @@ public class CameraSplinePacket extends DataPacket {
             for (CameraSplineInstruction.SplineRotationOption rotation : instruction.getRotationOption()) {
                 this.putVector3f(rotation.getKeyFrameValues());
                 this.putLFloat(rotation.getKeyFrameTimes());
-                CameraEase ease = rotation.getEase() != null ? rotation.getEase() : CameraEase.LINEAR;
-                this.putString(ease.getSerializeName());
+                this.putEase(rotation.getEase());
             }
 
-            if (this.protocol >= ProtocolInfo.v1_26_10) {
+            if (this.protocol >= ProtocolInfo.v1_26_10 && this.protocol < ProtocolInfo.v1_26_60) {
                 this.putString(instruction.getSplineIdentifier() != null ? instruction.getSplineIdentifier() : "");
                 this.putBoolean(instruction.isLoadFromJson());
             }
         }
+    }
+
+    private void putEase(CameraEase ease) {
+        if (this.protocol >= ProtocolInfo.v1_26_60) {
+            this.putBoolean(ease != null);
+            if (ease != null) {
+                this.putString(ease.getSerializeName());
+            }
+        } else {
+            this.putString((ease != null ? ease : CameraEase.LINEAR).getSerializeName());
+        }
+    }
+
+    private CameraEase getEase() {
+        if (this.protocol >= ProtocolInfo.v1_26_60) {
+            return this.getBoolean() ? CameraEase.fromName(this.getString()) : null;
+        }
+        return CameraEase.fromName(this.getString());
     }
 }
