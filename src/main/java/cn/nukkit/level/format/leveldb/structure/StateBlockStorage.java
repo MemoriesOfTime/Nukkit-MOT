@@ -14,8 +14,10 @@ import cn.nukkit.level.format.leveldb.BlockStateMapping;
 import cn.nukkit.level.format.leveldb.updater.BlockStateUpdaterVanilla;
 import cn.nukkit.level.util.*;
 import cn.nukkit.math.BlockVector3;
+import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.utils.BinaryStream;
+import cn.nukkit.utils.Hash;
 import cn.nukkit.utils.ThreadCache;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
@@ -472,8 +474,7 @@ public class StateBlockStorage {
             int[] networkIds = scratch.ensureIds(paletteSize);
             for (int i = 0; i < paletteSize; i++) {
                 BlockStateSnapshot state = this.palette.get(i);
-                networkIds[i] = networkId(blockPalette, useHash, antiXray,
-                        state.getLegacyId() << Block.DATA_BITS | state.getLegacyData());
+                networkIds[i] = networkId(blockPalette, useHash, antiXray, state);
             }
             BitArrayVersion cellsVersion = this.bitArray.getVersion();
             int[] cells = this.bitArray.getWords();
@@ -559,8 +560,7 @@ public class StateBlockStorage {
                     } else {
                         BlockStateSnapshot snapshot = this.palette.get(local);
                         int networkId = networkIds != null && local < networkIdCount ? networkIds[local]
-                                : networkId(blockPalette, useHash, antiXray,
-                                snapshot.getLegacyId() << Block.DATA_BITS | snapshot.getLegacyData());
+                                : networkId(blockPalette, useHash, antiXray, snapshot);
                         networkIndex[local] = palettedBlockStorage.setBlockReturningIndex(i, networkId);
                     }
                 } else {
@@ -582,6 +582,60 @@ public class StateBlockStorage {
         }
 
         palettedBlockStorage.writeTo(stream);
+    }
+
+    private static int networkId(BlockPalette blockPalette, boolean useHash, boolean antiXray, BlockStateSnapshot snapshot) {
+        int fullId = snapshot.getLegacyId() << Block.DATA_BITS | snapshot.getLegacyData();
+        int id = fullId >> Block.DATA_BITS;
+        if (antiXray && id >= 0 && id < Block.MAX_BLOCK_ID && Level.xrayableBlocks[id]) {
+            return networkId(blockPalette, useHash, true, Block.STONE << Block.DATA_BITS);
+        }
+        // 同版本快照保留完整网络状态；legacy meta 无法表达新增的连接属性。
+        // Matching snapshots retain the full network state; legacy meta cannot express newer connection properties.
+        if (!snapshot.isCustom() && snapshot.getVersion() == blockPalette.getGameVersion()) {
+            if (!useHash) {
+                return snapshot.getRuntimeId();
+            }
+            int meta = fullId & Block.DATA_MASK;
+            if (blockPalette.getRuntimeId(id, meta) == snapshot.getRuntimeId()) {
+                return blockPalette.getHashId(id, meta);
+            }
+            return Hash.hashBlock(toCompoundTag(snapshot.getVanillaState()));
+        }
+        if (!snapshot.isCustom() && blockPalette.getGameVersion() == GameVersion.V1_26_60 && has12660State(id)) {
+            CompoundTag state = toCompoundTag(snapshot.getVanillaState());
+            if (useHash) {
+                return Hash.hashBlock(state);
+            }
+            int runtimeId = blockPalette.getRuntimeId(state);
+            if (runtimeId != -1) {
+                return runtimeId;
+            }
+        }
+        return networkId(blockPalette, useHash, false, fullId);
+    }
+
+    private static boolean has12660State(int id) {
+        return id == Block.FIRE || id == Block.SOUL_FIRE || id == Block.REDSTONE_WIRE || id == Block.CHORUS_PLANT;
+    }
+
+    private static CompoundTag toCompoundTag(NbtMap state) {
+        CompoundTag states = new CompoundTag();
+        for (var entry : state.getCompound("states").entrySet()) {
+            Object value = entry.getValue();
+            if (value instanceof Byte number) {
+                states.putByte(entry.getKey(), number);
+            } else if (value instanceof Integer number) {
+                states.putInt(entry.getKey(), number);
+            } else if (value instanceof String string) {
+                states.putString(entry.getKey(), string);
+            } else {
+                throw new IllegalArgumentException("Unsupported block state property: " + entry.getKey());
+            }
+        }
+        return new CompoundTag()
+                .putString("name", state.getString("name"))
+                .putCompound("states", states);
     }
 
     private static int networkId(BlockPalette blockPalette, boolean useHash, boolean antiXray, int fullId) {

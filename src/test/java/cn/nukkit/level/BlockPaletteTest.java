@@ -92,6 +92,30 @@ class BlockPaletteTest {
     }
 
     @Test
+    void connectionAliasesPreserveCanonicalLegacyMappings() {
+        BlockPalette palette = new BlockPalette(GameVersion.V1_26_60);
+        CompoundTag alias = new CompoundTag()
+                .putString("name", "minecraft:fire")
+                .putCompound("states", new CompoundTag()
+                        .putInt("age", 5)
+                        .putByte("minecraft:connection_up", (byte) 1)
+                        .putByte("minecraft:connection_north", (byte) 1)
+                        .putByte("minecraft:connection_east", (byte) 0)
+                        .putByte("minecraft:connection_south", (byte) 1)
+                        .putByte("minecraft:connection_west", (byte) 0));
+
+        Assertions.assertEquals(16983, palette.getRuntimeId(Block.FIRE, 5));
+        Assertions.assertEquals(17319, palette.getRuntimeId(alias));
+        Assertions.assertEquals(16983, palette.getRuntimeId(Block.FIRE, 5));
+        Assertions.assertEquals(Block.FIRE << Block.DATA_BITS | 5, palette.getLegacyFullId(alias),
+                "alias reverse lookup keeps the shared legacy state");
+        CompoundTag canonical = palette.getBlockStateTag(Block.FIRE << Block.DATA_BITS | 5);
+        Assertions.assertEquals(0, canonical.getCompound("states").getByte("minecraft:connection_up"),
+                "structure export keeps the canonical state");
+        Assertions.assertEquals(palette.getHashId(Block.FIRE, 5), Hash.hashBlock(canonical));
+    }
+
+    @Test
     void runtimeIdRemapPreservesOverwrittenAliasesAndHashWinners() {
         BlockPalette palette = new BlockPalette(GameVersion.getFeatureVersion());
         CompoundTag first = new CompoundTag().putString("name", "test:alias")
@@ -113,6 +137,8 @@ class BlockPaletteTest {
         Assertions.assertEquals(Hash.hashBlock(first), palette.getHashId(Block.STONE));
         Assertions.assertEquals(fullId, palette.getLegacyFullId(first));
         Assertions.assertEquals(fullId, palette.getLegacyFullId(last));
+        Assertions.assertEquals(11, palette.getRuntimeId(first));
+        Assertions.assertEquals(10, palette.getRuntimeId(last));
         Assertions.assertEquals(-1, palette.getNetworkVersion(), "in-progress remapping must not be cached");
         Assertions.assertDoesNotThrow(() -> palette.registerState(Block.GRASS, 0, 0,
                 new CompoundTag().putString("name", "test:custom").putCompound("states", new CompoundTag())));
