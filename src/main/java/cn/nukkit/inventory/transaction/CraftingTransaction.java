@@ -123,8 +123,21 @@ public class CraftingTransaction extends InventoryTransaction {
                 }
             }
         }
+        if (recipe != null && this.primaryOutput != null && !this.hasValidOutputNbt(recipe)) {
+            source.getServer().getLogger().debug("Rejecting crafted output with unexpected NBT: " + this.primaryOutput);
+            return false;
+        }
         this.setTransactionRecipe(recipe);
         return this.getTransactionRecipe() != null && super.canExecute();
+    }
+
+    private boolean hasValidOutputNbt(Recipe recipe) {
+        Item expected = recipe.getResult();
+        if (recipe instanceof UserDataShapelessRecipe) {
+            UserDataShapelessRecipe.applyInputNbt(expected, this.inputs);
+            return this.primaryOutput.equals(expected, expected.hasMeta(), true);
+        }
+        return !this.primaryOutput.hasCompoundTag() || expected.hasCompoundTag();
     }
 
     /**

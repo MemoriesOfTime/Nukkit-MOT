@@ -3,15 +3,11 @@ package cn.nukkit.inventory.transaction;
 import cn.nukkit.MockServer;
 import cn.nukkit.Player;
 import cn.nukkit.block.Block;
-import cn.nukkit.event.inventory.CraftItemEvent;
-import cn.nukkit.event.inventory.EnchantItemEvent;
-import cn.nukkit.event.inventory.GrindItemEvent;
-import cn.nukkit.event.inventory.RepairItemEvent;
-import cn.nukkit.event.inventory.SmithingTableEvent;
-import cn.nukkit.event.inventory.StonecutterItemEvent;
+import cn.nukkit.event.inventory.*;
 import cn.nukkit.inventory.*;
 import cn.nukkit.inventory.transaction.action.*;
 import cn.nukkit.item.Item;
+import cn.nukkit.item.enchantment.Enchantment;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.Position;
 import cn.nukkit.network.protocol.types.NetworkInventoryAction;
@@ -20,6 +16,8 @@ import cn.nukkit.scheduler.ServerScheduler;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import java.util.ArrayList;
@@ -199,6 +197,38 @@ class EventAuthoredLegacyTransactionTest {
 
         assertTrue(transaction.execute());
         assertDelivered(1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anvilMergeRequiresTheExistingCurseInTheResult(boolean preservesCurse) {
+        AnvilInventory anvil = new AnvilInventory(ui, position());
+        bindWindow(Player.ANVIL_WINDOW_ID, anvil);
+        Mockito.when(player.isCreative()).thenReturn(false);
+        Enchantment curse = Enchantment.getEnchantment(Enchantment.ID_BINDING_CURSE);
+        Enchantment protection = Enchantment.getEnchantment(Enchantment.ID_PROTECTION_ALL);
+        Item armor = Item.get(Item.DIAMOND_CHESTPLATE);
+        armor.addEnchantment(curse);
+        Item book = Item.get(Item.ENCHANTED_BOOK);
+        book.addEnchantment(protection);
+        Item output = Item.get(Item.DIAMOND_CHESTPLATE).setRepairCost(1);
+        output.addEnchantment(protection);
+        if (preservesCurse) {
+            output.addEnchantment(curse);
+        }
+        assertTrue(anvil.setItem(AnvilInventory.TARGET, armor, false));
+        assertTrue(anvil.setItem(AnvilInventory.SACRIFICE, book, false));
+
+        Item air = Item.AIR_ITEM;
+        RepairItemTransaction transaction = new RepairItemTransaction(player, List.of(
+                new RepairItemAction(air, armor, NetworkInventoryAction.SOURCE_TYPE_ANVIL_INPUT),
+                new RepairItemAction(air, book, NetworkInventoryAction.SOURCE_TYPE_ANVIL_MATERIAL),
+                new RepairItemAction(output, air, NetworkInventoryAction.SOURCE_TYPE_ANVIL_RESULT),
+                new SlotChangeAction(anvil, AnvilInventory.TARGET, armor, air),
+                new SlotChangeAction(anvil, AnvilInventory.SACRIFICE, book, air),
+                delivery(1, output)));
+
+        assertEquals(preservesCurse, transaction.canExecute());
     }
 
     @Test

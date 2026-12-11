@@ -64,7 +64,7 @@ public class CraftRecipeAutoProcessor implements ItemStackRequestActionProcessor
         Item recipeResult = recipe instanceof MultiRecipe ? null : recipe.getResult();
         if (recipeResult != null) {
             if (recipe instanceof UserDataShapelessRecipe) {
-                CraftRecipeActionProcessor.applyInputNbt(
+                UserDataShapelessRecipe.applyInputNbt(
                         recipeResult,
                         peekConsumedItems(player, context));
             }
