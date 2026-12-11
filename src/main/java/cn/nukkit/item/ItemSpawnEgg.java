@@ -174,6 +174,9 @@ public class ItemSpawnEgg extends Item {
             case 141, 143, 145, 146 -> protocolId.getProtocol() >= ProtocolInfo.v1_21_50;
             case 147 -> protocolId.getProtocol() >= ProtocolInfo.v1_21_90;
             case 148 -> protocolId.getProtocol() >= ProtocolInfo.v1_21_100;
+            case 149, 150, 151, 152 -> protocolId.getProtocol() >= ProtocolInfo.v1_21_130;
+            case 153 -> protocolId.getProtocol() >= ProtocolInfo.v1_26_20;
+            case 157 -> protocolId.getProtocol() >= ProtocolInfo.v1_19_10;
             default -> meta < 138;
         };
     }
