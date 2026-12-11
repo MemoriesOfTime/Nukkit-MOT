@@ -32,6 +32,9 @@ final class NativeItemStackRequestOwnership implements AutoCloseable {
     private static final String CONTEXT_KEY = NativeItemStackRequestOwnership.class.getName();
     private static final ThreadLocal<Set<Inventory>> ACTIVE_CLAIMS = new ThreadLocal<>();
 
+    private static final NativeItemStackRequestOwnership UNOWNED_READY =
+            new NativeItemStackRequestOwnership(false, List.of(), null, null);
+
     private final boolean required;
     private final List<Inventory> roots;
     private final Set<Inventory> owned;
@@ -69,8 +72,11 @@ final class NativeItemStackRequestOwnership implements AutoCloseable {
             }
         }
 
-        List<Inventory> roots = collectRoots(actor);
         Set<Inventory> active = ACTIVE_CLAIMS.get();
+        if (!required && (active == null || active.isEmpty())) {
+            return UNOWNED_READY;
+        }
+        List<Inventory> roots = collectRoots(actor);
 
         if (!required) {
             // Do not allow an ordinary reentrant request to acknowledge provisional dynamic carrier state.
