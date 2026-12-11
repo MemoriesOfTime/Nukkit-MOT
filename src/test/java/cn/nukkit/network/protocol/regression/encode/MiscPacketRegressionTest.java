@@ -191,6 +191,10 @@ public class MiscPacketRegressionTest extends AbstractPacketRegressionTest {
         return filteredVersions(748);
     }
 
+    static Stream<Arguments> versionsFrom748ToV898() {
+        return filteredVersionsRange(748, ProtocolInfo.v1_21_130);
+    }
+
     static Stream<Arguments> versionsFrom748to818() {
         // SetMovementAuthorityPacket only exists in v748-v818
         return filteredVersionsRange(748, 818);
@@ -624,7 +628,7 @@ public class MiscPacketRegressionTest extends AbstractPacketRegressionTest {
     // ==================== MovementEffectPacket ====================
 
     @ParameterizedTest(name = "MovementEffectPacket v{0}")
-    @MethodSource("versionsFrom748")
+    @MethodSource("versionsFrom748ToV898")
     void testMovementEffectPacket(int protocolVersion) {
         var nukkitPacket = new MovementEffectPacket();
         nukkitPacket.protocol = protocolVersion;
@@ -969,6 +973,10 @@ public class MiscPacketRegressionTest extends AbstractPacketRegressionTest {
         return filteredVersions(486);
     }
 
+    static Stream<Arguments> versionsFrom486BeforeVolumeRemoval() {
+        return filteredVersionsRange(486, ProtocolInfo.v1_26_70);
+    }
+
     @ParameterizedTest(name = "AddVolumeEntityPacket v{0} (<465, minimal)")
     @MethodSource("versionsFrom440to465")
     void testAddVolumeEntityPacketMinimal(int protocolVersion) {
@@ -1004,7 +1012,7 @@ public class MiscPacketRegressionTest extends AbstractPacketRegressionTest {
     }
 
     @ParameterizedTest(name = "AddVolumeEntityPacket v{0} (>=485, full)")
-    @MethodSource("versionsFrom486")
+    @MethodSource("versionsFrom486BeforeVolumeRemoval")
     void testAddVolumeEntityPacketFull(int protocolVersion) {
         var nukkitPacket = new AddVolumeEntityPacket();
         nukkitPacket.protocol = protocolVersion;
