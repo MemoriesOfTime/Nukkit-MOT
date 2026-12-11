@@ -1,14 +1,16 @@
 package cn.nukkit.level.format.generic;
 
-import it.unimi.dsi.fastutil.ints.IntArrayFIFOQueue;
-
 import cn.nukkit.Server;
 import cn.nukkit.block.Block;
+import cn.nukkit.block.BlockID;
 import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.level.format.Chunk;
 import cn.nukkit.level.format.ChunkSection;
 import cn.nukkit.level.format.LevelProvider;
+import cn.nukkit.level.format.leveldb.structure.LevelDBChunkSection;
+import cn.nukkit.utils.BinaryStream;
 import cn.nukkit.utils.ChunkException;
+import it.unimi.dsi.fastutil.ints.IntArrayFIFOQueue;
 
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
@@ -26,6 +28,13 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
 
     protected ChunkSection[] sections;
 
+    /**
+     * 256 位 border 列位图，索引 (x << 4) | z；null 表示尚未按当前方块数据构建。
+     * <p>
+     * 256-bit border column map indexed by (x << 4) | z; null until built from the current blocks.
+     */
+    private long[] borderBlockBits;
+
     private static final byte[] emptyIdArray = new byte[4096];
     private static final byte[] emptyDataArray = new byte[2048];
 
@@ -40,6 +49,9 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
                 chunk.sections[i] = sections[i].copy();
             }
         }
+        if (this.borderBlockBits != null) {
+            chunk.borderBlockBits = this.borderBlockBits.clone();
+        }
         return chunk;
     }
 
@@ -52,6 +64,8 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
                 chunk.sections[i] = sections[i].copy();
             }
         }
+        // Snapshot the border bits on the main thread; the clone is serialized asynchronously.
+        chunk.borderBlockBits = this.getBorderBlockBits().clone();
         return chunk;
     }
 
@@ -201,10 +215,13 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
         int Y = y >> 4;
         try {
             setChanged();
-            return this.getSection(Y).getAndSetBlock(x, y & 0x0f, z, layer, block);
+            Block previous = this.getSection(Y).getAndSetBlock(x, y & 0x0f, z, layer, block);
+            this.updateBorderBlockBits(x, y, z, layer, block.getId());
+            return previous;
         } catch (ChunkException e) {
             this.materializeSectionIfEmpty(Y);
             Block previous = this.getSection(Y).getAndSetBlock(x, y & 0x0f, z, layer, block);
+            this.updateBorderBlockBits(x, y, z, layer, block.getId());
             setChanged();
             return previous;
         } finally {
@@ -223,10 +240,13 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
         try {
             if (fullId == 0 && canSkipEmptyAirWrite(Y)) return false;
             setChanged();
-            return this.getSection(Y).setFullBlockId(x, y & 0x0f, z, layer, fullId);
+            boolean changed = this.getSection(Y).setFullBlockId(x, y & 0x0f, z, layer, fullId);
+            this.updateBorderBlockBits(x, y, z, layer, fullId >> Block.DATA_BITS);
+            return changed;
         } catch (ChunkException e) {
             this.materializeSectionIfEmpty(Y);
             boolean changed = this.getSection(Y).setFullBlockId(x, y & 0x0f, z, layer, fullId);
+            this.updateBorderBlockBits(x, y, z, layer, fullId >> Block.DATA_BITS);
             setChanged();
             return changed;
         } finally {
@@ -245,10 +265,13 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
         try {
             if (blockId == 0 && canSkipEmptyAirWrite(Y)) return false;
             setChanged();
-            return this.getSection(Y).setBlockAtLayer(x, y & 0x0f, z, layer, blockId, meta);
+            boolean changed = this.getSection(Y).setBlockAtLayer(x, y & 0x0f, z, layer, blockId, meta);
+            this.updateBorderBlockBits(x, y, z, layer, blockId);
+            return changed;
         } catch (ChunkException e) {
             this.materializeSectionIfEmpty(Y);
             boolean changed = this.getSection(Y).setBlockAtLayer(x, y & 0x0f, z, layer, blockId, meta);
+            this.updateBorderBlockBits(x, y, z, layer, blockId);
             setChanged();
             return changed;
         } finally {
@@ -266,10 +289,12 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
         int Y = y >> 4;
         try {
             this.getSection(Y).setBlockId(x, y & 0x0f, z, layer, id);
+            this.updateBorderBlockBits(x, y, z, layer, id);
             setChanged();
         } catch (ChunkException e) {
             this.materializeSectionIfEmpty(Y);
             this.getSection(Y).setBlockId(x, y & 0x0f, z, layer, id);
+            this.updateBorderBlockBits(x, y, z, layer, id);
             setChanged();
         } finally {
             removeInvalidTile(x, y, z);
@@ -426,13 +451,129 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
         } else {
             this.sections[this.getSectionOffset() + (int) fY] = section;
         }
+        this.borderBlockBits = null;
         setChanged();
         return true;
     }
 
     protected void setInternalSection(float fY, ChunkSection section) {
         this.sections[this.getSectionOffset() + (int) fY] = section;
+        this.borderBlockBits = null;
         setChanged();
+    }
+
+    /**
+     * 写入 LevelChunk 尾部的 border 列表：u8 数量 + 每列一字节，网络序 (z << 4) | x。
+     * <p>
+     * Writes the LevelChunk-tail border list: a u8 count then one (z << 4) | x byte per column.
+     */
+    public void writeBorderBlocks(BinaryStream stream) {
+        long[] bits = this.getBorderBlockBits();
+        int count = 0;
+        for (long word : bits) {
+            count += Long.bitCount(word);
+        }
+        if (count > 255) {
+            count = 255;
+        }
+        stream.putByte((byte) count);
+        int written = 0;
+        for (int x = 0; x < 16 && written < count; x++) {
+            for (int z = 0; z < 16 && written < count; z++) {
+                int index = (x << 4) | z;
+                if ((bits[index >>> 6] & (1L << (index & 63))) == 0) {
+                    continue;
+                }
+                stream.putByte((byte) ((z << 4) | x));
+                written++;
+            }
+        }
+    }
+
+    private long[] getBorderBlockBits() {
+        long[] bits = this.borderBlockBits;
+        if (bits == null) {
+            bits = this.scanBorderBlockBits();
+            this.borderBlockBits = bits;
+        }
+        return bits;
+    }
+
+    private long[] scanBorderBlockBits() {
+        long[] bits = new long[4];
+        ChunkSection[] sections = this.sections;
+        if (sections == null) {
+            return bits;
+        }
+        for (ChunkSection section : sections) {
+            if (!mayContainBorderBlock(section)) {
+                continue;
+            }
+            for (int x = 0; x < 16; x++) {
+                for (int z = 0; z < 16; z++) {
+                    int index = (x << 4) | z;
+                    if ((bits[index >>> 6] & (1L << (index & 63))) != 0) {
+                        continue;
+                    }
+                    for (int y = 0; y < 16; y++) {
+                        if (section.getBlockId(x, y, z, 0) == BlockID.BORDER_BLOCK) {
+                            bits[index >>> 6] |= 1L << (index & 63);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        return bits;
+    }
+
+    private boolean hasBorderBlockInColumn(int x, int z) {
+        ChunkSection[] sections = this.sections;
+        if (sections == null) {
+            return false;
+        }
+        for (ChunkSection section : sections) {
+            if (!mayContainBorderBlock(section)) {
+                continue;
+            }
+            for (int y = 0; y < 16; y++) {
+                if (section.getBlockId(x, y, z, 0) == BlockID.BORDER_BLOCK) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 位图未构建时忽略写入，已构建时按列维护。
+     * <p>
+     * Writes are ignored until the map is built, then applied per column.
+     */
+    private void updateBorderBlockBits(int x, int y, int z, int layer, int blockId) {
+        if (layer != 0) {
+            return;
+        }
+        long[] bits = this.borderBlockBits;
+        if (bits == null) {
+            return;
+        }
+        int index = ((x & 15) << 4) | (z & 15);
+        int word = index >>> 6;
+        long mask = 1L << (index & 63);
+        if (blockId == BlockID.BORDER_BLOCK) {
+            bits[word] |= mask;
+        } else if ((bits[word] & mask) != 0 && !this.hasBorderBlockInColumn(x & 15, z & 15)) {
+            bits[word] &= ~mask;
+        }
+    }
+
+    private static boolean mayContainBorderBlock(ChunkSection section) {
+        if (section == null || section.getClass() == EmptyChunkSection.class) {
+            return false;
+        }
+        return !(section instanceof LevelDBChunkSection levelDbSection)
+                || levelDbSection.mayContainBlockId(BlockID.BORDER_BLOCK);
     }
 
     @Override

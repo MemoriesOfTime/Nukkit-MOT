@@ -28,6 +28,7 @@ public class ItemBlock extends Item {
         // Drop2 was experimental in 1.21.80; ordinary sessions expose it from 1.21.90.
         return (this.block.getId() != Block.DRIED_GHAST
                 || version.getProtocol() >= GameVersion.V1_21_90.getProtocol())
+                && this.block.isStateSupportedOn(version)
                 && super.isSupportedOn(version);
     }
 
