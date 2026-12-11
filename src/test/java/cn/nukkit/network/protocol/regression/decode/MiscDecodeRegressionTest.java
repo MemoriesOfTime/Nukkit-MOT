@@ -115,6 +115,10 @@ public class MiscDecodeRegressionTest extends AbstractPacketRegressionTest {
         return filteredVersions(ProtocolInfo.v1_18_10);
     }
 
+    static Stream<Arguments> versionsFrom486BeforeVolumeRemoval() {
+        return filteredVersionsRange(ProtocolInfo.v1_18_10, ProtocolInfo.v1_26_70);
+    }
+
     static Stream<Arguments> versionsFrom575() {
         return filteredVersions(ProtocolInfo.v1_19_70);
     }
@@ -1106,6 +1110,13 @@ public class MiscDecodeRegressionTest extends AbstractPacketRegressionTest {
         for (var cbReason : new org.cloudburstmc.protocol.bedrock.data.DisconnectFailReason[]{
                 org.cloudburstmc.protocol.bedrock.data.DisconnectFailReason.HOST_DISCONNECTED,
                 org.cloudburstmc.protocol.bedrock.data.DisconnectFailReason.EDITOR_JOIN_INTENT_POLICY_FAILURE,
+                org.cloudburstmc.protocol.bedrock.data.DisconnectFailReason.NETHER_NET_IDENTITY_NOT_ALLOWED,
+                org.cloudburstmc.protocol.bedrock.data.DisconnectFailReason.INVALID_NAME,
+                org.cloudburstmc.protocol.bedrock.data.DisconnectFailReason.EXPIRED_TOKEN,
+                org.cloudburstmc.protocol.bedrock.data.DisconnectFailReason.HOST_ACCEPTS_NO_TYPE_OF_AUTH,
+                org.cloudburstmc.protocol.bedrock.data.DisconnectFailReason.NOT_AUTHENTICATED_FAST_FAIL,
+                org.cloudburstmc.protocol.bedrock.data.DisconnectFailReason.EDITOR_NOT_ALLOWED,
+                org.cloudburstmc.protocol.bedrock.data.DisconnectFailReason.MISSING_STRUCTURE_DATA,
                 org.cloudburstmc.protocol.bedrock.data.DisconnectFailReason.NONCE_NOT_VALID,
                 org.cloudburstmc.protocol.bedrock.data.DisconnectFailReason.SCRIPT_WATCHDOG_EXCEPTION
         }) {
@@ -1323,7 +1334,17 @@ public class MiscDecodeRegressionTest extends AbstractPacketRegressionTest {
 
     @Test
     void levelSoundEventV1001DecodesCompleteCloudburstSoundNameSet() {
-        for (org.cloudburstmc.protocol.bedrock.data.SoundEvent sound : org.cloudburstmc.protocol.bedrock.data.SoundEvent.values()) {
+        // 只遍历 v1_26_30 codec 注册的声音；全局 SoundEvent 枚举自 Beta15 起包含
+        // 1.26.70 新增声音 / iterate only the sounds registered by the v1_26_30 codec; the
+        // global SoundEvent enum has contained 1.26.70-only sounds since Beta15
+        var serializer = (org.cloudburstmc.protocol.bedrock.codec.v332.serializer.LevelSoundEventSerializer_v332)
+                cn.nukkit.network.protocol.regression.ProtocolCodecMapping
+                        .getCodec(ProtocolInfo.v1_26_30)
+                        .getPacketDefinition(org.cloudburstmc.protocol.bedrock.packet.LevelSoundEventPacket.class)
+                        .getSerializer();
+        java.util.List<org.cloudburstmc.protocol.bedrock.data.SoundEvent> sounds = new java.util.ArrayList<>();
+        serializer.getTypeMap().forEach((id, sound) -> sounds.add(sound));
+        for (org.cloudburstmc.protocol.bedrock.data.SoundEvent sound : sounds) {
             String name = sound.getSerializeName();
             if ("undefined".equals(name)) {
                 continue;
@@ -2069,9 +2090,14 @@ public class MiscDecodeRegressionTest extends AbstractPacketRegressionTest {
     @MethodSource("versionsFrom898")
     void serverboundDataStoreDecode(int protocol) {
         var cb = new org.cloudburstmc.protocol.bedrock.packet.ServerboundDataStorePacket();
-        cb.getUpdate().setDataStoreName("screen_state");
-        cb.getUpdate().setProperty("search");
-        cb.getUpdate().setPath("filters.keyword");
+        boolean v2259 = protocol >= ProtocolInfo.v1_26_70;
+        if (v2259) {
+            cb.getUpdate().setDataStoreName("screen_state:search/filters.keyword");
+        } else {
+            cb.getUpdate().setDataStoreName("screen_state");
+            cb.getUpdate().setProperty("search");
+            cb.getUpdate().setPath("filters.keyword");
+        }
         cb.getUpdate().setData("village");
         cb.getUpdate().setUpdateCount(4);
         if (protocol >= ProtocolInfo.v1_26_0) {
@@ -2087,7 +2113,9 @@ public class MiscDecodeRegressionTest extends AbstractPacketRegressionTest {
         assertEquals(cn.nukkit.network.protocol.types.datastore.DataStorePropertyType.STRING, nk.getUpdate().getPropertyType());
         assertEquals("village", nk.getUpdate().getData());
         assertEquals(4, nk.getUpdate().getPropertyUpdateCount());
-        if (protocol >= ProtocolInfo.v1_26_0) {
+        if (v2259) {
+            assertEquals(4, nk.getUpdate().getPathUpdateCount());
+        } else if (protocol >= ProtocolInfo.v1_26_0) {
             assertEquals(6, nk.getUpdate().getPathUpdateCount());
         } else {
             assertEquals(0, nk.getUpdate().getPathUpdateCount());
@@ -3906,7 +3934,7 @@ public class MiscDecodeRegressionTest extends AbstractPacketRegressionTest {
     // ==================== AddVolumeEntityPacket ====================
 
     @ParameterizedTest(name = "AddVolumeEntityPacket v{0}")
-    @MethodSource("versionsFrom486")
+    @MethodSource("versionsFrom486BeforeVolumeRemoval")
     void addVolumeEntityPacket(int protocol) {
         var cb = new org.cloudburstmc.protocol.bedrock.packet.AddVolumeEntityPacket();
         cb.setId(100);
@@ -4222,16 +4250,11 @@ public class MiscDecodeRegressionTest extends AbstractPacketRegressionTest {
     @ParameterizedTest(name = "ClientboundUpdateSoundDataPacket v{0}")
     @MethodSource("versionsFrom1001")
     void clientboundUpdateSoundData(int protocol) {
-        // v1_26_60 起线上仅携带单个事件（protocol-docs），CB v2225 codec 尚未跟进仍写 7 槽位，
-        // 跳过交叉验证直至上游更新；单事件路径由 V2225PacketRegressionTest 字节级覆盖
-        // Since v1_26_60 the wire carries a single event (protocol-docs); CB's v2225 codec still
-        // writes 7 slots - skip the cross check until upstream catches up; the single-event path
-        // is byte-asserted in V2225PacketRegressionTest
-        org.junit.jupiter.api.Assumptions.assumeTrue(protocol < ProtocolInfo.v1_26_60,
-                "CB v2225 codec not yet single-event aware");
         var cb = new org.cloudburstmc.protocol.bedrock.packet.ClientboundUpdateSoundDataPacket();
         cb.setServerSoundHandle(123456789L);
-        if (protocol >= ProtocolInfo.v1_26_40) {
+        if (protocol >= ProtocolInfo.v1_26_60) {
+            cb.setEvent(new org.cloudburstmc.protocol.bedrock.data.sound.SetVolumeSoundData(0.8f));
+        } else if (protocol >= ProtocolInfo.v1_26_40) {
             cb.setVolume(new org.cloudburstmc.protocol.bedrock.data.sound.SetVolumeSoundData(0.8f));
             cb.setPitch(new org.cloudburstmc.protocol.bedrock.data.sound.SetPitchSoundData(1.25f));
             cb.setFade(new org.cloudburstmc.protocol.bedrock.data.sound.FadeSoundData(0.5f, 2.0f));
@@ -4239,14 +4262,17 @@ public class MiscDecodeRegressionTest extends AbstractPacketRegressionTest {
             cb.setStop(new org.cloudburstmc.protocol.bedrock.data.sound.StopSoundData());
             cb.setPause(new org.cloudburstmc.protocol.bedrock.data.sound.PauseSoundData());
             cb.setResume(new org.cloudburstmc.protocol.bedrock.data.sound.ResumeSoundData());
-        } else {
-            cb.setType("music.game.creative");
         }
 
         ClientboundUpdateSoundDataPacket nk = crossEncode(cb, ClientboundUpdateSoundDataPacket::new, protocol);
 
         assertEquals(123456789L, nk.serverSoundHandle);
-        if (protocol >= ProtocolInfo.v1_26_40) {
+        if (protocol >= ProtocolInfo.v1_26_60) {
+            assertEquals(0.8f, nk.volume, 1e-4f);
+            assertFalse(nk.stop);
+            assertFalse(nk.pause);
+            assertFalse(nk.resume);
+        } else if (protocol >= ProtocolInfo.v1_26_40) {
             assertTrue(nk.stop);
             assertEquals(0.8f, nk.volume, 1e-4f);
             assertEquals(1.25f, nk.pitch, 1e-4f);
@@ -4256,7 +4282,8 @@ public class MiscDecodeRegressionTest extends AbstractPacketRegressionTest {
             assertTrue(nk.pause);
             assertTrue(nk.resume);
         } else {
-            assertEquals("music.game.creative", nk.type);
+            // CB v1001 serializer 固定写 "stop" / the CB v1001 serializer always writes "stop"
+            assertEquals("stop", nk.type);
         }
         assertEquals(nk.getCount(), nk.getOffset(), "ClientboundUpdateSoundDataPacket decode should consume the full payload");
     }
@@ -4364,7 +4391,8 @@ public class MiscDecodeRegressionTest extends AbstractPacketRegressionTest {
                                 2,   // numberOfRequestedCrafts
                                 java.util.List.of(
                                         new org.cloudburstmc.protocol.bedrock.data.inventory.descriptor.ItemDescriptorWithCount(
-                                                new org.cloudburstmc.protocol.bedrock.data.inventory.descriptor.DefaultDescriptor(stickDef, 0),
+                                                new org.cloudburstmc.protocol.bedrock.data.inventory.descriptor.DefaultDescriptor(
+                                                        stickDef, 0, "minecraft:stick"),
                                                 5 // count
                                         ),
                                         new org.cloudburstmc.protocol.bedrock.data.inventory.descriptor.ItemDescriptorWithCount(
