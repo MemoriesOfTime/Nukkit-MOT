@@ -8,8 +8,10 @@ import cn.nukkit.entity.EntityLiving;
 import cn.nukkit.event.entity.EntityDamageByEntityEvent;
 import cn.nukkit.event.entity.EntityDamageEvent;
 import cn.nukkit.event.player.PlayerSpearLungeEvent;
+import cn.nukkit.inventory.PlayerInventory;
 import cn.nukkit.item.enchantment.Enchantment;
 import cn.nukkit.level.GameRule;
+import cn.nukkit.level.Level;
 import cn.nukkit.level.Sound;
 import cn.nukkit.level.particle.ItemBreakParticle;
 import cn.nukkit.math.AxisAlignedBB;
@@ -17,9 +19,12 @@ import cn.nukkit.math.Vector3;
 import cn.nukkit.network.protocol.LevelSoundEventPacket;
 import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.utils.Utils;
+import it.unimi.dsi.fastutil.longs.Long2IntMap;
+import org.jetbrains.annotations.ApiStatus;
 
 import java.util.EnumMap;
 import java.util.Map;
+import java.util.function.Predicate;
 
 /**
  * Base implementation for the 1.21.130 spear family.
@@ -32,13 +37,13 @@ public abstract class ItemSpear extends StringItemToolBase {
     private static final double MINIMUM_TARGET_DOT = 0.82;
     private static final int MINIMUM_LUNGE_FOOD = 6;
     private static final int BASE_LUNGE_EXHAUSTION = 4;
+    private static final float LUNGE_JAB_DAMAGE_PER_LEVEL = 1.5f;
     /**
      * Vanilla {@code kinetic_weapon.damage_conditions.min_relative_speed}, the same for every
      * spear: how fast, in blocks per second, the spear has to close in on its target to hurt it.
      */
     private static final double CHARGE_MIN_RELATIVE_SPEED = 4.6;
-    /** Ticks of network jitter allowed on both edges of the charge window. */
-    private static final int CHARGE_JITTER_TICKS = 3;
+    private static final int CHARGE_CONTACT_COOLDOWN_TICKS = 10;
 
     protected ItemSpear(String namespaceId, String name) {
         super(namespaceId, name);
@@ -70,31 +75,43 @@ public abstract class ItemSpear extends StringItemToolBase {
 
     @Override
     public boolean onRelease(Player player, int ticksUsed) {
-        if (this.getDamage() >= this.getMaxDurability()) {
-            return true;
-        }
-
-        // Vanilla minecraft:kinetic_weapon: the charge strikes only after the spear's warm-up
-        // (delay), until its damage window runs out, and only a target the spear closes in on
-        // fast enough. A charge that hits nothing costs no durability, like a jab or a sword swing.
-        boolean hit = isChargeInWindow(ticksUsed, this.getChargeDelayTicks(), this.getChargeDamageTicks())
-                && this.chargeStab(player);
-        this.applyLunge(player);
-
-        int sound = hit ? this.getHitSound() : this.getMissSound();
-        if (sound > 0) {
-            player.getLevel().addLevelSoundEvent(player, sound);
-        }
-
-        if (hit) {
-            this.damageSpear(player);
-        }
         return true;
     }
 
+    @ApiStatus.Internal
+    public enum ChargeTickResult {
+        NO_HIT, HIT, DURABILITY_UPDATED
+    }
+
+    @ApiStatus.Internal
+    public ChargeTickResult onChargeTick(Player player, int ticksUsed, Long2IntMap lastContactTicks) {
+        if (this.getDamage() >= this.getMaxDurability()
+                || !isChargeInWindow(ticksUsed, this.getChargeDelayTicks(), this.getChargeDamageTicks())) {
+            return ChargeTickResult.NO_HIT;
+        }
+        PlayerInventory inventory = player.getInventory();
+        long revision = inventory.getHeldItemRevision();
+        int startTick = player.getStartActionTick();
+        Level level = player.getLevel();
+        if (!this.chargeStab(player, ticksUsed, lastContactTicks)) {
+            return ChargeTickResult.NO_HIT;
+        }
+
+        if (player.isUsingItem() && player.getStartActionTick() == startTick && player.getLevel() == level
+                && player.getInventory() == inventory && inventory.getHeldItemRevision() == revision) {
+            level.addLevelSoundEvent(player, this.getHitSound());
+            if (this.damageSpear(player, revision)) {
+                return ChargeTickResult.DURABILITY_UPDATED;
+            }
+        }
+        return ChargeTickResult.HIT;
+    }
+
     /**
-     * Jab through the attack button ({@code USE_ITEM_ACTION_USE_AS_ATTACK}, 1.21.110+ clients).
-     * A jab that hits wears the spear down like any melee weapon hit; a miss costs nothing.
+     * 攻击键戳刺（{@code USE_ITEM_ACTION_USE_AS_ATTACK}，1.21.110+ 客户端）；Lunge 附魔只随戳刺突进。
+     * <p>
+     * Jab through the attack button; vanilla Lunge ({@code minecraft:post_piercing_attack})
+     * rides every jab, hit or miss. A jab that hits wears the spear down like any melee hit.
      *
      * @return whether the jab hit a target
      */
@@ -102,7 +119,9 @@ public abstract class ItemSpear extends StringItemToolBase {
         if (this.getDamage() >= this.getMaxDurability()) {
             return false;
         }
-        if (!this.stab(player)) {
+        boolean hit = this.stab(player);
+        this.applyLunge(player);
+        if (!hit) {
             return false;
         }
         this.damageSpear(player);
@@ -155,8 +174,7 @@ public abstract class ItemSpear extends StringItemToolBase {
     }
 
     static boolean isChargeInWindow(int ticksUsed, int delayTicks, int damageTicks) {
-        return ticksUsed >= delayTicks - CHARGE_JITTER_TICKS
-                && ticksUsed <= delayTicks + damageTicks + CHARGE_JITTER_TICKS;
+        return ticksUsed >= delayTicks && ticksUsed <= delayTicks + damageTicks;
     }
 
     /**
@@ -172,6 +190,17 @@ public abstract class ItemSpear extends StringItemToolBase {
         return relativeSpeed >= CHARGE_MIN_RELATIVE_SPEED;
     }
 
+    /** {@code minecraft:kinetic_weapon.damage_multiplier} from Mojang's Bedrock item definitions. */
+    private double getChargeDamageMultiplier() {
+        return switch (this.getTier()) {
+            case TIER_WOODEN, TIER_GOLD -> 0.7;
+            case TIER_STONE, TIER_COPPER -> 0.82;
+            case TIER_DIAMOND -> 1.075;
+            case TIER_NETHERITE -> 1.2;
+            default -> 0.95;
+        };
+    }
+
     @Override
     public boolean useOn(Entity entity) {
         if (this.isUnbreakable() || this.noDamageOnAttack() || this.isDurabilitySavedByUnbreaking()) {
@@ -183,33 +212,52 @@ public abstract class ItemSpear extends StringItemToolBase {
     }
 
     boolean stab(Player player) {
-        EntityLiving target = this.findStabTarget(player);
-        return target != null && this.strike(player, target);
+        EntityLiving target = this.findStabTarget(player, living -> true);
+        return target != null && this.strike(player, target, this.getAttackDamage(), false);
     }
 
     /**
      * The charge strike: the same target search and damage event as the jab, but only against a
      * target the spear closes in on at least {@value #CHARGE_MIN_RELATIVE_SPEED} blocks per second.
      */
-    boolean chargeStab(Player player) {
-        EntityLiving target = this.findStabTarget(player);
+    boolean chargeStab(Player player, int ticksUsed, Long2IntMap lastContactTicks) {
+        Vector3 velocity = player.getRecentVelocity();
+        Vector3 look = player.getDirectionVector().normalize();
+        EntityLiving target = this.findStabTarget(player, living -> {
+            int lastContactTick = lastContactTicks.getOrDefault(living.getId(), -CHARGE_CONTACT_COOLDOWN_TICKS);
+            if (ticksUsed - lastContactTick < CHARGE_CONTACT_COOLDOWN_TICKS) {
+                return false;
+            }
+            return isChargeFastEnough(relativeChargeSpeed(velocity, living, look));
+        });
         if (target == null) {
             return false;
         }
-        Vector3 targetVelocity = target instanceof Player targetPlayer
-                ? targetPlayer.getRecentVelocity()
-                : new Vector3(target.motionX, target.motionY, target.motionZ);
-        double closing = relativeChargeSpeed(player.getRecentVelocity(), targetVelocity,
-                player.getDirectionVector().normalize());
-        return isChargeFastEnough(closing) && this.strike(player, target);
+        lastContactTicks.put(target.getId(), ticksUsed);
+        double closingSpeed = relativeChargeSpeed(velocity, target, look);
+        float damage = (float) Math.ceil(closingSpeed * this.getChargeDamageMultiplier());
+        return this.strike(player, target, damage, true);
     }
 
-    private boolean strike(Player player, EntityLiving target) {
-        float damage = this.getJabDamage(player, target);
+    private static double relativeChargeSpeed(Vector3 attackerVelocity, EntityLiving target, Vector3 look) {
+        Vector3 targetVelocity = target instanceof Player player
+                ? player.getRecentVelocity()
+                : new Vector3(target.motionX, target.motionY, target.motionZ);
+        return relativeChargeSpeed(attackerVelocity, targetVelocity, look);
+    }
+
+    private boolean strike(Player player, EntityLiving target, float baseDamage, boolean charge) {
+        Enchantment[] enchantments = this.getEnchantments();
+        double enchantmentDamage = 0;
+        for (Enchantment enchantment : enchantments) {
+            enchantmentDamage += enchantment.getDamageBonus(target, player);
+        }
+        float damage = baseDamage + (float) Math.floor(enchantmentDamage);
+        if (!charge) {
+            damage += this.getEnchantmentLevel(Enchantment.ID_LUNGE) * LUNGE_JAB_DAMAGE_PER_LEVEL;
+        }
         Map<EntityDamageEvent.DamageModifier, Float> modifiers = new EnumMap<>(EntityDamageEvent.DamageModifier.class);
         modifiers.put(EntityDamageEvent.DamageModifier.BASE, damage);
-
-        Enchantment[] enchantments = this.getEnchantments();
 
         float knockBack = 0.3f;
         Enchantment knockBackEnchantment = this.getEnchantment(Enchantment.ID_KNOCKBACK);
@@ -218,7 +266,8 @@ public abstract class ItemSpear extends StringItemToolBase {
         }
 
         EntityDamageByEntityEvent event = new EntityDamageByEntityEvent(player, target,
-                EntityDamageEvent.DamageCause.ENTITY_ATTACK, modifiers, knockBack, enchantments);
+                EntityDamageEvent.DamageCause.ENTITY_ATTACK, modifiers, knockBack, enchantments, !charge);
+        event.setAutomaticCriticalHitAllowed(false);
         if (!this.prepareStabAttack(player, target, event)) {
             return false;
         }
@@ -251,7 +300,7 @@ public abstract class ItemSpear extends StringItemToolBase {
         return true;
     }
 
-    private EntityLiving findStabTarget(Player player) {
+    private EntityLiving findStabTarget(Player player, Predicate<EntityLiving> eligible) {
         Vector3 eye = player.add(0, player.getEyeHeight(), 0);
         Vector3 direction = player.getDirectionVector().normalize();
         AxisAlignedBB searchBox = player.getBoundingBox().grow(STAB_DISTANCE, 2.0, STAB_DISTANCE);
@@ -260,7 +309,7 @@ public abstract class ItemSpear extends StringItemToolBase {
         double bestScore = Double.NEGATIVE_INFINITY;
 
         for (Entity entity : player.getLevel().getNearbyEntities(searchBox, player)) {
-            if (!(entity instanceof EntityLiving living) || !living.isAlive()) {
+            if (!(entity instanceof EntityLiving living) || !living.isAlive() || !eligible.test(living)) {
                 continue;
             }
 
@@ -307,15 +356,6 @@ public abstract class ItemSpear extends StringItemToolBase {
         return true;
     }
 
-    private float getJabDamage(Player player, Entity target) {
-        float damage = this.getAttackDamage();
-        for (Enchantment enchantment : this.getEnchantments()) {
-            damage += enchantment.getDamageBonus(target, player);
-        }
-        damage += this.getEnchantmentLevel(Enchantment.ID_LUNGE) * 1.5f;
-        return damage;
-    }
-
     private void applyLunge(Player player) {
         int lungeLevel = this.getEnchantmentLevel(Enchantment.ID_LUNGE);
         if (lungeLevel <= 0 || player.isGliding() || player.isSwimming() || player.isInsideOfWater()) {
@@ -332,8 +372,8 @@ public abstract class ItemSpear extends StringItemToolBase {
         }
 
         direction = direction.normalize().multiply(0.5 + lungeLevel * 0.4);
-        // The charged hit has already finished and may have entered combat. Only the lunge
-        // is cancellable here; neither the charged damage nor the ordinary jab is cancelled.
+        // The jab has already been resolved. Only the impulse is cancellable here; the jab
+        // and its damage stay.
         PlayerSpearLungeEvent event = new PlayerSpearLungeEvent(player, this);
         player.getServer().getPluginManager().callEvent(event);
         if (event.isCancelled()) {
@@ -347,18 +387,33 @@ public abstract class ItemSpear extends StringItemToolBase {
     }
 
     void damageSpear(Player player) {
+        this.damageSpear(player, -1);
+    }
+
+    private boolean damageSpear(Player player, long heldRevision) {
         if (player.isCreative()) {
-            return;
+            return false;
         }
 
+        int damageBefore = this.getDamage();
         this.useOn((Entity) null);
-        if (this.getDamage() >= this.getMaxDurability()) {
+        if (damageBefore == this.getDamage()) {
+            return false;
+        }
+        PlayerInventory inventory = player.getInventory();
+        boolean broken = this.getDamage() >= this.getMaxDurability();
+        if (!broken && !this.isSameHeldItem(inventory.getItemInHandFast())) {
+            return false;
+        }
+
+        Item replacement = broken ? Item.get(Item.AIR) : this;
+        boolean updated = heldRevision < 0 ? inventory.setItemInHand(replacement)
+                : inventory.setItemInHandIfUnchanged(replacement, heldRevision);
+        if (broken && updated) {
             player.getLevel().addSoundToViewers(player, Sound.RANDOM_BREAK);
             player.getLevel().addParticle(new ItemBreakParticle(player, this));
-            player.getInventory().setItemInHand(Item.get(Item.AIR));
-        } else if (this.isSameHeldItem(player.getInventory().getItemInHandFast())) {
-            player.getInventory().setItemInHand(this);
         }
+        return updated;
     }
 
     private boolean isSameHeldItem(Item heldItem) {
@@ -379,12 +434,6 @@ public abstract class ItemSpear extends StringItemToolBase {
         return this.getTier() == TIER_WOODEN
                 ? LevelSoundEventPacket.SOUND_WOODEN_SPEAR_ATTACK_HIT
                 : LevelSoundEventPacket.SOUND_SPEAR_ATTACK_HIT;
-    }
-
-    private int getMissSound() {
-        return this.getTier() == TIER_WOODEN
-                ? LevelSoundEventPacket.SOUND_WOODEN_SPEAR_ATTACK_MISS
-                : LevelSoundEventPacket.SOUND_SPEAR_ATTACK_MISS;
     }
 
     private int getUseSound() {
