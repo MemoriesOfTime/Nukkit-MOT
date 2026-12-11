@@ -132,7 +132,7 @@ public class CraftRecipeAutoProcessor implements ItemStackRequestActionProcessor
         Item output = recipeResult.clone();
         output.setCount(output.getCount() * times);
         if (recipe instanceof UserDataShapelessRecipe) {
-            CraftRecipeActionProcessor.applyInputNbt(output, consumedItems);
+            UserDataShapelessRecipe.applyInputNbt(output, consumedItems);
         }
         output.autoAssignStackNetworkId();
         player.getUIInventory().setItem(PlayerUIComponent.CREATED_ITEM_OUTPUT_UI_SLOT, output, false);

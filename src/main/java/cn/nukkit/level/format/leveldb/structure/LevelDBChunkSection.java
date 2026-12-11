@@ -171,6 +171,11 @@ public class LevelDBChunkSection implements ChunkSection {
         return storage == null ? BlockID.AIR : storage.getBlockState(x, y, z).getLegacyId();
     }
 
+    public boolean mayContainBlockId(int legacyId) {
+        StateBlockStorage storage = this.storageForLayer(0);
+        return storage != null && storage.paletteMayContain(legacyId);
+    }
+
     /**
      * Samples one interior relaxation cell and its six neighbours under the live
      * palette read lock. Returns current light in the high word and the next
