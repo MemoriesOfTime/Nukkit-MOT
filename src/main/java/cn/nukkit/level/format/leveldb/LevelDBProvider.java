@@ -1700,8 +1700,9 @@ public class LevelDBProvider implements LevelProvider {
                         // (String,String,String) overload, which treats the count as onlyPrefix
                         // and prints the raw key instead of the translation
                         Server server = Server.getInstance();
-                        if (server != null) {
-                            log.info(server.getLanguage().translateString("nukkit.shutdown.waitingWrites",
+                        var language = server == null ? null : server.getLanguage();
+                        if (language != null) {
+                            log.info(language.translateString("nukkit.shutdown.waitingWrites",
                                     new String[]{this.getName(), String.valueOf(this.pendingWrites.size())}));
                         } else {
                             log.info("Waiting for {} pending chunk writes for {}", this.pendingWrites.size(), this.getName());
