@@ -1907,7 +1907,7 @@ public class BinaryStream {
         // Keep the same little-endian writer without per-item native allocations.
         ByteBuf userDataBuf = this.newUserDataScratch();
         try (LittleEndianByteBufOutputStream stream = new LittleEndianByteBufOutputStream(userDataBuf)) {
-            if (!instanceItem && isDurable && runtimeEntry != null && !runtimeEntry.isHasDamage()) {
+            if (!instanceItem && isDurable && (runtimeEntry == null || !runtimeEntry.isHasDamage())) {
                 byte[] nbt = item.getCompoundTag();
                 CompoundTag tag;
                 if (nbt == null || nbt.length == 0) {
@@ -3013,7 +3013,14 @@ public class BinaryStream {
                 case 1: // DEFAULT
                     String idName = getString();
                     int auxValue = getVarInt();
-                    int itemId = cn.nukkit.item.Item.fromString(idName).getId();
+                    int itemId;
+                    try {
+                        cn.nukkit.item.Item descriptorItem = cn.nukkit.item.Item.fromString(idName);
+                        itemId = descriptorItem == null ? cn.nukkit.item.Item.AIR : descriptorItem.getId();
+                    } catch (NumberFormatException e) {
+                        // Invalid numeric metadata must not abort the entire request batch.
+                        itemId = cn.nukkit.item.Item.AIR;
+                    }
                     descriptor = new DefaultDescriptor(itemId, auxValue);
                     break;
                 case 2: // MOLANG

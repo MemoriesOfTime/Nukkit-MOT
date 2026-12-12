@@ -32,7 +32,7 @@ public class CommandStepPacket_v113 extends DataPacket_v113 {
         this.uvarint1 = this.getUnsignedVarInt();
         this.currentStep = this.getUnsignedVarInt();
         this.done = this.getBoolean();
-        this.clientId = this.getUnsignedVarInt();
+        this.clientId = this.getUnsignedVarLong();
         String argsString = this.getString();
         this.args = new Gson().fromJson(argsString, CommandArgs_v113.class);
         this.outputJson = this.getString();
