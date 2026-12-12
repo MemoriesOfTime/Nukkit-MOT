@@ -12,10 +12,7 @@ import cn.nukkit.item.enchantment.Enchantment;
 import cn.nukkit.level.GameRule;
 import cn.nukkit.level.GameRules;
 import cn.nukkit.level.GlobalBlockPalette;
-import cn.nukkit.math.BlockFace;
-import cn.nukkit.math.BlockVector3;
-import cn.nukkit.math.Vector2f;
-import cn.nukkit.math.Vector3f;
+import cn.nukkit.math.*;
 import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.ListTag;
@@ -33,7 +30,8 @@ import cn.nukkit.network.protocol.types.inventory.itemstack.request.TextProcessi
 import cn.nukkit.network.protocol.types.inventory.itemstack.request.action.*;
 import com.google.common.base.Preconditions;
 import io.netty.buffer.ByteBuf;
-import io.netty.buffer.ByteBufAllocator;
+import io.netty.buffer.PooledByteBufAllocator;
+import io.netty.buffer.Unpooled;
 import it.unimi.dsi.fastutil.io.FastByteArrayInputStream;
 import lombok.SneakyThrows;
 import org.cloudburstmc.nbt.NBTOutputStream;
@@ -67,6 +65,30 @@ public class BinaryStream {
     private static final int MAX_ITEM_STACK_REQUEST_ACTIONS = 128;
     private static final int MAX_ITEM_STACK_REQUEST_FILTER_STRINGS = 128;
     private static final int MAX_ITEM_STACK_REQUEST_CRAFT_ITEMS = 128;
+
+    private static final ClassValue<Boolean> DIRECT_BYTE_WRITE = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> type) {
+            try {
+                return type.getMethod("put", byte[].class).getDeclaringClass() == BinaryStream.class;
+            } catch (ReflectiveOperationException | SecurityException | LinkageError failure) {
+                return false;
+            }
+        }
+    };
+
+    private static final ClassValue<Boolean> DIRECT_BYTE_READ = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> type) {
+            try {
+                return type.getMethod("get", int.class).getDeclaringClass() == BinaryStream.class;
+            } catch (ReflectiveOperationException | SecurityException | LinkageError failure) {
+                return false;
+            }
+        }
+    };
+
+    private final boolean directByteWrite = DIRECT_BYTE_WRITE.get(getClass());
 
     public BinaryStream() {
         this.buffer = new byte[32];
@@ -104,6 +126,7 @@ public class BinaryStream {
     public void setBuffer(byte[] buffer) {
         this.buffer = buffer;
         this.count = buffer == null ? -1 : buffer.length;
+        this.onBufferChanged();
     }
 
     public void setBuffer(byte[] buffer, int offset) {
@@ -156,6 +179,25 @@ public class BinaryStream {
         this.offset += Math.min(len, this.count - this.offset);
     }
 
+    /**
+     * 为后续写入预留额外容量，不改变已有字节或读写位置。
+     * <p>
+     * Reserves additional writable bytes without changing existing bytes or read/write positions.
+     */
+    public void reserve(int additionalBytes) {
+        if (additionalBytes < 0) {
+            throw new IllegalArgumentException("Negative additional capacity: " + additionalBytes);
+        }
+        if (additionalBytes == 0) {
+            return;
+        }
+        long required = (long) this.count + additionalBytes;
+        if (required > Integer.MAX_VALUE) {
+            throw new OutOfMemoryError("Required array size too large");
+        }
+        this.ensureCapacity((int) required);
+    }
+
     public void put(byte[] bytes) {
         if (bytes == null) {
             return;
@@ -167,7 +209,37 @@ public class BinaryStream {
         this.count += bytes.length;
     }
 
+    public void put(byte[] bytes, int offset, int length) {
+        if (bytes == null) {
+            return;
+        }
+        Objects.checkFromIndexSize(offset, length, bytes.length);
+        if (!directByteWrite) {
+            this.put(Arrays.copyOfRange(bytes, offset, offset + length));
+            return;
+        }
+        if (length == 0) {
+            return;
+        }
+        this.ensureCapacity(Math.addExact(this.count, length));
+        System.arraycopy(bytes, offset, this.buffer, this.count, length);
+        this.count += length;
+    }
+
     public long getLong() {
+        if (canReadDirect(8)) {
+            int index = this.offset;
+            long value = ((long) this.buffer[index] << 56) |
+                    ((this.buffer[index + 1] & 0xffL) << 48) |
+                    ((this.buffer[index + 2] & 0xffL) << 40) |
+                    ((this.buffer[index + 3] & 0xffL) << 32) |
+                    ((this.buffer[index + 4] & 0xffL) << 24) |
+                    ((this.buffer[index + 5] & 0xffL) << 16) |
+                    ((this.buffer[index + 6] & 0xffL) << 8) |
+                    (this.buffer[index + 7] & 0xffL);
+            this.offset = index + 8;
+            return value;
+        }
         return Binary.readLong(this.get(8));
     }
 
@@ -176,7 +248,28 @@ public class BinaryStream {
     }
 
     public int getInt() {
+        return readBigEndianInt();
+    }
+
+    private int readBigEndianInt() {
+        if (canReadDirect(4)) {
+            int index = this.offset;
+            int value = (this.buffer[index] << 24) |
+                    ((this.buffer[index + 1] & 0xff) << 16) |
+                    ((this.buffer[index + 2] & 0xff) << 8) |
+                    (this.buffer[index + 3] & 0xff);
+            this.offset = index + 4;
+            return value;
+        }
         return Binary.readInt(this.get(4));
+    }
+
+    private boolean canReadDirect(int width) {
+        // Keep get(int) interception and its original malformed/padded-read behavior.
+        return (getClass() == BinaryStream.class || DIRECT_BYTE_READ.get(getClass()))
+                && this.offset >= 0 && this.count >= width
+                && this.offset <= this.count - width && this.buffer != null
+                && this.offset <= this.buffer.length - width;
     }
 
     public void putInt(int i) {
@@ -184,6 +277,19 @@ public class BinaryStream {
     }
 
     public long getLLong() {
+        if (canReadDirect(8)) {
+            int index = this.offset;
+            long value = ((long) this.buffer[index + 7] << 56) |
+                    ((this.buffer[index + 6] & 0xffL) << 48) |
+                    ((this.buffer[index + 5] & 0xffL) << 40) |
+                    ((this.buffer[index + 4] & 0xffL) << 32) |
+                    ((this.buffer[index + 3] & 0xffL) << 24) |
+                    ((this.buffer[index + 2] & 0xffL) << 16) |
+                    ((this.buffer[index + 1] & 0xffL) << 8) |
+                    (this.buffer[index] & 0xffL);
+            this.offset = index + 8;
+            return value;
+        }
         return Binary.readLLong(this.get(8));
     }
 
@@ -192,14 +298,41 @@ public class BinaryStream {
     }
 
     public int getLInt() {
+        return readLittleEndianInt();
+    }
+
+    private int readLittleEndianInt() {
+        // Keep the old short-read/padded-buffer behavior on malformed input.
+        if (this.offset >= 0 && this.count >= 4 && this.offset <= this.count - 4
+                && this.buffer != null && this.offset <= this.buffer.length - 4) {
+            int value = Binary.readLInt(this.buffer, this.offset);
+            this.offset += 4;
+            return value;
+        }
         return Binary.readLInt(this.get(4));
     }
 
     public void putLInt(int i) {
-        this.put(Binary.writeLInt(i));
+        if (!directByteWrite) {
+            this.put(Binary.writeLInt(i));
+            return;
+        }
+        this.ensureCapacity(this.count + Integer.BYTES);
+        int index = this.count;
+        this.buffer[index] = (byte) i;
+        this.buffer[index + 1] = (byte) (i >>> 8);
+        this.buffer[index + 2] = (byte) (i >>> 16);
+        this.buffer[index + 3] = (byte) (i >>> 24);
+        this.count = index + Integer.BYTES;
     }
 
     public int getShort() {
+        if (canReadDirect(2)) {
+            int index = this.offset;
+            int value = ((this.buffer[index] & 0xff) << 8) | (this.buffer[index + 1] & 0xff);
+            this.offset = index + 2;
+            return value;
+        }
         return Binary.readShort(this.get(2));
     }
 
@@ -208,6 +341,12 @@ public class BinaryStream {
     }
 
     public int getLShort() {
+        if (canReadDirect(2)) {
+            int index = this.offset;
+            int value = ((this.buffer[index + 1] & 0xff) << 8) | (this.buffer[index] & 0xff);
+            this.offset = index + 2;
+            return value;
+        }
         return Binary.readLShort(this.get(2));
     }
 
@@ -220,7 +359,8 @@ public class BinaryStream {
     }
 
     public float getFloat(int accuracy) {
-        return Binary.readFloat(this.get(4), accuracy);
+        float value = Float.intBitsToFloat(readBigEndianInt());
+        return accuracy > -1 ? (float) NukkitMath.round(value, accuracy) : value;
     }
 
     public void putFloat(float v) {
@@ -232,7 +372,8 @@ public class BinaryStream {
     }
 
     public float getLFloat(int accuracy) {
-        return Binary.readLFloat(this.get(4), accuracy);
+        float value = Float.intBitsToFloat(readLittleEndianInt());
+        return accuracy > -1 ? (float) NukkitMath.round(value, accuracy) : value;
     }
 
     public void putLFloat(float v) {
@@ -244,6 +385,13 @@ public class BinaryStream {
     }
 
     public int getTriad() {
+        if (canReadDirect(3)) {
+            int index = this.offset;
+            int value = ((this.buffer[index] & 0xff) << 16) |
+                    ((this.buffer[index + 1] & 0xff) << 8) | (this.buffer[index + 2] & 0xff);
+            this.offset = index + 3;
+            return value;
+        }
         return Binary.readTriad(this.get(3));
     }
 
@@ -252,6 +400,13 @@ public class BinaryStream {
     }
 
     public int getLTriad() {
+        if (canReadDirect(3)) {
+            int index = this.offset;
+            int value = ((this.buffer[index + 2] & 0xff) << 16) |
+                    ((this.buffer[index + 1] & 0xff) << 8) | (this.buffer[index] & 0xff);
+            this.offset = index + 3;
+            return value;
+        }
         return Binary.readLTriad(this.get(3));
     }
 
@@ -276,7 +431,13 @@ public class BinaryStream {
     }
 
     public void putByte(byte b) {
-        this.put(new byte[]{b});
+        if (!directByteWrite) {
+            this.put(new byte[]{b});
+            return;
+        }
+        this.ensureCapacity(this.count + 1);
+        this.buffer[this.count] = b;
+        this.count += 1;
     }
 
     public void putByte(int b) {
@@ -367,7 +528,7 @@ public class BinaryStream {
                 this.putString(skin.getGeometryData());
             }
         } else {
-            if (protocol >= ProtocolInfo.v1_16_210) {
+            if (protocol >= ProtocolInfo.v1_16_210 && protocol < ProtocolInfo.v1_26_60) {
                 this.putString(skin.getPlayFabId());
             }
             this.putString(skin.getSkinResourcePatch());
@@ -480,6 +641,108 @@ public class BinaryStream {
         this.putByteArray(image.data);
     }
 
+    /**
+     * Estimates the encoded byte size of {@link #putSkin(GameVersion, Skin)} so callers
+     * such as {@code PlayerListPacket} and {@code PlayerSkinPacket} can reserve the target
+     * buffer upfront instead of geometrically doubling multi-megabyte byte arrays.
+     */
+    public static int estimatedSkinSize(GameVersion gameVersion, Skin skin) {
+        if (skin == null || gameVersion == null) {
+            return 0;
+        }
+        int protocol = gameVersion.getProtocol();
+        long size = estimatedStringBytes(skin.getSkinId()) + 64L;
+        if (protocol < ProtocolInfo.v1_13_0) {
+            boolean useSteve = skin.isPersona();
+            SerializedImage skinImage = skin.getSkinData();
+            int skinLen = skinImage != null && skinImage.data != null ? skinImage.data.length : 0;
+            if (!useSteve && protocol < ProtocolInfo.v1_2_13) {
+                useSteve = skinLen != Skin.SINGLE_SKIN_SIZE;
+            }
+            int steveLen = steveSkinDecoded != null ? steveSkinDecoded.length : Skin.DOUBLE_SKIN_SIZE;
+            size += (useSteve ? steveLen : skinLen) + 5L;
+            if (protocol >= ProtocolInfo.v1_2_13) {
+                SerializedImage cape = skin.getCapeData();
+                size += (cape != null && cape.data != null ? cape.data.length : 0) + 5L;
+            }
+            size += 36L + (useSteve ? Skin.STEVE_GEOMETRY_OLD.length() + 5L : estimatedStringBytes(skin.getGeometryData()));
+            return saturatedCapacity(size);
+        }
+
+        if (protocol >= ProtocolInfo.v1_16_210 && protocol < ProtocolInfo.v1_26_60) {
+            size += estimatedStringBytes(skin.getPlayFabId());
+        }
+        size += estimatedStringBytes(skin.getSkinResourcePatch());
+        size += estimatedImageBytes(skin.getSkinData());
+
+        List<SkinAnimation> animations = skin.getAnimations();
+        if (animations != null) {
+            for (SkinAnimation animation : animations) {
+                if (animation != null) {
+                    size += estimatedImageBytes(animation.image) + 16L;
+                }
+            }
+        }
+
+        size += estimatedImageBytes(skin.getCapeData());
+        size += estimatedStringBytes(skin.getGeometryData());
+        if (protocol >= ProtocolInfo.v1_17_30) {
+            size += estimatedStringBytes(skin.getGeometryDataEngineVersion());
+        }
+        size += estimatedStringBytes(skin.getAnimationData());
+        size += estimatedStringBytes(skin.getCapeId());
+        size += estimatedStringBytes(skin.getFullSkinId());
+
+        if (protocol >= ProtocolInfo.v1_14_60) {
+            size += estimatedStringBytes(skin.getArmSize());
+            size += estimatedStringBytes(skin.getSkinColor());
+            List<PersonaPiece> pieces = skin.getPersonaPieces();
+            if (pieces != null) {
+                for (PersonaPiece piece : pieces) {
+                    if (piece != null) {
+                        size += estimatedStringBytes(piece.id) + estimatedStringBytes(piece.productId) + 64L;
+                    }
+                }
+            }
+            List<PersonaPieceTint> tints = skin.getTintColors();
+            if (tints != null) {
+                for (PersonaPieceTint tint : tints) {
+                    if (tint != null) {
+                        int colors = tint.colors != null ? tint.colors.size() : 0;
+                        size += 64L + colors * 20L;
+                    }
+                }
+            }
+            if (protocol >= ProtocolInfo.v1_26_40) {
+                size += 10L + estimatedStringBytes(skin.getProfileHash());
+            }
+        }
+        return saturatedCapacity(size);
+    }
+
+    public static int estimatedStringBytes(String value) {
+        if (value == null || value.isEmpty()) {
+            return 5;
+        }
+        int len = value.length();
+        if (len <= 64) {
+            return len * 3 + 5;
+        }
+        long est = (long) len + (len >>> 4) + 16L;
+        return est > MAX_ARRAY_SIZE ? MAX_ARRAY_SIZE : (int) est;
+    }
+
+    private static long estimatedImageBytes(SerializedImage image) {
+        return 13L + (image != null && image.data != null ? image.data.length : 0);
+    }
+
+    private static int saturatedCapacity(long size) {
+        if (size <= 0L) {
+            return 0;
+        }
+        return size > MAX_ARRAY_SIZE ? MAX_ARRAY_SIZE : (int) size;
+    }
+
     // v2168: skin 字段类型转换辅助 / v2168 skin field-type conversion helpers
     private static int skinColorToInt(String color) {
         // 颜色字符串形如 "#RRGGBB" / "#RRGGBBAA" / "#0"，转 intLE ARGB（默认 0）
@@ -505,7 +768,14 @@ public class BinaryStream {
     }
 
     private static String intToSkinColor(int argb) {
-        return String.format("#%08X", argb);
+        char[] color = new char[9];
+        color[0] = '#';
+        for (int index = 8; index > 0; index--) {
+            int digit = argb & 0xf;
+            color[index] = (char) (digit < 10 ? '0' + digit : 'A' + digit - 10);
+            argb >>>= 4;
+        }
+        return new String(color);
     }
 
     public SerializedImage getImage() {
@@ -531,7 +801,7 @@ public class BinaryStream {
     public Skin getSkin(int protocol) { // Can be used only with protocol >= 388
         Skin skin = new Skin();
         skin.setSkinId(this.getString());
-        if (protocol >= ProtocolInfo.v1_16_210) {
+        if (protocol >= ProtocolInfo.v1_16_210 && protocol < ProtocolInfo.v1_26_60) {
             skin.setPlayFabId(this.getString());
         }
         skin.setSkinResourcePatch(this.getString());
@@ -880,8 +1150,7 @@ public class BinaryStream {
         item.setCount(count);
 
         if (userData.length > 0) {
-            ByteBuf buf = ByteBufAllocator.DEFAULT.ioBuffer(userData.length);
-            buf.writeBytes(userData);
+            ByteBuf buf = Unpooled.wrappedBuffer(userData);
             try (LittleEndianByteBufInputStream stream = new LittleEndianByteBufInputStream(buf)) {
                 int nbtSize = stream.readShort();
                 CompoundTag compoundTag = null;
@@ -942,7 +1211,6 @@ public class BinaryStream {
             if (stringId == null) {
                 throw new IllegalArgumentException("Unknown item: runtimeID=" + runtimeId + " protocol=" + protocolId);
             }
-            stringId = stringId + ":" + damage;
             id = null;
         }
 
@@ -952,6 +1220,7 @@ public class BinaryStream {
         }
 
         int blockRuntimeId = this.getVarInt();// blockRuntimeId
+        damage = mushroomBlockDamage(gameVersion, id, damage, blockRuntimeId);
         //TODO 在1.21.30会得到错误数据
         if (protocolId < ProtocolInfo.v1_19_0_31) {
             if (id != null && id < 256 && id != 166) { // ItemBlock
@@ -963,8 +1232,7 @@ public class BinaryStream {
         }
 
         byte[] bytes = this.getByteArray();
-        ByteBuf buf = ByteBufAllocator.DEFAULT.ioBuffer(bytes.length);
-        buf.writeBytes(bytes);
+        ByteBuf buf = Unpooled.wrappedBuffer(bytes);
 
         byte[] nbt = new byte[0];
         String[] canPlace;
@@ -1023,6 +1291,9 @@ public class BinaryStream {
                 canBreak[i] = stream.readUTF();
             }
 
+            if (isUnsupportedSpearDisplay(gameVersion, runtimeId, compoundTag)) {
+                id = Item.INFO_UPDATE;
+            }
             if (id != null) {
                 if (id == ItemID.SHIELD) {
                     stream.readLong();
@@ -1325,7 +1596,7 @@ public class BinaryStream {
     }
 
     private void putSlotV113(Item item) {
-        if (item == null || item.getId() == Item.AIR) {
+        if (item == null || item.getId() == Item.AIR || !item.isSupportedOn(GameVersion.V1_1_0)) {
             this.putVarInt(0);
             return;
         }
@@ -1366,6 +1637,10 @@ public class BinaryStream {
 
         if (!item.isSupportedOn(gameVersion) || isErrorItem) {
             item = degradeToInfoUpdate(gameVersion, item, isStringItem);
+            if (item.getId() != Item.INFO_UPDATE) {
+                isStringItem = item instanceof StringItem;
+                isErrorItem = false;
+            }
         }
 
         int id = item.getId();
@@ -1397,7 +1672,8 @@ public class BinaryStream {
 
         this.putVarInt(getBlockRuntimeId(gameVersion, item));
 
-        ByteBuf userDataBuf = ByteBufAllocator.DEFAULT.ioBuffer();
+        // Invocation-owned pooled scratch; only its bytes are copied into the packet.
+        ByteBuf userDataBuf = this.newUserDataScratch();
         try (LittleEndianByteBufOutputStream stream = new LittleEndianByteBufOutputStream(userDataBuf)) {
             if (!instanceItem && isDurable) {
                 byte[] nbt = item.getCompoundTag();
@@ -1448,12 +1724,59 @@ public class BinaryStream {
     }
 
     /**
+     * 物品 user data 的每次调用暂存缓冲；池化复用，子类/测试可覆写观察。
+     * <p>Per-call scratch buffer for item user data; pooled and overridable so tests can observe it.
+     */
+    ByteBuf newUserDataScratch() {
+        return PooledByteBufAllocator.DEFAULT.heapBuffer(64);
+    }
+
+    /**
      * 把当前协议无法解析的物品降级为 INFO_UPDATE 占位物品，原始 id/meta/NBT 保存在
      * MV_ORIGIN_* 标签里供解码端还原（见 getSlotNew / getNetworkItemStackDescriptor）。
      * putSlotNew 与 putNetworkItemStackDescriptor 共用，保证两条序列化路径行为一致。
      */
+    private static String unsupportedSpearDisplayNamespace(GameVersion gameVersion, String namespace) {
+        if (gameVersion.getProtocol() < ProtocolInfo.v1_20_0
+                || gameVersion.getProtocol() >= ProtocolInfo.v1_21_130_28) {
+            return null;
+        }
+        return switch (namespace) {
+            case "minecraft:wooden_spear" -> "minecraft:wooden_sword";
+            case "minecraft:stone_spear" -> "minecraft:stone_sword";
+            case "minecraft:copper_spear" -> gameVersion.getProtocol() >= ProtocolInfo.v1_21_100
+                    ? "minecraft:copper_sword" : "minecraft:iron_sword";
+            case "minecraft:iron_spear" -> "minecraft:iron_sword";
+            case "minecraft:golden_spear" -> "minecraft:golden_sword";
+            case "minecraft:diamond_spear" -> "minecraft:diamond_sword";
+            case "minecraft:netherite_spear" -> "minecraft:netherite_sword";
+            default -> null;
+        };
+    }
+
+    private static boolean isUnsupportedSpearDisplay(GameVersion gameVersion, int runtimeId, CompoundTag tag) {
+        if (tag == null || !tag.containsInt(MV_ORIGIN_ID) || !tag.containsInt(MV_ORIGIN_META)
+                || tag.getInt(MV_ORIGIN_ID) != ItemID.STRING_IDENTIFIED_ITEM
+                || !tag.containsString(MV_ORIGIN_NAMESPACE)
+                || (tag.contains(MV_ORIGIN_NBT) && !tag.containsCompound(MV_ORIGIN_NBT))) {
+            return false;
+        }
+        String namespace = tag.getString(MV_ORIGIN_NAMESPACE);
+        String expected = unsupportedSpearDisplayNamespace(gameVersion, namespace);
+        if (expected == null || !expected.equals(RuntimeItems.getMapping(gameVersion).getNamespacedIdByNetworkId(runtimeId))) {
+            return false;
+        }
+        Item origin = Item.fromString(namespace);
+        return origin instanceof ItemSpear && !origin.isSupportedOn(gameVersion);
+    }
+
     private static Item degradeToInfoUpdate(GameVersion gameVersion, Item originItem, boolean isStringItem) {
-        Item item = Item.get(Item.INFO_UPDATE, 0, originItem.getCount());
+        String fallback = originItem instanceof ItemSpear ? unsupportedSpearDisplayNamespace(gameVersion, originItem.getNamespaceId()) : null;
+        Item item = fallback == null ? Item.get(Item.INFO_UPDATE, 0, originItem.getCount()) : Item.fromString(fallback);
+        item.setCount(originItem.getCount());
+        if (fallback != null) {
+            item.setDamage(originItem.getDamage());
+        }
         CompoundTag compoundTag = originItem.getNamedTag();
         if (compoundTag != null) {
             item.setNamedTag(new CompoundTag().putCompound(MV_ORIGIN_NBT, compoundTag));
@@ -1502,6 +1825,10 @@ public class BinaryStream {
 
         if (item.getId() != Item.AIR && (!item.isSupportedOn(gameVersion) || isErrorItem)) {
             item = degradeToInfoUpdate(gameVersion, item, isStringItem);
+            if (item.getId() != Item.INFO_UPDATE) {
+                isStringItem = item instanceof StringItem;
+                isErrorItem = false;
+            }
         }
 
         int id = item.getId();
@@ -1554,9 +1881,10 @@ public class BinaryStream {
             return;
         }
 
-        ByteBuf userDataBuf = ByteBufAllocator.DEFAULT.ioBuffer();
+        // Keep the same little-endian writer without per-item native allocations.
+        ByteBuf userDataBuf = this.newUserDataScratch();
         try (LittleEndianByteBufOutputStream stream = new LittleEndianByteBufOutputStream(userDataBuf)) {
-            if (!instanceItem && isDurable && runtimeEntry != null && !runtimeEntry.isHasDamage()) {
+            if (!instanceItem && isDurable && (runtimeEntry == null || !runtimeEntry.isHasDamage())) {
                 byte[] nbt = item.getCompoundTag();
                 CompoundTag tag;
                 if (nbt == null || nbt.length == 0) {
@@ -1602,6 +1930,21 @@ public class BinaryStream {
         } finally {
             userDataBuf.release();
         }
+    }
+
+    // Mushroom variants share one item runtime ID; their state lives in the block palette ID.
+    // Keep this narrow: other item families have different metadata canonicalization rules.
+    private static int mushroomBlockDamage(GameVersion version, Integer id, int damage, int blockRuntimeId) {
+        if (version.getProtocol() < ProtocolInfo.v1_19_0_31 || id == null
+                || (id != Block.BROWN_MUSHROOM_BLOCK && id != Block.RED_MUSHROOM_BLOCK)) {
+            return damage;
+        }
+        int fullId = GlobalBlockPalette.shouldUseHashedBlockNetworkIds(version)
+                ? GlobalBlockPalette.getLegacyFullIdFromHashId(version, blockRuntimeId)
+                : GlobalBlockPalette.getLegacyFullId(version, blockRuntimeId);
+        // A client's unrelated/unknown palette entry must not graft metadata onto this item.
+        return fullId != -1 && (fullId >> Block.DATA_BITS) == id
+                ? fullId & Block.DATA_MASK : damage;
     }
 
     public Item getNetworkItemStackDescriptor(GameVersion gameVersion) {
@@ -1675,6 +2018,8 @@ public class BinaryStream {
             blockRuntimeId = (int) this.getUnsignedVarInt();
         }
 
+        damage = mushroomBlockDamage(gameVersion, id, damage, blockRuntimeId);
+
         byte[] nbt = new byte[0];
         String[] canPlace = null;
         String[] canBreak = null;
@@ -1682,8 +2027,7 @@ public class BinaryStream {
         byte[] bytes = this.getByteArray();
 
         if (bytes.length != 0) {
-            ByteBuf buf = ByteBufAllocator.DEFAULT.ioBuffer(bytes.length);
-            buf.writeBytes(bytes);
+            ByteBuf buf = Unpooled.wrappedBuffer(bytes);
 
             try (LittleEndianByteBufInputStream stream = new LittleEndianByteBufInputStream(buf)) {
                 int nbtSize = stream.readShort();
@@ -1951,11 +2295,15 @@ public class BinaryStream {
     }
 
     public byte[] getByteArray(int maxLength) {
-        int length = (int) this.getUnsignedVarInt();
-        checkArgument(this.isReadable(length),
-                "Tried to read %s bytes but only has %s readable", length, this.readableBytes());
+        int end = this.buffer == null ? 0 : Math.min(this.count, this.buffer.length);
+        checkArgument(this.count >= 0 && this.offset >= 0 && this.offset < end,
+                "Missing byte array length prefix");
+        long length = this.getUnsignedVarInt();
+        checkArgument(this.offset <= end && length <= Integer.MAX_VALUE
+                        && length <= end - (long) this.offset,
+                "Tried to read %s bytes but only has %s readable", length, end - (long) this.offset);
         checkArgument(maxLength <= 0 || length <= maxLength, "Tried to read %s bytes but maximum is %s", length, maxLength);
-        return this.get(length);
+        return this.get((int) length);
     }
 
     public void putByteArray(byte[] b) {
@@ -2410,6 +2758,10 @@ public class BinaryStream {
             newCapacity = hugeCapacity(minCapacity);
         }
         this.buffer = Arrays.copyOf(buffer, newCapacity);
+        this.onBufferChanged();
+    }
+
+    void onBufferChanged() {
     }
 
     private static int hugeCapacity(int minCapacity) {
@@ -2481,6 +2833,9 @@ public class BinaryStream {
                 String patternId = getString();
                 int timesCrafted = hasNumberOfCrafts ? (getByte() & 0xFF) : 0;
                 yield new CraftLoomAction(patternId, timesCrafted);
+            }
+            case CRAFT_RESERVED -> {
+                yield new CraftReservedAction(getString(256), getByte() & 0xFF);
             }
             case CRAFT_RECIPE_AUTO -> {
                 int recipeId = (int) getUnsignedVarInt();
@@ -2635,7 +2990,14 @@ public class BinaryStream {
                 case 1: // DEFAULT
                     String idName = getString();
                     int auxValue = getVarInt();
-                    int itemId = cn.nukkit.item.Item.fromString(idName).getId();
+                    int itemId;
+                    try {
+                        cn.nukkit.item.Item descriptorItem = cn.nukkit.item.Item.fromString(idName);
+                        itemId = descriptorItem == null ? cn.nukkit.item.Item.AIR : descriptorItem.getId();
+                    } catch (NumberFormatException e) {
+                        // Invalid numeric metadata must not abort the entire request batch.
+                        itemId = cn.nukkit.item.Item.AIR;
+                    }
                     descriptor = new DefaultDescriptor(itemId, auxValue);
                     break;
                 case 2: // MOLANG

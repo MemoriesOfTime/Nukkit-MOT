@@ -343,7 +343,10 @@ public class ComplexPacketRegressionTest extends AbstractPacketRegressionTest {
     @Test
     void testLevelSoundEventV1001EncodesCompleteCloudburstSoundNameSet() {
         java.util.List<String> nukkitNames = new java.util.ArrayList<>();
-        for (int sound = LevelSoundEventPacket.SOUND_ITEM_USE_ON; sound < LevelSoundEventPacket.SOUND_UNDEFINED; sound++) {
+        // v1_26_30 的 Cloudburst codec 不包含 1.26.70 起新增的声音（614+），只比对到该边界之前
+        // CB's v1_26_30 codec predates the 1.26.70 sounds (614+); compare only below that boundary
+        int lastSoundKnownAtV1001 = LevelSoundEventPacket.SOUND_CONVERT_TO_FROSTBITE;
+        for (int sound = LevelSoundEventPacket.SOUND_ITEM_USE_ON; sound < lastSoundKnownAtV1001; sound++) {
             String name = encodeLevelSoundEventName(ProtocolInfo.v1_26_30, sound);
             if (!"undefined".equals(name)) {
                 nukkitNames.add(name);
@@ -356,11 +359,28 @@ public class ComplexPacketRegressionTest extends AbstractPacketRegressionTest {
         assertTrue(duplicateNames.isEmpty(), "Duplicate LevelSoundEventPacket v1001 sound names: " + duplicateNames);
 
         java.util.Set<String> nukkitNameSet = new java.util.TreeSet<>(nukkitNames);
-        java.util.Set<String> cloudburstNameSet = java.util.Arrays.stream(SoundEvent.values())
-                .map(SoundEvent::getSerializeName)
-                .filter(name -> !"undefined".equals(name))
-                .collect(java.util.stream.Collectors.toCollection(java.util.TreeSet::new));
-        assertEquals(cloudburstNameSet, nukkitNameSet);
+        // 用 v1_26_30 codec 注册的 TypeMap 而非全局 SoundEvent 枚举：Beta15 起枚举包含
+        // 1.26.70 新增声音，但不属于 v1001 / use the v1_26_30 codec's TypeMap instead of the
+        // global SoundEvent enum, which now contains 1.26.70-only sounds
+        var serializer = (org.cloudburstmc.protocol.bedrock.codec.v332.serializer.LevelSoundEventSerializer_v332)
+                cn.nukkit.network.protocol.regression.ProtocolCodecMapping
+                        .getCodec(ProtocolInfo.v1_26_30)
+                        .getPacketDefinition(org.cloudburstmc.protocol.bedrock.packet.LevelSoundEventPacket.class)
+                        .getSerializer();
+        java.util.Set<String> cloudburstNameSet = new java.util.TreeSet<>();
+        serializer.getTypeMap().forEach((id, sound) -> {
+            String name = sound.getSerializeName();
+            if (!"undefined".equals(name)) {
+                cloudburstNameSet.add(name);
+            }
+        });
+        // Nukkit 的名称表是全局的（可写出晚于 v1001 的名称，如 1.26.40 的 mount），
+        // 因此只要求 v1001 codec 的全部名称均可编码，允许 Nukkit 多出更新版本的名字
+        // Nukkit's name table is global (it can emit names newer than v1001, e.g. mount
+        // from 1.26.40), so require full v1001 codec coverage and allow the extras
+        java.util.Set<String> missing = new java.util.TreeSet<>(cloudburstNameSet);
+        missing.removeAll(nukkitNameSet);
+        assertTrue(missing.isEmpty(), "Missing v1001 Cloudburst sound names: " + missing);
     }
 
     private void assertLevelSoundEventEncodesTo(int protocolVersion, int sound, SoundEvent expectedSound) {

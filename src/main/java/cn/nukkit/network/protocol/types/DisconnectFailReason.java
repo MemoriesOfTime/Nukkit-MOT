@@ -219,6 +219,30 @@ public enum DisconnectFailReason {
      */
     EDITOR_JOIN_INTENT_POLICY_FAILURE,
     /**
+     * @since v2168
+     */
+    NETHER_NET_IDENTITY_NOT_ALLOWED,
+    /**
+     * @since v2168
+     */
+    INVALID_NAME,
+    /**
+     * @since v2164
+     */
+    EXPIRED_TOKEN,
+    /**
+     * @since v2164
+     */
+    HOST_ACCEPTS_NO_TYPE_OF_AUTH,
+    /**
+     * @since v2164
+     */
+    NOT_AUTHENTICATED_FAST_FAIL,
+    /**
+     * @since v2164
+     */
+    EDITOR_NOT_ALLOWED,
+    /**
      * @since v2192
      */
     MISSING_STRUCTURE_DATA,
@@ -226,5 +250,45 @@ public enum DisconnectFailReason {
      * @since v2192
      */
     UNSUPPORTED_TRANSPORT,
+    /**
+     * @since v2225
+     */
+    SUB_CLIENT_LOGIN_NOT_BOUND,
+    /**
+     * @since v2259 1.26.70
+     */
+    SESSION_RUNTIME_ERROR,
+    /**
+     * @since v2259 1.26.70
+     */
+    SESSION_INVALID_RESPONSE,
+    /**
+     * @since v2259 1.26.70
+     */
+    SESSION_NETWORK_ERROR,
+    /**
+     * @since v2259 1.26.70
+     */
+    SESSION_SERVICE_ERROR,
+    /**
+     * @since v2259 1.26.70
+     */
+    SESSION_SERVICE_UNAVAILABLE,
+    /**
+     * @since v2259 1.26.70
+     */
+    SESSION_THROTTLED,
+    /**
+     * @since v2259 1.26.70
+     */
+    SESSION_REQUEST_REJECTED,
+    /**
+     * @since v2259 1.26.70
+     */
+    SESSION_UNKNOWN_ERROR,
+    /**
+     * @since v2259 1.26.70
+     */
+    BROKEN_DATA,
 }
 
