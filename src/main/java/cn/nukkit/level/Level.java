@@ -454,6 +454,8 @@ public class Level implements ChunkManager, Metadatable {
     private LongSet blockEntityTickingLoaderChunks;
     private LongSet blockEntityTickingLoaderScratch;
     private int cachedBlockEntityTickRange;
+    private long[] cachedLoaderCentres;
+    private int cachedLoaderCount;
     int chunksPerTicks;
     private final boolean clearChunksOnTick;
 
@@ -1897,19 +1899,34 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     private void refreshBlockEntityTickingChunks() {
+        boolean active = this.chunksPerTicks > 0 && !this.loaders.isEmpty();
+        int range = active ? this.getChunkTickRange(this.getChunksPerLoader()) : 0;
+        long[] snapshot = this.cachedLoaderCentres;
+        this.cachedLoaderCentres = null;
+        boolean unchanged = snapshot != null && range == this.cachedBlockEntityTickRange;
+        if (snapshot == null) snapshot = new long[Math.max(4, this.loaders.size())];
+        int count = 0;
+        if (active) {
+            for (ChunkLoader loader : this.loaders.values()) {
+                // Preserve tickChunks' cast-before-shift conversion at negative fractions.
+                long centre = chunkHash((int) loader.getX() >> 4, (int) loader.getZ() >> 4);
+                if (count == snapshot.length) snapshot = Arrays.copyOf(snapshot, count * 2);
+                if (count >= this.cachedLoaderCount || snapshot[count] != centre) unchanged = false;
+                snapshot[count++] = centre;
+            }
+        }
+        // Reentry has replaced the cached area. Revalidate the actual set in that case.
+        unchanged &= this.cachedLoaderCentres == null && count == this.cachedLoaderCount;
+        this.cachedLoaderCentres = snapshot;
+        this.cachedLoaderCount = count;
+        if (unchanged) return;
+
         if (this.blockEntityTickingLoaderScratch == null) {
             this.blockEntityTickingLoaderScratch = new LongOpenHashSet();
         }
         LongSet centres = this.blockEntityTickingLoaderScratch;
         centres.clear();
-        int range = 0;
-        if (this.chunksPerTicks > 0 && !this.loaders.isEmpty()) {
-            range = this.getChunkTickRange(this.getChunksPerLoader());
-            for (ChunkLoader loader : this.loaders.values()) {
-                // Preserve tickChunks' cast-before-shift conversion at negative fractions.
-                centres.add(chunkHash((int) loader.getX() >> 4, (int) loader.getZ() >> 4));
-            }
-        }
+        for (int i = 0; i < count; i++) centres.add(snapshot[i]);
         if (this.blockEntityTickingLoaderChunks != null && range == this.cachedBlockEntityTickRange
                 && centres.equals(this.blockEntityTickingLoaderChunks)) return;
 
