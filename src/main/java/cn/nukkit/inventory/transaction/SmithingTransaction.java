@@ -70,13 +70,16 @@ public class SmithingTransaction extends InventoryTransaction {
                     this.templateItem = action.getTargetItem();
             }
         } else if (action instanceof CreativeInventoryAction creativeAction && this.source.isCreative()) {
-            if (creativeAction.getActionType() == 0) {
-                switch (actions.size()) {
-                    case 7:
+            switch (creativeAction.getActionType()) {
+                case CreativeInventoryAction.TYPE_DELETE_ITEM -> {
+                    if (actions.size() == 7) {
                         this.equipmentItem = action.getTargetItem();
-                        break;
-                    case 8:
+                    }
+                }
+                case CreativeInventoryAction.TYPE_CREATE_ITEM -> {
+                    if (actions.size() == 8) {
                         this.outputItem = action.getSourceItem();
+                    }
                 }
             }
         }
