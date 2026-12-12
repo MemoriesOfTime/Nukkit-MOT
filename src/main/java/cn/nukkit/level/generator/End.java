@@ -22,6 +22,10 @@ import java.util.*;
  */
 public class End extends Generator {
 
+    private static final int SPAWN_X = 100;
+    private static final int SPAWN_Y = 50;
+    private static final int SPAWN_Z = 0;
+
     private static final double coordinateScale = 684.412;
     private static final double detailNoiseScaleX = 80;
     private static final double detailNoiseScaleZ = 80;
@@ -211,9 +215,18 @@ public class End extends Generator {
         biome.populateChunk(this.level, chunkX, chunkZ, this.nukkitRandom);
     }
 
+    /**
+     * 末地出生点（原版 END_SPAWN_POINT）；因 {@link Vector3} 可变，每次返回新实例。
+     * <p>
+     * The End spawn point (vanilla END_SPAWN_POINT), returned as a fresh instance because Vector3 is mutable.
+     */
+    public static Vector3 spawnPoint() {
+        return new Vector3(SPAWN_X, SPAWN_Y, SPAWN_Z);
+    }
+
     @Override
     public Vector3 getSpawn() {
-        return new Vector3(0, 64, 0);
+        return spawnPoint();
     }
 
     public float getIslandHeight(int chunkX, int chunkZ, int x, int z) {

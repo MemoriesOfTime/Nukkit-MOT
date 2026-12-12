@@ -79,19 +79,18 @@ public class ReadOnlyLegacyStructureTemplate extends AbstractLegacyStructureTemp
                 continue;
             }
 
-            final BlockVector3 vec = blockInfo.pos.add(0, position.y, 0);
+            final BlockVector3 vec = blockInfo.pos.add(position);
 
             if (entry.getId() != BlockID.STRUCTURE_BLOCK) {
-                chunk.setBlock(vec.x, vec.y, vec.z, entry.getId(), entry.getMeta());
+                chunk.setBlock(vec.x & 0xf, vec.y, vec.z & 0xf, entry.getId(), entry.getMeta());
             }
 
             if (blockInfo.nbt != null) {
                 final CompoundTag nbt = blockInfo.nbt.clone();
 
-                final BlockVector3 pos = blockInfo.pos.add(position);
-                nbt.putInt("x", pos.x);
-                nbt.putInt("y", pos.y);
-                nbt.putInt("z", pos.z);
+                nbt.putInt("x", vec.x);
+                nbt.putInt("y", vec.y);
+                nbt.putInt("z", vec.z);
 
                 if (entry.getId() != BlockID.STRUCTURE_BLOCK) {
                     Server.getInstance().getScheduler().scheduleTask(InternalPlugin.INSTANCE, new BlockActorSpawnTask(chunk.getProvider().getLevel(), nbt));
