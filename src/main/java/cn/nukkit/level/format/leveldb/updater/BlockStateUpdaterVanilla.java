@@ -174,6 +174,11 @@ public class BlockStateUpdaterVanilla implements BlockStateUpdater {
 
     private static final Set<String> CONNECTION_DRIVEN_NAMES;
 
+    private static final String[] CONNECTION_DIRECTION_KEYS = {
+            "wall_connection_type_north", "wall_connection_type_east",
+            "wall_connection_type_south", "wall_connection_type_west"
+    };
+
     static {
         Set<String> names = new HashSet<>();
         for (String stairs : STAIRS_WITH_CORNER_STATE) {
@@ -201,10 +206,30 @@ public class BlockStateUpdaterVanilla implements BlockStateUpdater {
         return !states.containsKey("minecraft:corner") && !states.containsKey("minecraft:connection_north");
     }
 
+    public static boolean needsBorderConnectionRecompute(NbtMap state) {
+        if (!"minecraft:border_block".equals(state.getString("name"))) {
+            return false;
+        }
+        NbtMap states = state.getCompound("states");
+        for (String direction : CONNECTION_DIRECTION_KEYS) {
+            if (!states.containsKey(direction)) {
+                return true;
+            }
+        }
+        if (states.getByte("wall_post_bit", (byte) 0) != 0) {
+            return false;
+        }
+        for (String direction : CONNECTION_DIRECTION_KEYS) {
+            if (!"none".equals(states.getString(direction))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     @Override
     public void registerUpdaters(CompoundTagUpdaterContext ctx) {
         this.addProperty(ctx, "minecraft:water", "liquid_depth", (int) 0);
-        this.addProperty(ctx, "minecraft:polished_blackstone_double_slab", "top_slot_bit", (byte) 0);
         this.addProperty(ctx, "minecraft:bedrock", "infiniburn_bit", (byte) 0);
         this.addProperty(ctx,"minecraft:snow_layer", "covered_bit", (byte) 0);
 
