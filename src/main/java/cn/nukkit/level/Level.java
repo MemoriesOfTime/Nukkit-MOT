@@ -6371,16 +6371,26 @@ public class Level implements ChunkManager, Metadatable {
 
     /** Main-thread query: population also owns the eight neighbouring live chunks. */
     public boolean isChunkGenerationPending(int x, int z) {
-        long index = chunkHash(x, z);
-        if (chunkPopulationLock.containsKey(index)) {
-            return true;
-        }
+        return isChunkGenerationPending(x, z, false);
+    }
+
+    /** Retry for this column may run under its own population locks, but not another owner's. */
+    public boolean isChunkGenerationPendingForLightRetry(int x, int z) {
+        return isChunkGenerationPending(x, z, true);
+    }
+
+    private boolean isChunkGenerationPending(int x, int z, boolean allowOwnPopulationLocks) {
+        long ownIndex = chunkHash(x, z);
         // Shared completion bookkeeping can clear population flags while a generation
         // entry for its centre remains. Conservatively check both queues in the 3x3 area.
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
                 long centre = chunkHash(x + dx, z + dz);
                 if (chunkPopulationQueue.containsKey(centre) || chunkGenerationQueue.containsKey(centre)) {
+                    return true;
+                }
+                if (chunkPopulationLock.containsKey(centre)
+                        && (!allowOwnPopulationLocks || chunkPopulationLock.get(centre) != ownIndex)) {
                     return true;
                 }
             }
@@ -6500,7 +6510,7 @@ public class Level implements ChunkManager, Metadatable {
             return;
         }
         try {
-            server.getScheduler().scheduleAsyncTask(InternalPlugin.INSTANCE, new LightPopulationTask(this, chunk, retry));
+            LightPopulationTask.schedule(this, chunk, retry);
         } catch (RuntimeException | Error failure) {
             this.pauseChunkLightRetry(x, z);
             server.getLogger().error("Failed to schedule light retry for chunk " + x + ", " + z, failure);
