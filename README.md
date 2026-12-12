@@ -15,15 +15,14 @@
 ## Introduction
 Nukkit-MOT is a fork of [Nukkit](https://github.com/CloudburstMC/Nukkit) that provides multi-version support, compatibility with NetEase clients, and a well-established plugin ecosystem.
 
-Only interested in newer versions? You might want to try [Lumi](https://github.com/KoshakMineDEV/Lumi) or [PowerNukkitX](https://github.com/PowerNukkitX/PowerNukkitX)
-
-### What's new in Nukkit-MOT?
-1. Support for 1.1 – 1.26.70 version (you can set the minimum protocol in the config)
-2. Supports most entities with AI
-3. Support for the nether world and The Еnd
-4. Generation of dungeons and caves
-5. Support for vanilla commands
-6. Support for NetEase clients
+### Nukkit-MOT Features
+1. Support for versions 1.1 – 1.26.70 (you can set the minimum protocol in the config)
+2. Support for almost all vanilla blocks
+3. Support for most entities with AI
+4. Support for the Nether and The End
+5. Generation of dungeons, caves and other structures
+6. Support for vanilla commands
+7. Support for NetEase clients
 
 ## How to install?
 1. Install Java 21 or higher

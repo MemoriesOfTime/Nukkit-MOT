@@ -15,15 +15,14 @@
 ## 项目介绍
 Nukkit-MOT 是基于 [Nukkit](https://github.com/CloudburstMC/Nukkit) 的分支项目，具备多版本支持、网易客户端兼容以及良好的插件生态兼容性。
 
-只想玩新版本？不妨试试 [Lumi](https://github.com/KoshakMineDEV/Lumi) 或 [PowerNukkitX](https://github.com/PowerNukkitX/PowerNukkitX)
-
-### Nukkit-MOT 的新特性
+### Nukkit-MOT 特性
 1. 支持 1.1 – 1.26.70 版本（可在配置中设置最低协议版本）
-2. 支持大多数实体的AI
-3. 支持下界（Nether）和末地（The End）世界
-4. 生成地牢和洞穴
-5. 支持原版命令
-6. 支持网易客户端
+2. 支持几乎所有原版方块
+3. 支持大多数实体的 AI
+4. 支持下界和末地
+5. 生成地牢、洞穴和其他结构
+6. 支持原版命令
+7. 支持网易客户端
 
 ## 如何安装？
 1. 安装 Java 21 或更高版本
