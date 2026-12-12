@@ -1327,6 +1327,14 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         return item.canRelease() && useDuration > 0 && ticksUsed < useDuration;
     }
 
+    public boolean isConsumingItem() {
+        if (!this.isUsingItem() || this.inventory == null) {
+            return false;
+        }
+        Item held = this.inventory.getItemInHandFast();
+        return held != null && held.canRelease() && held.getUseDuration() > 0;
+    }
+
     public void setUsingItem(boolean value) {
         if (!value && this.crossbowInput != null) {
             this.crossbowInput.reset();
@@ -5235,6 +5243,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                         // strikes above a closing speed, and the spear does not slow the player down.
                         if (!UsingItemReceive.shouldKeepUsingDespiteStartSprinting(
                                 this.isJavaClient(), authHoldToUse, authStartUsingItem)
+                                && !this.isConsumingItem()
                                 && !(this.inventory != null && this.inventory.getItemInHandFast().isSpear())) {
                             this.setUsingItem(false);
                         }
@@ -5742,7 +5751,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                         break;
                 }
 
-                if (UsingItemReceive.shouldClearUsingOnUnhandledPlayerAction(this.isJavaClient(), playerActionPacket.action)) {
+                if (UsingItemReceive.shouldClearUsingOnUnhandledPlayerAction(this.isJavaClient(), playerActionPacket.action)
+                        && !this.isConsumingItem()) {
                     this.setUsingItem(false);
                 }
                 break;
