@@ -61,7 +61,7 @@ class SpawnerSelectedLightCellTest {
             Player player = mock(Player.class);
             player.y = 64;
             when(player.distanceSquared(any(Vector3.class))).thenCallRealMethod();
-            when(level.getEntities()).thenReturn(new Entity[]{player});
+            when(level.getPlayers()).thenReturn(Map.of(1L, player));
             when(level.getChunkEntities(anyInt(), anyInt(), eq(false))).thenReturn(Map.of());
             when(level.getBlock(any(Vector3.class))).thenReturn(new BlockAir());
             when(level.getBlockLightAt(0, 64, 0)).thenReturn(sourceLight);
