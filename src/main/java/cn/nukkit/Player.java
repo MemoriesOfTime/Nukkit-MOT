@@ -327,6 +327,37 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     // long map hashes all 64 bits and keeps the same off-thread write safety (ec6a5e297).
     public final Map<Long, Boolean> usedChunks = new Long2ObjectNonBlockingMap<>();
 
+    // Keep the public Map descriptor for plugins and avoid boxing long keys in the native path.
+    private boolean hasUsedChunk(long index) {
+        return this.usedChunks instanceof Long2ObjectNonBlockingMap<Boolean> chunks
+                && chunks.getClass() == Long2ObjectNonBlockingMap.class
+                ? chunks.containsKey(index) : this.usedChunks.containsKey(index);
+    }
+
+    private Boolean getUsedChunk(long index) {
+        return this.usedChunks instanceof Long2ObjectNonBlockingMap<Boolean> chunks
+                && chunks.getClass() == Long2ObjectNonBlockingMap.class
+                ? chunks.get(index) : this.usedChunks.get(index);
+    }
+
+    private void putUsedChunk(long index, Boolean value) {
+        if (this.usedChunks instanceof Long2ObjectNonBlockingMap<Boolean> chunks
+                && chunks.getClass() == Long2ObjectNonBlockingMap.class) {
+            chunks.put(index, value);
+        } else {
+            this.usedChunks.put(index, value);
+        }
+    }
+
+    private void removeUsedChunk(long index) {
+        if (this.usedChunks instanceof Long2ObjectNonBlockingMap<Boolean> chunks
+                && chunks.getClass() == Long2ObjectNonBlockingMap.class) {
+            chunks.remove(index);
+        } else {
+            this.usedChunks.remove(index);
+        }
+    }
+
     private int chunksSent = 0;
     // 异步回调会读取这两代次，写入方恒为主线程 / async callbacks read both epochs; the main thread is the only writer
     private volatile long chunkDeliveryEpoch;
@@ -1359,7 +1390,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         long sourceEpoch = this.chunkDeliveryEpoch;
         long sourceOrderEpoch = this.chunkOrderEpoch;
         long index = Level.chunkHash(x, z);
-        if (this.usedChunks.containsKey(index)) {
+        if (hasUsedChunk(index)) {
             // Only live entities have viewers; abandoning a chunk must not reload it from storage.
             for (Entity entity : level.getChunkEntities(x, z, false).values()) {
                 if (entity != this) {
@@ -1369,7 +1400,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 }
             }
 
-            this.usedChunks.remove(index);
+            removeUsedChunk(index);
             this.forgetColumnData(index);
         }
         level.unregisterChunkLoader(this, x, z);
@@ -1444,7 +1475,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         Level sourceLevel = this.level;
         long sourceEpoch = this.chunkDeliveryEpoch;
         long sourceOrderEpoch = this.chunkOrderEpoch;
-        boolean tracked = this.usedChunks.containsKey(index);
+        boolean tracked = hasUsedChunk(index);
         boolean submitted = false;
         ChunkSubmissionGuard previousGuard = this.chunkSubmissionGuard;
         this.chunkSubmissionGuard = new ChunkSubmissionGuard(packet, sourceLevel, sourceEpoch, index, tracked);
@@ -1460,7 +1491,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (!submitted || !isChunkSubmissionContextCurrent(sourceLevel, sourceEpoch, index, tracked)) {
             return;
         }
-        this.usedChunks.put(index, Boolean.TRUE);
+        putUsedChunk(index, Boolean.TRUE);
         this.chunksSent++;
 
         boolean pullShell = packet instanceof LevelChunkPacket levelChunk && levelChunk.requestSubChunks;
@@ -1497,7 +1528,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     private boolean isChunkSubmissionContextCurrent(Level sourceLevel, long sourceEpoch,
                                                      long index, boolean tracked) {
         return this.connected && this.level == sourceLevel && this.chunkDeliveryEpoch == sourceEpoch
-                && (!tracked || this.usedChunks.containsKey(index));
+                && (!tracked || hasUsedChunk(index));
     }
 
     /** 异步线程仅投递，主线程直接应用 / Async callers only enqueue; the main thread applies directly. */
@@ -1517,7 +1548,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (this.connected && this.level == retry.sourceLevel()
                 && this.chunkDeliveryEpoch == retry.deliveryEpoch()
                 && this.chunkOrderEpoch == retry.orderEpoch()
-                && this.usedChunks.get(retry.index()) == Boolean.FALSE) {
+                && getUsedChunk(retry.index()) == Boolean.FALSE) {
             this.loadQueue.add(retry.index());
         }
     }
@@ -1660,7 +1691,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 ++count;
 
                 try {
-                    this.usedChunks.put(index, Boolean.FALSE);
+                    putUsedChunk(index, Boolean.FALSE);
                     this.level.registerChunkLoader(this, chunkX, chunkZ, false);
 
                     // 异步区块加载:读取+解码在异步线程完成,区块由主线程 doTick 挂载后下一 tick 再发送,避免主线程同步读取磁盘
@@ -1996,7 +2027,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     private void classifyChunkForFov(long index, int dx, int dz, double dirX, double dirZ, double cosFov,
                                      LongArrayList inFov, LongArrayList outFov, Long2ObjectOpenHashMap<Boolean> lastChunk) {
-        if (this.usedChunks.get(index) != Boolean.TRUE) {
+        if (getUsedChunk(index) != Boolean.TRUE) {
             if (isChunkInFov(dx, dz, dirX, dirZ, cosFov)) {
                 inFov.add(index);
             } else {
@@ -8805,7 +8836,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                         continue;
                     }
                     long index = Level.chunkHash(chunkX + X, chunkZ + Z);
-                    if (!this.usedChunks.containsKey(index) || !this.usedChunks.get(index)) {
+                    if (!Boolean.TRUE.equals(getUsedChunk(index))) {
                         return false;
                     }
                     if (!this.isColumnDataReady(index, tick)) {
@@ -9429,7 +9460,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     @Override
     public void onChunkChanged(FullChunk chunk) {
         long index = Level.chunkHash(chunk.getX(), chunk.getZ());
-        this.usedChunks.remove(index);
+        removeUsedChunk(index);
         this.forgetColumnData(index);
     }
 
