@@ -12,12 +12,12 @@ import cn.nukkit.level.format.anvil.util.BlockStorage;
 import cn.nukkit.level.format.anvil.util.NibbleArray;
 import cn.nukkit.level.format.leveldb.BlockStateMapping;
 import cn.nukkit.level.format.leveldb.updater.BlockStateUpdaterVanilla;
-import cn.nukkit.level.util.BitArray;
-import cn.nukkit.level.util.BitArrayVersion;
-import cn.nukkit.level.util.PalettedBlockStorage;
+import cn.nukkit.level.util.*;
 import cn.nukkit.math.BlockVector3;
+import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.utils.BinaryStream;
+import cn.nukkit.utils.Hash;
 import cn.nukkit.utils.ThreadCache;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
@@ -25,7 +25,6 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufInputStream;
 import io.netty.buffer.ByteBufOutputStream;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
-import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.ints.IntSet;
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
@@ -36,6 +35,7 @@ import java.io.IOException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.StampedLock;
 
 import static cn.nukkit.level.format.leveldb.LevelDBConstants.SUB_CHUNK_SIZE;
 
@@ -52,6 +52,71 @@ public class StateBlockStorage {
 
     private static final int SECTION_SIZE = 16 * 16 * 16;
     private static final int MAX_VAR_INT_BYTES = 5;
+    private static final int MAX_CACHED_PALETTE_ENTRIES = 512;
+    private static final int LINEAR_PALETTE_LOOKUP_LIMIT = 8;
+
+    private static final ThreadLocal<NetworkScratch> NETWORK_SCRATCH = new ThreadLocal<>();
+
+    private static NetworkScratch acquireScratch() {
+        NetworkScratch scratch = NETWORK_SCRATCH.get();
+        if (scratch != null) {
+            NETWORK_SCRATCH.set(null);
+            return scratch;
+        }
+        return new NetworkScratch();
+    }
+
+    private static void releaseScratch(NetworkScratch scratch) {
+        if (scratch.retainable() && NETWORK_SCRATCH.get() == null) {
+            NETWORK_SCRATCH.set(scratch);
+        }
+    }
+
+    private static final class NetworkScratch {
+        int[] networkIds = new int[32];
+        int[] networkIndex = new int[32];
+        int[] networkPalette = new int[32];
+        Int2IntOpenHashMap paletteLookup;
+
+        int[] ensureIds(int size) {
+            if (networkIds.length < size) {
+                networkIds = new int[Math.max(size, networkIds.length << 1)];
+            }
+            return networkIds;
+        }
+
+        int[] ensureIndex(int size) {
+            if (networkIndex.length < size) {
+                networkIndex = new int[Math.max(size, networkIndex.length << 1)];
+            }
+            Arrays.fill(networkIndex, 0, size, -1);
+            return networkIndex;
+        }
+
+        int[] ensurePalette(int size) {
+            if (networkPalette.length < size) {
+                networkPalette = new int[Math.max(size, networkPalette.length << 1)];
+            }
+            return networkPalette;
+        }
+
+        Int2IntOpenHashMap lookup() {
+            if (paletteLookup == null) {
+                paletteLookup = new Int2IntOpenHashMap(32);
+                paletteLookup.defaultReturnValue(-1);
+            } else {
+                paletteLookup.clear();
+            }
+            return paletteLookup;
+        }
+
+        boolean retainable() {
+            return networkIds.length <= MAX_CACHED_PALETTE_ENTRIES
+                    && networkIndex.length <= MAX_CACHED_PALETTE_ENTRIES
+                    && networkPalette.length <= MAX_CACHED_PALETTE_ENTRIES + 1
+                    && (paletteLookup == null || paletteLookup.size() <= MAX_CACHED_PALETTE_ENTRIES);
+        }
+    }
 
     // No chunk/provider references. Limit retained serialized bytes across all loaded sections/versions.
     private static final Cache<Long, NetworkEntry> NETWORK_BYTES = Caffeine.newBuilder()
@@ -62,7 +127,16 @@ public class StateBlockStorage {
 
     private List<BlockStateSnapshot> palette;
     private BitArray bitArray;
+    private volatile boolean shared;
     // Snapshot acknowledgements must also notice public storage mutations that bypass section setters.
+
+    /**
+     * 单元与调色板的发布锁:写独占,读乐观,仅观测到并发写时退化为共享读。
+     * <p>
+     * Publication lock for cells and palette: exclusive writes, optimistic reads that fall
+     * back to the shared lock only when a writer was observed.
+     */
+    private final StampedLock cellsLock = new StampedLock();
 
     /**
      * Bumped by every change of the stored states. Whoever read cells together with a version knows
@@ -136,6 +210,15 @@ public class StateBlockStorage {
     }
 
     public synchronized void readFromStorage(ByteBuf buffer, ChunkBuilder chunkBuilder) {
+        long stamp = this.cellsLock.writeLock();
+        try {
+            this.readFromStorageLocked(buffer, chunkBuilder);
+        } finally {
+            this.cellsLock.unlockWrite(stamp);
+        }
+    }
+
+    private void readFromStorageLocked(ByteBuf buffer, ChunkBuilder chunkBuilder) {
         this.version++;
         short header = buffer.readUnsignedByte();
 
@@ -143,6 +226,7 @@ public class StateBlockStorage {
             return;
         }
 
+        this.ensureWritable();
         this.palette.clear();
         this.version++;
 
@@ -200,6 +284,8 @@ public class StateBlockStorage {
                         if (Nukkit.DEBUG > 1 && blockState.getRuntimeId() == BlockStateMapping.get().getDefaultRuntimeId()) {
                             log.info("[{}] Chunk contains unknown block {}  => {}", chunkBuilder.debugString(), state, updatedState);
                         }
+                    } else if (BlockStateUpdaterVanilla.needsBorderConnectionRecompute(state)) {
+                        chunkBuilder.needsLegacyConnectionFix();
                     }
 
                     if (Nukkit.DEBUG > 1 && this.palette.contains(blockState)) {
@@ -224,16 +310,88 @@ public class StateBlockStorage {
     }
 
     public BlockStateSnapshot getBlockState(int index) {
-        return this.palette.get(this.bitArray.get(index));
+        // 乐观读:无竞争时零锁开销,只有读到 grow/compress/readFromStorage 重塑的中间态才加锁重读。
+        // Optimistic read: no locking when uncontended; a mid-rebuild state from grow/compress/
+        // readFromStorage re-reads under the lock.
+        long stamp = this.cellsLock.tryOptimisticRead();
+        try {
+            List<BlockStateSnapshot> palette = this.palette;
+            int paletteIndex = this.bitArray.get(index);
+            if (paletteIndex >= 0 && paletteIndex < palette.size()) {
+                BlockStateSnapshot snapshot = palette.get(paletteIndex);
+                if (snapshot != null && this.cellsLock.validate(stamp)) {
+                    return snapshot;
+                }
+            }
+        } catch (IndexOutOfBoundsException ignored) {
+            // A rebuild shrank the palette under this read; the locked path reports any real error.
+        }
+        return this.getBlockStateLocked(index);
+    }
+
+    private BlockStateSnapshot getBlockStateLocked(int index) {
+        long stamp = this.cellsLock.readLock();
+        try {
+            return this.palette.get(this.bitArray.get(index));
+        } finally {
+            this.cellsLock.unlockRead(stamp);
+        }
     }
 
     public BlockStateSnapshot getBlockState(int x, int y, int z) {
         return this.getBlockState(elementIndex(x, y, z));
     }
 
+    /**
+     * 调色板是否可能含指定 legacy id，已替换的条目可能残留。
+     * <p>
+     * Whether the palette may hold {@code legacyId}; replaced entries can linger.
+     */
+    public boolean paletteMayContain(int legacyId) {
+        long stamp = this.cellsLock.readLock();
+        try {
+            List<BlockStateSnapshot> palette = this.palette;
+            for (int i = 0, size = palette.size(); i < size; i++) {
+                BlockStateSnapshot state = palette.get(i);
+                if (state != null && state.getLegacyId() == legacyId) {
+                    return true;
+                }
+            }
+            return false;
+        } finally {
+            this.cellsLock.unlockRead(stamp);
+        }
+    }
+
     public int get(int index) {
-        BlockStateSnapshot snapshot = this.palette.get(this.bitArray.get(index));
-        return snapshot.getLegacyId() << Block.DATA_BITS | snapshot.getLegacyData();
+        long stamp = this.cellsLock.tryOptimisticRead();
+        try {
+            List<BlockStateSnapshot> palette = this.palette;
+            int paletteIndex = this.bitArray.get(index);
+            if (paletteIndex >= 0 && paletteIndex < palette.size()) {
+                BlockStateSnapshot snapshot = palette.get(paletteIndex);
+                if (snapshot != null) {
+                    int legacyId = snapshot.getLegacyId();
+                    int legacyData = snapshot.getLegacyData();
+                    if (this.cellsLock.validate(stamp)) {
+                        return legacyId << Block.DATA_BITS | legacyData;
+                    }
+                }
+            }
+        } catch (IndexOutOfBoundsException ignored) {
+            // A rebuild shrank the palette under this read; the locked path reports any real error.
+        }
+        return this.getLocked(index);
+    }
+
+    private int getLocked(int index) {
+        long stamp = this.cellsLock.readLock();
+        try {
+            BlockStateSnapshot snapshot = this.palette.get(this.bitArray.get(index));
+            return snapshot.getLegacyId() << Block.DATA_BITS | snapshot.getLegacyData();
+        } finally {
+            this.cellsLock.unlockRead(stamp);
+        }
     }
 
     public int get(int x, int y, int z) {
@@ -245,7 +403,9 @@ public class StateBlockStorage {
     }
 
     public synchronized void set(int index, BlockStateSnapshot value) {
+        long stamp = this.cellsLock.writeLock();
         try {
+            this.ensureWritable();
             int paletteIndex = this.getOrAdd(value);
             this.bitArray.set(index, paletteIndex);
             if(this.blockIds != null && this.blockData != null) {
@@ -256,6 +416,7 @@ public class StateBlockStorage {
             throw new IllegalArgumentException("Unable to set value: " + value + ", palette: " + palette, e);
         } finally {
             this.version++;
+            this.cellsLock.unlockWrite(stamp);
         }
     }
 
@@ -282,8 +443,10 @@ public class StateBlockStorage {
     }
 
     public synchronized void writeTo(GameVersion protocol, BinaryStream stream, boolean antiXray) {
-        if (!this.networkCacheable || getClass() != StateBlockStorage.class || protocol.getProtocol() < ProtocolInfo.v1_20_0_23
-                || protocol.getProtocol() > ProtocolInfo.v1_26_50) {
+        // No upper protocol bound: from v1_16_100 on the layer bytes depend on the protocol only through the
+        // block palette, the hash-ID mode and the network ids, and all three are part of the cache key below.
+        // A future protocol that changes the layer encoding itself must add its own key component.
+        if (!this.networkCacheable || getClass() != StateBlockStorage.class || protocol.getProtocol() < ProtocolInfo.v1_20_0_23) {
             this.writeToUncached(protocol, stream, antiXray);
             return;
         }
@@ -293,52 +456,64 @@ public class StateBlockStorage {
             this.writeToUncached(protocol, stream, antiXray);
             return;
         }
-        for (BlockStateSnapshot state : this.palette) {
+        int paletteSize = this.palette.size();
+        GameVersion mappingVersion = BlockStateMapping.get().getVersion();
+        for (int i = 0; i < paletteSize; i++) {
+            BlockStateSnapshot state = this.palette.get(i);
             // Foreign-version snapshots may resolve legacy IDs through a replaceable live mapper on every read.
             // Null entries keep the lazy per-cell read of the uncoded path instead of failing the id precompute.
             if (state == null || state.getClass() != BlockStateSnapshot.class
-                    || state.getVersion() != BlockStateMapping.get().getVersion()) {
+                    || state.getVersion() != mappingVersion) {
                 this.writeToUncached(protocol, stream, antiXray);
                 return;
             }
         }
         boolean useHash = GlobalBlockPalette.shouldUseHashedBlockNetworkIds(protocol);
-        int[] networkIds = new int[this.palette.size()];
-        for (int i = 0; i < networkIds.length; i++) {
-            BlockStateSnapshot state = this.palette.get(i);
-            networkIds[i] = networkId(blockPalette, useHash, antiXray,
-                    state.getLegacyId() << Block.DATA_BITS | state.getLegacyData());
-        }
-        BitArrayVersion cellsVersion = this.bitArray.getVersion();
-        int[] cells = this.bitArray.getWords();
-        // V0 keeps its only index in SingletonBitArray.value while getWords() stays empty.
-        boolean singleton = cellsVersion == BitArrayVersion.V0;
-        int singletonIndex = singleton ? this.bitArray.get(0) : 0;
-        // 内容寻址:cells 词表(或 V0 单值)加逐调色板项网络 ID 完全决定编码字节,与对象身份无关;
-        // 命中以逐词比对确认,指纹碰撞不可能误命中。
-        // <p>
-        // Content addressing: the cell words (or V0 singleton) plus per-entry network ids fully
-        // determine the encoded bytes; every hit is confirmed word-by-word, so a collision never mis-hits.
-        long fingerprint = contentFingerprint(cellsVersion, singletonIndex, cells, networkIds, blockPalette, paletteVersion, useHash);
-        // Caffeine's atomic load also coalesces concurrent cold requests from independent async copies.
-        NetworkEntry entry = NETWORK_BYTES.get(fingerprint, ignored -> {
-            BinaryStream encoded = ThreadCache.acquireBinaryStream();
-            try {
-                this.writeToUncached(protocol, encoded, antiXray, blockPalette, useHash, networkIds);
-                return new NetworkEntry(cellsVersion, singletonIndex, cells, networkIds, encoded.getBuffer(),
-                        blockPalette, paletteVersion, useHash);
-            } finally {
-                ThreadCache.releaseBinaryStream(encoded);
+        NetworkScratch scratch = acquireScratch();
+        try {
+            int[] networkIds = scratch.ensureIds(paletteSize);
+            for (int i = 0; i < paletteSize; i++) {
+                BlockStateSnapshot state = this.palette.get(i);
+                networkIds[i] = networkId(blockPalette, useHash, antiXray, state);
             }
-        });
-        if (blockPalette.getNetworkVersion() != paletteVersion
-                || GlobalBlockPalette.shouldUseHashedBlockNetworkIds(protocol) != useHash
-                || !entry.matches(cellsVersion, singletonIndex, cells, networkIds, blockPalette, paletteVersion, useHash)) {
-            NETWORK_BYTES.invalidate(fingerprint);
-            this.writeToUncached(protocol, stream, antiXray);
-            return;
+            BitArrayVersion cellsVersion = this.bitArray.getVersion();
+            int[] cells = this.bitArray.getWords();
+            // V0 keeps its only index in SingletonBitArray.value while getWords() stays empty.
+            boolean singleton = cellsVersion == BitArrayVersion.V0;
+            int singletonIndex = singleton ? this.bitArray.get(0) : 0;
+            // 内容寻址:cells 词表(或 V0 单值)加逐调色板项网络 ID 完全决定编码字节,与对象身份无关;
+            // 命中以逐词比对确认,指纹碰撞不可能误命中。
+            // <p>
+            // Content addressing: the cell words (or V0 singleton) plus per-entry network ids fully
+            // determine the encoded bytes; every hit is confirmed word-by-word, so a collision never mis-hits.
+            Long fingerprint = contentFingerprint(cellsVersion, singletonIndex, cells, networkIds, paletteSize,
+                    blockPalette, paletteVersion, useHash);
+            NetworkEntry entry = NETWORK_BYTES.getIfPresent(fingerprint);
+            if (entry == null) {
+                // Caffeine's atomic load coalesces concurrent cold requests from independent async copies.
+                entry = NETWORK_BYTES.get(fingerprint, ignored -> {
+                    BinaryStream encoded = ThreadCache.acquireBinaryStream();
+                    try {
+                        this.writeToUncached(protocol, encoded, antiXray, blockPalette, useHash, networkIds, paletteSize, scratch);
+                        return new NetworkEntry(cellsVersion, singletonIndex, cells, networkIds, paletteSize,
+                                encoded.getBuffer(), blockPalette, paletteVersion, useHash);
+                    } finally {
+                        ThreadCache.releaseBinaryStream(encoded);
+                    }
+                });
+            }
+            if (blockPalette.getNetworkVersion() != paletteVersion
+                    || GlobalBlockPalette.shouldUseHashedBlockNetworkIds(protocol) != useHash
+                    || !entry.matches(cellsVersion, singletonIndex, cells, networkIds, paletteSize,
+                    blockPalette, paletteVersion, useHash)) {
+                NETWORK_BYTES.invalidate(fingerprint);
+                this.writeToUncached(protocol, stream, antiXray, blockPalette, useHash, null, 0, scratch);
+                return;
+            }
+            stream.put(entry.bytes);
+        } finally {
+            releaseScratch(scratch);
         }
-        stream.put(entry.bytes);
     }
 
     private void writeToUncached(GameVersion protocol, BinaryStream stream, boolean antiXray) {
@@ -346,13 +521,19 @@ public class StateBlockStorage {
                 ? GlobalBlockPalette.getPaletteByProtocol(protocol) : null;
         boolean useHash = protocol.getProtocol() >= ProtocolInfo.v1_16_100
                 && GlobalBlockPalette.shouldUseHashedBlockNetworkIds(protocol);
-        this.writeToUncached(protocol, stream, antiXray, blockPalette, useHash, null);
+        NetworkScratch scratch = acquireScratch();
+        try {
+            this.writeToUncached(protocol, stream, antiXray, blockPalette, useHash, null, 0, scratch);
+        } finally {
+            releaseScratch(scratch);
+        }
     }
 
     private void writeToUncached(GameVersion protocol, BinaryStream stream, boolean antiXray,
-                                 BlockPalette blockPalette, boolean useHash, int[] networkIds) {
-        if (protocol.getProtocol() >= ProtocolInfo.v1_16_100 && this.palette.size() > 4) {
-            writeSizedNetworkPalette(stream, antiXray, blockPalette, useHash, networkIds);
+                                 BlockPalette blockPalette, boolean useHash, int[] networkIds,
+                                 int networkIdCount, NetworkScratch scratch) {
+        if (protocol.getProtocol() >= ProtocolInfo.v1_16_100 && getClass() == StateBlockStorage.class) {
+            writeSizedNetworkPalette(stream, antiXray, blockPalette, useHash, networkIds, networkIdCount, scratch);
             return;
         }
         PalettedBlockStorage palettedBlockStorage = protocol.getProtocol() >= ProtocolInfo.v1_16_100
@@ -369,8 +550,7 @@ public class StateBlockStorage {
             // The network palette index a cell gets depends only on its state and on which states came first,
             // so it is resolved once per storage palette entry as well; -1 marks an entry not met yet.
             int paletteSize = this.palette.size();
-            int[] networkIndex = new int[paletteSize];
-            Arrays.fill(networkIndex, -1);
+            int[] networkIndex = scratch.ensureIndex(paletteSize);
             for (int i = 0; i < SECTION_SIZE; i++) {
                 int local = this.bitArray.get(i);
                 if (local >= 0 && local < paletteSize) {
@@ -379,9 +559,8 @@ public class StateBlockStorage {
                         palettedBlockStorage.setPaletteIndex(i, known);
                     } else {
                         BlockStateSnapshot snapshot = this.palette.get(local);
-                        int networkId = networkIds != null ? networkIds[local]
-                                : networkId(blockPalette, useHash, antiXray,
-                                snapshot.getLegacyId() << Block.DATA_BITS | snapshot.getLegacyData());
+                        int networkId = networkIds != null && local < networkIdCount ? networkIds[local]
+                                : networkId(blockPalette, useHash, antiXray, snapshot);
                         networkIndex[local] = palettedBlockStorage.setBlockReturningIndex(i, networkId);
                     }
                 } else {
@@ -405,6 +584,60 @@ public class StateBlockStorage {
         palettedBlockStorage.writeTo(stream);
     }
 
+    private static int networkId(BlockPalette blockPalette, boolean useHash, boolean antiXray, BlockStateSnapshot snapshot) {
+        int fullId = snapshot.getLegacyId() << Block.DATA_BITS | snapshot.getLegacyData();
+        int id = fullId >> Block.DATA_BITS;
+        if (antiXray && id >= 0 && id < Block.MAX_BLOCK_ID && Level.xrayableBlocks[id]) {
+            return networkId(blockPalette, useHash, true, Block.STONE << Block.DATA_BITS);
+        }
+        // 同版本快照保留完整网络状态；legacy meta 无法表达新增的连接属性。
+        // Matching snapshots retain the full network state; legacy meta cannot express newer connection properties.
+        if (!snapshot.isCustom() && snapshot.getVersion() == blockPalette.getGameVersion()) {
+            if (!useHash) {
+                return snapshot.getRuntimeId();
+            }
+            int meta = fullId & Block.DATA_MASK;
+            if (blockPalette.getRuntimeId(id, meta) == snapshot.getRuntimeId()) {
+                return blockPalette.getHashId(id, meta);
+            }
+            return Hash.hashBlock(toCompoundTag(snapshot.getVanillaState()));
+        }
+        if (!snapshot.isCustom() && blockPalette.getGameVersion() == GameVersion.V1_26_60 && has12660State(id)) {
+            CompoundTag state = toCompoundTag(snapshot.getVanillaState());
+            if (useHash) {
+                return Hash.hashBlock(state);
+            }
+            int runtimeId = blockPalette.getRuntimeId(state);
+            if (runtimeId != -1) {
+                return runtimeId;
+            }
+        }
+        return networkId(blockPalette, useHash, false, fullId);
+    }
+
+    private static boolean has12660State(int id) {
+        return id == Block.FIRE || id == Block.SOUL_FIRE || id == Block.REDSTONE_WIRE || id == Block.CHORUS_PLANT;
+    }
+
+    private static CompoundTag toCompoundTag(NbtMap state) {
+        CompoundTag states = new CompoundTag();
+        for (var entry : state.getCompound("states").entrySet()) {
+            Object value = entry.getValue();
+            if (value instanceof Byte number) {
+                states.putByte(entry.getKey(), number);
+            } else if (value instanceof Integer number) {
+                states.putInt(entry.getKey(), number);
+            } else if (value instanceof String string) {
+                states.putString(entry.getKey(), string);
+            } else {
+                throw new IllegalArgumentException("Unsupported block state property: " + entry.getKey());
+            }
+        }
+        return new CompoundTag()
+                .putString("name", state.getString("name"))
+                .putCompound("states", states);
+    }
+
     private static int networkId(BlockPalette blockPalette, boolean useHash, boolean antiXray, int fullId) {
         int id = fullId >> Block.DATA_BITS;
         int meta = fullId & Block.DATA_MASK;
@@ -416,71 +649,206 @@ public class StateBlockStorage {
     }
 
     /**
-     * Discover the emitted palette before allocating cell words. Growing V2 through every intermediate
-     * width allocates another 4096-cell array and copies all cells at each boundary. Keep the original
-     * first-use ordering, air at index zero, alias merging and minimum V2 width on the wire.
+     * Discover the emitted palette using thread-local scratch arrays and pack 32-bit cell words directly
+     * into the output stream without intermediate BitArray/int[]/IntArrayList/Int2IntOpenHashMap allocations.
+     * Keeps the original first-use ordering, air at index zero, alias merging and minimum V2 width on the wire.
      */
     private void writeSizedNetworkPalette(BinaryStream stream, boolean antiXray,
-                                         BlockPalette blockPalette, boolean useHash, int[] networkIds) {
-        int[] networkIndex = new int[this.palette.size()];
-        Arrays.fill(networkIndex, -1);
-        IntArrayList networkPalette = new IntArrayList(16);
-        Int2IntOpenHashMap paletteIndex = new Int2IntOpenHashMap(16);
-        paletteIndex.defaultReturnValue(-1);
+                                          BlockPalette blockPalette, boolean useHash,
+                                          int[] networkIds, int networkIdCount, NetworkScratch scratch) {
+        int paletteSize = this.palette.size();
         int air = useHash ? blockPalette.getHashId(0, 0) : blockPalette.getRuntimeId(0, 0);
-        networkPalette.add(air);
-        paletteIndex.put(air, 0);
 
-        int remaining = networkIndex.length;
-        for (int i = 0; i < SECTION_SIZE; i++) {
-            int local = this.bitArray.get(i);
-            if (local < 0 || local >= networkIndex.length) {
-                get(i); // Preserve the original palette-read exception for corrupt cell indices.
-            }
-            if (networkIndex[local] >= 0) {
-                continue;
+        if (this.bitArray.getClass() == SingletonBitArray.class && this.bitArray.size() == SECTION_SIZE) {
+            int local = this.bitArray.get(0);
+            if (local < 0 || local >= paletteSize) {
+                get(0);
             }
             BlockStateSnapshot snapshot = this.palette.get(local);
-            int id = networkIds != null ? networkIds[local]
+            int id = networkIds != null && local < networkIdCount ? networkIds[local]
                     : networkId(blockPalette, useHash, antiXray,
                     snapshot.getLegacyId() << Block.DATA_BITS | snapshot.getLegacyData());
-            int index = paletteIndex.get(id);
-            if (index < 0) {
-                index = networkPalette.size();
-                networkPalette.add(id);
-                paletteIndex.put(id, index);
+            stream.putByte((byte) getPaletteHeader(BitArrayVersion.V2, true));
+            stream.reserve(256 * Integer.BYTES + 3 * MAX_VAR_INT_BYTES);
+            int fillWord = id == air ? 0 : 0x55555555;
+            for (int w = 0; w < 256; w++) {
+                stream.putLInt(fillWord);
             }
-            networkIndex[local] = index;
-            if (--remaining == 0) {
-                break;
+            if (id == air) {
+                stream.putVarInt(1);
+                stream.putVarInt(air);
+            } else {
+                stream.putVarInt(2);
+                stream.putVarInt(air);
+                stream.putVarInt(id);
+            }
+            return;
+        }
+
+        int[] networkIndex = scratch.ensureIndex(paletteSize);
+        int[] networkPalette = scratch.ensurePalette(Math.max(2, paletteSize + 1));
+        networkPalette[0] = air;
+        int networkPaletteSize = 1;
+        Int2IntOpenHashMap paletteLookup = null;
+
+        Class<?> bitArrayClass = this.bitArray.getClass();
+        boolean directWords = (bitArrayClass == Pow2BitArray.class || bitArrayClass == PaddedBitArray.class)
+                && this.bitArray.size() == SECTION_SIZE;
+        int[] srcWords = directWords ? this.bitArray.getWords() : null;
+        int srcBits = directWords ? this.bitArray.getVersion().getId() : 0;
+        int srcEntries = directWords ? 32 / srcBits : 0;
+        int srcMask = directWords ? this.bitArray.getVersion().getMaxEntryValue() : 0;
+
+        int remaining = paletteSize;
+        if (directWords) {
+            int cellIndex = 0;
+            outer:
+            for (int sw = 0; sw < srcWords.length && cellIndex < SECTION_SIZE; sw++) {
+                int srcWord = srcWords[sw];
+                int limit = Math.min(SECTION_SIZE, cellIndex + srcEntries);
+                while (cellIndex < limit) {
+                    int local = srcWord & srcMask;
+                    srcWord >>>= srcBits;
+                    if (local < 0 || local >= paletteSize) {
+                        get(cellIndex); // Preserve the original palette-read exception for corrupt cell indices.
+                    }
+                    if (networkIndex[local] < 0) {
+                        networkPaletteSize = assignNetworkPaletteSlot(local, antiXray, blockPalette, useHash,
+                                networkIds, networkIdCount, networkIndex, networkPalette, networkPaletteSize,
+                                paletteLookup, scratch);
+                        if (paletteLookup == null && networkPaletteSize > LINEAR_PALETTE_LOOKUP_LIMIT) {
+                            paletteLookup = scratch.paletteLookup;
+                        }
+                        if (--remaining == 0) {
+                            break outer;
+                        }
+                    }
+                    cellIndex++;
+                }
+            }
+        } else {
+            for (int i = 0; i < SECTION_SIZE; i++) {
+                int local = this.bitArray.get(i);
+                if (local < 0 || local >= paletteSize) {
+                    get(i); // Preserve the original palette-read exception for corrupt cell indices.
+                }
+                if (networkIndex[local] >= 0) {
+                    continue;
+                }
+                networkPaletteSize = assignNetworkPaletteSlot(local, antiXray, blockPalette, useHash,
+                        networkIds, networkIdCount, networkIndex, networkPalette, networkPaletteSize,
+                        paletteLookup, scratch);
+                if (paletteLookup == null && networkPaletteSize > LINEAR_PALETTE_LOOKUP_LIMIT) {
+                    paletteLookup = scratch.paletteLookup;
+                }
+                if (--remaining == 0) {
+                    break;
+                }
             }
         }
 
         BitArrayVersion version = BitArrayVersion.V2;
-        while (networkPalette.size() - 1 > version.getMaxEntryValue()) {
+        while (networkPaletteSize - 1 > version.getMaxEntryValue()) {
             version = version.next();
         }
-        BitArray words = version.createPalette(SECTION_SIZE);
-        for (int i = 0; i < SECTION_SIZE; i++) {
-            int local = this.bitArray.get(i);
-            if (local < 0 || local >= networkIndex.length) {
-                get(i); // Also validate cells beyond an early palette-discovery exit.
-            }
-            words.set(i, networkIndex[local]);
-        }
+        int outWordCount = version.getWordsForSize(SECTION_SIZE);
+        int dstBits = version.getId();
+        int dstEntries = 32 / dstBits;
 
-        int[] packedWords = words.getWords();
-        stream.putByte((byte) getPaletteHeader(version, true));
-        int wordBytes = Math.multiplyExact(packedWords.length, Integer.BYTES);
-        int paletteBytes = Math.multiplyExact(Math.addExact(networkPalette.size(), 1), MAX_VAR_INT_BYTES);
-        stream.reserve(Math.addExact(wordBytes, paletteBytes));
-        for (int word : packedWords) {
-            stream.putLInt(word);
+        int streamStart = stream.getCount();
+        try {
+            stream.putByte((byte) getPaletteHeader(version, true));
+            int wordBytes = Math.multiplyExact(outWordCount, Integer.BYTES);
+            int paletteBytes = Math.multiplyExact(Math.addExact(networkPaletteSize, 1), MAX_VAR_INT_BYTES);
+            stream.reserve(Math.addExact(wordBytes, paletteBytes));
+
+            int cellIndex = 0;
+            if (directWords) {
+                int srcWordIdx = 0;
+                int srcSlot = 0;
+                int srcWord = srcWords[0];
+                for (int w = 0; w < outWordCount; w++) {
+                    int outWord = 0;
+                    int dstShift = 0;
+                    int limit = Math.min(SECTION_SIZE, cellIndex + dstEntries);
+                    while (cellIndex < limit) {
+                        if (srcSlot == srcEntries) {
+                            srcWord = srcWords[++srcWordIdx];
+                            srcSlot = 0;
+                        }
+                        int local = srcWord & srcMask;
+                        srcWord >>>= srcBits;
+                        srcSlot++;
+                        if (local < 0 || local >= paletteSize) {
+                            get(cellIndex); // Also validate cells beyond an early palette-discovery exit.
+                        }
+                        outWord |= networkIndex[local] << dstShift;
+                        dstShift += dstBits;
+                        cellIndex++;
+                    }
+                    stream.putLInt(outWord);
+                }
+            } else {
+                for (int w = 0; w < outWordCount; w++) {
+                    int outWord = 0;
+                    int dstShift = 0;
+                    int limit = Math.min(SECTION_SIZE, cellIndex + dstEntries);
+                    while (cellIndex < limit) {
+                        int local = this.bitArray.get(cellIndex);
+                        if (local < 0 || local >= paletteSize) {
+                            get(cellIndex); // Also validate cells beyond an early palette-discovery exit.
+                        }
+                        outWord |= networkIndex[local] << dstShift;
+                        dstShift += dstBits;
+                        cellIndex++;
+                    }
+                    stream.putLInt(outWord);
+                }
+            }
+
+            stream.putVarInt(networkPaletteSize);
+            for (int i = 0; i < networkPaletteSize; i++) {
+                stream.putVarInt(networkPalette[i]);
+            }
+        } catch (RuntimeException | Error failure) {
+            stream.setCount(streamStart);
+            throw failure;
         }
-        stream.putVarInt(networkPalette.size());
-        for (int i = 0; i < networkPalette.size(); i++) {
-            stream.putVarInt(networkPalette.getInt(i));
+    }
+
+    private int assignNetworkPaletteSlot(int local, boolean antiXray, BlockPalette blockPalette, boolean useHash,
+                                         int[] networkIds, int networkIdCount, int[] networkIndex,
+                                         int[] networkPalette, int networkPaletteSize,
+                                         Int2IntOpenHashMap paletteLookup, NetworkScratch scratch) {
+        BlockStateSnapshot snapshot = this.palette.get(local);
+        int id = networkIds != null && local < networkIdCount ? networkIds[local]
+                : networkId(blockPalette, useHash, antiXray,
+                snapshot.getLegacyId() << Block.DATA_BITS | snapshot.getLegacyData());
+        int index = -1;
+        if (paletteLookup != null) {
+            index = paletteLookup.get(id);
+        } else {
+            for (int p = 0; p < networkPaletteSize; p++) {
+                if (networkPalette[p] == id) {
+                    index = p;
+                    break;
+                }
+            }
         }
+        if (index < 0) {
+            index = networkPaletteSize++;
+            networkPalette[index] = id;
+            if (paletteLookup != null) {
+                paletteLookup.put(id, index);
+            } else if (networkPaletteSize > LINEAR_PALETTE_LOOKUP_LIMIT) {
+                Int2IntOpenHashMap map = scratch.lookup();
+                for (int p = 0; p < networkPaletteSize; p++) {
+                    map.put(networkPalette[p], p);
+                }
+            }
+        }
+        networkIndex[local] = index;
+        return networkPaletteSize;
     }
 
     private void grow(BitArrayVersion version) {
@@ -498,6 +866,12 @@ public class StateBlockStorage {
     }
 
     /**
+     * 调用方须已持有 cellsLock 写锁:公共 {@link #compress()} 会重入不可重入的写锁而死锁,
+     * 容量耗尽只能走 {@link #compressLocked()}。
+     * <p>
+     * Callers must already hold the cellsLock write lock: the public {@link #compress()} would
+     * re-enter the non-reentrant write lock and deadlock, so exhaustion goes to {@link #compressLocked()}.
+     *
      * @return palette index
      */
     private int getOrAdd(BlockStateSnapshot snapshot) {
@@ -506,18 +880,25 @@ public class StateBlockStorage {
             return index;
         }
 
-        index = this.palette.size();
-        BitArrayVersion version = this.bitArray.getVersion();
-        if (index > version.getMaxEntryValue()) {
+        boolean compressed = false;
+        while (true) {
+            index = this.palette.size();
+            BitArrayVersion version = this.bitArray.getVersion();
+            if (index <= version.getMaxEntryValue()) {
+                this.palette.add(snapshot);
+                return index;
+            }
             BitArrayVersion next = version.next();
             if (next != null) {
                 this.grow(next);
-            } else if (!this.compress()) {
+            } else if (compressed || !this.compressLocked()) {
                 throw new IndexOutOfBoundsException("too many elements");
+            } else {
+                // 压缩重建了调色板与位阵,压缩前算出的插入点与位宽已失效,交给循环头重算。
+                // Compression rebuilt palette and cells, so the loop head recomputes both.
+                compressed = true;
             }
         }
-        this.palette.add(snapshot);
-        return index;
     }
 
     public boolean isEmpty() {
@@ -572,6 +953,15 @@ public class StateBlockStorage {
      * @return dirty
      */
     public synchronized boolean compress() {
+        long stamp = this.cellsLock.writeLock();
+        try {
+            return this.compressLocked();
+        } finally {
+            this.cellsLock.unlockWrite(stamp);
+        }
+    }
+
+    private boolean compressLocked() {
         if (this.palette.isEmpty()) {
             return false;
         }
@@ -598,6 +988,7 @@ public class StateBlockStorage {
 
 //            Arrays.fill(this.bitArray.getWords(), 0);
             this.bitArray = BitArrayVersion.V1.createPalette(SECTION_SIZE);
+            this.shared = false;
             this.version++;
             return true;
         }
@@ -643,6 +1034,7 @@ public class StateBlockStorage {
         newPalette.trim();
         this.bitArray = newArray;
         this.palette = newPalette;
+        this.shared = false;
         this.version++;
         return true;
     }
@@ -660,15 +1052,32 @@ public class StateBlockStorage {
         }
     }
 
+    private void ensureWritable() {
+        if (this.shared) {
+            this.bitArray = this.bitArray.copy();
+            this.palette = new ObjectArrayList<>(this.palette);
+            this.shared = false;
+        }
+    }
+
     public synchronized StateBlockStorage copy() {
+        // External constructor aliases and subclass hooks cannot participate in COW.
+        boolean share = this.networkCacheable && getClass() == StateBlockStorage.class;
         StateBlockStorage copy = new StateBlockStorage(
-                this.bitArray.copy(),
-                new ObjectArrayList<>(this.palette),
+                share ? this.bitArray : this.bitArray.copy(),
+                share ? this.palette : new ObjectArrayList<>(this.palette),
                 this.blockIds != null ? this.blockIds.clone() : null,
                 this.blockData != null ? this.blockData.copy(): null
         );
-        // copy() runs under the section read lock and hands out deep copies of every array,
-        // so a worker's clone stays valid and self-contained after live block edits.
+        // The storage monitor orders snapshot creation with live writes. Both owners detach
+        // before touching shared cells/palette; legacy arrays remain private deep copies.
+        // Executor submission publishes the initialized clone (including the volatile flag)
+        // to the serializer: all pre-submit writes happen-before its reads. Later live writes
+        // touch only detached arrays, so the worker never reads partially changed words.
+        if (share) {
+            this.shared = true;
+            copy.shared = true;
+        }
         copy.networkCacheable = true;
         return copy;
     }
@@ -690,12 +1099,13 @@ public class StateBlockStorage {
         private final long paletteVersion;
         private final boolean hashed;
 
-        private NetworkEntry(BitArrayVersion version, int singletonIndex, int[] words, int[] networkIds, byte[] bytes,
-                             BlockPalette palette, long paletteVersion, boolean hashed) {
+        private NetworkEntry(BitArrayVersion version, int singletonIndex, int[] words, int[] networkIds,
+                             int networkIdCount, byte[] bytes, BlockPalette palette, long paletteVersion,
+                             boolean hashed) {
             this.version = version;
             this.singletonIndex = singletonIndex;
             this.words = words.clone();
-            this.networkIds = networkIds.clone();
+            this.networkIds = Arrays.copyOf(networkIds, networkIdCount);
             this.bytes = bytes;
             this.palette = palette;
             this.paletteVersion = paletteVersion;
@@ -703,10 +1113,12 @@ public class StateBlockStorage {
         }
 
         private boolean matches(BitArrayVersion version, int singletonIndex, int[] words, int[] networkIds,
-                                BlockPalette palette, long paletteVersion, boolean hashed) {
+                                int networkIdCount, BlockPalette palette, long paletteVersion, boolean hashed) {
             return this.version == version && this.singletonIndex == singletonIndex && this.hashed == hashed
                     && this.paletteVersion == paletteVersion && this.palette == palette
-                    && Arrays.equals(this.words, words) && Arrays.equals(this.networkIds, networkIds);
+                    && this.networkIds.length == networkIdCount
+                    && Arrays.equals(this.words, words)
+                    && Arrays.equals(this.networkIds, 0, networkIdCount, networkIds, 0, networkIdCount);
         }
 
         private int weight() {
@@ -736,18 +1148,18 @@ public class StateBlockStorage {
 
     /** Murmur-style 64-bit mix; quality only affects hit rate, exactness is restored by {@link NetworkEntry#matches}. */
     private static long contentFingerprint(BitArrayVersion version, int singletonIndex, int[] cells, int[] networkIds,
-                                           BlockPalette palette, long paletteVersion, boolean hashed) {
+                                           int networkIdCount, BlockPalette palette, long paletteVersion, boolean hashed) {
         long h = 0x9E3779B97F4A7C15L;
         h = mixWord(h, singletonIndex & 0xFFFFFFFFL, CELL_PRIME);
         for (int cell : cells) {
             h = mixWord(h, cell & 0xFFFFFFFFL, CELL_PRIME);
         }
-        for (int id : networkIds) {
-            h = mixWord(h, id & 0xFFFFFFFFL, PALETTE_PRIME);
+        for (int i = 0; i < networkIdCount; i++) {
+            h = mixWord(h, networkIds[i] & 0xFFFFFFFFL, PALETTE_PRIME);
         }
         h = mixWord(h, version.ordinal(), PALETTE_PRIME);
         h = mixWord(h, cells.length, PALETTE_PRIME);
-        h = mixWord(h, networkIds.length, PALETTE_PRIME);
+        h = mixWord(h, networkIdCount, PALETTE_PRIME);
         h = mixWord(h, paletteVersion, PALETTE_PRIME);
         h = mixWord(h, System.identityHashCode(palette) & 0xFFFFFFFFL, PALETTE_PRIME);
         if (hashed) {

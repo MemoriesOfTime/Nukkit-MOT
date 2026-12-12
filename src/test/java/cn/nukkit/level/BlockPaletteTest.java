@@ -10,18 +10,28 @@ import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.ListTag;
 import cn.nukkit.utils.Hash;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Field;
 import java.nio.ByteOrder;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPInputStream;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 class BlockPaletteTest {
 
@@ -33,7 +43,7 @@ class BlockPaletteTest {
      * (e.g. 1.26.44/1.26.45 over 1.26.40) ship no resource and reuse this version's
      * palette in production via GlobalBlockPalette's threshold fallback.
      */
-    private static final GameVersion LAST_PALETTE_VERSION = GameVersion.V1_26_40;
+    private static final GameVersion LAST_PALETTE_VERSION = GameVersion.V1_26_70;
 
     @BeforeAll
     /**
@@ -82,6 +92,30 @@ class BlockPaletteTest {
     }
 
     @Test
+    void connectionAliasesPreserveCanonicalLegacyMappings() {
+        BlockPalette palette = new BlockPalette(GameVersion.V1_26_60);
+        CompoundTag alias = new CompoundTag()
+                .putString("name", "minecraft:fire")
+                .putCompound("states", new CompoundTag()
+                        .putInt("age", 5)
+                        .putByte("minecraft:connection_up", (byte) 1)
+                        .putByte("minecraft:connection_north", (byte) 1)
+                        .putByte("minecraft:connection_east", (byte) 0)
+                        .putByte("minecraft:connection_south", (byte) 1)
+                        .putByte("minecraft:connection_west", (byte) 0));
+
+        Assertions.assertEquals(16983, palette.getRuntimeId(Block.FIRE, 5));
+        Assertions.assertEquals(17319, palette.getRuntimeId(alias));
+        Assertions.assertEquals(16983, palette.getRuntimeId(Block.FIRE, 5));
+        Assertions.assertEquals(Block.FIRE << Block.DATA_BITS | 5, palette.getLegacyFullId(alias),
+                "alias reverse lookup keeps the shared legacy state");
+        CompoundTag canonical = palette.getBlockStateTag(Block.FIRE << Block.DATA_BITS | 5);
+        Assertions.assertEquals(0, canonical.getCompound("states").getByte("minecraft:connection_up"),
+                "structure export keeps the canonical state");
+        Assertions.assertEquals(palette.getHashId(Block.FIRE, 5), Hash.hashBlock(canonical));
+    }
+
+    @Test
     void runtimeIdRemapPreservesOverwrittenAliasesAndHashWinners() {
         BlockPalette palette = new BlockPalette(GameVersion.getFeatureVersion());
         CompoundTag first = new CompoundTag().putString("name", "test:alias")
@@ -103,6 +137,8 @@ class BlockPaletteTest {
         Assertions.assertEquals(Hash.hashBlock(first), palette.getHashId(Block.STONE));
         Assertions.assertEquals(fullId, palette.getLegacyFullId(first));
         Assertions.assertEquals(fullId, palette.getLegacyFullId(last));
+        Assertions.assertEquals(11, palette.getRuntimeId(first));
+        Assertions.assertEquals(10, palette.getRuntimeId(last));
         Assertions.assertEquals(-1, palette.getNetworkVersion(), "in-progress remapping must not be cached");
         Assertions.assertDoesNotThrow(() -> palette.registerState(Block.GRASS, 0, 0,
                 new CompoundTag().putString("name", "test:custom").putCompound("states", new CompoundTag())));
@@ -285,6 +321,55 @@ class BlockPaletteTest {
     void shelfStatesHaveVariantSpecificRuntimeMappings() {
         assertShelfStatesMapped(new BlockPalette(GameVersion.V1_21_111));
         assertShelfStatesMapped(new BlockPalette(GameVersion.V1_26_10));
+    }
+
+    @AfterAll
+    static void cleanup(){MockServer.reset();}
+
+    @ParameterizedTest @ValueSource(booleans={false,true})
+    void nativeTrimCannotExposeACompletedNetworkEpoch(boolean throughLock) throws Exception {
+        BlockPalette palette=new BlockPalette(GameVersion.V1_20_0);
+        assertEquals(BlockPalette.class,palette.getClass());
+        long previous=palette.getNetworkVersion();assertTrue(previous>=0);
+        if(throughLock)palette.clearStates();
+        Field field=BlockPalette.class.getDeclaredField("legacyToRuntimeId");field.setAccessible(true);
+        Int2IntOpenHashMap original=(Int2IntOpenHashMap)field.get(palette);
+        Int2IntOpenHashMap map=spy(original);assertEquals(Int2IntOpenHashMap.class,map.getClass());field.set(palette,map);
+        CountDownLatch entered=new CountDownLatch(1),release=new CountDownLatch(1);
+        doAnswer(call->{entered.countDown();assertTrue(release.await(5,TimeUnit.SECONDS));return call.callRealMethod();}).when(map).trim();
+        var pool=Executors.newSingleThreadExecutor();
+        var task=pool.submit(()->{if(throughLock)palette.lock();else palette.trim();});
+        try {
+            assertTrue(entered.await(5,TimeUnit.SECONDS));
+            assertTrue(palette.getNetworkVersion()<0,"native mapping rehash is still active; cache must refuse the epoch");
+        } finally {
+            release.countDown();task.get(5,TimeUnit.SECONDS);pool.shutdownNow();assertTrue(pool.awaitTermination(5,TimeUnit.SECONDS));
+            field.set(palette,original);
+        }
+        assertTrue(palette.getNetworkVersion()>previous,"public trim completion must invalidate the prior retained-byte key");
+    }
+    @Test void directTrimDoesNotFreezeAnUnlockedRegistrationPhase(){
+        BlockPalette palette=new BlockPalette(GameVersion.V1_20_0);palette.clearStates();palette.trim();
+        assertEquals(-1,palette.getNetworkVersion());
+        palette.registerState(0,0,17,new CompoundTag().putString("name","minecraft:air"));
+        assertEquals(-1,palette.getNetworkVersion());palette.lock();assertTrue(palette.getNetworkVersion()>=0);
+        assertEquals(17,palette.getRuntimeId(0,0));
+    }
+    @Test void failedNativeTrimCannotPublishACompletedEpoch() throws Exception {
+        BlockPalette palette=new BlockPalette(GameVersion.V1_20_0);
+        Field field=BlockPalette.class.getDeclaredField("legacyToRuntimeId");field.setAccessible(true);
+        Int2IntOpenHashMap map=spy((Int2IntOpenHashMap)field.get(palette));field.set(palette,map);
+        var failure=new IllegalStateException("injected trim failure");doThrow(failure).when(map).trim();
+        assertSame(failure,assertThrows(IllegalStateException.class,palette::trim));assertEquals(-1,palette.getNetworkVersion());
+        doCallRealMethod().when(map).trim();palette.trim();assertTrue(palette.getNetworkVersion()>=0);
+    }
+    @Test void existingVirtualTrimHookStillObservesRegistrationLocked(){
+        HookPalette palette=new HookPalette();int before=palette.calls;palette.lock();assertEquals(before+1,palette.calls);
+    }
+    static class HookPalette extends BlockPalette {
+        int calls;
+        HookPalette(){super(GameVersion.V1_20_0);}
+        @Override public void trim(){calls++;assertThrows(IllegalStateException.class,()->registerState(0,0,0,new CompoundTag()));super.trim();}
     }
 
     private static void assertCrafterTriggeredStateMapped(BlockPalette palette) {
