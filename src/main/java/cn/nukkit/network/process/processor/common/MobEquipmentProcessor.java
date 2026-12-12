@@ -55,6 +55,9 @@ public class MobEquipmentProcessor extends DataPacketProcessor<MobEquipmentPacke
         if (inv instanceof PlayerInventory) {
             PlayerInventory playerInventory = (PlayerInventory) inv;
             int previousHeldIndex = playerInventory.getHeldItemIndex();
+            if (previousHeldIndex != pk.hotbarSlot) {
+                player.recordClientInput();
+            }
             playerInventory.equipItem(pk.hotbarSlot);
             boolean sameSpearSlot = previousHeldIndex == pk.hotbarSlot
                     && playerInventory.getItemInHandFast() instanceof ItemSpear;
@@ -63,6 +66,7 @@ public class MobEquipmentProcessor extends DataPacketProcessor<MobEquipmentPacke
                 player.setUsingItem(false);
             }
         } else {
+            player.recordClientInput();
             player.setUsingItem(false);
         }
     }
