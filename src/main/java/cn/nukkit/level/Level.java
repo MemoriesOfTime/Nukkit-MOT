@@ -6203,8 +6203,9 @@ public class Level implements ChunkManager, Metadatable {
         boolean onGround = entity.onGround;
         Map<Integer, Player> viewerMap = entity.getViewers();
         if (EntityViewerMap.isKnownEmpty(viewerMap)) return;
-        Iterator<Player> viewers = viewerMap.values().iterator();
-        if (!viewers.hasNext()) {
+        Player single = EntityViewerMap.singleViewerOrNull(viewerMap);
+        Iterator<Player> viewers = single == null ? viewerMap.values().iterator() : null;
+        if (viewers != null && !viewers.hasNext()) {
             EntityViewerMap.noteEmptyIteration(viewerMap);
             return;
         }
@@ -6242,7 +6243,7 @@ public class Level implements ChunkManager, Metadatable {
 
         MoveEntityAbsolutePacket pk = null; // Lazily created for legacy clients only
         do {
-            Player p = viewers.next();
+            Player p = single != null ? single : viewers.next();
             if (p.protocol < ProtocolInfo.v1_16_100) {
                 if (pk == null) {
                     pk = new MoveEntityAbsolutePacket();
@@ -6259,7 +6260,7 @@ public class Level implements ChunkManager, Metadatable {
             } else {
                 p.dataPacket(pk2);
             }
-        } while (viewers.hasNext());
+        } while (viewers != null && viewers.hasNext());
     }
 
     public boolean isRaining() {
