@@ -96,10 +96,17 @@ public class CraftRecipeActionProcessor implements ItemStackRequestActionProcess
         // server-validated below. Never expose a null primary output to listeners.
         Item recipeResult = recipe instanceof MultiRecipe ? null : recipe.getResult();
         if (recipeResult != null) {
-            if (recipe instanceof UserDataShapelessRecipe) {
-                UserDataShapelessRecipe.applyInputNbt(recipeResult, collectCraftingInputList(player));
+            List<Item> consumedItems = CraftRecipeAutoProcessor.collectConsumedItems(player,
+                    CraftRecipeAutoProcessor.findAllConsumeActions(context.getItemStackRequest().getActions(),
+                            context.getCurrentActionIndex() + 1));
+            if (consumedItems == null) {
+                return context.error();
             }
-            recipeResult = fireCraftItemEvent(player, recipe, recipeResult);
+            if (recipe instanceof UserDataShapelessRecipe) {
+                UserDataShapelessRecipe.applyInputNbt(recipeResult, consumedItems);
+            }
+            recipeResult = fireCraftItemEvent(player, recipe, recipeResult, consumedItems,
+                    Math.max(1, action.getNumberOfRequestedCrafts()));
             if (recipeResult == null) {
                 return context.error();
             }
@@ -127,10 +134,11 @@ public class CraftRecipeActionProcessor implements ItemStackRequestActionProcess
             if (!validateCraftingRecipe(player, multiRecipe, output, 1)) {
                 return context.error();
             }
-            if (!validateMultiRecipeConsumePlan(player, multiRecipe, output, context)) {
+            List<Item> consumedItems = collectMultiRecipeConsumes(player, multiRecipe, output, context);
+            if (consumedItems == null) {
                 return context.error();
             }
-            Item authoritativeOutput = fireCraftItemEvent(player, recipe, output);
+            Item authoritativeOutput = fireCraftItemEvent(player, recipe, output, consumedItems, times);
             if (authoritativeOutput == null) {
                 return context.error();
             }
@@ -294,24 +302,36 @@ public class CraftRecipeActionProcessor implements ItemStackRequestActionProcess
         return input.getId() == Item.BOOK || enchantment.canEnchant(input);
     }
 
-    private static Item fireCraftItemEvent(Player player, Recipe recipe, Item output) {
-        if (output == null || output.isNull()) {
+    /** Actual consumed stacks and the batch result form one event snapshot; callers scale only once. */
+    static Item fireCraftItemEvent(Player player, Recipe recipe, Item output, List<Item> consumedItems, int times) {
+        if (output == null || output.isNull() || times <= 0
+                || (long) output.getCount() * times > Integer.MAX_VALUE) {
             return null;
         }
-        List<Item> originalInputs = collectCraftingInputList(player);
+        Item batchOutput = output.clone();
+        batchOutput.setCount(output.getCount() * times);
+        List<Item> originalInputs = recipe instanceof RepairItemRecipe
+                ? consumedItems.stream().map(Item::clone).toList() : consumedItems;
         CraftingTransaction snapshot = new ItemStackRequestCraftingTransaction(
-                player, originalInputs, output, recipe);
+                player, originalInputs, batchOutput, recipe);
         CraftItemEvent craftEvent = new CraftItemEvent(snapshot);
         Server.getInstance().getPluginManager().callEvent(craftEvent);
         if (craftEvent.isCancelled()) {
             return null;
         }
         Item eventOutput = snapshot.getPrimaryOutput();
+        if (eventOutput == null || eventOutput.isNull()
+                || eventOutput.getCount() != batchOutput.getCount()
+                || !eventOutput.equals(output, true, false)) {
+            return null;
+        }
         if (recipe instanceof RepairItemRecipe
                 && !RepairItemRecipe.preservesInputMetadata(eventOutput, originalInputs)) {
             return null;
         }
-        return eventOutput == null || eventOutput.isNull() ? null : eventOutput.clone();
+        Item result = eventOutput.clone();
+        result.setCount(output.getCount());
+        return result;
     }
 
     private ActionResponse handleTrade(CraftRecipeAction action, Player player, ItemStackRequestContext context) {
@@ -545,6 +565,11 @@ public class CraftRecipeActionProcessor implements ItemStackRequestActionProcess
     }
 
     static boolean validateMultiRecipeConsumePlan(Player player, MultiRecipe recipe, Item output, ItemStackRequestContext context) {
+        return collectMultiRecipeConsumes(player, recipe, output, context) != null;
+    }
+
+    private static List<Item> collectMultiRecipeConsumes(Player player, MultiRecipe recipe, Item output,
+                                                        ItemStackRequestContext context) {
         CraftingGrid grid = getActiveCraftingGrid(player);
         Set<Integer> occupiedSlots = new HashSet<>();
         for (int slot = 0; slot < grid.getSize(); slot++) {
@@ -554,40 +579,40 @@ public class CraftRecipeActionProcessor implements ItemStackRequestActionProcess
             }
         }
         if (occupiedSlots.isEmpty()) {
-            return false;
+            return null;
         }
 
         List<ConsumeAction> consumeActions = CraftRecipeAutoProcessor.findAllConsumeActions(
                 context.getItemStackRequest().getActions(),
                 context.getCurrentActionIndex() + 1);
         if (consumeActions.size() != occupiedSlots.size()) {
-            return false;
+            return null;
         }
 
         Set<Integer> consumedSlots = new HashSet<>();
         List<Item> consumedItems = new ArrayList<>(consumeActions.size());
         for (ConsumeAction consume : consumeActions) {
             if (consume.getCount() <= 0) {
-                return false;
+                return null;
             }
             var source = consume.getSource();
             if (source == null) {
-                return false;
+                return null;
             }
             var inventory = NetworkMapping.getInventory(player, source.getContainer(), source.getDynamicId());
             if (inventory != grid) {
-                return false;
+                return null;
             }
             int slot = NetworkMapping.toInternalSlot(source.getContainer(), source.getSlot());
             if (!occupiedSlots.contains(slot) || !consumedSlots.add(slot)) {
-                return false;
+                return null;
             }
             Item item = inventory.getItem(slot);
             if (item.isNull() || item.getCount() < consume.getCount()) {
-                return false;
+                return null;
             }
             if (hasStackNetworkIdMismatch(item.getStackNetId(), source.getStackNetworkId())) {
-                return false;
+                return null;
             }
             Item consumed = item.clone();
             consumed.setCount(consume.getCount());
@@ -595,7 +620,7 @@ public class CraftRecipeActionProcessor implements ItemStackRequestActionProcess
         }
 
         return consumedSlots.size() == occupiedSlots.size()
-                && recipe.canExecute(player, output.clone(), consumedItems);
+                && recipe.canExecute(player, output.clone(), consumedItems) ? consumedItems : null;
     }
 
     private static boolean hasStackNetworkIdMismatch(int serverNetId, int clientNetId) {
