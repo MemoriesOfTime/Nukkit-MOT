@@ -99,6 +99,7 @@ public class NetherNetInterface implements AdvancedSourceInterface {
 
     private volatile boolean accepting = true;
     private int inboundRoundRobinCursor;
+    private RakNetPlayerSession.InboundDrainCursor inboundDrainCursor;
 
     public NetherNetInterface(Server server, NetherNetSettings settings) {
         this(server, settings, null);
@@ -578,13 +579,24 @@ public class NetherNetInterface implements AdvancedSourceInterface {
         int start = Math.floorMod(this.inboundRoundRobinCursor, size);
         int remainingPackets = RakNetInterface.MAX_INBOUND_PACKETS_PER_INTERFACE_TICK;
         long remainingBytes = RakNetInterface.MAX_INBOUND_BYTES_PER_INTERFACE_TICK;
+        RakNetPlayerSession.InboundDrainCursor cursor = this.inboundDrainCursor;
+        if (cursor == null) {
+            cursor = this.inboundDrainCursor = new RakNetPlayerSession.InboundDrainCursor();
+        }
         int visited = 0;
         while (visited < size && remainingPackets > 0 && remainingBytes > 0L) {
             NetherNetPlayerSession nukkitSession = activeSessions.get((start + visited) % size);
-            RakNetPlayerSession.InboundDrain drained =
-                    nukkitSession.serverTick(remainingPackets, remainingBytes);
-            remainingPackets -= drained.packets();
-            remainingBytes -= drained.bytes();
+            if (nukkitSession.getClass() == NetherNetPlayerSession.class) {
+                nukkitSession.serverTick(remainingPackets, remainingBytes, cursor);
+                remainingPackets -= cursor.packets;
+                remainingBytes -= cursor.bytes;
+            } else {
+                // Preserve the existing two-argument override on custom sessions.
+                RakNetPlayerSession.InboundDrain drained =
+                        nukkitSession.serverTick(remainingPackets, remainingBytes);
+                remainingPackets -= drained.packets();
+                remainingBytes -= drained.bytes();
+            }
             visited++;
         }
         this.inboundRoundRobinCursor = (start + (visited < size ? visited : 1)) % size;
