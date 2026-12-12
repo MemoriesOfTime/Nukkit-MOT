@@ -9,6 +9,10 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      # 仅 master 推送时填充，供 publish-snapshot 生成发行说明
+      # Populated on master pushes only; consumed by publish-snapshot for release notes
+      build_time: ${{ steps.time.outputs.time }}
 
     steps:
     - uses: actions/checkout@v6
@@ -80,3 +84,69 @@ jobs:
           "$(jq -cn --arg v "$MINEBBS_VERSION" --arg f "$MINEBBS_FILE_URL" '{version_string: $v, file_url: $f}')"
         post "update" "/resources/$MINEBBS_RESOURCE_ID/updates" \
           "$(jq -cn --arg t "$MINEBBS_TITLE" --arg m "$changelog" '{title: $t, message: $m}')"
+
+  # 滚动快照发行：固定 tag 的单个 release，每次 master 推送覆盖同名资产。
+  # 复用 build 的产物，不额外跑 Maven；带版本号的 tag 仍由 maven-central 流程发布。
+  # Rolling snapshot release: one release under a fixed tag whose assets are clobbered on
+  # every master push. Reuses the build artifact instead of a second Maven run; versioned
+  # tags are still published by the maven-central workflow.
+  publish-snapshot:
+    needs: build
+    if: github.event_name == 'push' && github.repository == 'MemoriesOfTime/Nukkit-MOT' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    # 同一 release 的创建/覆盖串行化，避免并发 run 竞争建 release
+    # Serialize create/clobber on the shared release so concurrent runs cannot race
+    concurrency:
+      group: snapshot-release
+      cancel-in-progress: false
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v6
+        with:
+          name: Nukkit-MOT
+          path: dist
+
+      - name: Publish rolling snapshot release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: snapshot
+          BUILD_TIME: ${{ needs.build.outputs.build_time }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          short="${GITHUB_SHA:0:7}"
+          subject="${COMMIT_MESSAGE%%$'\n'*}"
+
+          # 版本号恒为 MOT-SNAPSHOT，资产名固定，下载 URL 因此稳定
+          # The project version is always MOT-SNAPSHOT, so asset names and URLs stay stable
+          test -f dist/Nukkit-MOT-SNAPSHOT.jar
+          (cd dist && sha256sum ./*.jar > SHA256SUMS)
+
+          notes=$(printf '%s\n' \
+            "Latest build from master; the assets below are overwritten on every push." \
+            "" \
+            "- Commit: \`$short\`" \
+            "- Built: ${BUILD_TIME:-unknown} (UTC+8)" \
+            "- Subject: $subject" \
+            "- Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            "" \
+            "- \`Nukkit-MOT-SNAPSHOT.jar\` — full build with all dependencies bundled, ready to run offline." \
+            "- \`Nukkit-MOT-SNAPSHOT-Lite.jar\` — much smaller download; on first start it downloads the runtime dependencies (checksum-verified) into \`lib/\` and then launches. The first start requires internet access." \
+            "" \
+            "For stable versions use the versioned tag releases.")
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes "$notes"
+          else
+            # tag 停在首次发布提交（资产与说明每次覆盖，源码归档仍指向该提交）
+            # The tag stays at the first publishing commit; assets and notes are overwritten,
+            # so the source archives keep pointing at that commit
+            gh release create "$TAG" --target "$GITHUB_SHA" --prerelease \
+              --title "Latest Snapshot (master)" --notes "$notes"
+          fi
+
+          gh release upload "$TAG" dist/*.jar dist/SHA256SUMS --clobber
