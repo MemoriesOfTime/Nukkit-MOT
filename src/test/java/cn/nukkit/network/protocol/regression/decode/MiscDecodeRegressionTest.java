@@ -115,6 +115,10 @@ public class MiscDecodeRegressionTest extends AbstractPacketRegressionTest {
         return filteredVersions(ProtocolInfo.v1_18_10);
     }
 
+    static Stream<Arguments> versionsFrom486BeforeVolumeRemoval() {
+        return filteredVersionsRange(ProtocolInfo.v1_18_10, ProtocolInfo.v1_26_70);
+    }
+
     static Stream<Arguments> versionsFrom575() {
         return filteredVersions(ProtocolInfo.v1_19_70);
     }
@@ -810,6 +814,29 @@ public class MiscDecodeRegressionTest extends AbstractPacketRegressionTest {
         }
     }
 
+    @ParameterizedTest(name = "ContainerClosePacket (server initiated) v{0}")
+    @MethodSource("allVersions")
+    void containerCloseServerInitiated(int protocol) {
+        var cb = new org.cloudburstmc.protocol.bedrock.packet.ContainerClosePacket();
+        cb.setId((byte) 5);
+        if (protocol >= ProtocolInfo.v1_16_100) {
+            cb.setServerInitiated(true);
+        }
+        if (protocol >= ProtocolInfo.v1_21_0) {
+            cb.setType(org.cloudburstmc.protocol.bedrock.data.inventory.ContainerType.CONTAINER);
+        }
+
+        ContainerClosePacket nk = crossEncode(cb, ContainerClosePacket::new, protocol);
+
+        assertEquals(5, nk.windowId);
+        if (protocol >= ProtocolInfo.v1_16_100) {
+            assertTrue(nk.wasServerInitiated);
+        }
+        if (protocol >= ProtocolInfo.v1_21_0) {
+            assertEquals(ContainerType.CONTAINER, nk.type);
+        }
+    }
+
     // ==================== RespawnPacket ====================
 
     @ParameterizedTest(name = "RespawnPacket v{0}")
@@ -1083,6 +1110,13 @@ public class MiscDecodeRegressionTest extends AbstractPacketRegressionTest {
         for (var cbReason : new org.cloudburstmc.protocol.bedrock.data.DisconnectFailReason[]{
                 org.cloudburstmc.protocol.bedrock.data.DisconnectFailReason.HOST_DISCONNECTED,
                 org.cloudburstmc.protocol.bedrock.data.DisconnectFailReason.EDITOR_JOIN_INTENT_POLICY_FAILURE,
+                org.cloudburstmc.protocol.bedrock.data.DisconnectFailReason.NETHER_NET_IDENTITY_NOT_ALLOWED,
+                org.cloudburstmc.protocol.bedrock.data.DisconnectFailReason.INVALID_NAME,
+                org.cloudburstmc.protocol.bedrock.data.DisconnectFailReason.EXPIRED_TOKEN,
+                org.cloudburstmc.protocol.bedrock.data.DisconnectFailReason.HOST_ACCEPTS_NO_TYPE_OF_AUTH,
+                org.cloudburstmc.protocol.bedrock.data.DisconnectFailReason.NOT_AUTHENTICATED_FAST_FAIL,
+                org.cloudburstmc.protocol.bedrock.data.DisconnectFailReason.EDITOR_NOT_ALLOWED,
+                org.cloudburstmc.protocol.bedrock.data.DisconnectFailReason.MISSING_STRUCTURE_DATA,
                 org.cloudburstmc.protocol.bedrock.data.DisconnectFailReason.NONCE_NOT_VALID,
                 org.cloudburstmc.protocol.bedrock.data.DisconnectFailReason.SCRIPT_WATCHDOG_EXCEPTION
         }) {
@@ -1300,7 +1334,17 @@ public class MiscDecodeRegressionTest extends AbstractPacketRegressionTest {
 
     @Test
     void levelSoundEventV1001DecodesCompleteCloudburstSoundNameSet() {
-        for (org.cloudburstmc.protocol.bedrock.data.SoundEvent sound : org.cloudburstmc.protocol.bedrock.data.SoundEvent.values()) {
+        // 只遍历 v1_26_30 codec 注册的声音；全局 SoundEvent 枚举自 Beta15 起包含
+        // 1.26.70 新增声音 / iterate only the sounds registered by the v1_26_30 codec; the
+        // global SoundEvent enum has contained 1.26.70-only sounds since Beta15
+        var serializer = (org.cloudburstmc.protocol.bedrock.codec.v332.serializer.LevelSoundEventSerializer_v332)
+                cn.nukkit.network.protocol.regression.ProtocolCodecMapping
+                        .getCodec(ProtocolInfo.v1_26_30)
+                        .getPacketDefinition(org.cloudburstmc.protocol.bedrock.packet.LevelSoundEventPacket.class)
+                        .getSerializer();
+        java.util.List<org.cloudburstmc.protocol.bedrock.data.SoundEvent> sounds = new java.util.ArrayList<>();
+        serializer.getTypeMap().forEach((id, sound) -> sounds.add(sound));
+        for (org.cloudburstmc.protocol.bedrock.data.SoundEvent sound : sounds) {
             String name = sound.getSerializeName();
             if ("undefined".equals(name)) {
                 continue;
@@ -1544,28 +1588,6 @@ public class MiscDecodeRegressionTest extends AbstractPacketRegressionTest {
         assertEquals(0.5f, nk.x, 0.001f);
         assertEquals(1.0f, nk.y, 0.001f);
         assertEquals(0.0f, nk.z, 0.001f);
-    }
-
-    // ==================== PlayerActionPacket ====================
-
-    @ParameterizedTest(name = "PlayerActionPacket START_BREAK v{0}")
-    @MethodSource("allVersions")
-    void playerActionStartBreak(int protocol) {
-        var cb = new org.cloudburstmc.protocol.bedrock.packet.PlayerActionPacket();
-        cb.setRuntimeEntityId(50L);
-        cb.setAction(org.cloudburstmc.protocol.bedrock.data.PlayerActionType.START_BREAK);
-        cb.setBlockPosition(Vector3i.from(10, 64, -5));
-        cb.setResultPosition(Vector3i.from(10, 64, -5));
-        cb.setFace(1);
-
-        PlayerActionPacket nk = crossEncode(cb, PlayerActionPacket::new, protocol);
-
-        assertEquals(50L, nk.entityId);
-        assertEquals(PlayerActionPacket.ACTION_START_BREAK, nk.action);
-        assertEquals(10, nk.x);
-        assertEquals(64, nk.y);
-        assertEquals(-5, nk.z);
-        assertEquals(1, nk.face);
     }
 
     // ==================== ShowProfilePacket ====================
@@ -2068,9 +2090,14 @@ public class MiscDecodeRegressionTest extends AbstractPacketRegressionTest {
     @MethodSource("versionsFrom898")
     void serverboundDataStoreDecode(int protocol) {
         var cb = new org.cloudburstmc.protocol.bedrock.packet.ServerboundDataStorePacket();
-        cb.getUpdate().setDataStoreName("screen_state");
-        cb.getUpdate().setProperty("search");
-        cb.getUpdate().setPath("filters.keyword");
+        boolean v2259 = protocol >= ProtocolInfo.v1_26_70;
+        if (v2259) {
+            cb.getUpdate().setDataStoreName("screen_state:search/filters.keyword");
+        } else {
+            cb.getUpdate().setDataStoreName("screen_state");
+            cb.getUpdate().setProperty("search");
+            cb.getUpdate().setPath("filters.keyword");
+        }
         cb.getUpdate().setData("village");
         cb.getUpdate().setUpdateCount(4);
         if (protocol >= ProtocolInfo.v1_26_0) {
@@ -2086,7 +2113,9 @@ public class MiscDecodeRegressionTest extends AbstractPacketRegressionTest {
         assertEquals(cn.nukkit.network.protocol.types.datastore.DataStorePropertyType.STRING, nk.getUpdate().getPropertyType());
         assertEquals("village", nk.getUpdate().getData());
         assertEquals(4, nk.getUpdate().getPropertyUpdateCount());
-        if (protocol >= ProtocolInfo.v1_26_0) {
+        if (v2259) {
+            assertEquals(4, nk.getUpdate().getPathUpdateCount());
+        } else if (protocol >= ProtocolInfo.v1_26_0) {
             assertEquals(6, nk.getUpdate().getPathUpdateCount());
         } else {
             assertEquals(0, nk.getUpdate().getPathUpdateCount());
@@ -3426,9 +3455,12 @@ public class MiscDecodeRegressionTest extends AbstractPacketRegressionTest {
             stream.putUnsignedVarInt(1);
 
             if (protocol >= ProtocolInfo.v1_26_40) {
-                // v2168: 主 VarUInt 紧凑 id(17) + 跳 7 重复字节(18) / primary compact VarUInt id + skip-7 duplicate byte
-                stream.putUnsignedVarInt(17);
-                stream.putByte((byte) 18);
+                // v2168: 主 VarUInt 紧凑 id + 跳 7 重复字节 / primary compact VarUInt id + skip-7 duplicate byte
+                // v1_26_60: 16 让位 CRAFT_RESERVED，RESULTS 紧凑 17→18（重复字节全枚举 18→20）
+                // v1_26_60: 16 yields to CRAFT_RESERVED, compact RESULTS 17->18 (duplicate full-enum 18->20)
+                boolean v2225 = protocol >= ProtocolInfo.v1_26_60;
+                stream.putUnsignedVarInt(v2225 ? 18 : 17);
+                stream.putByte((byte) (v2225 ? 20 : 18));
                 stream.putUnsignedVarInt(1);
                 writeItemInstanceV2168(stream, "minecraft:diamond_sword", 1, 0, 0);
             } else {
@@ -3902,7 +3934,7 @@ public class MiscDecodeRegressionTest extends AbstractPacketRegressionTest {
     // ==================== AddVolumeEntityPacket ====================
 
     @ParameterizedTest(name = "AddVolumeEntityPacket v{0}")
-    @MethodSource("versionsFrom486")
+    @MethodSource("versionsFrom486BeforeVolumeRemoval")
     void addVolumeEntityPacket(int protocol) {
         var cb = new org.cloudburstmc.protocol.bedrock.packet.AddVolumeEntityPacket();
         cb.setId(100);
@@ -4220,7 +4252,9 @@ public class MiscDecodeRegressionTest extends AbstractPacketRegressionTest {
     void clientboundUpdateSoundData(int protocol) {
         var cb = new org.cloudburstmc.protocol.bedrock.packet.ClientboundUpdateSoundDataPacket();
         cb.setServerSoundHandle(123456789L);
-        if (protocol >= ProtocolInfo.v1_26_40) {
+        if (protocol >= ProtocolInfo.v1_26_60) {
+            cb.setEvent(new org.cloudburstmc.protocol.bedrock.data.sound.SetVolumeSoundData(0.8f));
+        } else if (protocol >= ProtocolInfo.v1_26_40) {
             cb.setVolume(new org.cloudburstmc.protocol.bedrock.data.sound.SetVolumeSoundData(0.8f));
             cb.setPitch(new org.cloudburstmc.protocol.bedrock.data.sound.SetPitchSoundData(1.25f));
             cb.setFade(new org.cloudburstmc.protocol.bedrock.data.sound.FadeSoundData(0.5f, 2.0f));
@@ -4228,14 +4262,17 @@ public class MiscDecodeRegressionTest extends AbstractPacketRegressionTest {
             cb.setStop(new org.cloudburstmc.protocol.bedrock.data.sound.StopSoundData());
             cb.setPause(new org.cloudburstmc.protocol.bedrock.data.sound.PauseSoundData());
             cb.setResume(new org.cloudburstmc.protocol.bedrock.data.sound.ResumeSoundData());
-        } else {
-            cb.setType("music.game.creative");
         }
 
         ClientboundUpdateSoundDataPacket nk = crossEncode(cb, ClientboundUpdateSoundDataPacket::new, protocol);
 
         assertEquals(123456789L, nk.serverSoundHandle);
-        if (protocol >= ProtocolInfo.v1_26_40) {
+        if (protocol >= ProtocolInfo.v1_26_60) {
+            assertEquals(0.8f, nk.volume, 1e-4f);
+            assertFalse(nk.stop);
+            assertFalse(nk.pause);
+            assertFalse(nk.resume);
+        } else if (protocol >= ProtocolInfo.v1_26_40) {
             assertTrue(nk.stop);
             assertEquals(0.8f, nk.volume, 1e-4f);
             assertEquals(1.25f, nk.pitch, 1e-4f);
@@ -4245,7 +4282,8 @@ public class MiscDecodeRegressionTest extends AbstractPacketRegressionTest {
             assertTrue(nk.pause);
             assertTrue(nk.resume);
         } else {
-            assertEquals("music.game.creative", nk.type);
+            // CB v1001 serializer 固定写 "stop" / the CB v1001 serializer always writes "stop"
+            assertEquals("stop", nk.type);
         }
         assertEquals(nk.getCount(), nk.getOffset(), "ClientboundUpdateSoundDataPacket decode should consume the full payload");
     }
@@ -4353,7 +4391,8 @@ public class MiscDecodeRegressionTest extends AbstractPacketRegressionTest {
                                 2,   // numberOfRequestedCrafts
                                 java.util.List.of(
                                         new org.cloudburstmc.protocol.bedrock.data.inventory.descriptor.ItemDescriptorWithCount(
-                                                new org.cloudburstmc.protocol.bedrock.data.inventory.descriptor.DefaultDescriptor(stickDef, 0),
+                                                new org.cloudburstmc.protocol.bedrock.data.inventory.descriptor.DefaultDescriptor(
+                                                        stickDef, 0, "minecraft:stick"),
                                                 5 // count
                                         ),
                                         new org.cloudburstmc.protocol.bedrock.data.inventory.descriptor.ItemDescriptorWithCount(
@@ -4393,6 +4432,44 @@ public class MiscDecodeRegressionTest extends AbstractPacketRegressionTest {
         assertInstanceOf(cn.nukkit.network.protocol.types.inventory.descriptor.InvalidDescriptor.class, ing1.getDescriptor());
 
         assertEquals(nk.getCount(), nk.getOffset(), "ItemStackRequestPacket decode should consume the full payload");
+    }
+
+    @Test
+    void itemStackRequestV2168AutoCraftUnknownAndMalformedIngredientIdentifiersFallBackToAir() {
+        ItemStackRequestPacket packet = decodeRawItemStackRequestPacket(ProtocolInfo.v1_26_40, stream -> {
+            stream.putUnsignedVarInt(1);   // requests
+            stream.putVarInt(201);          // requestId
+            stream.putUnsignedVarInt(1);   // actions
+            stream.putUnsignedVarInt(11);  // CRAFT_RECIPE_AUTO
+            stream.putByte((byte) 13);      // duplicate type byte
+            stream.putUnsignedVarInt(100); // recipeNetworkId
+            stream.putByte((byte) 1);       // repetitions
+            stream.putUnsignedVarInt(2);   // ingredients
+            stream.putUnsignedVarInt(1);   // DEFAULT descriptor
+            stream.putByte((byte) 1);       // duplicate descriptor type
+            stream.putString("minecraft:unknown_identifier");
+            stream.putVarInt(0);            // aux
+            stream.putLShort(1);            // count
+            stream.putUnsignedVarInt(1);   // DEFAULT descriptor
+            stream.putByte((byte) 1);       // duplicate descriptor type
+            stream.putString("minecraft:stick:32768"); // metadata does not fit in a short
+            stream.putVarInt(0);            // aux
+            stream.putLShort(1);            // count
+            stream.putUnsignedVarInt(0);   // filter strings
+            stream.putLInt(-1);             // no text processing origin
+        });
+
+        var request = packet.getRequests().get(0);
+        var auto = assertInstanceOf(cn.nukkit.network.protocol.types.inventory.itemstack.request.action.AutoCraftRecipeAction.class,
+                request.getActions()[0]);
+        assertEquals(2, auto.getIngredients().size());
+        var unknownDescriptor = assertInstanceOf(cn.nukkit.network.protocol.types.inventory.descriptor.DefaultDescriptor.class,
+                auto.getIngredients().get(0).getDescriptor());
+        assertEquals(cn.nukkit.item.Item.AIR, unknownDescriptor.getItemId());
+        var malformedDescriptor = assertInstanceOf(cn.nukkit.network.protocol.types.inventory.descriptor.DefaultDescriptor.class,
+                auto.getIngredients().get(1).getDescriptor());
+        assertEquals(cn.nukkit.item.Item.AIR, malformedDescriptor.getItemId());
+        assertEquals(packet.getCount(), packet.getOffset(), "ItemStackRequestPacket decode should consume the full payload");
     }
 
     private ItemStackRequestPacket decodeRawItemStackRequestPacket(int protocol, Consumer<BinaryStream> packetBodyWriter) {

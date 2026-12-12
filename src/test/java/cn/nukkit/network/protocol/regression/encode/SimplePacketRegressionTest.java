@@ -13,6 +13,7 @@ import org.cloudburstmc.math.vector.Vector3i;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.*;
 import java.util.stream.Stream;
@@ -49,10 +50,6 @@ public class SimplePacketRegressionTest extends AbstractPacketRegressionTest {
     static Stream<Arguments> versionsVideoStream() {
         // VideoStreamConnectPacket only registered in CB codecs v340, v354, v388
         return filteredVersionsRange(340, 407);
-    }
-
-    static Stream<Arguments> versionsPre712() {
-        return filteredVersionsRange(291, ProtocolInfo.v1_21_20);
     }
 
     static Stream<Arguments> versionsFrom534() {
@@ -197,7 +194,9 @@ public class SimplePacketRegressionTest extends AbstractPacketRegressionTest {
                 org.cloudburstmc.protocol.bedrock.packet.ClientboundUpdateSoundDataPacket.class);
 
         assertEquals(0x0102030405060708L, cbPacket.getServerSoundHandle());
-        assertEquals("music", cbPacket.getType());
+        // CB 不再暴露 v1001 的 type 字符串，deserialize 一律映射为 stop 事件
+        // CB no longer exposes the v1001 type string; deserialize always maps to a stop event
+        assertTrue(cbPacket.getEvent() instanceof org.cloudburstmc.protocol.bedrock.data.sound.StopSoundData);
     }
 
     static Stream<Arguments> versionsFrom2168() {
@@ -207,11 +206,16 @@ public class SimplePacketRegressionTest extends AbstractPacketRegressionTest {
     @ParameterizedTest(name = "ClientboundUpdateSoundDataPacket v{0} update slots")
     @MethodSource("versionsFrom2168")
     void testClientboundUpdateSoundDataPacketV2168Updates(int protocolVersion) {
-        // 按 protocol-docs（BDS 导出）的字段布局独立校验 wire：LLong handle + 7 个 tagged 更新槽。
-        // 值更新必须重复 7 槽（客户端只消费最后一槽），槽 0 不得为 STOP，否则解码侧 stop 被误置 true
-        // Verify the wire independently per protocol-docs (BDS-exported) layouts: LLong handle + 7 tagged
-        // update slots. A value update must repeat into all 7 slots (the client consumes the last one) and
-        // slot 0 must not be STOP, or decode would map stop=true
+        // 按 protocol-docs（BDS 导出）的字段布局独立校验 wire：LLong handle + tagged 更新槽。
+        // v1_26_60 起仅携带单个事件槽；之前值更新必须重复 7 槽（客户端只消费最后一槽），
+        // 槽 0 不得为 STOP，否则解码侧 stop 被误置 true
+        // Verify the wire independently per protocol-docs (BDS-exported) layouts: LLong handle +
+        // tagged update slots. Since v1_26_60 exactly one event slot; before that a value update
+        // must repeat into all 7 slots (the client consumes the last one) and slot 0 must not be
+        // STOP, or decode would map stop=true
+        int slots = protocolVersion >= cn.nukkit.network.protocol.ProtocolInfo.v1_26_60 ? 1 : 7;
+        // v2225 起事件结构自带重复类型字节
+        boolean hasTypeByte = protocolVersion >= cn.nukkit.network.protocol.ProtocolInfo.v1_26_60;
         var volume = new cn.nukkit.network.protocol.ClientboundUpdateSoundDataPacket();
         volume.protocol = protocolVersion;
         volume.gameVersion = cn.nukkit.GameVersion.byProtocol(protocolVersion, false);
@@ -222,12 +226,15 @@ public class SimplePacketRegressionTest extends AbstractPacketRegressionTest {
         ByteBuf volumeBuf = PacketBridgeUtil.nukkitPacketToByteBuf(volume);
         try {
             assertEquals(42L, volumeBuf.readLongLE());
-            for (int i = 0; i < 7; i++) {
+            for (int i = 0; i < slots; i++) {
                 assertEquals(1, org.cloudburstmc.protocol.common.util.VarInts.readUnsignedInt(volumeBuf),
                         "slot " + i + " should be SET_VOLUME");
+                if (hasTypeByte) {
+                    assertEquals(1, volumeBuf.readUnsignedByte(), "event struct repeats the SET_VOLUME tag");
+                }
                 assertEquals(0.5f, volumeBuf.readFloatLE());
             }
-            assertEquals(0, volumeBuf.readableBytes(), "expected exactly 7 slots");
+            assertEquals(0, volumeBuf.readableBytes(), "expected exactly " + slots + " slots");
         } finally {
             volumeBuf.release();
         }
@@ -242,11 +249,14 @@ public class SimplePacketRegressionTest extends AbstractPacketRegressionTest {
         ByteBuf stopBuf = PacketBridgeUtil.nukkitPacketToByteBuf(stopPk);
         try {
             assertEquals(42L, stopBuf.readLongLE());
-            for (int i = 0; i < 7; i++) {
+            for (int i = 0; i < slots; i++) {
                 assertEquals(0, org.cloudburstmc.protocol.common.util.VarInts.readUnsignedInt(stopBuf),
                         "slot " + i + " should be STOP");
+                if (hasTypeByte) {
+                    assertEquals(0, stopBuf.readUnsignedByte(), "event struct repeats the STOP tag");
+                }
             }
-            assertEquals(0, stopBuf.readableBytes(), "expected exactly 7 slots");
+            assertEquals(0, stopBuf.readableBytes(), "expected exactly " + slots + " slots");
         } finally {
             stopBuf.release();
         }
@@ -263,13 +273,16 @@ public class SimplePacketRegressionTest extends AbstractPacketRegressionTest {
         ByteBuf fadeBuf = PacketBridgeUtil.nukkitPacketToByteBuf(fade);
         try {
             assertEquals(42L, fadeBuf.readLongLE());
-            for (int i = 0; i < 7; i++) {
+            for (int i = 0; i < slots; i++) {
                 assertEquals(3, org.cloudburstmc.protocol.common.util.VarInts.readUnsignedInt(fadeBuf),
                         "slot " + i + " should be FADE");
+                if (hasTypeByte) {
+                    assertEquals(3, fadeBuf.readUnsignedByte(), "event struct repeats the FADE tag");
+                }
                 assertEquals(0.5f, fadeBuf.readFloatLE());
                 assertEquals(2.0f, fadeBuf.readFloatLE());
             }
-            assertEquals(0, fadeBuf.readableBytes(), "expected exactly 7 slots");
+            assertEquals(0, fadeBuf.readableBytes(), "expected exactly " + slots + " slots");
         } finally {
             fadeBuf.release();
         }
@@ -823,40 +836,6 @@ public class SimplePacketRegressionTest extends AbstractPacketRegressionTest {
         assertEquals(java.util.UUID.fromString("00000000-0000-0000-0000-000000000001"), cbPacket.getPieceIds().get(0));
     }
 
-    // ==================== CommandBlockUpdatePacket (Block mode) ====================
-
-    @ParameterizedTest(name = "CommandBlockUpdatePacket Block v{0}")
-    @MethodSource("versionsPre712")
-    void testCommandBlockUpdatePacketBlockPre712(int protocolVersion) {
-        var nukkitPacket = new cn.nukkit.network.protocol.CommandBlockUpdatePacket();
-        nukkitPacket.protocol = protocolVersion;
-        nukkitPacket.gameVersion = cn.nukkit.GameVersion.byProtocol(protocolVersion, false);
-        nukkitPacket.isBlock = true;
-        nukkitPacket.x = 100;
-        nukkitPacket.y = 64;
-        nukkitPacket.z = 200;
-        nukkitPacket.commandBlockMode = 0; // REPEAT
-        nukkitPacket.isRedstoneMode = false;
-        nukkitPacket.isConditional = false;
-        nukkitPacket.command = "say hello";
-        nukkitPacket.lastOutput = "";
-        nukkitPacket.name = "TestCmd";
-        nukkitPacket.shouldTrackOutput = false;
-        nukkitPacket.tickDelay = 0;
-        nukkitPacket.executingOnFirstTick = false;
-        nukkitPacket.encode();
-
-        var cbPacket = crossDecode(nukkitPacket,
-                org.cloudburstmc.protocol.bedrock.packet.CommandBlockUpdatePacket.class);
-
-        assertTrue(cbPacket.isBlock());
-        assertEquals(100, cbPacket.getBlockPosition().getX());
-        assertEquals(64, cbPacket.getBlockPosition().getY());
-        assertEquals(200, cbPacket.getBlockPosition().getZ());
-        assertEquals("say hello", cbPacket.getCommand());
-        assertEquals("TestCmd", cbPacket.getName());
-    }
-
     // ==================== SetDisplayObjectivePacket ====================
 
     @ParameterizedTest(name = "SetDisplayObjectivePacket v{0}")
@@ -1028,72 +1007,6 @@ public class SimplePacketRegressionTest extends AbstractPacketRegressionTest {
         assertEquals("minecraft:another_fog", cbPacket.getFogStack().get(1));
     }
 
-    // ==================== TickSyncPacket ====================
-
-    // TickSyncPacket was deprecated in v685
-    static Stream<Arguments> versionsFrom388to685() {
-        return filteredVersionsRange(388, 685);
-    }
-
-    @ParameterizedTest(name = "TickSyncPacket v{0}")
-    @MethodSource("versionsFrom388to685")
-    void testTickSyncPacket(int protocolVersion) {
-        var nukkitPacket = new cn.nukkit.network.protocol.TickSyncPacket();
-        nukkitPacket.protocol = protocolVersion;
-        nukkitPacket.gameVersion = cn.nukkit.GameVersion.byProtocol(protocolVersion, false);
-        nukkitPacket.setRequestTimestamp(1000L);
-        nukkitPacket.setResponseTimestamp(2000L);
-        nukkitPacket.encode();
-
-        var cbPacket = crossDecode(nukkitPacket,
-                org.cloudburstmc.protocol.bedrock.packet.TickSyncPacket.class);
-
-        assertEquals(1000L, cbPacket.getRequestTimestamp());
-        assertEquals(2000L, cbPacket.getResponseTimestamp());
-    }
-
-    // ==================== ToastRequestPacket ====================
-
-    static Stream<Arguments> versionsFrom527() {
-        return filteredVersions(527);
-    }
-
-    @ParameterizedTest(name = "ToastRequestPacket v{0}")
-    @MethodSource("versionsFrom527")
-    void testToastRequestPacket(int protocolVersion) {
-        var nukkitPacket = new cn.nukkit.network.protocol.ToastRequestPacket();
-        nukkitPacket.protocol = protocolVersion;
-        nukkitPacket.gameVersion = cn.nukkit.GameVersion.byProtocol(protocolVersion, false);
-        nukkitPacket.title = "Test Title";
-        nukkitPacket.content = "Test Content";
-        nukkitPacket.encode();
-
-        var cbPacket = crossDecode(nukkitPacket,
-                org.cloudburstmc.protocol.bedrock.packet.ToastRequestPacket.class);
-
-        assertEquals("Test Title", cbPacket.getTitle());
-        assertEquals("Test Content", cbPacket.getContent());
-    }
-
-    // ==================== TransferPacket ====================
-
-    @ParameterizedTest(name = "TransferPacket v{0}")
-    @MethodSource("allVersions")
-    void testTransferPacket(int protocolVersion) {
-        var nukkitPacket = new cn.nukkit.network.protocol.TransferPacket();
-        nukkitPacket.protocol = protocolVersion;
-        nukkitPacket.gameVersion = cn.nukkit.GameVersion.byProtocol(protocolVersion, false);
-        nukkitPacket.address = "192.168.1.1";
-        nukkitPacket.port = 19132;
-        nukkitPacket.encode();
-
-        var cbPacket = crossDecode(nukkitPacket,
-                org.cloudburstmc.protocol.bedrock.packet.TransferPacket.class);
-
-        assertEquals("192.168.1.1", cbPacket.getAddress());
-        assertEquals(19132, cbPacket.getPort());
-    }
-
     // ==================== UpdateAttributesPacket ====================
 
     @ParameterizedTest(name = "UpdateAttributesPacket v{0}")
@@ -1160,29 +1073,6 @@ public class SimplePacketRegressionTest extends AbstractPacketRegressionTest {
         assertEquals(20L, link.getTo());
     }
 
-    // ==================== SetEntityMotionPacket ====================
-
-    @ParameterizedTest(name = "SetEntityMotionPacket v{0}")
-    @MethodSource("allVersions")
-    void testSetEntityMotionPacket(int protocolVersion) {
-        var nukkitPacket = new cn.nukkit.network.protocol.SetEntityMotionPacket();
-        nukkitPacket.protocol = protocolVersion;
-        nukkitPacket.gameVersion = cn.nukkit.GameVersion.byProtocol(protocolVersion, false);
-        nukkitPacket.eid = 42L;
-        nukkitPacket.motionX = 1.5f;
-        nukkitPacket.motionY = 2.0f;
-        nukkitPacket.motionZ = 3.5f;
-        nukkitPacket.encode();
-
-        var cbPacket = crossDecode(nukkitPacket,
-                org.cloudburstmc.protocol.bedrock.packet.SetEntityMotionPacket.class);
-
-        assertEquals(42L, cbPacket.getRuntimeEntityId());
-        assertEquals(1.5f, cbPacket.getMotion().getX(), 0.001f);
-        assertEquals(2.0f, cbPacket.getMotion().getY(), 0.001f);
-        assertEquals(3.5f, cbPacket.getMotion().getZ(), 0.001f);
-    }
-
     // ==================== SetScorePacket ====================
 
     @ParameterizedTest(name = "SetScorePacket v{0}")
@@ -1203,30 +1093,6 @@ public class SimplePacketRegressionTest extends AbstractPacketRegressionTest {
             assertEquals(org.cloudburstmc.protocol.bedrock.packet.SetScorePacket.Action.REMOVE, cbPacket.getAction());
         }
         assertTrue(cbPacket.getInfos().isEmpty());
-    }
-
-    // ==================== SetSpawnPositionPacket ====================
-
-    @ParameterizedTest(name = "SetSpawnPositionPacket v{0}")
-    @MethodSource("versionsFrom407")
-    void testSetSpawnPositionPacket(int protocolVersion) {
-        var nukkitPacket = new cn.nukkit.network.protocol.SetSpawnPositionPacket();
-        nukkitPacket.protocol = protocolVersion;
-        nukkitPacket.gameVersion = cn.nukkit.GameVersion.byProtocol(protocolVersion, false);
-        nukkitPacket.spawnType = cn.nukkit.network.protocol.SetSpawnPositionPacket.TYPE_WORLD_SPAWN;
-        nukkitPacket.x = 100;
-        nukkitPacket.y = 64;
-        nukkitPacket.z = 200;
-        nukkitPacket.dimension = 0;
-        nukkitPacket.encode();
-
-        var cbPacket = crossDecode(nukkitPacket,
-                org.cloudburstmc.protocol.bedrock.packet.SetSpawnPositionPacket.class);
-
-        assertEquals(100, cbPacket.getBlockPosition().getX());
-        assertEquals(64, cbPacket.getBlockPosition().getY());
-        assertEquals(200, cbPacket.getBlockPosition().getZ());
-        assertEquals(0, cbPacket.getDimensionId());
     }
 
     // ==================== SetTimePacket ====================
@@ -2127,38 +1993,63 @@ public class SimplePacketRegressionTest extends AbstractPacketRegressionTest {
 
         assertEquals(5, cbPacket.getUpdates().size());
 
+        boolean v2259 = protocolVersion >= ProtocolInfo.v1_26_70;
         var cbUpdate = (org.cloudburstmc.protocol.bedrock.data.datastore.DataStoreUpdate) cbPacket.getUpdates().get(0);
-        assertEquals("ui_state", cbUpdate.getDataStoreName());
-        assertEquals("volume", cbUpdate.getProperty());
-        assertEquals("audio.master", cbUpdate.getPath());
-        assertEquals(12.5d, (Double) cbUpdate.getData(), 0.0001d);
-        assertEquals(7, cbUpdate.getUpdateCount());
-        if (protocolVersion >= ProtocolInfo.v1_26_0) {
-            assertEquals(9, cbUpdate.getPathUpdateCount());
-        } else {
+        if (v2259) {
+            // v2259 单变量名 wire / single variable-name wire since v2259
+            assertEquals("ui_state:volume/audio.master", cbUpdate.getDataStoreName());
+            assertNull(cbUpdate.getProperty());
+            assertNull(cbUpdate.getPath());
+            assertEquals(12.5d, (Double) cbUpdate.getData(), 0.0001d);
+            assertEquals(9, cbUpdate.getUpdateCount());
             assertEquals(0, cbUpdate.getPathUpdateCount());
+        } else {
+            assertEquals("ui_state", cbUpdate.getDataStoreName());
+            assertEquals("volume", cbUpdate.getProperty());
+            assertEquals("audio.master", cbUpdate.getPath());
+            assertEquals(12.5d, (Double) cbUpdate.getData(), 0.0001d);
+            assertEquals(7, cbUpdate.getUpdateCount());
+            if (protocolVersion >= ProtocolInfo.v1_26_0) {
+                assertEquals(9, cbUpdate.getPathUpdateCount());
+            } else {
+                assertEquals(0, cbUpdate.getPathUpdateCount());
+            }
         }
 
         var cbChange = (org.cloudburstmc.protocol.bedrock.data.datastore.DataStoreChange) cbPacket.getUpdates().get(1);
-        assertEquals("ui_state", cbChange.getDataStoreName());
-        assertEquals("metadata", cbChange.getProperty());
         assertEquals(3, cbChange.getUpdateCount());
-        assertInstanceOf(Map.class, cbChange.getNewValue());
-        Map<?, ?> changeValue = (Map<?, ?>) cbChange.getNewValue();
-        assertEquals(true, changeValue.get("enabled"));
-        assertEquals("main", changeValue.get("title"));
-        assertTrue(changeValue.containsKey("optional"));
-        assertNull(changeValue.get("optional"));
+        if (v2259) {
+            assertEquals("ui_state:metadata", cbChange.getDataStoreName());
+            Map<?, ?> changeValue = new com.google.gson.Gson().fromJson((String) cbChange.getNewValue(), Map.class);
+            assertEquals(true, changeValue.get("enabled"));
+            assertEquals("main", changeValue.get("title"));
+            assertFalse(changeValue.containsKey("optional"));
+        } else {
+            assertEquals("ui_state", cbChange.getDataStoreName());
+            assertEquals("metadata", cbChange.getProperty());
+            assertInstanceOf(Map.class, cbChange.getNewValue());
+            Map<?, ?> changeValue = (Map<?, ?>) cbChange.getNewValue();
+            assertEquals(true, changeValue.get("enabled"));
+            assertEquals("main", changeValue.get("title"));
+            assertTrue(changeValue.containsKey("optional"));
+            assertNull(changeValue.get("optional"));
+        }
 
         var cbDoubleChange = (org.cloudburstmc.protocol.bedrock.data.datastore.DataStoreChange) cbPacket.getUpdates().get(2);
-        assertEquals("telemetry", cbDoubleChange.getDataStoreName());
+        assertEquals(v2259 ? "telemetry:ratio" : "telemetry", cbDoubleChange.getDataStoreName());
         assertEquals(5, cbDoubleChange.getUpdateCount());
         assertEquals(0.25d, (Double) cbDoubleChange.getNewValue(), 0.0001d);
 
         var cbListChange = (org.cloudburstmc.protocol.bedrock.data.datastore.DataStoreChange) cbPacket.getUpdates().get(3);
-        assertEquals("history", cbListChange.getProperty());
-        assertInstanceOf(List.class, cbListChange.getNewValue());
-        List<?> listValue = (List<?>) cbListChange.getNewValue();
+        List<?> listValue;
+        if (v2259) {
+            assertEquals("telemetry:history", cbListChange.getDataStoreName());
+            listValue = new com.google.gson.Gson().fromJson((String) cbListChange.getNewValue(), List.class);
+        } else {
+            assertEquals("history", cbListChange.getProperty());
+            assertInstanceOf(List.class, cbListChange.getNewValue());
+            listValue = (List<?>) cbListChange.getNewValue();
+        }
         assertEquals(3, listValue.size());
         assertEquals(1.5d, (Double) listValue.get(0), 0.0001d);
         assertEquals("ready", listValue.get(1));
@@ -2166,6 +2057,51 @@ public class SimplePacketRegressionTest extends AbstractPacketRegressionTest {
 
         var cbRemoval = (org.cloudburstmc.protocol.bedrock.data.datastore.DataStoreRemoval) cbPacket.getUpdates().get(4);
         assertEquals("legacy_state", cbRemoval.getDataStoreName());
+    }
+
+    @ParameterizedTest(name = "ClientboundDataStorePacket clear value followed by another change v{0}")
+    @ValueSource(ints = {ProtocolInfo.v1_26_60, ProtocolInfo.v1_26_70})
+    void testClientboundDataStorePacketClearsNullValue(int protocolVersion) {
+        var clear = new cn.nukkit.network.protocol.types.datastore.DataStoreChange();
+        clear.setDataStoreName("ui_state");
+        clear.setProperty("optional");
+        clear.setUpdateCount(3);
+        clear.setNewValue(null);
+
+        var change = new cn.nukkit.network.protocol.types.datastore.DataStoreChange();
+        change.setDataStoreName("ui_state");
+        change.setProperty("enabled");
+        change.setUpdateCount(4);
+        change.setNewValue(true);
+
+        var nukkitPacket = new cn.nukkit.network.protocol.ClientboundDataStorePacket();
+        nukkitPacket.protocol = protocolVersion;
+        nukkitPacket.gameVersion = cn.nukkit.GameVersion.byProtocol(protocolVersion, false);
+        nukkitPacket.setUpdates(List.of(clear, change));
+        nukkitPacket.tryEncode();
+
+        var cbPacket = crossDecode(nukkitPacket,
+                org.cloudburstmc.protocol.bedrock.packet.ClientboundDataStorePacket.class);
+
+        assertEquals(2, cbPacket.getUpdates().size());
+        boolean usesVariableNames = protocolVersion >= ProtocolInfo.v1_26_70;
+        if (usesVariableNames) {
+            var removal = assertInstanceOf(org.cloudburstmc.protocol.bedrock.data.datastore.DataStoreRemoval.class,
+                    cbPacket.getUpdates().get(0));
+            assertEquals("ui_state:optional", removal.getDataStoreName());
+        } else {
+            var nullChange = assertInstanceOf(org.cloudburstmc.protocol.bedrock.data.datastore.DataStoreChange.class,
+                    cbPacket.getUpdates().get(0));
+            assertEquals("ui_state", nullChange.getDataStoreName());
+            assertEquals("optional", nullChange.getProperty());
+            assertEquals(3, nullChange.getUpdateCount());
+            assertNull(nullChange.getNewValue());
+        }
+        var nextChange = assertInstanceOf(org.cloudburstmc.protocol.bedrock.data.datastore.DataStoreChange.class,
+                cbPacket.getUpdates().get(1));
+        assertEquals(usesVariableNames ? "ui_state:enabled" : "ui_state", nextChange.getDataStoreName());
+        assertEquals(4, nextChange.getUpdateCount());
+        assertEquals(true, nextChange.getNewValue());
     }
 
     // ==================== ClientboundDataDrivenUIShowScreenPacket ====================

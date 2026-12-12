@@ -1,8 +1,10 @@
 package cn.nukkit.blockentity;
 
+import cn.nukkit.MockServer;
 import cn.nukkit.Server;
 import cn.nukkit.block.Block;
 import cn.nukkit.event.inventory.BrewEvent;
+import cn.nukkit.event.inventory.StartBrewEvent;
 import cn.nukkit.inventory.BrewingRecipe;
 import cn.nukkit.inventory.CraftingManager;
 import cn.nukkit.item.Item;
@@ -91,6 +93,29 @@ class BrewingEventOutputTest {
         } finally {
             instance.set(null, previousServer);
         }
+    }
+
+    @Test
+    void startBrewEventReadsOnlyPotionSlots() {
+        Server server = MockServer.get();
+        Level level = mock(Level.class);
+        FullChunk chunk = mock(FullChunk.class);
+        LevelProvider provider = mock(LevelProvider.class);
+        lenient().when(chunk.getProvider()).thenReturn(provider);
+        lenient().when(provider.getLevel()).thenReturn(level);
+        lenient().when(level.getServer()).thenReturn(server);
+        lenient().when(level.getBlock(any(Vector3.class)))
+                .thenReturn(Block.get(Block.BREWING_STAND_BLOCK));
+
+        BlockEntityBrewingStand stand = new BlockEntityBrewingStand(chunk, standNbt());
+        stand.getInventory().setIngredient(Item.get(Item.NETHER_WART, 0, 1));
+        stand.getInventory().setItem(1, Item.get(Item.POTION, 1, 1));
+        stand.getInventory().setItem(3, Item.get(Item.POTION, 3, 1));
+
+        StartBrewEvent event = new StartBrewEvent(stand);
+        assertEquals(Item.NETHER_WART, event.getIngredient().getId());
+        assertEquals(1, event.getPotion(0).getDamage());
+        assertEquals(3, event.getPotion(2).getDamage());
     }
 
     private static CompoundTag standNbt() {
