@@ -20,6 +20,10 @@ import java.util.HashSet;
 public class BlockEntityChest extends BlockEntitySpawnableContainer implements BlockEntityNameable {
 
     protected DoubleChestInventory doubleInventory = null;
+    private boolean closingWindows;
+    private boolean breaking;
+    private boolean closing;
+    private boolean closeRequested;
 
     public BlockEntityChest(FullChunk chunk, CompoundTag nbt) {
         super(chunk, nbt);
@@ -33,13 +37,15 @@ public class BlockEntityChest extends BlockEntitySpawnableContainer implements B
 
     @Override
     public void close() {
-        if (!closed) {
-            if (this.doubleInventory != null) {
-                for (Player player : new HashSet<>(this.doubleInventory.getViewers())) {
-                    player.removeWindow(this.doubleInventory);
-                }
-                this.doubleInventory = null;
-            }
+        if (this.closed || this.closing) return;
+        if (this.breaking || this.closingWindows) {
+            this.closeRequested = true;
+            return;
+        }
+        this.closing = true;
+        try {
+            this.closePairedWindows();
+            this.doubleInventory = null;
 
             for (Player player : new HashSet<>(this.inventory.getViewers())) {
                 player.removeWindow(this.getRealInventory());
@@ -47,18 +53,58 @@ public class BlockEntityChest extends BlockEntitySpawnableContainer implements B
 
             this.inventory.destroyed = true;
             super.close();
+        } finally {
+            this.closing = false;
         }
     }
 
     @Override
     public void onBreak() {
-        if (this.doubleInventory != null) {
-            for (Player player : new HashSet<>(this.doubleInventory.getViewers())) {
-                player.removeWindow(this.doubleInventory);
+        if (this.breaking) return;
+        this.breaking = true;
+        try {
+            this.closePairedWindows();
+            this.unpair();
+            super.onBreak();
+        } finally {
+            this.breaking = false;
+            this.finishRequestedClose();
+        }
+    }
+
+    private void finishRequestedClose() {
+        if (this.closeRequested && !this.breaking && !this.closingWindows) {
+            this.closeRequested = false;
+            this.close();
+        }
+    }
+
+    private void closePairedWindows() {
+        if (this.closingWindows) return;
+        BlockEntityChest pair = this.getPair();
+        DoubleChestInventory primary = this.doubleInventory;
+        DoubleChestInventory secondary = pair != null ? pair.doubleInventory : null;
+        // A close packet can reenter either half before the viewer is removed.
+        boolean reservePair = pair != null && pair != this && !pair.closingWindows;
+        this.closingWindows = true;
+        if (reservePair) pair.closingWindows = true;
+        try {
+            closeDoubleChestWindows(primary);
+            if (secondary != primary) closeDoubleChestWindows(secondary);
+        } finally {
+            this.closingWindows = false;
+            if (reservePair) {
+                pair.closingWindows = false;
+                pair.finishRequestedClose();
             }
         }
-        this.unpair();
-        super.onBreak();
+    }
+
+    private static void closeDoubleChestWindows(DoubleChestInventory inventory) {
+        if (inventory == null || inventory.getViewers().isEmpty()) return;
+        for (Player player : new HashSet<>(inventory.getViewers())) {
+            player.removeWindow(inventory);
+        }
     }
 
     @Override
@@ -78,7 +124,8 @@ public class BlockEntityChest extends BlockEntitySpawnableContainer implements B
 
     @Override
     public BaseInventory getInventory() {
-        if (this.doubleInventory == null && this.isPaired()) {
+        // The parent close path must not recreate the window being closed.
+        if (!this.closing && this.doubleInventory == null && this.isPaired()) {
             this.checkPairing();
         }
 
