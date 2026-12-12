@@ -32,6 +32,22 @@ public class PGZIPOutputStream extends FilterOutputStream {
 
     private IntList blockSizes = new IntArrayList();
 
+    private static final ClassValue<Boolean> USES_DEFAULT_DEFLATER = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> type) {
+            for (Class<?> current = type; current != null && current != PGZIPOutputStream.class; current = current.getSuperclass()) {
+                try {
+                    current.getDeclaredMethod("newDeflater");
+                    return Boolean.FALSE;
+                } catch (SecurityException denied) {
+                    return Boolean.FALSE;
+                } catch (NoSuchMethodException ignored) {
+                }
+            }
+            return Boolean.TRUE;
+        }
+    };
+
     private int level = Deflater.BEST_SPEED;
     private int strategy = Deflater.DEFAULT_STRATEGY;
 
@@ -50,7 +66,7 @@ public class PGZIPOutputStream extends FilterOutputStream {
     }
 
     boolean usesDefaultDeflater() {
-        return getClass() == PGZIPOutputStream.class;
+        return getClass() == PGZIPOutputStream.class || USES_DEFAULT_DEFLATER.get(getClass());
     }
 
     public void setStrategy(int strategy) {
