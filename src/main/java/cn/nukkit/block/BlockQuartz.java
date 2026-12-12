@@ -1,10 +1,12 @@
 package cn.nukkit.block;
 
+import cn.nukkit.GameVersion;
 import cn.nukkit.Player;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemBlock;
 import cn.nukkit.item.ItemTool;
 import cn.nukkit.math.BlockFace;
+import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.utils.BlockColor;
 import org.jetbrains.annotations.NotNull;
 
@@ -51,16 +53,21 @@ public class BlockQuartz extends BlockSolidMeta {
         return 4;
     }
 
+    private static final String[] NAMES = new String[]{
+            "Quartz Block",
+            "Chiseled Quartz Block",
+            "Quartz Pillar",
+            "Quartz Pillar"
+    };
+
     @Override
     public String getName() {
-        String[] names = new String[]{
-                "Quartz Block",
-                "Chiseled Quartz Block",
-                "Quartz Pillar",
-                "Quartz Pillar"
-        };
+        return NAMES[this.getDamage() & 0x03];
+    }
 
-        return names[this.getDamage() & 0x03];
+    @Override
+    public boolean isStateSupportedOn(GameVersion version) {
+        return version.getProtocol() >= ProtocolInfo.v1_2_0 || (this.getDamage() & 0x03) <= 2;
     }
 
     @Override

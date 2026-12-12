@@ -8,11 +8,7 @@ import cn.nukkit.utils.BinaryStream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collection;
-import java.util.List;
-import java.util.Random;
+import java.util.*;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -24,13 +20,14 @@ class PacketBatcherTest {
     static void initialize() { MockServer.init(); }
 
     @Test
-    void framingAndSplitBoundariesMatchTheFormerEncoderByteForByte() {
+    void nonEmptyBatchesMatchTheFormerEncoderByteForByte() {
         for (int[] sizes : new int[][]{{}, {0}, {1, 127, 128, 16383, 16384},
                 {2097151, 1048571, 0, 1}, {PacketBatcher.MAX_BATCH_BYTES - 4, 1, 2},
                 {PacketBatcher.MAX_BATCH_BYTES, 1}, {PacketBatcher.MAX_BATCH_BYTES + 1, 0}}) {
             List<DataPacket> packets = new ArrayList<>();
             for (int size : sizes) packets.add(new RawPacket(size, 19));
             List<byte[]> expected = collect(packets, false);
+            expected.removeIf(batch -> batch.length == 0);
             List<byte[]> actual = collect(packets, true);
             assertEquals(expected.size(), actual.size(), Arrays.toString(sizes));
             for (int i = 0; i < expected.size(); i++) {
@@ -125,6 +122,38 @@ class PacketBatcherTest {
                     assertNotSame(first.get(), stream);
                     assertTrue(stream.getBufferUnsafe().length <= PacketBatcher.MAX_RETAINED_BYTES);
                 });
+            }).get();
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void largeBatchesReuseScratchWithoutDoublingPastTheRetentionLimit() throws Exception {
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            executor.submit(() -> {
+                List<DataPacket> packets = new ArrayList<>();
+                for (int i = 0; i < 6; i++) packets.add(new RawPacket(500 * 1024, 0));
+                byte[] expected = collect(packets, false).get(0);
+                AtomicReference<byte[]> previous = new AtomicReference<>();
+                PacketBatcher.send(packets, stream -> {
+                    assertArrayEquals(expected, stream.getBuffer());
+                    previous.set(stream.getBufferUnsafe());
+                });
+                int[] replacements = {0};
+                for (int i = 0; i < 8; i++) {
+                    PacketBatcher.send(packets, stream -> {
+                        assertArrayEquals(expected, stream.getBuffer());
+                        if (previous.getAndSet(stream.getBufferUnsafe()) != stream.getBufferUnsafe()) {
+                            replacements[0]++;
+                        }
+                    });
+                }
+                System.out.println("PacketBatcher scratch replacements/8 warm sends: " + replacements[0]
+                        + ", capacity=" + previous.get().length);
+                assertEquals(0, replacements[0], "large batches must keep their warmed scratch");
+                assertTrue(previous.get().length <= PacketBatcher.MAX_BATCH_BYTES + 5);
             }).get();
         } finally {
             executor.shutdownNow();

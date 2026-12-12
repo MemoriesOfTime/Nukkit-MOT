@@ -31,8 +31,7 @@ public class BlockRedstoneRepeaterUnpowered extends BlockRedstoneDiode {
 
     @Override
     public boolean onActivate(Item item, Player player) {
-        this.setDamage(this.getDamage() + 4);
-        if (this.getDamage() > 15) this.setDamage(this.getDamage() % 4);
+        this.cycleRepeaterDelay();
 
         this.level.setBlock(this, this, true, true);
         return true;
@@ -40,7 +39,7 @@ public class BlockRedstoneRepeaterUnpowered extends BlockRedstoneDiode {
 
     @Override
     public BlockFace getFacing() {
-        return BlockFace.fromHorizontalIndex(getDamage());
+        return BlockFace.fromHorizontalIndex(getDamage() & DIRECTION_MASK);
     }
 
     @Override
@@ -55,7 +54,7 @@ public class BlockRedstoneRepeaterUnpowered extends BlockRedstoneDiode {
 
     @Override
     protected int getDelay() {
-        return (1 + (getDamage() >> 2)) << 1;
+        return this.getRepeaterDelay();
     }
 
     @Override
