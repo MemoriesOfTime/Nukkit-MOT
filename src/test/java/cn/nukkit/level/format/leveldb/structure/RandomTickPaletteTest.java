@@ -23,14 +23,12 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.Lock;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -101,20 +99,17 @@ class RandomTickPaletteTest {
         assertTrue(unsupported.mayHaveRandomTickBlocks(), "unknown providers retain old loop");
     }
 
-    @Test void contendedWriterFallsBackWithoutWaitingOrClaimingSectionIsInert() throws Exception {
+    @Test void contendedWriterFallsBackWithoutWaitingOrClaimingSectionIsInert() {
         LevelDBChunkSection section = new LevelDBChunkSection(0,
                 new StateBlockStorage[]{storage(BlockID.AIR)}, false);
-        CountDownLatch held = new CountDownLatch(1), release = new CountDownLatch(1);
-        Thread writer = new Thread(() -> {
-            section.writeLock.lock();
-            try { held.countDown(); release.await(5, TimeUnit.SECONDS); }
-            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-            finally { section.writeLock.unlock(); }
-        });
-        try {
-            writer.start(); assertTrue(held.await(2, TimeUnit.SECONDS));
-            assertTimeout(Duration.ofMillis(100), () -> assertTrue(section.mayHaveRandomTickBlocks()));
-        } finally { release.countDown(); writer.join(2000); }
+        Lock original = section.readLock;
+        Lock busyWriter = mock(Lock.class);
+        when(busyWriter.tryLock()).thenReturn(false);
+        section.readLock = busyWriter;
+        assertTrue(section.mayHaveRandomTickBlocks());
+        verify(busyWriter).tryLock();
+        verifyNoMoreInteractions(busyWriter);
+        section.readLock = original;
         assertFalse(section.mayHaveRandomTickBlocks());
     }
 
