@@ -273,9 +273,15 @@ public class EntityHorseBase extends EntityWalkingAnimal implements EntityRideab
 
     @Override
     public void close() {
-        if (this.horseInventory != null) {
-            for (Player viewer : new ArrayList<>(this.horseInventory.getViewers())) {
-                viewer.removeWindow(this.horseInventory);
+        HorseInventory inventory = this.horseInventory;
+        if (inventory != null) {
+            var viewers = inventory.getViewers();
+            if (viewers.size() == 1) {
+                viewers.iterator().next().removeWindow(inventory);
+            } else if (!viewers.isEmpty()) {
+                for (Player viewer : new ArrayList<>(viewers)) {
+                    viewer.removeWindow(inventory);
+                }
             }
         }
         super.close();
