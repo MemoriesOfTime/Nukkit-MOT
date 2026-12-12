@@ -1189,18 +1189,26 @@ public abstract class Entity extends Location implements Metadatable {
             this.setDataProperty(new LongEntityData(Entity.DATA_VISIBLE_MOB_EFFECTS, 0L));
             return;
         }
-        int[] color = new int[3];
+        int red = 0, green = 0, blue = 0;
         int count = 0;
         boolean ambient = true;
         long effectsData = 0;
         int packedEffectsCount = 0;
         for (Effect effect : this.effects.values()) {
             if (effect.isVisible()) {
-                int[] c = effect.getColor();
-                color[0] += c[0] * (effect.getAmplifier() + 1);
-                color[1] += c[1] * (effect.getAmplifier() + 1);
-                color[2] += c[2] * (effect.getAmplifier() + 1);
-                count += effect.getAmplifier() + 1;
+                if (effect.getClass() == Effect.class) {
+                    int weight = effect.getAmplifier() + 1;
+                    red += effect.getRed() * weight;
+                    green += effect.getGreen() * weight;
+                    blue += effect.getBlue() * weight;
+                    count += weight;
+                } else {
+                    int[] c = effect.getColor();
+                    red += c[0] * (effect.getAmplifier() + 1);
+                    green += c[1] * (effect.getAmplifier() + 1);
+                    blue += c[2] * (effect.getAmplifier() + 1);
+                    count += effect.getAmplifier() + 1;
+                }
                 if (!effect.isAmbient()) {
                     ambient = false;
                 }
@@ -1212,9 +1220,9 @@ public abstract class Entity extends Location implements Metadatable {
         }
 
         if (count > 0) {
-            int r = (color[0] / count) & 0xff;
-            int g = (color[1] / count) & 0xff;
-            int b = (color[2] / count) & 0xff;
+            int r = (red / count) & 0xff;
+            int g = (green / count) & 0xff;
+            int b = (blue / count) & 0xff;
 
             this.setDataProperty(new IntEntityData(Entity.DATA_POTION_COLOR, (r << 16) + (g << 8) + b));
             this.setDataProperty(new ByteEntityData(Entity.DATA_POTION_AMBIENT, ambient ? 1 : 0));
