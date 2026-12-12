@@ -29,6 +29,7 @@ public class BlockEntitySpawner extends BlockEntitySpawnable {
     private int maxNearbyEntities;
     private int requiredPlayerRange;
     private int requiredPlayerRange2;
+    private double requiredPlayerRadius;
 
     private int delay = 0;
 
@@ -100,6 +101,7 @@ public class BlockEntitySpawner extends BlockEntitySpawnable {
         this.maxNearbyEntities = this.namedTag.getShort(TAG_MAX_NEARBY_ENTITIES);
         this.requiredPlayerRange = this.namedTag.getShort(TAG_REQUIRED_PLAYER_RANGE);
         this.requiredPlayerRange2 = (int) Math.pow(this.requiredPlayerRange, 2);
+        this.requiredPlayerRadius = Math.sqrt(this.requiredPlayerRange2);
         this.minSpawnCount = this.namedTag.getShort(TAG_MINIMUM_SPAWN_COUNT);
         this.maxSpawnCount = this.namedTag.getShort(TAG_MAXIMUM_SPAWN_COUNT);
 
@@ -126,17 +128,17 @@ public class BlockEntitySpawner extends BlockEntitySpawnable {
             }
             if (playerInRange) {
                 // Keep the original squared radius, including negative/custom range settings.
-                double radius = Math.sqrt(this.requiredPlayerRange2);
+                double radius = this.requiredPlayerRadius;
                 int minChunkX = (int) Math.floor(this.x - radius) >> 4;
                 int minChunkZ = (int) Math.floor(this.z - radius) >> 4;
                 // checkChunks() truncates negative fractions; creation can use floor instead.
                 int maxChunkX = (int) (this.x + radius) >> 4;
                 int maxChunkZ = (int) (this.z + radius) >> 4;
                 long chunkCount = (long) (maxChunkX - minChunkX + 1) * (maxChunkZ - minChunkZ + 1);
-                Map<Long, ? extends FullChunk> loaded = chunkCount > MAX_PROBED_CHUNKS ? this.level.getChunks() : null;
-                if (loaded != null && chunkCount > loaded.size()) {
+                long[] loaded = chunkCount > MAX_PROBED_CHUNKS ? this.loadedChunkHashesIfSmaller(chunkCount) : null;
+                if (loaded != null) {
                     // Large custom ranges must not probe millions of empty chunk coordinates.
-                    for (long hash : loaded.keySet()) {
+                    for (long hash : loaded) {
                         int chunkX = Level.getHashX(hash);
                         int chunkZ = Level.getHashZ(hash);
                         if (chunkX >= minChunkX && chunkX <= maxChunkX && chunkZ >= minChunkZ && chunkZ <= maxChunkZ) {
@@ -193,6 +195,18 @@ public class BlockEntitySpawner extends BlockEntitySpawnable {
         }
 
         return true;
+    }
+
+    private long[] loadedChunkHashesIfSmaller(long chunkCount) {
+        var provider = this.level.getProvider();
+        if (this.level.getClass() == Level.class && provider != null
+                && (provider.getClass() == cn.nukkit.level.format.leveldb.LevelDBProvider.class
+                || provider.getClass() == cn.nukkit.level.format.anvil.Anvil.class)) {
+            return chunkCount > provider.getLoadedChunkCount() ? provider.getLoadedChunkHashes() : null;
+        }
+        Map<Long, ? extends FullChunk> loaded = this.level.getChunks();
+        if (loaded == null || chunkCount <= loaded.size()) return null;
+        return loaded.keySet().stream().mapToLong(Long::longValue).toArray();
     }
 
     private int countNearbyEntitiesInChunk(int chunkX, int chunkZ) {
@@ -272,6 +286,7 @@ public class BlockEntitySpawner extends BlockEntitySpawnable {
     public void setRequiredPlayerRange(int range) {
         this.requiredPlayerRange = range;
         this.requiredPlayerRange2 = (int) Math.pow(this.requiredPlayerRange, 2);
+        this.requiredPlayerRadius = Math.sqrt(this.requiredPlayerRange2);
     }
 
     public void setMaxNearbyEntities(int count) {
