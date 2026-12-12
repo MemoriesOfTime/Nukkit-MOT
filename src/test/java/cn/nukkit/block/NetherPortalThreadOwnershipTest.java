@@ -114,7 +114,8 @@ class NetherPortalThreadOwnershipTest {
         when(level.getBlockIdAt(3, 2, 5)).thenReturn(BlockID.STONE);
         Position safe = BlockNetherPortal.getSafePortal(portal);
         assertEquals(1, safe.getFloorY());
-        verify(level, times(60)).setBlockAt(anyInt(), anyInt(), anyInt(), eq(BlockID.AIR));
+        verify(level).setBlockAt(3, 2, 5, BlockID.AIR);
+        verify(level, times(1)).setBlockAt(anyInt(), anyInt(), anyInt(), eq(BlockID.AIR));
     }
 
     @Test
