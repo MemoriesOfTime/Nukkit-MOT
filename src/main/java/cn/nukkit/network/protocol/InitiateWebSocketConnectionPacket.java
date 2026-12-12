@@ -7,7 +7,7 @@ public class InitiateWebSocketConnectionPacket extends DataPacket {
 
     public static final byte NETWORK_ID = ProtocolInfo.INITIATE_WEB_SOCKET_CONNECTION_PACKET;
 
-    public String serverUri;
+    public String serverUri = "";
 
     @Override
     public byte pid() {
