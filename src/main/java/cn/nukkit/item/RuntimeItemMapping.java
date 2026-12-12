@@ -70,6 +70,10 @@ public class RuntimeItemMapping {
     }
 
     public RuntimeItemMapping(Map<String, MappingEntry> mappings, GameVersion gameVersion) {
+        this(mappings, gameVersion, false);
+    }
+
+    RuntimeItemMapping(Map<String, MappingEntry> mappings, GameVersion gameVersion, boolean deferPalette) {
         this.protocolId = gameVersion.getProtocol();
         this.gameVersion = gameVersion;
         String itemStatesFile = "runtime_item_states_" + protocolId + ".json";
@@ -185,7 +189,9 @@ public class RuntimeItemMapping {
             this.registerItem(identifier, runtimeId, legacyId, damage, hasDamage);
         }
 
-        this.generatePalette();
+        if (!deferPalette) {
+            this.generatePalette();
+        }
     }
 
     Object2IntMap<String> getName2RuntimeId() {
@@ -618,7 +624,7 @@ public class RuntimeItemMapping {
     }
 
     public synchronized byte[] getItemPalette() {
-        if (this.itemPaletteDirty) {
+        if (this.itemPalette == null || this.itemPaletteDirty) {
             this.generatePalette();
         }
         return this.itemPalette;
