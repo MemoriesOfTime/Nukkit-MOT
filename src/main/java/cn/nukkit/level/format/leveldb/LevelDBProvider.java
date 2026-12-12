@@ -162,7 +162,7 @@ public class LevelDBProvider implements LevelProvider {
             // Check reservation before reading/writing level.dat or attempting a second DB open.
             prepared = PreparedLevelDB.forConstructor(path);
             this.levelData = prepared == null ? readLevelData(dirPath) : prepared.metadata();
-            if (prepared == null && getClass() == LevelDBProvider.class
+            if ((prepared == null || prepared.isMetadataOwned()) && getClass() == LevelDBProvider.class
                     && this.levelData.get(LEVEL_NAME_TAG) instanceof StringTag nameTag) {
                 this.ownedLevelName = nameTag;
             }
