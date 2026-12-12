@@ -131,6 +131,9 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
     private long hash;
 
     protected AtomicLong changes = new AtomicLong();
+    private static final AtomicLongFieldUpdater<BaseFullChunk> MUTATION_REVISION =
+            AtomicLongFieldUpdater.newUpdater(BaseFullChunk.class, "mutationRevision");
+    private volatile long mutationRevision;
     private volatile long modificationVersion;
 
     protected boolean isInit;
@@ -742,7 +745,9 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
             this.entities = new Long2ObjectNonBlockingMap<>();
         }
         this.entityIndex().put(entity.getId(), entity);
-        if (!(entity instanceof Player) && this.isInit) {
+        // A prepared falling actor is not an owned, savable world representation yet.
+        if (!(entity instanceof Player) && this.isInit
+                && !(entity instanceof cn.nukkit.entity.item.EntityFallingBlock && entity.isPublicationDeferred())) {
             this.setChanged();
         }
     }
@@ -1034,6 +1039,9 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
         return changes.get();
     }
 
+    /** Monotonic cache revision; save acknowledgements only reset the dirty counter. */
+    public long getMutationRevision() { return mutationRevision; }
+
     /** 不随存盘清零的修改版本。<p>Modification version that is not reset by saving. */
     public long getModificationVersion() {
         return this.modificationVersion;
@@ -1046,6 +1054,7 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
 
     @Override
     public void setChanged() {
+        MUTATION_REVISION.incrementAndGet(this);
         this.changes.incrementAndGet();
         MODIFICATION_VERSION_UPDATER.incrementAndGet(this);
         chunkPackets = null;
