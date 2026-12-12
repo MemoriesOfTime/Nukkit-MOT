@@ -287,6 +287,15 @@ public class NetherNetPlayerSession extends SimpleChannelInboundHandler<ByteBuf>
     }
 
     public RakNetPlayerSession.InboundDrain serverTick(int packetBudget, long byteBudget) {
+        return this.drainInbound(packetBudget, byteBudget, null);
+    }
+
+    /** Main-thread fast path. Publish counts only after all packet handlers have returned. */
+    public void serverTick(int packetBudget, long byteBudget, RakNetPlayerSession.InboundDrainCursor out) {
+        this.drainInbound(packetBudget, byteBudget, java.util.Objects.requireNonNull(out));
+    }
+
+    private RakNetPlayerSession.InboundDrain drainInbound(int packetBudget, long byteBudget, RakNetPlayerSession.InboundDrainCursor out) {
         DataPacket packet;
         int handled = 0;
         long handledBytes = 0L;
@@ -312,6 +321,11 @@ public class NetherNetPlayerSession extends SimpleChannelInboundHandler<ByteBuf>
                 && this.queuedInboundPackets.get() <= RakNetPlayerSession.INBOUND_LOW_WATER_PACKETS
                 && this.queuedInboundBytes.get() <= RakNetPlayerSession.INBOUND_LOW_WATER_BYTES) {
             this.inboundThrottled = false;
+        }
+        if (out != null) {
+            out.packets = handled;
+            out.bytes = handledBytes;
+            return RakNetPlayerSession.InboundDrain.EMPTY;
         }
         return handled == 0 ? RakNetPlayerSession.InboundDrain.EMPTY
                 : new RakNetPlayerSession.InboundDrain(handled, handledBytes);
