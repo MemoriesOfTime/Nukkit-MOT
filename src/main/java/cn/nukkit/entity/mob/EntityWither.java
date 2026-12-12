@@ -234,37 +234,69 @@ public class EntityWither extends EntityFlyingMob implements EntityBoss, EntityS
 
         if (this.wasExplosion) {
             this.wasExplosion = false;
-        } else if (r && ev instanceof EntityDamageByEntityEvent && ((EntityDamageByEntityEvent) ev).getDamager() instanceof Player && !this.closed && this.isAlive() && Utils.rand() && this.level.getGameRules().getBoolean(GameRule.MOB_GRIEFING)) {
+        } else if (r && !ev.isCancelled() && ev instanceof EntityDamageByEntityEvent && ((EntityDamageByEntityEvent) ev).getDamager() instanceof Player && !this.closed && this.isAlive() && Utils.rand() && this.level.getGameRules().getBoolean(GameRule.MOB_GRIEFING)) {
             this.wasExplosion = true;
-            this.level.addSound(this, Sound.MOB_WITHER_BREAK_BLOCK);
-            int fx = this.getFloorX();
-            int fy = this.getFloorY();
-            int fz = this.getFloorZ();
-            Vector3 pos = new Vector3(0, 0, 0);
-            Item tool = Item.get(Item.DIAMOND_PICKAXE);
-            for (int x = fx - 2; x <= fx + 2; x++) {
-                for (int y = fy; y <= fy + 4; y++) {
-                    for (int z = fz - 2; z <= fz + 2; z++) {
-                        Block block = this.level.getBlock(x, y, z);
-                        if (block.isBreakable(tool)) {
-                            pos.setComponents(x, y, z);
-                            this.level.setBlock(pos, Block.get(Block.AIR));
-                            BlockEntity blockEntity = this.level.getBlockEntityIfLoaded(pos);
-                            if (blockEntity != null) {
-                                blockEntity.onBreak();
-                                blockEntity.close();
-                            }
-                            if (this.level.getGameRules().getBoolean(GameRule.DO_TILE_DROPS) && Math.random() * 100 < 14) {
-                                for (Item drop : block.getDrops(tool)) {
-                                    this.level.dropItem(block, drop);
-                                }
-                            }
-                        }
+            this.breakBlocksOnDamage();
+        }
+        return r;
+    }
+
+    private void breakBlocksOnDamage() {
+        if (!this.server.explosionBreakBlocks) {
+            return;
+        }
+        EntityExplosionPrimeEvent prime = new EntityExplosionPrimeEvent(this, 1);
+        this.server.getPluginManager().callEvent(prime);
+        if (prime.isCancelled() || !prime.isBlockBreaking()) {
+            return;
+        }
+
+        int fx = this.getFloorX();
+        int fy = this.getFloorY();
+        int fz = this.getFloorZ();
+        Item tool = Item.get(Item.DIAMOND_PICKAXE);
+        List<Block> selected = new ArrayList<>();
+        for (int x = fx - 2; x <= fx + 2; x++) {
+            for (int y = fy; y <= fy + 4; y++) {
+                for (int z = fz - 2; z <= fz + 2; z++) {
+                    Block block = this.level.getBlock(x, y, z);
+                    if (!block.isAir() && block.isBreakable(tool)) {
+                        selected.add(block);
                     }
                 }
             }
         }
-        return r;
+
+        EntityExplodeEvent blast = new EntityExplodeEvent(this, this, new ArrayList<>(selected), 14);
+        blast.setIgnitions(new LinkedHashSet<>());
+        this.server.getPluginManager().callEvent(blast);
+        if (blast.isCancelled() || blast.getBlockList() == null) {
+            return;
+        }
+
+        this.level.addSound(this, Sound.MOB_WITHER_BREAK_BLOCK);
+        double yield = blast.getYield();
+        boolean dropTiles = this.level.getGameRules().getBoolean(GameRule.DO_TILE_DROPS);
+        for (Block planned : new ArrayList<>(blast.getBlockList())) {
+            Block current = this.level.getBlock(planned.getFloorX(), planned.getFloorY(), planned.getFloorZ(), planned.layer);
+            if (current.isAir() || current.getFullId() != planned.getFullId()) {
+                continue;
+            }
+            Vector3 pos = new Vector3(current.getFloorX(), current.getFloorY(), current.getFloorZ());
+            BlockEntity blockEntity = this.level.getBlockEntityIfLoaded(pos);
+            if (!this.level.setBlock(pos, current.layer, Block.get(Block.AIR))) {
+                continue;
+            }
+            if (blockEntity != null) {
+                blockEntity.onBreak();
+                blockEntity.close();
+            }
+            if (dropTiles && Math.random() * 100 < yield) {
+                for (Item drop : current.getDrops(tool)) {
+                    this.level.dropItem(current, drop);
+                }
+            }
+        }
     }
 
     private void updateBossBars() {
