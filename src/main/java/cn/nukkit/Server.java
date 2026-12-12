@@ -3862,6 +3862,7 @@ public class Server {
         Entity.registerEntity("ThrownPotion", EntityPotion.class);
         Entity.registerEntity("Egg", EntityEgg.class);
         Entity.registerEntity("SmallFireBall", EntitySmallFireBall.class);
+        Entity.registerEntity("IceBomb", EntityIceBomb.class);
         // 和原版名称不一样，已弃用
         // The name is different from the vanilla version and has been deprecated
         Entity.registerEntity("BlazeFireBall", EntityBlazeFireBall.class);
@@ -3916,6 +3917,9 @@ public class Server {
         Entity.registerEntity("Breeze", EntityBreeze.class);
         Entity.registerEntity("Bogged", EntityBogged.class);
         Entity.registerEntity("Creaking", EntityCreaking.class);
+        Entity.registerEntity("Parched", EntityParched.class);
+        Entity.registerEntity("ZombieNautilus", EntityZombieNautilus.class);
+        Entity.registerEntity("ElderGuardianGhost", EntityElderGuardianGhost.class);
         //Passive
         Entity.registerEntity("Bat", EntityBat.class);
         Entity.registerEntity("Cat", EntityCat.class);
@@ -3962,6 +3966,11 @@ public class Server {
         Entity.registerEntity("CopperGolem", EntityCopperGolem.class);
         Entity.registerEntity("Sniffer", EntitySniffer.class);
         Entity.registerEntity("Armadillo", EntityArmadillo.class);
+        Entity.registerEntity("TraderLlama", EntityTraderLlama.class);
+        Entity.registerEntity("Nautilus", EntityNautilus.class);
+        Entity.registerEntity("CamelHusk", EntityCamelHusk.class);
+        Entity.registerEntity("SulfurCube", EntitySulfurCube.class);
+        Entity.registerEntity("Agent", EntityAgent.class);
         //Vehicles
         Entity.registerEntity("MinecartRideable", EntityMinecartEmpty.class);
         Entity.registerEntity("MinecartChest", EntityMinecartChest.class);
@@ -3974,6 +3983,11 @@ public class Server {
         Entity.registerEntity("Human", EntityHuman.class, true);
         Entity.registerEntity("Lightning", EntityLightning.class);
         Entity.registerEntity("AreaEffectCloud", EntityAreaEffectCloud.class);
+        Entity.registerEntity("Cushion", EntityCushion.class);
+        Entity.registerEntity("Balloon", EntityBalloon.class);
+        Entity.registerEntity("LeashKnot", EntityLeashKnot.class);
+        Entity.registerEntity("TripodCamera", EntityTripodCamera.class);
+        Entity.registerEntity("OminousItemSpawner", EntityOminousItemSpawner.class);
 
         Entity.registerEntity("WindCharge", EntityWindCharge.class);
         Entity.registerEntity("BreezeWindCharge", EntityBreezeWindCharge.class);
@@ -4023,6 +4037,9 @@ public class Server {
         BlockEntity.registerBlockEntity(BlockEntity.POTENT_SULFUR, BlockEntityPotentSulfur.class);
         BlockEntity.registerBlockEntity(BlockEntity.CHISELED_BOOKSHELF, BlockEntityChiseledBookshelf.class);
         BlockEntity.registerBlockEntity(BlockEntity.CRAFTER, BlockEntityCrafter.class);
+        BlockEntity.registerBlockEntity(BlockEntity.JIGSAW, BlockEntityJigsaw.class);
+        BlockEntity.registerBlockEntity(BlockEntity.TRIAL_SPAWNER, BlockEntityTrialSpawner.class);
+        BlockEntity.registerBlockEntity(BlockEntity.VAULT, BlockEntityVault.class);
         BlockEntity.registerBlockEntity(BlockEntity.SHELF, BlockEntityShelf.class);
         BlockEntity.registerBlockEntity(BlockEntity.COPPER_GOLEM_STATUE, BlockEntityCopperGolemStatue.class);
         BlockEntity.registerBlockEntity(BlockEntity.CREAKING_HEART, BlockEntityCreakingHeart.class);
