@@ -287,11 +287,17 @@ public abstract class EntityWalking extends BaseEntity {
         }
 
         if (!isImmobile()) {
+            RouteFinder idleRoute = null;
             if (this.age % 10 == 0 && this.route != null
                     && !this.route.hasPendingSearch() && !this.route.isSearching()) {
-                // Only start the search: reading next() here raced with the async rebuild and
-                // returned the fresh path's first node, a point right beside the entity.
-                RouteFinderThreadPool.executeRouteFinderThread(new RouteFinderSearchTask(this.route));
+                if (this.level != null && this.route.getClass() == WalkerRouteFinder.class
+                        && this.route.getDestination() == null && this.getTarget() == null
+                        && this.route.getCurrentNode() == null) {
+                    idleRoute = this.route;
+                } else {
+                    // The search owns the rebuild. Never consume a waypoint during submission.
+                    RouteFinderThreadPool.executeRouteFinderThread(new RouteFinderSearchTask(this.route));
+                }
             }
 
             if (this.isKnockback()) {
@@ -366,6 +372,12 @@ public abstract class EntityWalking extends BaseEntity {
 
                 if (this.isLookupForTarget()) {
                     this.checkTarget();
+                    // Target selection may have made the idle search useful in this same tick.
+                    if (idleRoute != null && this.route == idleRoute
+                            && !idleRoute.hasPendingSearch() && !idleRoute.isSearching()
+                            && (idleRoute.getDestination() != null || this.getTarget() != null)) {
+                        RouteFinderThreadPool.executeRouteFinderThread(new RouteFinderSearchTask(idleRoute));
+                    }
                 }
                 if (this.target != null) {
                     double x = this.target.x - this.x;
