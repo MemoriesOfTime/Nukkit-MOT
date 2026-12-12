@@ -3183,6 +3183,7 @@ public class Level implements ChunkManager, Metadatable {
                     }
                 }
                 if (!canBreak) {
+                    BlockRefusalDiagnostics.refused(this, player, target, BlockRefusalDiagnostics.Reason.ADVENTURE_CAN_DESTROY);
                     return null;
                 }
             }
@@ -3344,7 +3345,7 @@ public class Level implements ChunkManager, Metadatable {
                 ev.setCancelled();
             }
 
-            this.server.getPluginManager().callEvent(ev);
+            this.getServer().getPluginManager().callEvent(ev);
 
             if (!ev.isCancelled()) {
                 if (target.onTouch(vector, item, face, fx, fy, fz, player, ev.getAction()) != 0) {
@@ -3441,6 +3442,7 @@ public class Level implements ChunkManager, Metadatable {
         }
 
         if (player != null) {
+            boolean adventureDenied = false;
             BlockPlaceEvent event = new BlockPlaceEvent(player, hand, block, target, item);
             if (player.getGamemode() == Player.ADVENTURE) {
                 Tag tag = item.getNamedTagEntry("CanPlaceOn");
@@ -3458,6 +3460,7 @@ public class Level implements ChunkManager, Metadatable {
                 }
                 if (!canPlace) {
                     event.setCancelled();
+                    adventureDenied = true;
                 }
             }
 
@@ -3465,12 +3468,15 @@ public class Level implements ChunkManager, Metadatable {
                 event.setCancelled();
             }
 
-            this.server.getPluginManager().callEvent(event);
+            this.getServer().getPluginManager().callEvent(event);
             if (event.isCancelled()) {
+                if (adventureDenied) {
+                    BlockRefusalDiagnostics.refused(this, player, hand, BlockRefusalDiagnostics.Reason.ADVENTURE_CAN_PLACE_ON);
+                }
                 return null;
             }
 
-            if (server.mobsFromBlocks) {
+            if (this.getServer().mobsFromBlocks) {
                 boolean canSpawnGolem = item.getId() == Item.JACK_O_LANTERN
                         || item.getBlockId() == BlockID.CARVED_PUMPKIN
                         || (player.protocol < ProtocolInfo.v1_4_0 && item.getId() == Item.PUMPKIN);
@@ -3482,7 +3488,7 @@ public class Level implements ChunkManager, Metadatable {
                         Position spawnPos = target.add(0.5, -1, 0.5);
 
                         CreatureSpawnEvent ev = new CreatureSpawnEvent(EntitySnowGolem.NETWORK_ID, spawnPos, CreatureSpawnEvent.SpawnReason.BUILD_SNOWMAN, player);
-                        server.getPluginManager().callEvent(ev);
+                        this.getServer().getPluginManager().callEvent(ev);
 
                         if (ev.isCancelled()) {
                             return null;
@@ -3513,7 +3519,7 @@ public class Level implements ChunkManager, Metadatable {
                             Position spawnPos = block.add(0.5, -1, 0.5);
 
                             CreatureSpawnEvent ev = new CreatureSpawnEvent(EntityIronGolem.NETWORK_ID, spawnPos, CreatureSpawnEvent.SpawnReason.BUILD_IRONGOLEM, player);
-                            server.getPluginManager().callEvent(ev);
+                            this.getServer().getPluginManager().callEvent(ev);
 
                             if (ev.isCancelled()) {
                                 return null;
@@ -3533,6 +3539,7 @@ public class Level implements ChunkManager, Metadatable {
         }
 
         if (hand.getWaterloggingType() == Block.WaterloggingType.NO_WATERLOGGING && hand.canBeFlowedInto() && (block instanceof BlockLiquid || block.getLevelBlockAtLayer(1) instanceof BlockLiquid)) {
+            BlockRefusalDiagnostics.refused(this, player, hand, BlockRefusalDiagnostics.Reason.FLOWABLE_LIQUID);
             return null;
         }
 
@@ -3577,7 +3584,7 @@ public class Level implements ChunkManager, Metadatable {
         if (item.getCount() <= 0) {
             item = new ItemBlock(Block.get(BlockID.AIR), 0, 0);
         }
-        this.vibrationManager.callVibrationEvent(new VibrationEvent(player, hand.add(0.5, 0.5, 0.5), VibrationType.BLOCK_PLACE));
+        this.getVibrationManager().callVibrationEvent(new VibrationEvent(player, hand.add(0.5, 0.5, 0.5), VibrationType.BLOCK_PLACE));
         return item;
     }
 
