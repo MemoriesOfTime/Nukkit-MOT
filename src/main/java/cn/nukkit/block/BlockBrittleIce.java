@@ -33,8 +33,7 @@ public class BlockBrittleIce extends BlockTransparentMeta {
     // 原版两级开裂间隔 24 tick（JE BrittleIceBlock.TICK_DELAY）。
     // Vanilla waits 24 ticks between cracking stages.
     private static final int CRACK_DELAY = 24;
-    // JE does_not_break_brittle_ice 标签的全部内容；MOT 尚无 frostbite 生物类，仍按标签保留标识符。
-    // Full content of JE's does_not_break_brittle_ice tag; MOT has no frostbite mob yet.
+    // JE does_not_break_brittle_ice entities, exempted by identifier.
     private static final Set<Identifier> DOES_NOT_BREAK_BRITTLE_ICE = Set.of(
             new Identifier("minecraft:frostbite"),
             new Identifier("minecraft:stray"));
