@@ -5281,13 +5281,20 @@ public class Level implements ChunkManager, Metadatable {
             BaseFullChunk chunk = getChunkIfLoaded(x, z);
             if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
             if (this.retryStaleChunkSnapshot(protocol, index, snapshot)) return;
-            if (chunk != null && (snapshot != null || chunk.getChanges() <= timestamp)
-                    && this.isChunkOwnerCurrent(protocol, index, recipients)) {
+            boolean cacheable = chunk != null && (snapshot != null
+                    ? snapshot.matches(chunk) : chunk.getChanges() <= timestamp);
+            if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
+            if (cacheable) {
                 chunk.setChunkPacket(protocol, data);
+                // Recheck this exact publication even if its queue owner changed in the meantime.
+                if ((snapshot != null && !snapshot.matches(chunk))
+                        || !this.isChunkOwnerCurrent(protocol, index, recipients)) {
+                    chunk.invalidateChunkPacket(protocol, data);
+                }
             }
             if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
             if (this.retryStaleChunkSnapshot(protocol, index, snapshot)) {
-                if (chunk != null) chunk.invalidateChunkPacket(protocol, data);
+                if (cacheable) chunk.invalidateChunkPacket(protocol, data);
                 return;
             }
             this.sendChunkInternal(x, z, index, data, protocol);
