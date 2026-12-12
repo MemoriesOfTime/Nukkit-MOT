@@ -50,7 +50,7 @@ public abstract class EntityWalking extends BaseEntity {
         }
 
         if (searchForTarget) {
-            for (Entity entity : this.getLevel().getNearbyEntities(EntityRanges.createTargetSearchBox(this), this, false, true)) {
+            for (Entity entity : WalkingMobTargets.nearby(this)) {
                 if (entity == this || !(entity instanceof EntityCreature creature) || entity.closed || !this.canTarget(entity)) {
                     continue;
                 }
