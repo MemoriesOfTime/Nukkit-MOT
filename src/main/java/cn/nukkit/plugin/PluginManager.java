@@ -588,26 +588,31 @@ public class PluginManager {
         }
     }
 
-    public <E extends Event> void registerEvent(Class<E> clazz, Consumer<E> handler, Plugin plugin) throws PluginException {
-        this.registerEvent(clazz, handler, EventPriority.NORMAL, false, plugin);
+    public <E extends Event> Listener registerEvent(Class<E> clazz, Consumer<E> handler, Plugin plugin) throws PluginException {
+        return this.registerEvent(clazz, handler, EventPriority.NORMAL, false, plugin);
     }
 
-    public <E extends Event> void registerEvent(Class<E> clazz, Consumer<E> handler, EventPriority priority, Plugin plugin) throws PluginException {
-        this.registerEvent(clazz, handler, priority, false, plugin);
+    public <E extends Event> Listener registerEvent(Class<E> clazz, Consumer<E> handler, EventPriority priority, Plugin plugin) throws PluginException {
+        return this.registerEvent(clazz, handler, priority, false, plugin);
     }
 
-    public <E extends Event> void registerEvent(Class<E> clazz, Consumer<E> handler, boolean ignoreCancelled, Plugin plugin) throws PluginException {
-        this.registerEvent(clazz, handler, EventPriority.NORMAL, ignoreCancelled, plugin);
+    public <E extends Event> Listener registerEvent(Class<E> clazz, Consumer<E> handler, boolean ignoreCancelled, Plugin plugin) throws PluginException {
+        return this.registerEvent(clazz, handler, EventPriority.NORMAL, ignoreCancelled, plugin);
     }
 
-    public <E extends Event> void registerEvent(Class<E> clazz, Consumer<E> handler, EventPriority priority, boolean ignoreCancelled, Plugin plugin) throws PluginException {
+    public <E extends Event> Listener registerEvent(Class<E> clazz, Consumer<E> handler, EventPriority priority, boolean ignoreCancelled, Plugin plugin) throws PluginException {
         Listener listener = new Listener() {};
         EventExecutor executor = (ignored, event) -> {
+            // Sibling events share the parent's HandlerList, so only dispatch the declared type
+            if (!clazz.isInstance(event)) {
+                return;
+            }
             @SuppressWarnings("unchecked")
             E typedEvent = (E) event;
             handler.accept(typedEvent);
         };
         this.registerEvent(clazz, listener, priority, executor, plugin, ignoreCancelled);
+        return listener;
     }
 
     public void registerEvent(Class<? extends Event> event, Listener listener, EventPriority priority, EventExecutor executor, Plugin plugin) throws PluginException {
