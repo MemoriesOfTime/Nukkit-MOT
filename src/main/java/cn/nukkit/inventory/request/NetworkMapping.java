@@ -177,6 +177,38 @@ public final class NetworkMapping {
     }
 
     /**
+     * Validate that a network slot / internal slot pair lies within the server-side
+     * {@link Inventory} bounds and matches the active crafting grid geometry (2x2 slots
+     * 28..31 vs 3x3 workbench slots 32..40), preventing out-of-bounds UI writes.
+     */
+    public static boolean isValidSlot(@Nullable Inventory inventory, ContainerSlotType type,
+                                      int networkSlot, int internalSlot) {
+        if (inventory == null || internalSlot < 0) {
+            return false;
+        }
+        if (inventory instanceof BigCraftingGrid) {
+            if (type == ContainerSlotType.CRAFTING_INPUT && networkSlot >= 28 && networkSlot <= 31) {
+                return false;
+            }
+            return internalSlot < inventory.getSize();
+        }
+        if (inventory instanceof CraftingGrid) {
+            if (type == ContainerSlotType.CRAFTING_INPUT && networkSlot >= 32 && networkSlot <= 40) {
+                return false;
+            }
+            return internalSlot < inventory.getSize();
+        }
+        if (inventory instanceof PlayerInventory) {
+            int mainSize = inventory.getSize();
+            if (type == ContainerSlotType.ARMOR) {
+                return internalSlot >= mainSize && internalSlot < mainSize + 4;
+            }
+            return internalSlot < mainSize;
+        }
+        return internalSlot < inventory.getSize();
+    }
+
+    /**
      * Convert a server-side internal slot index back to the network-level slot
      * index. Used when constructing ItemStackResponseSlot entries.
      */

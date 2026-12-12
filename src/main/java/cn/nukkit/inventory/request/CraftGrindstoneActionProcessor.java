@@ -33,6 +33,9 @@ public class CraftGrindstoneActionProcessor implements ItemStackRequestActionPro
 
     @Override
     public ActionResponse handle(CraftGrindstoneAction action, Player player, ItemStackRequestContext context) {
+        if (!CraftRecipeActionProcessor.reserveWorkstationRecipe(context)) {
+            return context.error();
+        }
         if (!(player.getTopWindow().orElse(null) instanceof GrindstoneInventory grindstone)) {
             return context.error();
         }
@@ -79,6 +82,7 @@ public class CraftGrindstoneActionProcessor implements ItemStackRequestActionPro
         }
 
         Item resultClone = result.clone().autoAssignStackNetworkId();
+        CreateActionProcessor.markSingleOutputCreated(context);
         player.getUIInventory().setItem(PlayerUIComponent.CREATED_ITEM_OUTPUT_UI_SLOT, resultClone, false);
         context.put(GRINDSTONE_EXP_KEY, experienceDropped);
 

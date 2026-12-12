@@ -29,8 +29,22 @@ public class FireworkRecipe extends MultiRecipe {
 
     @Override
     public boolean canExecute(Player player, Item outputItem, List<Item> inputs) {
-        if (outputItem.getId() != ItemID.FIREWORKS) {
+        if (outputItem == null
+                || outputItem.getId() != ItemID.FIREWORKS
+                || outputItem.getCount() != FIREWORKS_PER_CRAFT
+                || outputItem.getDamage() != 0) {
             return false;
+        }
+        if (outputItem.hasCompoundTag()) {
+            CompoundTag tag = outputItem.getNamedTag();
+            if (tag == null) {
+                return false;
+            }
+            for (String key : tag.getTags().keySet()) {
+                if (!"Fireworks".equals(key)) {
+                    return false;
+                }
+            }
         }
 
         int gridSize = player != null && player.craftingType == Player.CRAFTING_SMALL

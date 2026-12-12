@@ -44,6 +44,9 @@ public class CraftRecipeOptionalProcessor implements ItemStackRequestActionProce
 
     @Override
     public ActionResponse handle(CraftRecipeOptionalAction action, Player player, ItemStackRequestContext context) {
+        if (!CraftRecipeActionProcessor.reserveWorkstationRecipe(context)) {
+            return context.error();
+        }
         Optional<Inventory> topWindow = player.getTopWindow();
         if (topWindow.isEmpty()) {
             return context.error();
@@ -71,9 +74,6 @@ public class CraftRecipeOptionalProcessor implements ItemStackRequestActionProce
         int levelCost = 0;
         List<Item> expectedConsumes = new ArrayList<>(2);
         if (inventory instanceof AnvilInventory anvilInventory) {
-            if (!CraftRecipeActionProcessor.reserveWorkstationRecipe(context)) {
-                return context.error();
-            }
             AnvilResult pair = updateAnvilResult(player, anvilInventory, filterString);
             if (pair == null || pair.result.isNull()) {
                 return context.error();
@@ -128,6 +128,7 @@ public class CraftRecipeOptionalProcessor implements ItemStackRequestActionProce
         }
 
         result.autoAssignStackNetworkId();
+        CreateActionProcessor.markSingleOutputCreated(context);
         player.getUIInventory().setItem(PlayerUIComponent.CREATED_ITEM_OUTPUT_UI_SLOT, result, false);
 
         ItemStackResponseSlot responseSlot = new ItemStackResponseSlot(

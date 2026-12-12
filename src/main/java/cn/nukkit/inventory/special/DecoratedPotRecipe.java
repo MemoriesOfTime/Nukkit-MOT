@@ -7,8 +7,13 @@ import cn.nukkit.inventory.MultiRecipe;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemID;
 import cn.nukkit.item.ItemPotterySherd;
+import cn.nukkit.nbt.tag.CompoundTag;
+import cn.nukkit.nbt.tag.ListTag;
+import cn.nukkit.nbt.tag.StringTag;
+import cn.nukkit.nbt.tag.Tag;
 import cn.nukkit.network.protocol.ProtocolInfo;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -20,23 +25,46 @@ public class DecoratedPotRecipe extends MultiRecipe {
 
     @Override
     public boolean canExecute(Player player, Item outputItem, List<Item> inputs) {
-        if (outputItem.getBlockId() != Block.DECORATED_POT) {
+        if (outputItem == null || outputItem.getBlockId() != Block.DECORATED_POT || outputItem.getCount() != 1) {
             return false;
         }
+        if (inputs == null || inputs.size() != 4) {
+            return false;
+        }
+        List<String> expectedIngredients = new ArrayList<>(4);
         int brickCount = 0;
-        int sherdCount = 0;
         for (Item input : inputs) {
-            if (input.getId() == ItemID.BRICK) {
-                brickCount += input.getCount();
+            if (input == null || input.isNull()) {
+                return false;
             }
-            if (input instanceof ItemPotterySherd) {
-                sherdCount += input.getCount();
+            if (input.getId() == ItemID.BRICK) {
+                brickCount++;
+                expectedIngredients.add("minecraft:brick");
+            } else if (input instanceof ItemPotterySherd) {
+                expectedIngredients.add(input.getNamespaceId());
+            } else {
+                return false;
             }
         }
-        if (sherdCount + brickCount < 4) {
+        if (!outputItem.hasCompoundTag()) {
+            return brickCount == 4;
+        }
+        CompoundTag nbt = outputItem.getNamedTag();
+        if (nbt == null || nbt.getTags().size() != 1 || !nbt.contains("sherds")) {
             return false;
         }
-        return true;
+        Tag sherdsTag = nbt.get("sherds");
+        if (!(sherdsTag instanceof ListTag<?> list) || list.type != Tag.TAG_String || list.size() != 4) {
+            return false;
+        }
+        for (int i = 0; i < 4; i++) {
+            String sherdName = ((StringTag) list.get(i)).data;
+            String normalized = (sherdName == null || sherdName.isEmpty()) ? "minecraft:brick" : sherdName;
+            if (!expectedIngredients.remove(normalized)) {
+                return false;
+            }
+        }
+        return expectedIngredients.isEmpty();
     }
 
     @Override
