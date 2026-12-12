@@ -37,6 +37,7 @@ import cn.nukkit.level.format.anvil.Anvil;
 import cn.nukkit.level.format.leveldb.LevelDBProvider;
 import cn.nukkit.level.generator.*;
 import cn.nukkit.level.generator.Void;
+import cn.nukkit.level.generator.populator.overworld.PopulatorStronghold;
 import cn.nukkit.level.tickingarea.manager.SimpleTickingAreaManager;
 import cn.nukkit.level.tickingarea.manager.TickingAreaManager;
 import cn.nukkit.level.tickingarea.storage.JSONTickingAreaStorage;
@@ -1021,6 +1022,10 @@ public class Server {
             this.forceShutdown();
             return;
         }
+
+        // 要塞坐标依赖默认世界种子，且必须早于 spawn 区块的结构生成
+        // Stronghold positions depend on the default level seed and must be ready before spawn chunks populate
+        PopulatorStronghold.init();
 
         for (Map.Entry<Integer, Level> entry : this.getLevels().entrySet()) {
             Level level = entry.getValue();

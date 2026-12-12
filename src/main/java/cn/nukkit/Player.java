@@ -58,6 +58,7 @@ import cn.nukkit.lang.TranslationContainer;
 import cn.nukkit.level.*;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.generic.BaseFullChunk;
+import cn.nukkit.level.generator.End;
 import cn.nukkit.level.particle.ItemBreakParticle;
 import cn.nukkit.level.particle.PunchBlockParticle;
 import cn.nukkit.level.sound.ExperienceOrbSound;
@@ -2844,7 +2845,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 } else {
                     Level end = this.getServer().getLevelByName("the_end");
                     if (end != null) {
-                        Position pos = new Position(100.5, 49, 0.5, end);
+                        Vector3 endSpawn = End.spawnPoint();
+                        Position pos = new Position(endSpawn.getX() + 0.5, endSpawn.getY() - 1, endSpawn.getZ() + 0.5, end);
 
                         FullChunk chunk = end.getChunk(pos.getChunkX(), pos.getChunkZ(), false);
                         if (chunk == null || !(chunk.isGenerated() || chunk.isPopulated())) {
