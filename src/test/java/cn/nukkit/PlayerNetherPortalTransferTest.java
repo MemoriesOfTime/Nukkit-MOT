@@ -77,7 +77,8 @@ class PlayerNetherPortalTransferTest {
         doCallRealMethod().when(player).checkBlockCollision();
         portals = mockStatic(BlockNetherPortal.class, call -> {
             String name = call.getMethod().getName();
-            if (name.equals("isPortalDestinationReady") || name.equals("isPortalLoaded")) {
+            if (name.equals("isPortalDestinationReady") || name.equals("isPortalLoaded")
+                    || name.equals("isYInRange") || name.equals("usablePortalChunk")) {
                 return call.callRealMethod();
             }
             return RETURNS_DEFAULTS.answer(call);
@@ -404,6 +405,8 @@ class PlayerNetherPortalTransferTest {
 
     private Position enterPortal() {
         Position target = new Position(10, 64, 10, mock(Level.class));
+        when(target.level.getMinBlockY()).thenReturn(0);
+        when(target.level.getMaxBlockY()).thenReturn(127);
         BaseFullChunk chunk = mock(BaseFullChunk.class);
         when(chunk.isGenerated()).thenReturn(true);
         when(target.level.getChunk(anyInt(), anyInt(), eq(false))).thenReturn(chunk);

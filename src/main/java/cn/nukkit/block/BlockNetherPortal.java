@@ -270,14 +270,19 @@ public class BlockNetherPortal extends BlockFlowable implements Faceable {
     }
 
     public static Position getSafePortal(Position portal) {
-        clearPortalExit(portal);
         Level level = portal.getLevel();
+        if (level.getServer() == null || !level.getServer().isPrimaryThread()) {
+            throw new IllegalStateException("Portal exits require the server thread");
+        }
         Vector3 down = portal.down();
-        while (level.getBlockIdAt(down.getFloorX(), down.getFloorY(), down.getFloorZ()) == NETHER_PORTAL) {
+        while (isYInRange(level, down.getFloorY())
+                && level.getBlockIdAt(down.getFloorX(), down.getFloorY(), down.getFloorZ()) == NETHER_PORTAL) {
             down = down.down();
         }
 
-        return Position.fromObject(down.up(), portal.getLevel());
+        Position safe = Position.fromObject(down.up(), level);
+        clearPortalExit(safe);
+        return safe;
     }
 
     /**
@@ -334,14 +339,14 @@ public class BlockNetherPortal extends BlockFlowable implements Faceable {
         // Only the server thread may mutate live block state. Async player lookups
         // defer exit clearing to getSafePortal on the main thread after revalidation.
         if (level.getServer().isPrimaryThread()) {
-            clearPortalExit(found);
+            getSafePortal(found);
         }
         return found;
     }
 
     /** Revalidate a portal candidate without loading a chunk or trusting a stale frame. */
     public static boolean isPortalLoaded(Position portal) {
-        if (portal == null || portal.level == null) {
+        if (portal == null || portal.level == null || !isYInRange(portal.level, portal.getFloorY())) {
             return false;
         }
         BaseFullChunk chunk = portal.level.getChunkIfLoaded(portal.getFloorX() >> 4, portal.getFloorZ() >> 4);
@@ -373,19 +378,34 @@ public class BlockNetherPortal extends BlockFlowable implements Faceable {
         return chunk != null && chunk.isGenerated();
     }
 
+    private static boolean isYInRange(Level level, int y) {
+        return y >= level.getMinBlockY() && y <= level.getMaxBlockY();
+    }
+
     private static void clearPortalExit(Position portal) {
         Level level = portal.level;
-        if (!level.getServer().isPrimaryThread()) {
+        if (level.getServer() == null || !level.getServer().isPrimaryThread()) {
             throw new IllegalStateException("Portal exits require the server thread");
         }
         Vector3 up = portal.up();
         int x = up.getFloorX(), y = up.getFloorY(), z = up.getFloorZ();
+        if (!isYInRange(level, y)) {
+            return;
+        }
         int id = level.getBlockIdAt(x, y, z);
-        if (id != AIR && id != OBSIDIAN && id != NETHER_PORTAL) {
+        if (id != AIR && id != OBSIDIAN && id != NETHER_PORTAL && id != BEDROCK) {
+            int baseY = portal.getFloorY();
             for (int xx = -1; xx < 4; xx++) {
-                for (int yy = 1; yy < 4; yy++) {
+                for (int yy = 0; yy < 3; yy++) {
+                    int cy = baseY + yy;
+                    if (!isYInRange(level, cy)) {
+                        continue;
+                    }
                     for (int zz = -1; zz < 3; zz++) {
-                        level.setBlockAt(x + xx, y + yy, z + zz, AIR);
+                        int existing = level.getBlockIdAt(x + xx, cy, z + zz);
+                        if (existing != AIR && existing != OBSIDIAN && existing != NETHER_PORTAL && existing != BEDROCK) {
+                            level.setBlockAt(x + xx, cy, z + zz, AIR);
+                        }
                     }
                 }
             }
