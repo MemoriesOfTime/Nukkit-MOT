@@ -104,6 +104,7 @@ import cn.nukkit.scoreboard.scoreboard.IScoreboard;
 import cn.nukkit.scoreboard.scoreboard.IScoreboardLine;
 import cn.nukkit.scoreboard.scorer.PlayerScorer;
 import cn.nukkit.utils.*;
+import cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap;
 import com.google.common.base.Strings;
 import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
@@ -343,6 +344,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     private boolean hasSpawnChunks;
     /** 主线程独占，保持视野与距离顺序 / Main-thread owned; preserves FOV and distance order. */
     protected final LongLinkedOpenHashSet loadQueue = new LongLinkedOpenHashSet();
+    private LongOpenHashSet chunkKeysScratch;
+    private int chunkKeysScratchTableSize;
     /** 重试队列上限：超限丢弃，由重排窗口按 usedChunks 重建候选 / Retry queue cap: over-cap entries drop and the reorder window rebuilds candidates from usedChunks. */
     static final int MAX_PENDING_CHUNK_RETRIES = 256;
     private final Queue<ChunkRetry> pendingChunkRetries = newPendingRetryQueue();
@@ -1922,7 +1925,17 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         this.lastOrderYaw = this.yaw;
 
         loadQueue.clear();
-        Long2ObjectOpenHashMap<Boolean> lastChunk = new Long2ObjectOpenHashMap<>(this.usedChunks);
+        int usedSize = this.usedChunks.size();
+        int tableSize = it.unimi.dsi.fastutil.HashCommon.arraySize(usedSize, it.unimi.dsi.fastutil.Hash.DEFAULT_LOAD_FACTOR);
+        // Keep the table size of a fresh snapshot, since it affects unload iteration order.
+        LongOpenHashSet lastChunk = this.chunkKeysScratch;
+        this.chunkKeysScratch = null;
+        if (lastChunk == null || this.chunkKeysScratchTableSize != tableSize) {
+            lastChunk = new LongOpenHashSet(usedSize);
+        }
+        this.populateUsedChunkKeys(lastChunk);
+        boolean reusableKeys = tableSize <= 1024 && lastChunk.size() <= it.unimi.dsi.fastutil.HashCommon.maxFill(
+                tableSize, it.unimi.dsi.fastutil.Hash.DEFAULT_LOAD_FACTOR);
 
         // Before the first spawn the client already waits for every chunk inside the publisher
         // radius (chunkRadius, never below 3). Capping the pre-spawn radius to sqrt(spawn-threshold)
@@ -1987,7 +2000,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (inFov.elements().length <= 1024) this.inFovScratch = inFov;
         if (outFov.elements().length <= 1024) this.outFovScratch = outFov;
 
-        LongIterator keys = lastChunk.keySet().iterator();
+        LongIterator keys = lastChunk.iterator();
         while (keys.hasNext()) {
             index = keys.nextLong();
             this.unloadChunk(Level.getHashX(index), Level.getHashZ(index));
@@ -2004,7 +2017,27 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             }
         }
 
+        if (reusableKeys) {
+            lastChunk.clear();
+            this.chunkKeysScratchTableSize = tableSize;
+            this.chunkKeysScratch = lastChunk;
+        }
         return true;
+    }
+
+    private void populateUsedChunkKeys(LongOpenHashSet target) {
+        if (this.usedChunks instanceof Long2ObjectNonBlockingMap<?> chunks
+                && chunks.getClass() == Long2ObjectNonBlockingMap.class) {
+            LongIterator keys = chunks.fastKeyIterator();
+            while (keys.hasNext()) target.add(keys.nextLong());
+        } else if (this.usedChunks instanceof Long2ObjectMap<?> chunks) {
+            LongIterator keys = chunks.keySet().iterator();
+            while (keys.hasNext()) target.add(keys.nextLong());
+        } else {
+            for (Long key : this.usedChunks.keySet()) {
+                target.add(key.longValue());
+            }
+        }
     }
 
     private void sendChunkPublisherUpdate(NetworkChunkPublisherUpdatePacket packet) {
@@ -2031,8 +2064,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     private void classifyChunkForFov(long index, int dx, int dz, double dirX, double dirZ, double cosFov,
-                                     LongArrayList inFov, LongArrayList outFov, Long2ObjectOpenHashMap<Boolean> lastChunk) {
-        if (this.usedChunks.get(index) != Boolean.TRUE) {
+                                     LongArrayList inFov, LongArrayList outFov, LongSet lastChunk) {
+        if (this.getUsedChunkState(index) != Boolean.TRUE) {
             if (isChunkInFov(dx, dz, dirX, dirZ, cosFov)) {
                 inFov.add(index);
             } else {
@@ -2040,6 +2073,16 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             }
         }
         lastChunk.remove(index);
+    }
+
+    private Object getUsedChunkState(long index) {
+        if (this.usedChunks instanceof Long2ObjectNonBlockingMap<?> chunks) {
+            return chunks.get(index);
+        }
+        if (this.usedChunks instanceof Long2ObjectMap<?> chunks) {
+            return chunks.get(index);
+        }
+        return this.usedChunks.get(index);
     }
 
     /**
