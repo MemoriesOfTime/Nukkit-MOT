@@ -166,6 +166,11 @@ public class ItemSpawnEgg extends Item {
         }
         return switch (meta) {
             case 20, 21 -> protocolId.getProtocol() >= ProtocolInfo.v1_19_60;
+            case 121 -> protocolId.getProtocol() >= ProtocolInfo.v1_13_0;
+            case 122 -> protocolId.getProtocol() >= ProtocolInfo.v1_14_0;
+            case 123, 124, 125, 126 -> protocolId.getProtocol() >= ProtocolInfo.v1_16_0;
+            case 127 -> protocolId.getProtocol() >= ProtocolInfo.v1_16_20;
+            case 128, 129, 130 -> protocolId.getProtocol() >= ProtocolInfo.v1_17_0;
             case 131 -> protocolId.getProtocol() >= ProtocolInfo.v1_18_30;
             case 132, 133, 134 -> protocolId.getProtocol() >= ProtocolInfo.v1_18_10;
             case 138, 139 -> protocolId.getProtocol() >= ProtocolInfo.v1_20_0_23;
