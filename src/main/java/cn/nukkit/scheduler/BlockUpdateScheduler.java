@@ -63,6 +63,13 @@ public class BlockUpdateScheduler {
      * @return how many scheduled updates were performed, so the level can report its load
      */
     public int tick(long currentTick) {
+        synchronized (this) {
+            // Advance under the same lock as add(), including after a long idle gap.
+            if (deferredBucket == null && queuedUpdates.isEmpty()) {
+                lastTick = currentTick;
+                return 0;
+            }
+        }
         Server server = level.getServer();
         int budget = server != null && server.scheduledBlockUpdateBudget
                 ? Math.max(1, server.scheduledBlockUpdatesPerTick) : Integer.MAX_VALUE;
@@ -82,7 +89,10 @@ public class BlockUpdateScheduler {
                 }
             }
         } else {
-            LongArrayList times = new LongArrayList(queuedUpdates.keySet());
+            LongArrayList times;
+            synchronized (this) {
+                times = new LongArrayList(queuedUpdates.keySet());
+            }
             Collections.sort(times);
             for (long tick : times) {
                 if (tick <= currentTick) {
