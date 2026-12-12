@@ -30,7 +30,7 @@ public class ShowStoreOfferPacket extends DataPacket {
      * <p>
      * Used since v859 (1.21.120).
      */
-    public UUID offerUuid;
+    public UUID offerUuid = new UUID(0L, 0L);
 
     /**
      * {@link #REDIRECT_MARKETPLACE}、{@link #REDIRECT_DRESSING_ROOM} 或 {@link #REDIRECT_SERVER_PAGE}。
