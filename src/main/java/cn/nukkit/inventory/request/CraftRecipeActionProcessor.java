@@ -638,7 +638,8 @@ public class CraftRecipeActionProcessor implements ItemStackRequestActionProcess
                 return null;
             }
             int slot = NetworkMapping.toInternalSlot(source.getContainer(), source.getSlot());
-            if (!occupiedSlots.contains(slot) || !consumedSlots.add(slot)) {
+            if (!NetworkMapping.isValidSlot(inventory, source.getContainer(), source.getSlot(), slot)
+                    || !occupiedSlots.contains(slot) || !consumedSlots.add(slot)) {
                 return null;
             }
             Item item = inventory.getItem(slot);
@@ -696,11 +697,17 @@ public class CraftRecipeActionProcessor implements ItemStackRequestActionProcess
                 return false;
             }
             var source = consume.getSource();
+            if (source == null) {
+                return false;
+            }
             var inventory = NetworkMapping.getInventory(player, source.getContainer(), source.getDynamicId());
             if (inventory == null) {
                 return false;
             }
             int slot = NetworkMapping.toInternalSlot(source.getContainer(), source.getSlot());
+            if (!NetworkMapping.isValidSlot(inventory, source.getContainer(), source.getSlot(), slot)) {
+                return false;
+            }
             Item item = inventory.getItem(slot);
             if (item.isNull() || item.getCount() < consume.getCount()) {
                 return false;
