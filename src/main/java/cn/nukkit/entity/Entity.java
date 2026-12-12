@@ -3278,8 +3278,8 @@ public abstract class Entity extends Location implements Metadatable {
 
     protected void checkChunks() {
         if (this.publicationDeferred) return;
-        int cx = (int) this.x >> 4;
-        int cz = (int) this.z >> 4;
+        int cx = this.getChunkX();
+        int cz = this.getChunkZ();
         if (this.chunk == null || (this.chunk.getX() != cx) || this.chunk.getZ() != cz) {
             if (this.chunk != null) {
                 this.chunk.removeEntity(this);

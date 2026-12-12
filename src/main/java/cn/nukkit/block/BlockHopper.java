@@ -6,6 +6,7 @@ import cn.nukkit.blockentity.BlockEntityBrewingStand;
 import cn.nukkit.blockentity.BlockEntityFurnace;
 import cn.nukkit.blockentity.BlockEntityHopper;
 import cn.nukkit.entity.Entity;
+import cn.nukkit.entity.EntityPickupClaim;
 import cn.nukkit.entity.item.EntityItem;
 import cn.nukkit.event.inventory.InventoryMoveItemEvent;
 import cn.nukkit.inventory.ContainerInventory;
@@ -428,30 +429,34 @@ public class BlockHopper extends BlockTransparentMeta implements Faceable, Block
                     continue;
                 }
 
-                int originalCount = item.getCount();
-
                 if (!inventory.canAddItem(item)) {
                     continue;
                 }
 
-                InventoryMoveItemEvent ev = new InventoryMoveItemEvent(null, inventory, this, item, InventoryMoveItemEvent.Action.PICKUP, itemEntity);
-                ev.call();
-
-                if (ev.isCancelled()) {
-                    continue;
-                }
-
-                Item[] items = inventory.addItem(item);
-
-                if (items.length == 0) {
-                    entity.close();
-                    pickedUpItem = true;
-                    continue;
-                }
-
-                if (items[0].getCount() != originalCount) {
-                    pickedUpItem = true;
-                    item.setCount(items[0].getCount());
+                try (EntityPickupClaim.Lease claim = EntityPickupClaim.tryClaim(itemEntity)) {
+                    if (claim == null) continue;
+                    Level itemLevel = itemEntity.getLevel();
+                    Level hopperLevel = this.getPosition().getLevel();
+                    if (itemLevel != null && itemLevel != hopperLevel) continue;
+                    InventoryMoveItemEvent ev = new InventoryMoveItemEvent(null, inventory, this, item,
+                            InventoryMoveItemEvent.Action.PICKUP, itemEntity);
+                    ev.call();
+                    if (ev.isCancelled() || itemEntity.isClosed() || itemEntity.isPublicationDeferred()
+                            || itemEntity.getItem() != item || item.isNull()
+                            || itemEntity.getLevel() != itemLevel
+                            || this.getPosition().getLevel() != hopperLevel
+                            || this.getInventory() != inventory) {
+                        continue;
+                    }
+                    int originalCount = item.getCount();
+                    Item[] items = inventory.addItem(item);
+                    if (items.length == 0) {
+                        itemEntity.close();
+                        pickedUpItem = true;
+                    } else if (items[0].getCount() != originalCount) {
+                        item.setCount(items[0].getCount());
+                        pickedUpItem = true;
+                    }
                 }
             }
 
