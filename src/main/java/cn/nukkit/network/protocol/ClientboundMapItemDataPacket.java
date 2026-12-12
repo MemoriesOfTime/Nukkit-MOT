@@ -53,7 +53,7 @@ public class ClientboundMapItemDataPacket extends DataPacket {
     @Override
     public void encode() {
         this.reset();
-        this.putEntityUniqueId(mapId);
+        this.putVarLong(this.mapId);
 
         if (this.protocol >= ProtocolInfo.v1_26_40) {
             this.putByte(this.dimensionId);
@@ -150,7 +150,9 @@ public class ClientboundMapItemDataPacket extends DataPacket {
             }
 
             this.putUnsignedVarInt(update);
-            this.putByte(this.dimensionId);
+            if (protocol >= ProtocolInfo.v1_2_0) {
+                this.putByte(this.dimensionId);
+            }
             if (protocol >= 354) {
                 this.putBoolean(this.isLocked);
             }
@@ -200,7 +202,9 @@ public class ClientboundMapItemDataPacket extends DataPacket {
                 this.putVarInt(offsetZ);
 
                 if (image != null) {
-                    this.putUnsignedVarInt((long) width * height);
+                    if (protocol >= ProtocolInfo.v1_2_0) {
+                        this.putUnsignedVarInt((long) width * height);
+                    }
                     // row-major: outer y<height, inner x<width; not swappable for non-square images
                     for (int y = 0; y < this.height; y++) {
                         for (int x = 0; x < this.width; x++) {
@@ -210,8 +214,10 @@ public class ClientboundMapItemDataPacket extends DataPacket {
 
                     image.flush();
                 } else if (colors.length > 0) {
-                    // colors-only path carries a single array-length prefix (CB v354 writeTextureUpdate)
-                    this.putUnsignedVarInt(colors.length);
+                    if (protocol >= ProtocolInfo.v1_2_0) {
+                        // colors-only path carries a single array-length prefix (CB v354 writeTextureUpdate)
+                        this.putUnsignedVarInt(colors.length);
+                    }
                     for (int color : colors) {
                         this.putUnsignedVarInt(color);
                     }
