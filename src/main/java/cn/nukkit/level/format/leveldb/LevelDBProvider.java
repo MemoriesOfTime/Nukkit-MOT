@@ -27,6 +27,7 @@ import io.netty.buffer.*;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMaps;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectSet;
 import lombok.extern.log4j.Log4j2;
@@ -1279,7 +1280,18 @@ public class LevelDBProvider implements LevelProvider {
 
     @Override
     public boolean isChunkSaveBacklogged() {
-        return this.getActivePendingWriteCount() >= Server.getInstance().maxPendingChunkWrites;
+        Server server = Server.getInstance();
+        return server != null && this.getActivePendingWriteCount() >= server.maxPendingChunkWrites;
+    }
+
+    /** Yield periodic saves before the hard limit so unloading can still enqueue writes. */
+    public boolean isAutoSaveBacklogged() {
+        if (getClass() != LevelDBProvider.class) return isChunkSaveBacklogged();
+        Server server = Server.getInstance();
+        if (server == null) return false;
+        int limit = server.maxPendingChunkWrites;
+        int threshold = limit <= 0 ? 0 : Math.max(1, limit / 2);
+        return this.getActivePendingWriteCount() >= threshold;
     }
 
     private record CapturedBatch(WriteBatch batch, EntitySerializer.Cleanup cleanup,
@@ -1388,6 +1400,37 @@ public class LevelDBProvider implements LevelProvider {
                 this.saveChunk(chunk.getX(), chunk.getZ(), chunk);
             }
         }
+    }
+
+    /**
+     * Hashes of the loaded chunks that have unsaved changes: the chunks {@link #saveChunks()} would save now.
+     * With {@link #saveChunkIfChanged(long)} it lets a save be spread over several ticks.
+     */
+    public long[] getChangedChunkHashes() {
+        synchronized (this.chunks) {
+            LongArrayList changed = new LongArrayList();
+            for (BaseFullChunk chunk : this.chunks.values()) {
+                if (chunk.hasChanged()) {
+                    changed.add(Level.chunkHash(chunk.getX(), chunk.getZ()));
+                }
+            }
+            return changed.toLongArray();
+        }
+    }
+
+    /**
+     * Saves one loaded chunk the way {@link #saveChunks()} saves each of them: only if it still has unsaved
+     * changes, through the same {@link #saveChunk(int, int, FullChunk)}.
+     *
+     * @return false when the chunk is no longer loaded or has nothing left to save
+     */
+    public boolean saveChunkIfChanged(long hash) {
+        BaseFullChunk chunk = this.chunks.get(hash);
+        if (chunk == null || !chunk.hasChanged()) {
+            return false;
+        }
+        this.saveChunk(chunk.getX(), chunk.getZ(), chunk);
+        return true;
     }
 
     @Override
