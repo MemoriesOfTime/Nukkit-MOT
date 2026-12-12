@@ -21,13 +21,14 @@ public class PlayerAuthInputPacket extends DataPacket {
     private static final float INPUT_AXIS_EPSILON = 1.0e-4f;
     private static final long HUMAN_INPUT_BITS_0;
     private static final long HUMAN_INPUT_BITS_1;
+    private static final long SWAP_OFFHAND_BIT_1 = 1L << (AuthInputAction.SWAP_OFFHAND.ordinal() - Long.SIZE);
 
     static {
         long bits0 = 0L;
         long bits1 = 0L;
         for (int ordinal = 0; ordinal < AuthInputAction.size(); ordinal++) {
             AuthInputAction action = AuthInputAction.from(ordinal);
-            if (isHumanAuthInputAction(action)) {
+            if (isHumanAuthInputAction(action, ProtocolInfo.v1_26_60)) {
                 if (ordinal < Long.SIZE) {
                     bits0 |= (1L << ordinal);
                 } else if (ordinal < Long.SIZE * 2) {
@@ -42,7 +43,7 @@ public class PlayerAuthInputPacket extends DataPacket {
     // Passive/sticky state flags (such as toggle-sneak, sprint state, or water auto-bobbing) are
     // excluded, whereas JUMPING is intentionally kept because jump is an active non-sticky input
     // (passive water bobbing uses AUTO_JUMPING_IN_WATER instead).
-    private static boolean isHumanAuthInputAction(AuthInputAction action) {
+    private static boolean isHumanAuthInputAction(AuthInputAction action, int protocol) {
         return switch (action) {
             case SPRINT_DOWN,
                  AUTO_JUMPING_IN_WATER,
@@ -60,8 +61,9 @@ public class PlayerAuthInputPacket extends DataPacket {
                  CAMERA_RELATIVE_MOVEMENT_ENABLED,
                  ROT_CONTROLLED_BY_MOVE_DIRECTION,
                  HOTBAR_ONLY_TOUCH,
-                 SNEAK_CURRENT_RAW,
-                 INTERNAL_UPDATE -> false;
+                 SNEAK_CURRENT_RAW -> false;
+            // Earlier protocols use this bit for a passive internal update.
+            case SWAP_OFFHAND -> protocol >= ProtocolInfo.v1_26_70;
             default -> true;
         };
     }
@@ -413,13 +415,15 @@ public class PlayerAuthInputPacket extends DataPacket {
 
     public boolean hasHumanInputAction() {
         if (this.inputBitsDecoded) {
-            return ((this.decodedInputBits0 & HUMAN_INPUT_BITS_0) | (this.decodedInputBits1 & HUMAN_INPUT_BITS_1)) != 0L;
+            long bits1 = this.protocol >= ProtocolInfo.v1_26_70
+                    ? HUMAN_INPUT_BITS_1 | SWAP_OFFHAND_BIT_1 : HUMAN_INPUT_BITS_1;
+            return ((this.decodedInputBits0 & HUMAN_INPUT_BITS_0) | (this.decodedInputBits1 & bits1)) != 0L;
         }
         if (this.inputData == null || this.inputData.isEmpty()) {
             return false;
         }
         for (AuthInputAction action : this.inputData) {
-            if (action != null && isHumanAuthInputAction(action)) {
+            if (action != null && isHumanAuthInputAction(action, this.protocol)) {
                 return true;
             }
         }
