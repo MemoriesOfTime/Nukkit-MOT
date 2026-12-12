@@ -19,6 +19,23 @@ public final class EntityViewerMap<K, V> extends ConcurrentHashMap<K, V> {
     private final transient Object certificationLock = new Object();
     // Positive values count insertion-capable operations inside ConcurrentHashMap.
     private transient volatile int state = EMPTY;
+    // Cache only the loader id. Removal through a live view must not retain a Player.
+    private transient volatile Integer singleKey;
+    private transient volatile long insertionGeneration;
+
+    public static <V> V singleViewerOrNull(Map<Integer, V> viewers) {
+        return viewers instanceof EntityViewerMap<Integer, V> map ? map.singleViewerOrNull() : null;
+    }
+
+    private V singleViewerOrNull() {
+        long generation = this.insertionGeneration;
+        Integer key = this.singleKey;
+        if (key == null || this.state != UNCHECKED || super.size() != 1) return null;
+        V viewer = super.get(key);
+        // The size can return to one between reads while a temporary viewer comes and goes.
+        return viewer != null && super.size() == 1 && this.state == UNCHECKED
+                && generation == this.insertionGeneration ? viewer : null;
+    }
 
     public static boolean isKnownEmpty(Map<?, ?> viewers) {
         return viewers instanceof EntityViewerMap<?, ?> nativeMap && nativeMap.state == EMPTY;
@@ -40,7 +57,10 @@ public final class EntityViewerMap<K, V> extends ConcurrentHashMap<K, V> {
     private void beginInsert() {
         if (state == DISABLED) return;
         synchronized (certificationLock) {
-            if (state != DISABLED) state = state > 0 ? state + 1 : 1;
+            if (state != DISABLED) {
+                state = state > 0 ? state + 1 : 1;
+                insertionGeneration++;
+            }
         }
     }
 
@@ -62,7 +82,9 @@ public final class EntityViewerMap<K, V> extends ConcurrentHashMap<K, V> {
     public V put(K key, V value) {
         beginInsert();
         try {
-            return super.put(key, value);
+            V previous = super.put(key, value);
+            this.singleKey = key instanceof Integer id && super.size() == 1 ? id : null;
+            return previous;
         } finally {
             finishInsert();
         }
