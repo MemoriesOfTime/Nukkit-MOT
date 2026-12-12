@@ -2,6 +2,7 @@ package cn.nukkit.inventory.request;
 
 import cn.nukkit.Player;
 import cn.nukkit.inventory.*;
+import cn.nukkit.inventory.special.RepairItemRecipe;
 import cn.nukkit.item.Item;
 import cn.nukkit.network.protocol.types.inventory.ContainerSlotType;
 import cn.nukkit.network.protocol.types.inventory.FullContainerName;
@@ -79,7 +80,10 @@ public class CraftRecipeAutoProcessor implements ItemStackRequestActionProcessor
         }
 
         if (recipe instanceof MultiRecipe multiRecipe) {
-            context.put(CraftRecipeActionProcessor.TIMES_CRAFTED_KEY, Math.max(1, action.getTimesCrafted()));
+            if (multiRecipe instanceof RepairItemRecipe && times != 1) {
+                return context.error();
+            }
+            context.put(CraftRecipeActionProcessor.TIMES_CRAFTED_KEY, times);
             CraftResultsDeprecatedAction resultsAction = findCraftResultsAction(
                     context.getItemStackRequest().getActions(), context.getCurrentActionIndex() + 1);
             if (resultsAction == null || resultsAction.getResultItems() == null || resultsAction.getResultItems().length == 0) {
@@ -91,12 +95,11 @@ public class CraftRecipeAutoProcessor implements ItemStackRequestActionProcessor
                 return context.error();
             }
             Item authoritativeOutput = CraftRecipeActionProcessor.fireCraftItemEvent(
-                    player, recipe, output, consumedItems, Math.max(1, action.getTimesCrafted()));
+                    player, recipe, output, consumedItems, times);
             if (authoritativeOutput == null) {
                 return context.error();
             }
             context.put(CraftRecipeActionProcessor.EVENT_AUTHORED_MULTI_OUTPUT_KEY, authoritativeOutput);
-            context.put(CraftResultDeprecatedActionProcessor.MULTI_RESULTS_KEY, List.of(resultsAction.getResultItems()));
             return context.success();
         }
 
