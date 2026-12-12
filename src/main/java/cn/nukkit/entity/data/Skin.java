@@ -22,7 +22,7 @@ import java.util.List;
  * @author MagicDroidX
  * Nukkit Project
  */
-@ToString(exclude = {"geometryData", "animationData", "cachedGeometryData", "cachedResourcePatch"})
+@ToString(exclude = {"geometryData", "animationData", "cachedGeometryData", "cachedResourcePatch", "validatedResourcePatch"})
 public class Skin {
 
     private static final int PIXEL_SIZE = 4;
@@ -74,6 +74,9 @@ public class Skin {
 
     private transient volatile EncodedText cachedGeometryData;
     private transient volatile EncodedText cachedResourcePatch;
+    private transient volatile ResourcePatchValidation validatedResourcePatch;
+
+    private record ResourcePatchValidation(String patch, boolean valid) {}
 
     private boolean noPlayFab; // Don't attempt to generate missing play fab id multiple times
     private String fullSkinId;
@@ -236,18 +239,31 @@ public class Skin {
     }
 
     private boolean isValidResourcePatch() {
-        if (skinResourcePatch == null || skinResourcePatch.length() > 1000) {
+        String patch = this.skinResourcePatch;
+        if (patch == GEOMETRY_CUSTOM || patch == GEOMETRY_CUSTOM_SLIM) {
+            return true;
+        }
+        if (patch == null || patch.length() > 1000) {
             return false;
         }
+        ResourcePatchValidation cached = this.validatedResourcePatch;
+        if (cached != null && cached.patch == patch) {
+            return cached.valid;
+        }
+        boolean valid;
         try {
-            Map<String, Object> geometry = (Map<String, Object>) GSON.fromJson(skinResourcePatch, Map.class).get("geometry");
-            if (geometry == null) {
-                return false;
+            Map<?, ?> parsed = GSON.fromJson(patch, Map.class);
+            if (parsed == null) {
+                valid = false;
+            } else {
+                Object geometry = parsed.get("geometry");
+                valid = geometry instanceof Map<?, ?> map && map.get("default") instanceof String;
             }
-            return geometry.get("default") instanceof String;
-        } catch (ClassCastException e) {
-            return false;
+        } catch (ClassCastException | com.google.gson.JsonParseException e) {
+            valid = false;
         }
+        this.validatedResourcePatch = new ResourcePatchValidation(patch, valid);
+        return valid;
     }
 
     public SerializedImage getSkinData() {
@@ -296,11 +312,13 @@ public class Skin {
         if (skinResourcePatch == null || skinResourcePatch.trim().isEmpty()) {
             this.skinResourcePatch = GEOMETRY_CUSTOM;
             this.cachedResourcePatch = null;
+            this.validatedResourcePatch = null;
             this.cachedFingerprint = null;
             return;
         }
         this.skinResourcePatch = skinResourcePatch;
         this.cachedResourcePatch = null;
+        this.validatedResourcePatch = null;
         this.cachedFingerprint = null;
     }
 
