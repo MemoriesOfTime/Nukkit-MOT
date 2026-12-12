@@ -111,6 +111,7 @@ public class GlobalBlockPalette {
         STANDARD_PALETTE_THRESHOLDS.put(ProtocolInfo.v1_26_40, GameVersion.V1_26_40);
         STANDARD_PALETTE_THRESHOLDS.put(ProtocolInfo.v1_26_50_27, GameVersion.V1_26_50);
         STANDARD_PALETTE_THRESHOLDS.put(ProtocolInfo.v1_26_60, GameVersion.V1_26_60);
+        STANDARD_PALETTE_THRESHOLDS.put(ProtocolInfo.v1_26_70, GameVersion.V1_26_70);
 
         NETEASE_PALETTE_THRESHOLDS.put(GameVersion.V1_20_50_NETEASE.getProtocol(), GameVersion.V1_20_50_NETEASE);
         NETEASE_PALETTE_THRESHOLDS.put(GameVersion.V1_21_2_NETEASE.getProtocol(), GameVersion.V1_21_2_NETEASE);
@@ -461,93 +462,68 @@ public class GlobalBlockPalette {
         // Meta carrying connection/corner bits can reach 0xFF, beyond the 4/6-bit field; mask to the
         // field width first so the excess bits never bleed into the id bits
         int legacyId = protocol >= 388 ? ((id << 6) | (meta & 0x3F)) : ((id << 4) | (meta & 0xF));
-        int runtimeId;
-        switch (protocol) {
-            // Versions before this doesn't use runtime IDs
-            case 223:
-            case 224:
-                runtimeId = legacyToRuntimeId223.get(legacyId);
-                if (runtimeId == -1) runtimeId = maskedLegacyLookup(legacyToRuntimeId223, legacyId >> 4, legacyId & 15, 4);
-                if (runtimeId == -1) runtimeId = legacyToRuntimeId223.get(BlockID.INFO_UPDATE << 4);
-                return runtimeId;
-            case 261:
-                runtimeId = legacyToRuntimeId261.get(legacyId);
-                if (runtimeId == -1) runtimeId = maskedLegacyLookup(legacyToRuntimeId261, legacyId >> 4, legacyId & 15, 4);
-                if (runtimeId == -1) runtimeId = legacyToRuntimeId261.get(BlockID.INFO_UPDATE << 4);
-                return runtimeId;
-            case 274:
-                runtimeId = legacyToRuntimeId274.get(legacyId);
-                if (runtimeId == -1) runtimeId = maskedLegacyLookup(legacyToRuntimeId274, legacyId >> 4, legacyId & 15, 4);
-                if (runtimeId == -1) runtimeId = legacyToRuntimeId274.get(BlockID.INFO_UPDATE << 4);
-                return runtimeId;
-            case 281:
-            case 282:
-                runtimeId = legacyToRuntimeId282.get(legacyId);
-                if (runtimeId == -1) runtimeId = maskedLegacyLookup(legacyToRuntimeId282, legacyId >> 4, legacyId & 15, 4);
-                if (runtimeId == -1) runtimeId = legacyToRuntimeId282.get(BlockID.INFO_UPDATE << 4);
-                return runtimeId;
-            case 291:
-                runtimeId = legacyToRuntimeId291.get(legacyId);
-                if (runtimeId == -1) runtimeId = maskedLegacyLookup(legacyToRuntimeId291, legacyId >> 4, legacyId & 15, 4);
-                if (runtimeId == -1) runtimeId = legacyToRuntimeId291.get(BlockID.INFO_UPDATE << 4);
-                return runtimeId;
-            case 313:
-                runtimeId = legacyToRuntimeId313.get(legacyId);
-                if (runtimeId == -1) runtimeId = maskedLegacyLookup(legacyToRuntimeId313, legacyId >> 4, legacyId & 15, 4);
-                if (runtimeId == -1) runtimeId = legacyToRuntimeId313.get(BlockID.INFO_UPDATE << 4);
-                return runtimeId;
-            case 332:
-                runtimeId = legacyToRuntimeId332.get(legacyId);
-                if (runtimeId == -1) runtimeId = maskedLegacyLookup(legacyToRuntimeId332, legacyId >> 4, legacyId & 15, 4);
-                if (runtimeId == -1) runtimeId = legacyToRuntimeId332.get(BlockID.INFO_UPDATE << 4);
-                return runtimeId;
-            case 340:
-                runtimeId = legacyToRuntimeId340.get(legacyId);
-                if (runtimeId == -1) runtimeId = maskedLegacyLookup(legacyToRuntimeId340, legacyId >> 4, legacyId & 15, 4);
-                if (runtimeId == -1) runtimeId = legacyToRuntimeId340.get(BlockID.INFO_UPDATE << 4);
-                return runtimeId;
-            case 354:
-                runtimeId = legacyToRuntimeId354.get(legacyId);
-                if (runtimeId == -1) runtimeId = maskedLegacyLookup(legacyToRuntimeId354, legacyId >> 4, legacyId & 15, 4);
-                if (runtimeId == -1) runtimeId = legacyToRuntimeId354.get(BlockID.INFO_UPDATE << 4);
-                return runtimeId;
-            case 361:
-                runtimeId = legacyToRuntimeId361.get(legacyId);
-                if (runtimeId == -1) runtimeId = maskedLegacyLookup(legacyToRuntimeId361, legacyId >> 4, legacyId & 15, 4);
-                if (runtimeId == -1) runtimeId = legacyToRuntimeId361.get(BlockID.INFO_UPDATE << 4);
-                return runtimeId;
-            case 388:
-                runtimeId = legacyToRuntimeId388.get(legacyId);
-                if (runtimeId == -1) runtimeId = maskedLegacyLookup(legacyToRuntimeId388, id, meta, 6);
-                if (runtimeId == -1) {
-                    runtimeId = legacyToRuntimeId388.get(id << 6);
-                    if (runtimeId == -1) runtimeId = legacyToRuntimeId388.get(BlockID.INFO_UPDATE << 6);
-                }
-                return runtimeId;
-            case 389:
-            case 390:
-                runtimeId = legacyToRuntimeId389.get(legacyId);
-                if (runtimeId == -1) runtimeId = maskedLegacyLookup(legacyToRuntimeId389, id, meta, 6);
-                if (runtimeId == -1) {
-                    runtimeId = legacyToRuntimeId389.get(id << 6);
-                    if (runtimeId == -1) runtimeId = legacyToRuntimeId389.get(BlockID.INFO_UPDATE << 6);
-                }
-                return runtimeId;
-            case 407:
-            case 408:
-            case 409:
-            case 410:
-            case 411:
-                runtimeId = legacyToRuntimeId407.get(legacyId);
-                if (runtimeId == -1) runtimeId = maskedLegacyLookup(legacyToRuntimeId407, id, meta, 6);
-                if (runtimeId == -1) {
-                    runtimeId = legacyToRuntimeId407.get(id << 6);
-                    if (runtimeId == -1) runtimeId = legacyToRuntimeId407.get(BlockID.INFO_UPDATE << 6);
-                }
-                return runtimeId;
-            default:
-                throw new IllegalArgumentException("Tried to get legacyToRuntimeIdMap for unsupported protocol version: " + protocol);
+        Int2IntOpenHashMap table = legacyStateTable(protocol);
+        if (table == null) {
+            throw new IllegalArgumentException("Tried to get legacyToRuntimeIdMap for unsupported protocol version: " + protocol);
         }
+        int runtimeId;
+        if (protocol >= 388) {
+            runtimeId = table.get(legacyId);
+            if (runtimeId == -1) runtimeId = maskedLegacyLookup(table, id, meta, 6);
+            if (runtimeId == -1) {
+                runtimeId = table.get(id << 6);
+                if (runtimeId == -1) runtimeId = table.get(BlockID.INFO_UPDATE << 6);
+            }
+            return runtimeId;
+        }
+        runtimeId = table.get(legacyId);
+        if (runtimeId == -1) runtimeId = maskedLegacyLookup(table, legacyId >> 4, legacyId & 15, 4);
+        if (runtimeId == -1) runtimeId = table.get(BlockID.INFO_UPDATE << 4);
+        return runtimeId;
+    }
+
+    /**
+     * 判定方块状态是否存在于目标客户端版本的 legacy 调色板。
+     * 只对传输 legacy id/meta 的协议生效；通配或带连接位的 meta 视为可用，交由常规降级链处理。
+     * <p>
+     * Tests whether a block state exists in the target client's legacy palette. Only applies
+     * to protocols that send legacy id/meta; wildcard or connection-bit meta is treated as
+     * supported and left to the normal degradation path.
+     */
+    public static boolean isLegacyBlockStateSupported(GameVersion gameVersion, int id, int meta) {
+        int protocol = gameVersion.getProtocol();
+        // 1.13 起物品 aux 与 legacy 表不再一一对应（如珊瑚的死亡态），该层无法可靠判定。
+        // From 1.13 the item aux no longer maps one-to-one onto the legacy table (e.g. dead coral).
+        if (protocol < ProtocolInfo.v1_2_13 || protocol >= ProtocolInfo.v1_13_0) {
+            return true;
+        }
+        Int2IntOpenHashMap table = legacyStateTable(protocol);
+        if (table == null) {
+            return true;
+        }
+        if (meta < 0 || meta >= 1 << 4) {
+            return true;
+        }
+        return table.containsKey((id << 4) | meta);
+    }
+
+    private static Int2IntOpenHashMap legacyStateTable(int protocol) {
+        return switch (protocol) {
+            case 223, 224 -> legacyToRuntimeId223;
+            case 261 -> legacyToRuntimeId261;
+            case 274 -> legacyToRuntimeId274;
+            case 281, 282 -> legacyToRuntimeId282;
+            case 291 -> legacyToRuntimeId291;
+            case 313 -> legacyToRuntimeId313;
+            case 332 -> legacyToRuntimeId332;
+            case 340 -> legacyToRuntimeId340;
+            case 354 -> legacyToRuntimeId354;
+            case 361 -> legacyToRuntimeId361;
+            case 388 -> legacyToRuntimeId388;
+            case 389, 390 -> legacyToRuntimeId389;
+            case 407, 408, 409, 410, 411 -> legacyToRuntimeId407;
+            default -> null;
+        };
     }
 
     public static byte[] getCompiledTable(int protocol) {
