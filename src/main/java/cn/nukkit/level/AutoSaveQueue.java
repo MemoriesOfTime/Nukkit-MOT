@@ -191,7 +191,7 @@ public final class AutoSaveQueue {
             if (!(level.getProvider() instanceof LevelDBProvider leveldb) || !level.getAutoSave()) {
                 return CLOSED;
             }
-            if (leveldb.isChunkSaveBacklogged()) {
+            if (leveldb.isAutoSaveBacklogged()) {
                 return BACKLOGGED;
             }
             return leveldb.saveChunkIfChanged(hash) ? SAVED : SKIPPED;
