@@ -1,8 +1,8 @@
 package cn.nukkit.block;
 
 import cn.nukkit.level.Level;
-import cn.nukkit.math.BlockFace;
 import cn.nukkit.math.AxisAlignedBB;
+import cn.nukkit.math.BlockFace;
 import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.scheduler.BlockUpdateScheduler;
@@ -73,12 +73,26 @@ class RedstoneDiodeSchedulerTest {
     }
 
     @Test
+    void lockedBitTracksLockChangesAndUnlockStillSchedules() throws Exception {
+        Fixture f = new Fixture(0);
+        f.locked = true;
+        f.live.updateState();
+        assertEquals(0x10, f.live.getDamage() & 0x10);
+
+        f.locked = false;
+        f.live.updateState();
+        assertEquals(0, f.live.getDamage() & 0x10);
+        assertEquals(1, f.pendingCount());
+    }
+
+    @Test
     void lockAtDeadlinePreventsPowerOnAndUnlockSchedulesFreshTick() throws Exception {
         Fixture f=new Fixture(0);
         f.live.updateState();
         f.locked=true;
         f.tick(2);
         assertFalse(f.live.isPowered());
+        assertEquals(0x10,f.live.getDamage()&0x10);
         assertEquals(0,f.pendingCount());
         f.locked=false;
         f.live.updateState();
@@ -133,8 +147,13 @@ class RedstoneDiodeSchedulerTest {
             doAnswer(i->{reads.incrementAndGet();return new BlockAir();}).when(level).getBlock(any(Vector3.class));
             doAnswer(i->live).when(level).getBlock(any(Vector3.class),anyInt());
             doAnswer(i->{powerReads.incrementAndGet();return signal;}).when(level).getRedstonePower(any(Vector3.class),any(BlockFace.class));
-            doAnswer(i->{live=place(i.getArgument(1));transitions.add(tick+":"+(live.isPowered()?"on":"off"));return true;})
-                .when(level).setBlock(any(Vector3.class),any(Block.class),anyBoolean(),anyBoolean());
+            doAnswer(i->{
+                TestRepeater next=i.getArgument(1);
+                boolean powerChanged=live.isPowered()!=next.isPowered();
+                live=place(next);
+                if(powerChanged)transitions.add(tick+":"+(live.isPowered()?"on":"off"));
+                return true;
+            }).when(level).setBlock(any(Vector3.class),any(Block.class),anyBoolean(),anyBoolean());
         }
         TestRepeater place(TestRepeater block) {block.level=level;block.x=0;block.y=64;block.z=0;return block;}
         int pendingCount() { return scheduler.getPendingBlockUpdates(new SimpleAxisAlignedBB(-1, 0, -1, 2, 256, 2)).size(); }
