@@ -94,14 +94,14 @@ public final class DriedGhastOrdinarySupportTest {
     // Normalize only the four published anchor ByteTag->IntTag variants; every other typed value/order is pinned.
     private static void assertKnown589Projection(Tag source) throws Exception {
         ListTag<?> root = assertInstanceOf(ListTag.class, source.copy());
-        assertEquals("", root.getName()); assertEquals(15832, root.size());
+        assertEquals("", root.getName()); assertEquals(15993, root.size());
         Set<Integer> variants = new HashSet<>(); int changed = 0;
         for (int ordinal = 0; ordinal < root.size(); ordinal++) {
             CompoundTag row = assertInstanceOf(CompoundTag.class, root.get(ordinal));
             if (!"minecraft:respawn_anchor".equals(row.getString("name"))) continue;
             CompoundTag states = row.getCompound("states"); int charge = states.getInt("respawn_anchor_charge");
             if (charge < 1 || charge > 4) continue;
-            assertEquals(12797 + charge, ordinal); assertEquals(527, row.getInt("id"));
+            assertEquals(12958 + charge, ordinal); assertEquals(527, row.getInt("id"));
             assertEquals(charge, row.getShort("data")); assertEquals(1776 + charge, row.getInt("runtimeId"));
             Tag value = states.get("respawn_anchor_charge");
             assertTrue(value.getId() == 1 || value.getId() == 3, "Only the known ByteTag/IntTag variant is compatible");
@@ -109,7 +109,7 @@ public final class DriedGhastOrdinarySupportTest {
         }
         assertEquals(4, changed); assertEquals(1, variants.size(), "The four known properties use one complete variant");
         StringBuilder semantic = new StringBuilder(); appendSemantic(root, semantic);
-        assertEquals("21f2885c28759e7e1d6dc717a5b93b1b1790915e6108b528c69a6dd89e292713",
+        assertEquals("45ba9857b15e55147b54f6938768ab2fb996eef40f10498f89dbfcec91fc811f",
                 java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                         .digest(semantic.toString().getBytes(StandardCharsets.UTF_8))),
                 "589 row order, fields, values and tag types match the pinned projection including restored mud states");
@@ -117,14 +117,14 @@ public final class DriedGhastOrdinarySupportTest {
 
     private static void assertKnown818Projection(Tag source, String expectedSha) throws Exception {
         ListTag<?> root = assertInstanceOf(ListTag.class, source);
-        assertEquals("", root.getName()); assertEquals(18092, root.size());
+        assertEquals("", root.getName()); assertEquals(18253, root.size());
         StringBuilder semantic = new StringBuilder(); appendSemantic(root, semantic);
         assertEquals(expectedSha, java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                         .digest(semantic.toString().getBytes(StandardCharsets.UTF_8))),
                 "818 row order, fields, values and tag types match the pinned projection including restored dried ghast states");
         String[] directions = {"south", "west", "north", "east"};
         for (int meta = 0; meta < 16; meta++) {
-            CompoundTag row = assertInstanceOf(CompoundTag.class, root.get(6549 + meta));
+            CompoundTag row = assertInstanceOf(CompoundTag.class, root.get(6710 + meta));
             assertEquals("minecraft:dried_ghast", row.getString("name"));
             assertEquals(Block.DRIED_GHAST, row.getInt("id")); assertEquals(meta, row.getShort("data"));
             assertEquals(3116 + meta, row.getInt("runtimeId")); assertFalse(row.getBoolean("stateOverload"));
@@ -163,8 +163,8 @@ public final class DriedGhastOrdinarySupportTest {
         ListTag<?> bytes = assertInstanceOf(ListTag.class, stockOrRepaired.copy());
         ListTag<?> ints = assertInstanceOf(ListTag.class, stockOrRepaired.copy());
         for (int charge = 1; charge <= 4; charge++) {
-            ((CompoundTag) bytes.get(12797 + charge)).getCompound("states").putByte("respawn_anchor_charge", charge);
-            ((CompoundTag) ints.get(12797 + charge)).getCompound("states").putInt("respawn_anchor_charge", charge);
+            ((CompoundTag) bytes.get(12958 + charge)).getCompound("states").putByte("respawn_anchor_charge", charge);
+            ((CompoundTag) ints.get(12958 + charge)).getCompound("states").putInt("respawn_anchor_charge", charge);
         }
         assertDoesNotThrow(() -> assertKnown589Projection(bytes));
         assertDoesNotThrow(() -> assertKnown589Projection(ints));
@@ -173,10 +173,10 @@ public final class DriedGhastOrdinarySupportTest {
     @Test void public589ProjectionRejectsUnrelatedStateOrderAndTagChanges() throws Exception {
         ListTag<?> source = assertInstanceOf(ListTag.class, palette(resource("runtime_block_states_589.dat")));
         ListTag<?> wrongState = assertInstanceOf(ListTag.class, source.copy());
-        ((CompoundTag) wrongState.get(14097)).getCompound("states").putString("stone_type", "granite");
+        ((CompoundTag) wrongState.get(14258)).getCompound("states").putString("stone_type", "granite");
         assertThrows(AssertionError.class, () -> assertKnown589Projection(wrongState));
         ListTag<Tag> wrongOrder = new ListTag<>(source.getName());
-        for (int i = 0; i < source.size(); i++) wrongOrder.add(source.get(i == 14097 ? 0 : i == 0 ? 14097 : i).copy());
+        for (int i = 0; i < source.size(); i++) wrongOrder.add(source.get(i == 14258 ? 0 : i == 0 ? 14258 : i).copy());
         assertThrows(AssertionError.class, () -> assertKnown589Projection(wrongOrder));
         ListTag<?> wrongType = assertInstanceOf(ListTag.class, source.copy());
         ((CompoundTag) wrongType.get(12798)).getCompound("states").putShort("respawn_anchor_charge", 1);
@@ -217,7 +217,7 @@ public final class DriedGhastOrdinarySupportTest {
         String itemsSha = "8c80e4f3ea2cef86437147656a94c22b9afdffa607548ff2b941e6ffa076bcec";
         assertEquals(-1027, declaration(800, "minecraft:dried_ghast", itemsSha), "The experimental raw declaration deliberately exists");
         assertEquals(248, declaration(800, "minecraft:info_update", itemsSha));
-        CompoundTag fallback = nativeState(800, 248, 0, "23021b7aa74cbcf69ea6113629eb6badb06dbb0b10b00ad70d1538c34500587c");
+        CompoundTag fallback = nativeState(800, 248, 0, "03ce38e5a21664a01ed4ac125f94d4cee6544de0f59f56260a8c0bdcebd7ec09");
         assertEquals("minecraft:info_update", fallback.getString("name")); assertTrue(fallback.getCompound("states").isEmpty());
         assertEquals(1222, fallback.getInt("runtimeId"));
         assertEquals(-1887601408, independentHash("minecraft:info_update", new CompoundTag()));
@@ -256,7 +256,7 @@ public final class DriedGhastOrdinarySupportTest {
     @Test void releasedProtocol818UsesNativeDriedGhastWireIdentity() throws Exception {
         assertEquals(818, GameVersion.V1_21_90.getProtocol());
         assertEquals(-1027, declaration(818, "minecraft:dried_ghast", "76b849ee98a7776056f43d222d01fddeff8e587212639c6caab30ed35a5101d5"));
-        CompoundTag nativeRow = nativeState(818, Block.DRIED_GHAST, 0, "10d7723f67a6d275b8f2d3277635c249a614efe9564929d54bad7216cfd86c36");
+        CompoundTag nativeRow = nativeState(818, Block.DRIED_GHAST, 0, "dd73ef617c8581ea1df48a150acbf8bacb84221b966fdffd131874f62a34a137");
         assertEquals("minecraft:dried_ghast", nativeRow.getString("name"));
         assertEquals(3116, nativeRow.getInt("runtimeId"));
         assertEquals("south", nativeRow.getCompound("states").getString("minecraft:cardinal_direction"));
@@ -301,7 +301,7 @@ public final class DriedGhastOrdinarySupportTest {
             for (GameVersion version : new GameVersion[]{GameVersion.V1_20_0, GameVersion.V1_21_80}) {
                 CompoundTag row = nativeState(version.getProtocol(), 1, 0, version == GameVersion.V1_20_0
                         ? "b5097e4d8172dc249a6a10528539e7722ff1b1cc943768a4f9061b5e83a644e4"
-                        : "23021b7aa74cbcf69ea6113629eb6badb06dbb0b10b00ad70d1538c34500587c");
+                        : "03ce38e5a21664a01ed4ac125f94d4cee6544de0f59f56260a8c0bdcebd7ec09");
                 assertEquals("minecraft:stone", row.getString("name"));
                 for (boolean hashed : new boolean[]{false, true}) {
                     GlobalBlockPalette.setUseHashedBlockNetworkIds(hashed); Slot actual = actualSlot(version, stone);
