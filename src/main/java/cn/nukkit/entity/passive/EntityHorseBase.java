@@ -141,6 +141,11 @@ public class EntityHorseBase extends EntityWalkingAnimal implements EntityRideab
 
     @Override
     public boolean onInteract(Player player, Item item, Vector3 clickedPos) {
+        if (player.isSneaking() && !this.isBaby() && this.horseInventory != null
+                && !this.isItemHandledByHorse(item)) {
+            player.addWindow(this.horseInventory);
+            return false;
+        }
         if (this.isBreedingItem(item) && !this.isInLoveCooldown()) {
             this.level.addLevelSoundEvent(this, LevelSoundEventPacket.SOUND_EAT);
             this.level.addParticle(new ItemBreakParticle(this.add(0, this.getMountedYOffset(), 0), Item.get(item.getId(), 0, 1)));
@@ -164,6 +169,12 @@ public class EntityHorseBase extends EntityWalkingAnimal implements EntityRideab
         }
 
         return super.onInteract(player, item, clickedPos);
+    }
+
+    protected boolean isItemHandledByHorse(Item item) {
+        return (this.isBreedingItem(item) && !this.isInLoveCooldown())
+                || (this.canBeSaddled() && !this.isSaddled() && item.getId() == Item.SADDLE)
+                || (this.canWearHorseArmor() && !this.hasHorseArmor() && item.isHorseArmor());
     }
 
     public boolean canBeSaddled() {
@@ -258,6 +269,22 @@ public class EntityHorseBase extends EntityWalkingAnimal implements EntityRideab
     @Override
     public boolean isBreedingItem(Item item) {
         return this.isFeedItem(item);
+    }
+
+    @Override
+    public void close() {
+        HorseInventory inventory = this.horseInventory;
+        if (inventory != null) {
+            var viewers = inventory.getViewers();
+            if (viewers.size() == 1) {
+                viewers.iterator().next().removeWindow(inventory);
+            } else if (!viewers.isEmpty()) {
+                for (Player viewer : new ArrayList<>(viewers)) {
+                    viewer.removeWindow(inventory);
+                }
+            }
+        }
+        super.close();
     }
 
     @Override
