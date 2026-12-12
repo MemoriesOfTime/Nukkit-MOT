@@ -681,6 +681,44 @@ public class Level implements ChunkManager, Metadatable {
         this.addCallbackBlockSet(RedstoneToggleHelper::onBlockChanged);
     }
 
+    /** Package-private factory for unit tests exercising chunk send pipelines without disk I/O. */
+    static Level createForChunkSendTest(Server server, String folderName, DimensionData dimensionData, ExecutorService asyncChuckExecutor) {
+        return new Level(server, folderName, dimensionData, asyncChuckExecutor, true);
+    }
+
+    private Level(Server server, String folderName, DimensionData dimensionData, ExecutorService asyncChuckExecutor, boolean testOnly) {
+        this.levelId = levelIdCounter++;
+        this.server = server;
+        this.folderName = folderName;
+        this.dimensionData = dimensionData;
+        this.asyncChuckExecutor = asyncChuckExecutor;
+        this.updateQueue = null;
+        this.chunkGenerationQueueSize = 0;
+        this.chunkPopulationQueueSize = 0;
+        this.useSections = true;
+        this.temporalVector = new Vector3(0, 0, 0);
+        this.chunkTickRadius = 0;
+        this.chunksPerTicks = 0;
+        this.clearChunksOnTick = false;
+        this.isNether = false;
+        this.isEnd = false;
+        this.generatorClass = null;
+        this.randomTickingEnabled = false;
+        this.antiXray = false;
+    }
+
+    void setProviderForTest(LevelProvider provider) {
+        this.provider = provider;
+    }
+
+    void setAsyncChunkExecutorForTest(ExecutorService executor) {
+        this.asyncChuckExecutor = executor;
+    }
+
+    NetworkChunkSerializer.NetworkChunkSerializerCallbackData pollAsyncChunkRequestCallback() {
+        return this.asyncChunkRequestCallbackQueue.poll();
+    }
+
     public static long chunkHash(int x, int z) {
         return (((long) x) << 32) | (z & 0xffffffffL);
     }
@@ -4568,9 +4606,18 @@ public class Level implements ChunkManager, Metadatable {
         Preconditions.checkState(player.getLoaderId() > 0, player.getName() + " has no chunk loader");
         long index = Level.chunkHash(x, z);
 
-        this.getChunkSendQueue(player.getGameVersion()).computeIfAbsent(index, k ->
-                new Int2ObjectOpenHashMap<>()).put(player.getLoaderId(), player);
-        this.getPendingChunkRequests(player.getGameVersion()).add(index);
+        GameVersion protocol = player.getGameVersion();
+        Int2ObjectMap<Player> recipients = this.getChunkSendQueue(protocol)
+                .computeIfAbsent(index, k -> new Int2ObjectOpenHashMap<>());
+        int loader = player.getLoaderId();
+        Player previous = recipients.put(loader, player);
+        if (previous != null) {
+            // A callback may request the same slot again, even with the same Player.
+            for (ChunkDispatchWitness active = this.activeChunkDispatch; active != null; active = active.parent) {
+                if (active.owner == recipients) active.renew(loader);
+            }
+        }
+        this.getPendingChunkRequests(protocol).add(index);
     }
 
     private void sendChunk(int x, int z, long index, DataPacket packet) {
@@ -4583,13 +4630,86 @@ public class Level implements ChunkManager, Metadatable {
         ConcurrentMap<Long, Int2ObjectMap<Player>> queue = this.getChunkSendQueue(protocol);
         Int2ObjectMap<Player> owner = queue.get(index);
         if (!this.isChunkOwnerCurrent(protocol, index, owner) || !this.retainChunkRecipients(protocol, index)) return;
-        for (Player player : owner.values()) {
-            if (!this.isChunkOwnerCurrent(protocol, index, owner)) return;
-            if (this.isChunkRecipient(player, index) && this.isChunkOwnerCurrent(protocol, index, owner)) {
-                player.sendChunk(x, z, packet);
+        ChunkDispatchWitness dispatch = this.captureChunkDispatch(protocol, index, owner);
+        this.activeChunkDispatch = dispatch;
+        try {
+            for (int i = 0; i < dispatch.players.length; i++) {
+                if (!this.isChunkOwnerCurrent(protocol, index, owner)) return;
+                if (!dispatch.ownsSlot(i)) continue;
+                Player player = dispatch.players[i];
+                if (this.isChunkRecipient(player, index) && this.isChunkOwnerCurrent(protocol, index, owner)) {
+                    if (!dispatch.ownsSlot(i)) continue;
+                    dispatch.attempted.add(player);
+                    player.sendChunk(x, z, packet);
+                }
+            }
+        } catch (RuntimeException | Error failure) {
+            this.removeAcceptedChunkRecipients(protocol, index, queue, owner, dispatch, failure);
+            throw failure;
+        } finally {
+            this.activeChunkDispatch = dispatch.parent;
+        }
+        this.completeChunkRequest(protocol, index, owner, dispatch);
+    }
+
+    // Nested deliveries run synchronously on the level thread.
+    private ChunkDispatchWitness activeChunkDispatch;
+
+    private record ChunkDispatchWitness(long epoch, Player[] players, int[] loaders,
+                                         boolean[] initiallyPending, Set<Player> attempted,
+                                         Int2ObjectMap<Player> owner, ChunkDispatchWitness parent) {
+        void renew(int loader) {
+            for (int i = 0; i < loaders.length; i++) {
+                if (loaders[i] == loader) {
+                    loaders[i] = 0; // Valid loader IDs are positive.
+                    return;
+                }
             }
         }
-        this.completeChunkRequest(protocol, index, owner);
+
+        boolean ownsSlot(int i) {
+            return loaders[i] > 0 && owner.get(loaders[i]) == players[i];
+        }
+    }
+
+    private ChunkDispatchWitness captureChunkDispatch(GameVersion protocol, long index, Int2ObjectMap<Player> recipients) {
+        long epoch = this.currentChunkRequestEpoch(protocol, index);
+        Player[] players = new Player[recipients.size()];
+        int[] loaders = new int[players.length];
+        boolean[] initiallyPending = new boolean[players.length];
+        int slot = 0;
+        for (Int2ObjectMap.Entry<Player> entry : recipients.int2ObjectEntrySet()) {
+            players[slot] = entry.getValue();
+            loaders[slot] = entry.getIntKey();
+            initiallyPending[slot] = Boolean.FALSE.equals(entry.getValue().usedChunks.get(index));
+            slot++;
+        }
+        return new ChunkDispatchWitness(epoch, players, loaders, initiallyPending,
+                Collections.newSetFromMap(new IdentityHashMap<>()), recipients, this.activeChunkDispatch);
+    }
+
+    private void removeAcceptedChunkRecipients(GameVersion protocol, long index,
+                                               ConcurrentMap<Long, Int2ObjectMap<Player>> queue,
+                                               Int2ObjectMap<Player> recipients, ChunkDispatchWitness dispatch,
+                                               Throwable failure) {
+        try {
+            // A retry must not repeat an attempted initial FALSE demand already accepted by Player.
+            // Replaced owners/epochs and renewed FALSE demand belong to the new request.
+            for (int i = 0; i < dispatch.players.length; i++) {
+                if (queue.get(index) != recipients
+                        || this.currentChunkRequestEpoch(protocol, index) != dispatch.epoch) break;
+                Player player = dispatch.players[i];
+                if (dispatch.initiallyPending[i] && dispatch.attempted.contains(player)
+                        && dispatch.ownsSlot(i)
+                        && Boolean.TRUE.equals(player.usedChunks.get(index))
+                        && queue.get(index) == recipients
+                        && this.currentChunkRequestEpoch(protocol, index) == dispatch.epoch) {
+                    recipients.remove(dispatch.loaders[i]);
+                }
+            }
+        } catch (RuntimeException | Error cleanupFailure) {
+            if (cleanupFailure != failure) failure.addSuppressed(cleanupFailure);
+        }
     }
 
     private boolean isChunkRecipient(Player player, long index) {
@@ -4601,9 +4721,19 @@ public class Level implements ChunkManager, Metadatable {
                 && this.getChunkSendQueue(protocol).get(index) == owner;
     }
 
-    private void completeChunkRequest(GameVersion protocol, long index, Int2ObjectMap<Player> owner) {
-        ConcurrentMap<Long, Int2ObjectMap<Player>> queue = this.getChunkSendQueue(protocol);
-        if (owner != null && queue.get(index) == owner && queue.remove(index, owner)) {
+    private void completeChunkRequest(GameVersion protocol, long index, Int2ObjectMap<Player> owner,
+                                      ChunkDispatchWitness dispatch) {
+        if (!this.isChunkOwnerCurrent(protocol, index, owner)) return;
+        if (dispatch != null) {
+            if (this.currentChunkRequestEpoch(protocol, index) != dispatch.epoch) return;
+            for (int i = 0; i < dispatch.players.length; i++) {
+                if (dispatch.ownsSlot(i)) owner.remove(dispatch.loaders[i]);
+            }
+        }
+        if (!owner.isEmpty()) {
+            this.releaseChunkRequest(protocol, index);
+            this.getPendingChunkRequests(protocol).add(index);
+        } else if (this.getChunkSendQueue(protocol).remove(index, owner)) {
             this.releaseChunkRequest(protocol, index);
         }
     }
@@ -4627,47 +4757,98 @@ public class Level implements ChunkManager, Metadatable {
         return false;
     }
 
-    private void processChunkRequest() {
-        Long2ObjectMap<ObjectSet<GameVersion>> chunkRequests = null;
-        for (GameVersion protocolId : this.pendingChunkRequests.keySet()) {
-            LongSet pending = this.getPendingChunkRequests(protocolId);
-            if (pending.isEmpty()) {
-                continue;
-            }
-            LongSet tasks = this.getChunkSendTasks(protocolId);
-            ConcurrentMap<Long, Int2ObjectMap<Player>> queue = this.getChunkSendQueue(protocolId);
-            for (long index : pending) {
-                // Discard departed recipients before chunk lookup and serialization.
-                if (!this.retainChunkRecipients(protocolId, index, queue.get(index))) {
-                    continue;
-                }
-                // 超时未回调则强制清除重试 / Force-clear and retry if no callback within timeout
-                Long2LongOpenHashMap starts = this.chunkSendTaskStartTick.get(protocolId);
-                long startTick = starts == null ? Long.MIN_VALUE : starts.getOrDefault(index, Long.MIN_VALUE);
-                if (startTick != Long.MIN_VALUE && this.server.getTick() - startTick > CHUNK_SEND_TIMEOUT_TICKS
-                        && tasks.contains(index)) {
-                    server.getLogger().warning("Chunk send task timed out for index " + index + " in level " + this.getName() + ", forcing retry");
-                    // retiring invalidates this submission's late results
-                    this.releaseChunkRequest(protocolId, index);
-                }
-                if (!tasks.contains(index) && queue.containsKey(index)) {
-                    // Preserve native iteration order while giving each accepted retry a new identity.
-                    Int2ObjectMap<Player> recipients = queue.get(index);
-                    queue.put(index, recipients.getClass() == Int2ObjectOpenHashMap.class
-                            ? ((Int2ObjectOpenHashMap<Player>) recipients).clone()
-                            : new Int2ObjectLinkedOpenHashMap<>(recipients));
-                    if (chunkRequests == null) {
-                        chunkRequests = new Long2ObjectOpenHashMap<>();
-                    }
-                    chunkRequests.computeIfAbsent(index, l -> new ObjectOpenHashSet<>()).add(protocolId);
-                    tasks.add(index);
-                }
-            }
-            pending.clear();
-        }
+    /** Local reservations only; asynchronous results still use the existing request epoch. */
+    private record PendingChunkReservation(GameVersion protocol, long index,
+                                           Int2ObjectMap<Player> recipients, long epoch) { }
 
-        if (chunkRequests != null) {
-            this.chunkRequestInternal(chunkRequests);
+    long currentChunkRequestEpoch(GameVersion protocol, long index) {
+        Long2LongOpenHashMap epochs = this.chunkRequestEpochs.get(this.getChunkProtocol(protocol));
+        return epochs == null ? 0L : epochs.get(index);
+    }
+
+    void processChunkRequest() {
+        // Keep the common idle path free of snapshot/rollback allocations.
+        boolean hasPending = false;
+        for (LongSet pending : this.pendingChunkRequests.values()) {
+            if (!pending.isEmpty()) {
+                hasPending = true;
+                break;
+            }
+        }
+        if (!hasPending) return;
+
+        Long2ObjectMap<ObjectSet<GameVersion>> chunkRequests = null;
+        List<PendingChunkReservation> reservations = null;
+        // A recipient hook may add a new protocol bucket as well as a new coordinate.
+        GameVersion[] protocols = this.pendingChunkRequests.keySet().toArray(new GameVersion[0]);
+        try {
+            for (GameVersion protocol : protocols) {
+                LongSet pending = this.getPendingChunkRequests(protocol);
+                if (pending.isEmpty()) continue;
+                LongSet tasks = this.getChunkSendTasks(protocol);
+                ConcurrentMap<Long, Int2ObjectMap<Player>> queue = this.getChunkSendQueue(protocol);
+                for (long index : pending.toLongArray()) {
+                    if (!pending.remove(index)) continue;
+                    try {
+                        Int2ObjectMap<Player> recipients = queue.get(index);
+                        if (!this.retainChunkRecipients(protocol, index, recipients)) {
+                            // Do not alter an unrelated timestamp or a reentrant replacement.
+                            if (tasks.contains(index) && queue.get(index) == null) {
+                                this.releaseChunkRequest(protocol, index);
+                            }
+                            continue;
+                        }
+                        // 超时未回调则强制清除重试 / Force-clear and retry if no callback within timeout
+                        Long2LongOpenHashMap starts = this.chunkSendTaskStartTick.get(protocol);
+                        long startTick = starts == null ? Long.MIN_VALUE : starts.getOrDefault(index, Long.MIN_VALUE);
+                        if (startTick != Long.MIN_VALUE && this.server.getTick() - startTick > CHUNK_SEND_TIMEOUT_TICKS
+                                && tasks.contains(index)) {
+                            server.getLogger().warning("Chunk send task timed out for index " + index + " in level " + this.getName() + ", forcing retry");
+                            // retiring invalidates this submission's late results
+                            this.releaseChunkRequest(protocol, index);
+                        }
+                        if (!tasks.contains(index) && queue.containsKey(index)) {
+                            // Preserve native iteration order while giving each accepted retry a new identity.
+                            Int2ObjectMap<Player> current = queue.get(index);
+                            Int2ObjectMap<Player> accepted = current.getClass() == Int2ObjectOpenHashMap.class
+                                    ? ((Int2ObjectOpenHashMap<Player>) current).clone()
+                                    : new Int2ObjectLinkedOpenHashMap<>(current);
+                            queue.put(index, accepted);
+                            if (chunkRequests == null) {
+                                chunkRequests = new Long2ObjectOpenHashMap<>();
+                                reservations = new ArrayList<>();
+                            }
+                            reservations.add(new PendingChunkReservation(protocol, index, accepted,
+                                    this.currentChunkRequestEpoch(protocol, index)));
+                            chunkRequests.computeIfAbsent(index, ignored -> new ObjectOpenHashSet<>()).add(protocol);
+                            tasks.add(index);
+                        }
+                    } catch (RuntimeException | Error failure) {
+                        pending.add(index);
+                        throw failure;
+                    }
+                }
+            }
+            if (chunkRequests != null) this.chunkRequestInternal(chunkRequests);
+        } catch (RuntimeException | Error failure) {
+            if (reservations != null) {
+                for (PendingChunkReservation reservation : reservations) {
+                    if (this.getChunkSendQueue(reservation.protocol).get(reservation.index) == reservation.recipients
+                            && this.getChunkSendTasks(reservation.protocol).contains(reservation.index)
+                            && this.currentChunkRequestEpoch(reservation.protocol, reservation.index) == reservation.epoch) {
+                        this.releaseChunkRequest(reservation.protocol, reservation.index);
+                        this.getPendingChunkRequests(reservation.protocol).add(reservation.index);
+                    }
+                }
+            }
+            throw failure;
+        } finally {
+            // In-flight work must remain visible to failure recovery, timeout and departure checks.
+            // Synchronous completion has already removed its tasks and is not resubmitted.
+            for (GameVersion protocol : this.chunkSendTasks.keySet()) {
+                LongSet tasks = this.getChunkSendTasks(protocol);
+                if (!tasks.isEmpty()) this.getPendingChunkRequests(protocol).addAll(tasks);
+            }
         }
     }
 
@@ -4911,43 +5092,56 @@ public class Level implements ChunkManager, Metadatable {
             ObjectSet<GameVersion> protocols = new ObjectOpenHashSet<>(chunkRequests.get(index));
             int x = getHashX(index);
             int z = getHashZ(index);
-
             ChunkRequestOwner owner = owners.get(index);
-            for (GameVersion protocol : chunkRequests.get(index)) {
-                BaseFullChunk chunk = this.getChunk(x, z);
-                if (!owner.isCurrent(this, protocol, index)) {
-                    protocols.remove(protocol);
-                    continue;
-                }
-                if (chunk != null) {
-                    // 兜底：挂载尾段邻居未齐而保留标志的区块，发送前最后重试一次 / Fallback:
-                    // last retry before sending for chunks still flagged after the mount tail
-                    this.fixLegacyBlockConnections(x, z, chunk);
+            long sequence = 0L;
+            try {
+                for (GameVersion protocol : chunkRequests.get(index)) {
+                    BaseFullChunk chunk = this.getChunk(x, z);
                     if (!owner.isCurrent(this, protocol, index)) {
                         protocols.remove(protocol);
                         continue;
                     }
-                    BatchPacket packet = chunk.getChunkPacket(protocol);
-                    if (packet != null && owner.isCurrent(this, protocol, index)) {
-                        //this.sendChunk(x, z, index, packet);
-                        this.sendChunkInternal(x, z, index, packet, protocol);
-                        protocols.remove(protocol);
+                    if (chunk != null) {
+                        // 兜底：挂载尾段邻居未齐而保留标志的区块，发送前最后重试一次 / Fallback:
+                        // last retry before sending for chunks still flagged after the mount tail
+                        this.fixLegacyBlockConnections(x, z, chunk);
+                        if (!owner.isCurrent(this, protocol, index)) {
+                            protocols.remove(protocol);
+                            continue;
+                        }
+                        BatchPacket packet = chunk.getChunkPacket(protocol);
+                        if (packet != null && owner.isCurrent(this, protocol, index)) {
+                            this.sendChunkInternal(x, z, index, packet, protocol);
+                            protocols.remove(protocol);
+                        }
                     }
                 }
-            }
+                protocols.removeIf(protocol -> !owner.isCurrent(this, protocol, index));
+                if (protocols.isEmpty()) {
+                    continue;
+                }
 
-            protocols.removeIf(protocol -> !owner.isCurrent(this, protocol, index));
-            if (protocols.isEmpty()) {
-                continue;
+                long startTick = this.server.getTick();
+                for (GameVersion protocol : protocols) {
+                    this.chunkSendTaskStartTick.computeIfAbsent(this.getChunkProtocol(protocol),
+                            ignored -> new Long2LongOpenHashMap()).put(index, startTick);
+                }
+                // one id per acceptance, shared by this round's protocol buckets
+                sequence = this.beginChunkRequest(protocols, index);
+                this.requireProvider().requestChunkTask(protocols, x, z, sequence);
+            } catch (RuntimeException | Error failure) {
+                if (sequence != 0L) {
+                    // The provider may throw before queueing its serializer (including clone failure).
+                    // Original groups are immutable to providers; an echoed newer epoch is not ours.
+                    for (GameVersion protocol : chunkRequests.get(index)) {
+                        if (owner.isCurrent(this, protocol, index) && this.isChunkRequestCurrent(protocol, index, sequence)) {
+                            this.releaseChunkRequest(protocol, index);
+                            this.getPendingChunkRequests(protocol).add(index);
+                        }
+                    }
+                }
+                throw failure;
             }
-
-            long startTick = this.server.getTick();
-            for (GameVersion protocol : protocols) {
-                this.chunkSendTaskStartTick.computeIfAbsent(this.getChunkProtocol(protocol),
-                        ignored -> new Long2LongOpenHashMap()).put(index, startTick);
-            }
-            // one id per acceptance, shared by this round's protocol buckets
-            this.requireProvider().requestChunkTask(protocols, x, z, this.beginChunkRequest(protocols, index));
         }
     }
 
@@ -5194,7 +5388,8 @@ public class Level implements ChunkManager, Metadatable {
         ChunkRequestOwner scopedOwner = this.scopedChunkCallbackOwner(protocol, x, z, sequence);
         if (scopedOwner != null && !scopedOwner.isCurrent(this, protocol, index)) return;
         if (!this.isChunkRequestCurrent(protocol, index, sequence)) return;
-        Int2ObjectMap<Player> recipients = this.getChunkSendQueue(protocol).get(index);
+        ConcurrentMap<Long, Int2ObjectMap<Player>> queue = this.getChunkSendQueue(protocol);
+        Int2ObjectMap<Player> recipients = queue.get(index);
         if (!this.isChunkOwnerCurrent(protocol, index, recipients) || !this.retainChunkRecipients(protocol, index)) return;
         boolean anyBlobMode = false;
         boolean anyPullMode = false;
@@ -5234,61 +5429,85 @@ public class Level implements ChunkManager, Metadatable {
                 long biomeBlobHash = 0;
                 boolean biomeBlobPrepared = false;
 
-                for (Player player : recipients.values()) {
-                    if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
-                    if (!this.isChunkRecipient(player, index) || !matchMVChunkProtocol(protocol, player.getGameVersion())) {
-                        continue;
-                    }
-                    if (player.isSubChunkPullMode()) {
-                        if (player.isClientBlobCacheActive() && biomes != null) {
-                            if (!biomeBlobPrepared) {
-                                biomeBlobHash = XXHash64.hash(biomes);
-                                this.server.getClientCacheBlobStore().put(biomeBlobHash, biomes);
-                                biomeBlobPrepared = true;
+                ChunkDispatchWitness dispatch = this.captureChunkDispatch(protocol, index, recipients);
+                this.activeChunkDispatch = dispatch;
+                try {
+                    for (int i = 0; i < dispatch.players.length; i++) {
+                        if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
+                        if (!dispatch.ownsSlot(i)) continue;
+                        Player player = dispatch.players[i];
+                        if (!this.isChunkRecipient(player, index) || !matchMVChunkProtocol(protocol, player.getGameVersion())) {
+                            continue;
+                        }
+                        if (player.isSubChunkPullMode()) {
+                            if (player.isClientBlobCacheActive() && biomes != null) {
+                                if (!biomeBlobPrepared) {
+                                    biomeBlobHash = XXHash64.hash(biomes);
+                                    this.server.getClientCacheBlobStore().put(biomeBlobHash, biomes);
+                                    biomeBlobPrepared = true;
+                                }
+                                if (player.tryTrackClientCacheBlob(biomeBlobHash, biomes)) {
+                                    if (pullCachePacket == null) {
+                                        pullCachePacket = this.buildPullLevelChunkPacket(protocol, x, z, subChunkCount, true, biomeBlobHash, null, borderBlocks);
+                                    }
+                                    if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
+                                    if (!dispatch.ownsSlot(i)) continue;
+                                    dispatch.attempted.add(player);
+                                    player.sendChunk(x, z, pullCachePacket);
+                                    continue;
+                                }
+                                // pending 超限降级为 raw shell / pending over cap: degrade to a raw shell
                             }
-                            if (player.tryTrackClientCacheBlob(biomeBlobHash, biomes)) {
-                                if (pullCachePacket == null) {
-                                    pullCachePacket = this.buildPullLevelChunkPacket(protocol, x, z, subChunkCount, true, biomeBlobHash, null, borderBlocks);
+                            if (biomes != null) {
+                                if (pullRawPacket == null) {
+                                    pullRawPacket = this.buildPullLevelChunkPacket(protocol, x, z, subChunkCount, false, 0, biomes, borderBlocks);
                                 }
                                 if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
-                                player.sendChunk(x, z, pullCachePacket);
-                                continue;
+                                if (!dispatch.ownsSlot(i)) continue;
+                                dispatch.attempted.add(player);
+                                player.sendChunk(x, z, pullRawPacket);
+                            } else {
+                                // 序列化时捕获未开启（/reload 翻转窗口）：退全量，避免发出无 biomes 的空壳
+                                // / Capture was off when this column was serialized (a /reload
+                                // flip window): fall back to a full send instead of a biome-less shell
+                                if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
+                                if (!dispatch.ownsSlot(i)) continue;
+                                dispatch.attempted.add(player);
+                                player.sendChunk(x, z, subChunkCount, payload, this.getDimension());
                             }
-                            // pending 超限降级为 raw shell / pending over cap: degrade to a raw shell
-                        }
-                        if (biomes != null) {
-                            if (pullRawPacket == null) {
-                                pullRawPacket = this.buildPullLevelChunkPacket(protocol, x, z, subChunkCount, false, 0, biomes, borderBlocks);
+                        } else if (player.isClientBlobCacheActive() && subChunkBlobs != null) {
+                            if (blobPacket == null) {
+                                blobPacket = this.buildBlobLevelChunkPacket(protocol, x, z, subChunkCount, subChunkBlobs, biomes, blockEntities, borderBlocks);
                             }
-                            if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
-                            player.sendChunk(x, z, pullRawPacket);
+                            if (player.tryOpenBlobTransaction(blobPacket.blobIds)) {
+                                if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
+                                if (!dispatch.ownsSlot(i)) continue;
+                                dispatch.attempted.add(player);
+                                player.sendChunk(x, z, blobPacket);
+                            } else {
+                                // pending 超限降级全量 / pending over cap: degrade to a full send
+                                if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
+                                if (!dispatch.ownsSlot(i)) continue;
+                                dispatch.attempted.add(player);
+                                player.sendChunk(x, z, subChunkCount, payload, this.getDimension());
+                            }
                         } else {
-                            // 序列化时捕获未开启（/reload 翻转窗口）：退全量，避免发出无 biomes 的空壳
-                            // / Capture was off when this column was serialized (a /reload
-                            // flip window): fall back to a full send instead of a biome-less shell
                             if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
+                            if (!dispatch.ownsSlot(i)) continue;
+                            dispatch.attempted.add(player);
                             player.sendChunk(x, z, subChunkCount, payload, this.getDimension());
                         }
-                    } else if (player.isClientBlobCacheActive() && subChunkBlobs != null) {
-                        if (blobPacket == null) {
-                            blobPacket = this.buildBlobLevelChunkPacket(protocol, x, z, subChunkCount, subChunkBlobs, biomes, blockEntities, borderBlocks);
-                        }
-                        if (player.tryOpenBlobTransaction(blobPacket.blobIds)) {
-                            if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
-                            player.sendChunk(x, z, blobPacket);
-                        } else {
-                            // pending 超限降级全量 / pending over cap: degrade to a full send
-                            if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
-                            player.sendChunk(x, z, subChunkCount, payload, this.getDimension());
-                        }
-                    } else {
-                        if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
-                        player.sendChunk(x, z, subChunkCount, payload, this.getDimension());
                     }
+                } catch (RuntimeException | Error failure) {
+                    this.removeAcceptedChunkRecipients(protocol, index, queue, recipients, dispatch, failure);
+                    throw failure;
+                } finally {
+                    this.activeChunkDispatch = dispatch.parent;
                 }
+                this.completeChunkRequest(protocol, index, recipients, dispatch);
+            } else {
+                this.completeChunkRequest(protocol, index, recipients, null);
             }
-
-            this.completeChunkRequest(protocol, index, recipients);
         }
     }
 
@@ -6984,12 +7203,12 @@ public class Level implements ChunkManager, Metadatable {
         return blockEntity != null && blockEntity.hasPersistentDataContainer();
     }
 
-    private ConcurrentMap<Long, Int2ObjectMap<Player>> getChunkSendQueue(GameVersion protocol) {
+    ConcurrentMap<Long, Int2ObjectMap<Player>> getChunkSendQueue(GameVersion protocol) {
         GameVersion protocolId = this.getChunkProtocol(protocol);
         return this.chunkSendQueues.computeIfAbsent(protocolId, i -> new ConcurrentHashMap<>());
     }
 
-    private LongSet getChunkSendTasks(GameVersion protocol) {
+    LongSet getChunkSendTasks(GameVersion protocol) {
         GameVersion protocolId = this.getChunkProtocol(protocol);
         return this.chunkSendTasks.computeIfAbsent(protocolId, i -> new LongOpenHashSet());
     }
@@ -6999,7 +7218,7 @@ public class Level implements ChunkManager, Metadatable {
         return this.chunkRequestEpochs.computeIfAbsent(protocolId, i -> new Long2LongOpenHashMap());
     }
 
-    private LongSet getPendingChunkRequests(GameVersion protocol) {
+    LongSet getPendingChunkRequests(GameVersion protocol) {
         GameVersion protocolId = this.getChunkProtocol(protocol);
         return this.pendingChunkRequests.computeIfAbsent(protocolId, i -> new LongOpenHashSet());
     }
