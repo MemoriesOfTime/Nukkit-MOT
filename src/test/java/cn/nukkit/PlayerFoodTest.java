@@ -4,6 +4,7 @@ import cn.nukkit.event.entity.EntityRegainHealthEvent;
 import cn.nukkit.level.GameRules;
 import cn.nukkit.level.Level;
 import cn.nukkit.plugin.PluginManager;
+import cn.nukkit.potion.Effect;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -21,6 +22,7 @@ import static org.mockito.Mockito.*;
  * <ul>
  *     <li>Exhaustion 阈值触发与溢出保留</li>
  *     <li>自然生命恢复条件（食物等级 ≥ 18）</li>
+ *     <li>静止时食物值与饥饿效果</li>
  *     <li>和平模式下食物系统不重复触发恢复</li>
  * </ul>
  */
@@ -80,6 +82,36 @@ class PlayerFoodTest {
     }
 
     @Test
+    void idleAtFullHealthDoesNotConsumeFoodOrSaturation() {
+        Player player = createPlayer();
+        when(player.getHealth()).thenReturn(20f);
+        when(player.getMaxHealth()).thenReturn(20);
+        PlayerFood food = new PlayerFood(player, 20, 1);
+
+        for (int tick = 0; tick < 1200; tick++) {
+            food.update(1);
+        }
+
+        assertEquals(20, food.getLevel());
+        assertEquals(1f, food.getFoodSaturationLevel(), 0.0001f);
+    }
+
+    @Test
+    void hungerEffectConsumesFoodWhileIdleAtFullHealth() {
+        Player player = createPlayer();
+        when(player.getHealth()).thenReturn(20f);
+        when(player.getMaxHealth()).thenReturn(20);
+        Effect hunger = mock(Effect.class);
+        when(player.hasEffect(Effect.HUNGER)).thenReturn(true);
+        when(player.getEffect(Effect.HUNGER)).thenReturn(hunger);
+        PlayerFood food = new PlayerFood(player, 20, 0);
+
+        food.update(900);
+
+        assertEquals(19, food.getLevel());
+    }
+
+    @Test
     void naturalRegenerationDoesNotTriggerBelowFoodLevel18EvenWithSaturation() {
         Player player = createPlayer();
         when(player.getHealth()).thenReturn(10f);
@@ -104,7 +136,7 @@ class PlayerFoodTest {
     }
 
     @Test
-    void naturalRegenerationTriggersAtFoodLevel18() {
+    void naturalRegenerationAtFoodLevel18ConsumesFoodWithoutSaturation() {
         Player player = createPlayer();
         when(player.getHealth()).thenReturn(10f);
         when(player.getMaxHealth()).thenReturn(20);
@@ -113,6 +145,7 @@ class PlayerFoodTest {
         food.update(80);
 
         verify(player).heal(any(EntityRegainHealthEvent.class));
+        assertEquals(17, food.getLevel());
     }
 
     @Test
