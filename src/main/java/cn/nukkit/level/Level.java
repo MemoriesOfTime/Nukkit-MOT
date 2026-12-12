@@ -1573,9 +1573,10 @@ public class Level implements ChunkManager, Metadatable {
         }
     }
 
-    // Retain at most 128 KiB per level; unusually large snapshots keep their old allocation cost.
+    // Retain at most 192 KiB of key and slot arrays per level. Larger snapshots are temporary.
     private static final int MAX_RETAINED_ENTITY_TICK_KEYS = 16_384;
     private long[] entityTickKeys;
+    private int[] entityTickSlots;
 
     /** Materialize keys before callbacks, retaining fresh lookups and the old size-bound snapshot. */
     void tickEntities(int currentTick) {
@@ -1583,10 +1584,12 @@ public class Level implements ChunkManager, Metadatable {
         // Concurrent additions and removals can temporarily make the striped sum non-positive.
         if (count <= 0) return;
         long[] keys = this.entityTickKeys;
+        int[] slots = this.entityTickSlots;
         PlayerRangeMap playerRanges = this.getPlayers() instanceof PlayerRangeMap map ? map : null;
         if (playerRanges != null) playerRanges.beginTick();
         // A callback may reenter: the nested update must never overwrite the outer snapshot.
         this.entityTickKeys = null;
+        this.entityTickSlots = null;
         try {
             // A subclass's getPlayers() can modify the update list before capture.
             if (this.getClass() != Level.class) {
@@ -1594,14 +1597,23 @@ public class Level implements ChunkManager, Metadatable {
                 if (count <= 0) return;
             }
             if (keys == null || keys.length < count) keys = new long[count];
-            var iterator = this.updateEntities.fastKeyIterator();
-            int copied = 0;
-            while (copied < count && iterator.hasNext()) keys[copied++] = iterator.nextLong();
+            boolean nativeMap = this.updateEntities.getClass() == Long2ObjectNonBlockingMap.class;
+            int copied;
+            if (nativeMap) {
+                if (slots == null || slots.length < count) slots = new int[count];
+                copied = this.updateEntities.captureLiveKeysAndSlots(keys, slots, count);
+            } else {
+                var iterator = this.updateEntities.fastKeyIterator();
+                copied = 0;
+                while (copied < count && iterator.hasNext()) keys[copied++] = iterator.nextLong();
+            }
             // keySetLong also zero-pads when concurrent removals shorten its traversal.
             Arrays.fill(keys, copied, count, 0L);
             for (int i = 0; i < count; i++) {
                 long id = keys[i];
-                Entity entity = this.updateEntities.get(id);
+                Entity entity = nativeMap && i < copied
+                        ? this.updateEntities.getAtSnapshotSlot(slots[i], id)
+                        : this.updateEntities.get(id);
                 if (entity == null) {
                     this.updateEntities.remove(id);
                     continue;
@@ -1610,6 +1622,7 @@ public class Level implements ChunkManager, Metadatable {
             }
         } finally {
             if (keys != null && keys.length <= MAX_RETAINED_ENTITY_TICK_KEYS) this.entityTickKeys = keys;
+            if (slots != null && slots.length <= MAX_RETAINED_ENTITY_TICK_KEYS) this.entityTickSlots = slots;
             if (playerRanges != null) playerRanges.endTick();
         }
     }
