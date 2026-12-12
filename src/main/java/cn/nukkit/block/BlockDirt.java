@@ -1,10 +1,12 @@
 package cn.nukkit.block;
 
+import cn.nukkit.GameVersion;
 import cn.nukkit.Player;
 import cn.nukkit.item.*;
 import cn.nukkit.level.Sound;
 import cn.nukkit.level.generator.object.ObjectTallGrass;
 import cn.nukkit.level.particle.BoneMealParticle;
+import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.utils.BlockColor;
 
 /**
@@ -45,6 +47,11 @@ public class BlockDirt extends BlockSolidMeta {
     @Override
     public int getToolType() {
         return ItemTool.TYPE_SHOVEL;
+    }
+
+    @Override
+    public boolean isStateSupportedOn(GameVersion version) {
+        return version.getProtocol() >= ProtocolInfo.v1_2_0 || this.getDamage() == 0;
     }
 
     @Override
