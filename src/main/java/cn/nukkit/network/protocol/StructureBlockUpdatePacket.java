@@ -41,6 +41,10 @@ public class StructureBlockUpdatePacket extends DataPacket {
      * @since v554 1.19.30
      */
     public boolean waterlogged;
+    /**
+     * @since v2259 1.26.70
+     */
+    public boolean keepStructureVoid;
 
     @Override
     public byte pid() {
@@ -62,6 +66,9 @@ public class StructureBlockUpdatePacket extends DataPacket {
         this.powered = this.getBoolean();
         if (this.protocol >= ProtocolInfo.v1_19_30) {
             this.waterlogged = this.getBoolean();
+        }
+        if (this.protocol >= ProtocolInfo.v1_26_70) {
+            this.keepStructureVoid = this.getBoolean();
         }
     }
 
@@ -123,6 +130,9 @@ public class StructureBlockUpdatePacket extends DataPacket {
         this.putBoolean(this.powered);
         if (this.protocol >= ProtocolInfo.v1_19_30) {
             this.putBoolean(this.waterlogged);
+        }
+        if (this.protocol >= ProtocolInfo.v1_26_70) {
+            this.putBoolean(this.keepStructureVoid);
         }
     }
 

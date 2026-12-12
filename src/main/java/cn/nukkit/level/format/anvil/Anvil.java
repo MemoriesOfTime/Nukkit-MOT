@@ -148,6 +148,7 @@ public class Anvil extends BaseLevelProvider {
                                 networkChunkSerializerCallback.getSubChunkBlobs(),
                                 networkChunkSerializerCallback.getBiomes(),
                                 networkChunkSerializerCallback.getBlockEntities(),
+                                networkChunkSerializerCallback.getBorderBlocks(),
                                 sequence, owner
                         );
                     }, level.antiXrayEnabled(), getLevel().getDimensionData(), getLevel().isClientCacheDeliveryWanted());
@@ -180,7 +181,8 @@ public class Anvil extends BaseLevelProvider {
                         networkChunkSerializerCallback.getStream().getBuffer(),
                         networkChunkSerializerCallback.getSubChunkBlobs(),
                         networkChunkSerializerCallback.getBiomes(),
-                        networkChunkSerializerCallback.getBlockEntities(), sequence, owner
+                        networkChunkSerializerCallback.getBlockEntities(),
+                        networkChunkSerializerCallback.getBorderBlocks(), sequence, owner
                 );
             }, level.antiXrayEnabled(), this.level.getDimensionData(), this.level.isClientCacheDeliveryWanted());
         } catch (Throwable t) {
