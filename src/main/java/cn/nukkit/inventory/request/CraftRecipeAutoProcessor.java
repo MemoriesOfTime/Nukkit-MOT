@@ -240,6 +240,9 @@ public class CraftRecipeAutoProcessor implements ItemStackRequestActionProcessor
                 return null;
             }
             int slot = NetworkMapping.toInternalSlot(source.getContainer(), source.getSlot());
+            if (!NetworkMapping.isValidSlot(inventory, source.getContainer(), source.getSlot(), slot)) {
+                return null;
+            }
             Item item = inventory.getItem(slot);
             if (item.isNull() || item.getCount() < consume.getCount()) {
                 return null;
