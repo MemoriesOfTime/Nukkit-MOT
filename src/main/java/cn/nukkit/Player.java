@@ -367,6 +367,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     private double lastOrderYaw = Double.NaN;
     private ChunkOrderState lastChunkOrderState;
     private boolean chunkOrderDirty = true;
+    private LongArrayList inFovScratch;
+    private LongArrayList outFovScratch;
 
     record ChunkOrderState(Level level, long deliveryEpoch, int centerX, int centerZ,
                            int chunkRadius, int orderRadius, boolean spawned) { }
@@ -1902,10 +1904,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         int radius = spawned ? this.chunkRadius : Math.max(this.chunkRadius, server.c_s_spawnThreshold);
         ChunkOrderState orderState = new ChunkOrderState(sourceLevel, sourceEpoch, centerX, centerZ,
                 this.chunkRadius, radius, this.spawned);
+        // Scan pending sends only when all constant-time checks would allow skipping.
         if (shouldSkipChunkOrdering(this.loadQueue.isEmpty(), this.chunkOrderDirty,
-                this.pendingChunkRetries.isEmpty(), !this.usedChunks.containsValue(Boolean.FALSE),
-                this.chunkPublisherUpdatePending,
-                orderState, this.lastChunkOrderState)) {
+                this.pendingChunkRetries.isEmpty(), true, this.chunkPublisherUpdatePending,
+                orderState, this.lastChunkOrderState) && !this.usedChunks.containsValue(Boolean.FALSE)) {
             this.nextChunkOrderRun = 20;
             return true;
         }
@@ -1933,8 +1935,13 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         double dirX = -Math.sin(Math.toRadians(this.yaw));
         double dirZ = Math.cos(Math.toRadians(this.yaw));
         double cosFov = Math.cos(Math.toRadians(FOV_DEGREES));
-        LongArrayList inFov = new LongArrayList();
-        LongArrayList outFov = new LongArrayList();
+        LongArrayList inFov = this.inFovScratch;
+        LongArrayList outFov = this.outFovScratch;
+        // A nested order pass must never overwrite the lists in use.
+        this.inFovScratch = null;
+        this.outFovScratch = null;
+        if (inFov == null) inFov = new LongArrayList();
+        if (outFov == null) outFov = new LongArrayList();
 
         long index;
         for (int x = 0; x <= radius; x++) {
@@ -1972,8 +1979,12 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             }
         }
 
-        for (long l : inFov) this.loadQueue.add(l);
-        for (long l : outFov) this.loadQueue.add(l);
+        for (int i = 0; i < inFov.size(); i++) this.loadQueue.add(inFov.getLong(i));
+        for (int i = 0; i < outFov.size(); i++) this.loadQueue.add(outFov.getLong(i));
+        inFov.clear();
+        outFov.clear();
+        if (inFov.elements().length <= 1024) this.inFovScratch = inFov;
+        if (outFov.elements().length <= 1024) this.outFovScratch = outFov;
 
         LongIterator keys = lastChunk.keySet().iterator();
         while (keys.hasNext()) {
