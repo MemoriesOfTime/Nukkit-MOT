@@ -20,15 +20,11 @@ public final class LevelDBConstants {
     public static final byte FINALISATION_NEEDS_POPULATION = 1;
     public static final byte FINALISATION_DONE = 2;
 
-    public static final byte CURRENT_STORAGE_VERSION = 9;
-    public static final byte CURRENT_LEVEL_CHUNK_VERSION = 41; // 1.21.40
+    public static final byte CURRENT_STORAGE_VERSION = 10;
+    public static final byte CURRENT_LEVEL_CHUNK_VERSION = 42;
     public static final byte CURRENT_LEVEL_SUBCHUNK_VERSION = 9;
     public static final byte CURRENT_LEVEL_LEGACY_CHUNK_VERSION = 7;
-    public static final byte CURRENT_LEVEL_BLENDING_VERSION = 8; // 1.21.100+
-
-    private static final byte LATEST_STORAGE_VERSION = 10; // 1.19.40
-    private static final byte LATEST_LEVEL_CHUNK_VERSION = 41; // 1.21.40
-    private static final byte LATEST_LEVEL_SUBCHUNK_VERSION = 9; // 1.18
+    public static final byte CURRENT_LEVEL_BLENDING_VERSION = 12;
 
     public static final int CURRENT_NUKKIT_DATA_VERSION = 8;
     public static final long NUKKIT_DATA_MAGIC = 0x20221231fe0100ffL;
@@ -76,14 +72,13 @@ public final class LevelDBConstants {
 
     public static final int STATE_MAYOR_VERSION = 1;
     public static final int STATE_MINOR_VERSION = 26;
-    public static final int STATE_PATCH_VERSION = 50;
+    public static final int STATE_PATCH_VERSION = 70;
 
     /**
      * Block state schema version written inside block state NBT and consumed by
      * block state updaters. This is independent from the world/game version
-     * stored in level.dat. Keep this value in sync with the first palette
-     * version stored in leveldb_palette.nbt; LevelDBConstantsTest verifies that
-     * contract.
+     * stored in level.dat. Keep this value in sync with leveldb_palette.nbt
+     * and the terminal updater version.
      */
     public static final int STATE_VERSION = makeVersion(STATE_MAYOR_VERSION, STATE_MINOR_VERSION, STATE_PATCH_VERSION);
 
@@ -93,14 +88,15 @@ public final class LevelDBConstants {
      * Do not derive this from STATE_*; block state schema versions can lag behind
      * the current world/game version.
      */
-    public static final List<IntTag> CURRENT_LEVEL_VERSION = Collections.unmodifiableList(ObjectArrayList.of(
-            new IntTag("", 1), // major
-            new IntTag("", 26), // minor
-            new IntTag("", 50), // patch
-            new IntTag("", 0), // revision
-            new IntTag("", 0))); // beta
+    public static final List<IntTag> CURRENT_LEVEL_VERSION = levelVersion(0);
+    static final List<IntTag> LAST_OPENED_LEVEL_VERSION = levelVersion(3);
 
     public static final String DEFAULT_FLAT_WORLD_LAYERS = "{\"biome_id\":1,\"block_layers\":[{\"block_name\":\"minecraft:bedrock\",\"count\":1},{\"block_name\":\"minecraft:dirt\",\"count\":2},{\"block_name\":\"minecraft:grass\",\"count\":1}],\"encoding_version\":6,\"structure_options\":null,\"world_version\":\"version.post_1_18\"}";
+
+    private static List<IntTag> levelVersion(int revision) {
+        return Collections.unmodifiableList(ObjectArrayList.of(
+                new IntTag("", 1), new IntTag("", 26), new IntTag("", 70), new IntTag("", revision), new IntTag("", 0)));
+    }
 
     private LevelDBConstants() {
         throw new IllegalStateException();

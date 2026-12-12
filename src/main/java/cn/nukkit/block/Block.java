@@ -1,6 +1,7 @@
 package cn.nukkit.block;
 
 import cn.nukkit.AdventureSettings;
+import cn.nukkit.GameVersion;
 import cn.nukkit.Player;
 import cn.nukkit.Server;
 import cn.nukkit.block.custom.CustomBlockManager;
@@ -1597,6 +1598,10 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
 
     public Item toItem() {
         return new ItemBlock(this, this.getDamage(), 1);
+    }
+
+    public boolean isStateSupportedOn(GameVersion version) {
+        return true;
     }
 
     public Optional<Block> firstInLayers(Predicate<Block> condition) {
