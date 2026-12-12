@@ -111,8 +111,11 @@ public class ItemPotion extends Item {
         if (protocolId.getProtocol() < ProtocolInfo.v1_2_0) {
             return meta <= Potion.WITHER_II;
         }
-        if (meta <= Potion.SLOWNESS_IV) {
+        if (meta <= Potion.SLOW_FALLING_LONG) {
             return true;
+        }
+        if (meta == Potion.SLOWNESS_IV) {
+            return protocolId.getProtocol() >= ProtocolInfo.v1_16_0;
         }
         if (meta <= Potion.INFESTED) {
             return protocolId.getProtocol() >= ProtocolInfo.v1_21_0;
