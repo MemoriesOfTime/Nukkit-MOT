@@ -334,9 +334,9 @@ public class Explosion {
 
             if (currentBlock instanceof BlockTNT tnt) {
                 Entity exploder = (this.sourceObject instanceof ExplosionSource.EntitySource es) ? es.entity() : null;
-                tnt.primeAccepted(random.nextInt(10, 31), exploder);
+                if (!tnt.primeAccepted(random.nextInt(10, 31), exploder)) continue;
             } else {
-                this.removeAndDropExplosionBlock(currentBlock, air, yield, random, true, true, false);
+                if (!this.removeAndDropExplosionBlock(currentBlock, air, yield, random, true, true, false)) continue;
             }
 
             if (random.nextInt(8) == 0) {
@@ -424,7 +424,8 @@ public class Explosion {
             boolean useSetBlockAt
     ) {
         Level targetLevel = currentBlock.getLevel() != null ? currentBlock.getLevel() : this.level;
-        BlockEntity blockEntity = targetLevel.getBlockEntity(currentBlock);
+        // Block entities belong to the primary layer, even if a secondary block shares its position.
+        BlockEntity blockEntity = currentBlock.layer == 0 ? targetLevel.getBlockEntity(currentBlock) : null;
         Item shulkerDrop = null;
         Item[] blockDrops = null;
         if (blockEntity instanceof BlockEntityShulkerBox && allowContainerLoot) {
@@ -436,7 +437,10 @@ public class Explosion {
         }
 
         if (useSetBlockAt) {
-            targetLevel.setBlockAt(currentBlock.getFloorX(), currentBlock.getFloorY(), currentBlock.getFloorZ(), BlockID.AIR);
+            if (!targetLevel.setBlockAtLayer(currentBlock.getFloorX(), currentBlock.getFloorY(),
+                    currentBlock.getFloorZ(), currentBlock.layer, BlockID.AIR, 0)) {
+                return false;
+            }
         } else {
             Vector3 blockPos = new Vector3(currentBlock.getFloorX(), currentBlock.getFloorY(), currentBlock.getFloorZ());
             if (!targetLevel.setBlock(blockPos, currentBlock.layer, Block.get(BlockID.AIR))) {
