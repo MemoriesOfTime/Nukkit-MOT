@@ -1280,7 +1280,18 @@ public class LevelDBProvider implements LevelProvider {
 
     @Override
     public boolean isChunkSaveBacklogged() {
-        return this.getActivePendingWriteCount() >= Server.getInstance().maxPendingChunkWrites;
+        Server server = Server.getInstance();
+        return server != null && this.getActivePendingWriteCount() >= server.maxPendingChunkWrites;
+    }
+
+    /** Yield periodic saves before the hard limit so unloading can still enqueue writes. */
+    public boolean isAutoSaveBacklogged() {
+        if (getClass() != LevelDBProvider.class) return isChunkSaveBacklogged();
+        Server server = Server.getInstance();
+        if (server == null) return false;
+        int limit = server.maxPendingChunkWrites;
+        int threshold = limit <= 0 ? 0 : Math.max(1, limit / 2);
+        return this.getActivePendingWriteCount() >= threshold;
     }
 
     private record CapturedBatch(WriteBatch batch, EntitySerializer.Cleanup cleanup,
