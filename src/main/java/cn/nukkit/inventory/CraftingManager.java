@@ -121,6 +121,7 @@ public class CraftingManager {
     private static BatchPacket packet2168;
     private static BatchPacket packet2193;
     private static BatchPacket packet2225;
+    private static BatchPacket packet2259;
 
     private static BatchPacket packet_netease_630;
     private static BatchPacket packet_netease_686;
@@ -1100,6 +1101,7 @@ public class CraftingManager {
 
     public void rebuildPacket() {
         //TODO Multiversion 添加新版本支持时修改这里
+        packet2259 = null;
         packet2225 = null;
         packet2193 = null;
         packet2168 = null;
@@ -1215,7 +1217,12 @@ public class CraftingManager {
             }
         }
 
-        if (protocol >= GameVersion.V1_26_60.getProtocol()) {
+        if (protocol >= GameVersion.V1_26_70.getProtocol()) {
+            if (packet2259 == null) {
+                packet2259 = packetFor(GameVersion.V1_26_70);
+            }
+            return packet2259;
+        } else if (protocol >= GameVersion.V1_26_60.getProtocol()) {
             if (packet2225 == null) {
                 packet2225 = packetFor(GameVersion.V1_26_60);
             }
