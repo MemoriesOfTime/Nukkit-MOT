@@ -338,6 +338,38 @@ public class StateBlockStorage {
         }
     }
 
+    /** Null leaves a contended, borrowed or virtual column to the scalar block reader. */
+    @javax.annotation.Nullable
+    Boolean tryHasNonAirInColumn(int x, int z, int low, int high) {
+        if (getClass() != StateBlockStorage.class || !this.networkCacheable) {
+            return null;
+        }
+        long stamp = this.cellsLock.tryOptimisticRead();
+        if (stamp == 0L) {
+            return null;
+        }
+        boolean found = false;
+        try {
+            List<BlockStateSnapshot> states = this.palette;
+            BitArray cells = this.bitArray;
+            int base = (x << 8) | (z << 4);
+            for (int y = high; y >= low; y--) {
+                BlockStateSnapshot state = states.get(cells.get(base | y));
+                if (state == null || state.getClass() != BlockStateSnapshot.class) {
+                    return null;
+                }
+                if (state.getLegacyId() != BlockID.AIR) {
+                    found = true;
+                    break;
+                }
+            }
+        } catch (IndexOutOfBoundsException ignored) {
+            // A concurrent palette rebuild needs the normal read and diagnostic path.
+            return null;
+        }
+        return this.cellsLock.validate(stamp) ? Boolean.valueOf(found) : null;
+    }
+
     public BlockStateSnapshot getBlockState(int x, int y, int z) {
         return this.getBlockState(elementIndex(x, y, z));
     }
