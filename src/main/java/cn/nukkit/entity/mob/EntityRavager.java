@@ -49,7 +49,12 @@ public class EntityRavager extends EntityWalkingMob {
 
     @Override
     public int getKillExperience() {
-        return 0;
+        return 20;
+    }
+
+    @Override
+    public Item[] getDrops() {
+        return new Item[]{Item.get(Item.SADDLE, 0, 1)};
     }
 
     @Override
