@@ -3345,7 +3345,7 @@ public class Level implements ChunkManager, Metadatable {
                 ev.setCancelled();
             }
 
-            this.server.getPluginManager().callEvent(ev);
+            this.getServer().getPluginManager().callEvent(ev);
 
             if (!ev.isCancelled()) {
                 if (target.onTouch(vector, item, face, fx, fy, fz, player, ev.getAction()) != 0) {
@@ -3468,7 +3468,7 @@ public class Level implements ChunkManager, Metadatable {
                 event.setCancelled();
             }
 
-            this.server.getPluginManager().callEvent(event);
+            this.getServer().getPluginManager().callEvent(event);
             if (event.isCancelled()) {
                 if (adventureDenied) {
                     BlockRefusalDiagnostics.refused(this, player, hand, BlockRefusalDiagnostics.Reason.ADVENTURE_CAN_PLACE_ON);
@@ -3476,7 +3476,7 @@ public class Level implements ChunkManager, Metadatable {
                 return null;
             }
 
-            if (server.mobsFromBlocks) {
+            if (this.getServer().mobsFromBlocks) {
                 boolean canSpawnGolem = item.getId() == Item.JACK_O_LANTERN
                         || item.getBlockId() == BlockID.CARVED_PUMPKIN
                         || (player.protocol < ProtocolInfo.v1_4_0 && item.getId() == Item.PUMPKIN);
@@ -3488,7 +3488,7 @@ public class Level implements ChunkManager, Metadatable {
                         Position spawnPos = target.add(0.5, -1, 0.5);
 
                         CreatureSpawnEvent ev = new CreatureSpawnEvent(EntitySnowGolem.NETWORK_ID, spawnPos, CreatureSpawnEvent.SpawnReason.BUILD_SNOWMAN, player);
-                        server.getPluginManager().callEvent(ev);
+                        this.getServer().getPluginManager().callEvent(ev);
 
                         if (ev.isCancelled()) {
                             return null;
@@ -3519,7 +3519,7 @@ public class Level implements ChunkManager, Metadatable {
                             Position spawnPos = block.add(0.5, -1, 0.5);
 
                             CreatureSpawnEvent ev = new CreatureSpawnEvent(EntityIronGolem.NETWORK_ID, spawnPos, CreatureSpawnEvent.SpawnReason.BUILD_IRONGOLEM, player);
-                            server.getPluginManager().callEvent(ev);
+                            this.getServer().getPluginManager().callEvent(ev);
 
                             if (ev.isCancelled()) {
                                 return null;
@@ -3584,7 +3584,7 @@ public class Level implements ChunkManager, Metadatable {
         if (item.getCount() <= 0) {
             item = new ItemBlock(Block.get(BlockID.AIR), 0, 0);
         }
-        this.vibrationManager.callVibrationEvent(new VibrationEvent(player, hand.add(0.5, 0.5, 0.5), VibrationType.BLOCK_PLACE));
+        this.getVibrationManager().callVibrationEvent(new VibrationEvent(player, hand.add(0.5, 0.5, 0.5), VibrationType.BLOCK_PLACE));
         return item;
     }
 
