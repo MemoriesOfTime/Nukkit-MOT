@@ -6,7 +6,9 @@ import cn.nukkit.item.ItemDiamond;
 import cn.nukkit.item.RuntimeItemMapping;
 import cn.nukkit.item.RuntimeItems;
 import cn.nukkit.nbt.NBTIO;
-import cn.nukkit.nbt.tag.*;
+import cn.nukkit.nbt.tag.CompoundTag;
+import cn.nukkit.nbt.tag.ListTag;
+import cn.nukkit.nbt.tag.StringTag;
 import cn.nukkit.network.protocol.types.inventory.itemstack.request.action.CraftResultsDeprecatedAction;
 import io.netty.buffer.AdaptiveByteBufAllocator;
 import io.netty.buffer.ByteBufAllocator;
@@ -15,21 +17,22 @@ import io.netty.channel.nio.NioIoHandler;
 import io.netty.util.concurrent.EventExecutor;
 import io.netty.util.concurrent.FastThreadLocalThread;
 import io.netty.util.internal.ThreadExecutorMap;
-import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.parallel.Isolated;
 import org.mockito.MockedStatic;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.nio.ByteOrder;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.StampedLock;
 
@@ -257,10 +260,10 @@ public class BinaryStreamAdaptiveStagingTest {
             loop.submit(() -> { runCase(name, 48, 1); return null; }).get(5, TimeUnit.SECONDS);
             System.out.println("SMALL_CONTROL " + name + " completedBeforeUnlock=true");
             future = loop.submit(() -> { runCase(name, 65536, 1); return null; });
-            try { future.get(200, TimeUnit.MILLISECONDS); completed = true; }
-            catch (TimeoutException expectedBeforeFix) {
+            completed = AdaptiveMagazineWait.awaitCompletion(future, worker.get());
+            if (!completed) {
                 StackTraceElement[] stack = worker.get().getStackTrace();
-                exactWait = Arrays.stream(stack).anyMatch(frame -> frame.getClassName().equals("io.netty.buffer.AdaptivePoolingAllocator$Magazine") && frame.getMethodName().equals("free"));
+                exactWait = AdaptiveMagazineWait.isMagazineRetirement(stack);
                 System.out.println("ITEM_WAIT_STACK " + name + " " + Arrays.toString(stack));
             }
         } finally {
