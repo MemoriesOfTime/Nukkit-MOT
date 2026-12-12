@@ -323,23 +323,7 @@ public class NetherNetPlayerSession extends SimpleChannelInboundHandler<ByteBuf>
             PacketBatcher.send(packets, batched -> this.sendPackets(batched, true));
             return;
         }
-        BinaryStream batched = new BinaryStream();
-        for (DataPacket packet : packets) {
-            if (packet instanceof BatchPacket) {
-                throw new IllegalArgumentException("Cannot batch BatchPacket");
-            }
-            packet.tryEncode();
-
-            byte[] buf = packet.getBuffer();
-            if (batched.getCount() + buf.length > 3145728) { // 3 * 1024 * 1024
-                this.sendPackets(batched);
-                batched = new BinaryStream();
-            }
-            batched.putUnsignedVarInt(buf.length);
-            batched.put(buf);
-        }
-
-        this.sendPackets(batched);
+        PacketBatcher.sendWithFreshBuffers(packets, this::sendPackets);
     }
 
     private void sendPackets(BinaryStream batched) {
