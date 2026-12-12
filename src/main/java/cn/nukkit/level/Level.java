@@ -3149,7 +3149,7 @@ public class Level implements ChunkManager, Metadatable {
                 .putList(new ListTag<FloatTag>("Rotation").add(new FloatTag("", ThreadLocalRandom.current().nextFloat() * 360))
                         .add(new FloatTag("", 0)))
                 .putShort("Health", 5).putCompound("Item", itemTag).putShort("PickupDelay", delay);
-        return EntityItem.prepareDrop(this.getChunk((int) source.x >> 4, (int) source.z >> 4, true), nbt, item);
+        return EntityItem.prepareDrop(this.getChunk(source.getChunkX(), source.getChunkZ(), true), nbt, item);
     }
 
     /** Keep the falling policy outcome distinct from generic invalid drop preparation. */
@@ -3829,7 +3829,7 @@ public class Level implements ChunkManager, Metadatable {
             if (entity == null || entity.getLevel() != this) {
                 return new Entity[]{};
             }
-            long chunkHash = chunkHash(((int) entity.x) >> 4, ((int) entity.z) >> 4);
+            long chunkHash = chunkHash(entity.getChunkX(), entity.getChunkZ());
             Entity[] cached = this.nearbyEntitiesCache.getIfPresent(entity.getId());
             if (entityNearbyCacheDirty.getIfPresent(chunkHash) != null || cached == null) {
                 cached = this.getNearbyEntities(bb, entity, loadChunks);
@@ -3842,7 +3842,7 @@ public class Level implements ChunkManager, Metadatable {
 
     public void setDirtyNearby(Entity entity) {
         if (entity == null || entity.getLevel() != this) return;
-        long chunkKey = chunkHash(((int) entity.x) >> 4, ((int) entity.z) >> 4);
+        long chunkKey = chunkHash(entity.getChunkX(), entity.getChunkZ());
         entityNearbyCacheDirty.put(chunkKey, true);
     }
 

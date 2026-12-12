@@ -295,18 +295,21 @@ public class EntityFallingBlock extends Entity {
             motionZ *= friction;
             this.aliveTime += tickDiff;
 
-            Vector3 pos = new Vector3(x - 0.5, y, z - 0.5).round();
             if (shouldDespawn(this.aliveTime, this.onGround, this.getFloorY(), this.level.getDimensionData().getMinHeight(), this.level.getDimensionData().getMaxHeight())) {
                 settleAsItem(this.level.getGameRules().getBoolean(GameRule.DO_ENTITY_DROPS),
                         Block.get(this.getBlock(), this.getDamage()).toItem());
                 return true;
             }
 
-            if (breakOnLava && level.getBlock(pos.subtract(0, 1, 0)) instanceof BlockLava) {
-                settleAsItem(this.level.getGameRules().getBoolean(GameRule.DO_ENTITY_DROPS),
-                        Block.get(this.getBlock(), this.getDamage()).toItem());
-                level.addParticle(new DestroyBlockParticle(pos, Block.get(this.getBlock(), this.getDamage())));
-                return true;
+            if (breakOnLava) {
+                Vector3 pos = new Vector3(Math.round(x - 0.5), Math.round(y), Math.round(z - 0.5));
+                if (level.getBlock(pos.subtract(0, 1, 0)) instanceof BlockLava) {
+                    if (settleAsItem(this.level.getGameRules().getBoolean(GameRule.DO_ENTITY_DROPS),
+                            Block.get(this.getBlock(), this.getDamage()).toItem())) {
+                        level.addParticle(new DestroyBlockParticle(pos, Block.get(this.getBlock(), this.getDamage())));
+                    }
+                    return true;
+                }
             }
 
             if (!this.onGround && this.motionY >= 0) {
@@ -408,7 +411,6 @@ public class EntityFallingBlock extends Entity {
             motionZ *= friction;
             this.aliveTime += tickDiff;
 
-            Vector3 pos = new Vector3(x - 0.5, y, z - 0.5).round();
             if (shouldDespawn(this.aliveTime, this.onGround, this.getFloorY(), this.level.getDimensionData().getMinHeight(), this.level.getDimensionData().getMaxHeight())) {
                 this.close();
                 if (this.level.getGameRules().getBoolean(GameRule.DO_ENTITY_DROPS)) {
@@ -417,7 +419,8 @@ public class EntityFallingBlock extends Entity {
                 return true;
             }
 
-            if (breakOnLava && level.getBlock(pos.subtract(0, 1, 0)) instanceof BlockLava) {
+            Vector3 pos = breakOnLava ? new Vector3(Math.round(x - 0.5), Math.round(y), Math.round(z - 0.5)) : null;
+            if (pos != null && level.getBlock(pos.subtract(0, 1, 0)) instanceof BlockLava) {
                 this.close();
                 if (this.level.getGameRules().getBoolean(GameRule.DO_ENTITY_DROPS)) {
                     this.level.dropItem(this, Block.get(this.getBlock(), this.getDamage()).toItem());

@@ -4,6 +4,7 @@ import cn.nukkit.Server;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockLiquid;
 import cn.nukkit.entity.Entity;
+import cn.nukkit.entity.EntityPickupClaim;
 import cn.nukkit.event.entity.EntityDamageEvent;
 import cn.nukkit.event.entity.EntityDamageEvent.DamageCause;
 import cn.nukkit.event.entity.ItemBurnEvent;
@@ -465,7 +466,8 @@ public class EntityItem extends Entity {
     /** Both entities must allow merging; the item equality check stays with the caller. */
     protected boolean mergeableWith(EntityItem other) {
         return !this.isPublicationDeferred() && this.mergeItems && other != null
-                && !other.isPublicationDeferred() && other.mergeItems;
+                && !other.isPublicationDeferred() && other.mergeItems
+                && !EntityPickupClaim.isClaimed(this) && !EntityPickupClaim.isClaimed(other);
     }
 
     static boolean mergeableFromNbt(CompoundTag tag) {
