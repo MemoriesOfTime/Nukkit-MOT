@@ -144,6 +144,59 @@ class RuntimeBlockStatesNewBlocksTest {
                 expected.put("minecraft:" + color + "_concrete_stairs", 40);
             }
         }
+        if (!netease && version >= 1001) {
+            // 教育版允许/拒绝方块、拼图方块、硫磺尖刺与试炼刷怪笼/宝库
+            // Education allow/deny, jigsaw (re-injected from MOT's 8 to the vanilla 24), sulfur spike, trial spawner and vault
+            expected.put("minecraft:allow", 1);
+            expected.put("minecraft:deny", 1);
+            expected.put("minecraft:jigsaw", 24);
+            expected.put("minecraft:sulfur_spike", 10);
+            expected.put("minecraft:trial_spawner", 12);
+            expected.put("minecraft:vault", 32);
+        }
+        if (!netease && version >= 2168) {
+            expected.put("minecraft:straw_bed", 16);
+        }
+        if (!netease && version >= 2193) {
+            expected.put("minecraft:red_shrub", 1);
+            expected.put("minecraft:shelf_mushroom", 8);
+        }
+        if (!netease && version >= 2225) {
+            expected.put("minecraft:ice_crystal", 6);
+            expected.put("minecraft:icicle", 20);
+        }
+        if (!netease && version >= 2259) {
+            // 1.26.70 冰砖 / 雪砖 / 方解石 / 磨制方解石 / 雕纹灵魂岩
+            // 1.26.70 packed-ice-brick, snow-brick, calcite, polished calcite and chiseled soulshale families
+            expected.put("minecraft:brittle_ice", 4);
+            expected.put("minecraft:packed_ice_bricks", 1);
+            expected.put("minecraft:packed_ice_brick_slab", 2);
+            expected.put("minecraft:packed_ice_brick_stairs", 40);
+            expected.put("minecraft:packed_ice_brick_wall", 162);
+            expected.put("minecraft:packed_ice_brick_double_slab", 2);
+            expected.put("minecraft:chiseled_packed_ice", 1);
+            expected.put("minecraft:snow_bricks", 1);
+            expected.put("minecraft:snow_brick_slab", 2);
+            expected.put("minecraft:snow_brick_stairs", 40);
+            expected.put("minecraft:snow_brick_wall", 162);
+            expected.put("minecraft:snow_brick_double_slab", 2);
+            expected.put("minecraft:calcite_stairs", 40);
+            expected.put("minecraft:calcite_slab", 2);
+            expected.put("minecraft:calcite_double_slab", 2);
+            expected.put("minecraft:calcite_wall", 162);
+            expected.put("minecraft:calcite_pillar", 3);
+            expected.put("minecraft:polished_calcite", 1);
+            expected.put("minecraft:polished_calcite_slab", 2);
+            expected.put("minecraft:polished_calcite_stairs", 40);
+            expected.put("minecraft:polished_calcite_wall", 162);
+            expected.put("minecraft:polished_calcite_double_slab", 2);
+            expected.put("minecraft:polished_calcite_bricks", 1);
+            expected.put("minecraft:polished_calcite_brick_slab", 2);
+            expected.put("minecraft:polished_calcite_brick_stairs", 40);
+            expected.put("minecraft:polished_calcite_brick_wall", 162);
+            expected.put("minecraft:polished_calcite_brick_double_slab", 2);
+            expected.put("minecraft:chiseled_soulshale", 1);
+        }
         return expected;
     }
 
