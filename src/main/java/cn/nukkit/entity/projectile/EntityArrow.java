@@ -94,13 +94,18 @@ public class EntityArrow extends EntitySlenderProjectile {
         this.isFullEffect = this.namedTag.getBoolean("isFullEffect");
 
         ListTag<CompoundTag> mobEffects = this.namedTag.getList("mobEffects", CompoundTag.class);
-        this.mobEffects = new Int2ObjectOpenHashMap<>(mobEffects.size());
-        for (CompoundTag tag : mobEffects.getAll()) {
-            Effect effect = Effect.load(tag);
-            if (effect == null) {
-                continue;
+        if (mobEffects != null && !mobEffects.isEmpty()) {
+            this.mobEffects = new Int2ObjectOpenHashMap<>(mobEffects.size());
+            for (CompoundTag tag : mobEffects.getAll()) {
+                Effect effect = Effect.load(tag);
+                if (effect == null) {
+                    continue;
+                }
+                this.mobEffects.put(effect.getId(), effect);
             }
-            this.mobEffects.put(effect.getId(), effect);
+        } else {
+            // Preserve the protected map for subclasses which access it directly.
+            this.mobEffects = getClass() == EntityArrow.class ? null : new Int2ObjectOpenHashMap<>(2);
         }
 
         this.auxValue = this.namedTag.getByte("auxValue");
@@ -211,8 +216,10 @@ public class EntityArrow extends EntitySlenderProjectile {
         this.namedTag.putBoolean("isFullEffect", this.isFullEffect);
 
         ListTag<CompoundTag> list = new ListTag<>("mobEffects");
-        for (Effect effect : this.mobEffects.values()) {
-            list.add(effect.save());
+        if (this.mobEffects != null && !this.mobEffects.isEmpty()) {
+            for (Effect effect : this.mobEffects.values()) {
+                list.add(effect.save());
+            }
         }
         this.namedTag.putList(list);
 
@@ -220,6 +227,9 @@ public class EntityArrow extends EntitySlenderProjectile {
     }
 
     public Int2ObjectMap<Effect> getMobEffects() {
+        if (this.mobEffects == null) {
+            this.mobEffects = new Int2ObjectOpenHashMap<>(2);
+        }
         return mobEffects;
     }
 
@@ -270,6 +280,9 @@ public class EntityArrow extends EntitySlenderProjectile {
         this.activeArrowImpact = new ArrowImpact(entity, previous);
         try {
             if (!super.onCollideWithEntityAccepted(this, entity)) {
+                return;
+            }
+            if (mobEffects == null || mobEffects.isEmpty()) {
                 return;
             }
             for (Effect effect : mobEffects.values()) {
