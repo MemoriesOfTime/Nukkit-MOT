@@ -115,10 +115,7 @@ public class BlockEntityChiseledBookshelf extends BlockEntitySpawnable implement
 
     @Override
     public void onBreak() {
-        for (Item content : this.inventory.getContents().values()) {
-            this.level.dropItem(this.add(0.5, 0.5, 0.5), content);
-        }
-        this.inventory.clearAll();
+        ContainerBreakDropHelper.dropAcceptedContents(this.level, this.add(0.5, 0.5, 0.5), this.inventory);
     }
 
     @Override
