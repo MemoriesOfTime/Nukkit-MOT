@@ -68,9 +68,14 @@ public class PlayerAuthInputPacket extends DataPacket {
     private byte resetPosition;
     private InventoryTransactionPacket itemUseTransaction;
     private ItemStackRequest itemStackRequest;
-    private Map<PlayerActionType, PlayerBlockActionData> blockActionData = new EnumMap<>(PlayerActionType.class);
+    private Map<PlayerActionType, PlayerBlockActionData> blockActionData;
     @Getter(lombok.AccessLevel.NONE)
-    private final DecodedBlockActions decodedBlockActions = new DecodedBlockActions();
+    @Setter(lombok.AccessLevel.NONE)
+    @ToString.Exclude
+    private boolean blockActionDataExplicitNull;
+    @Getter(lombok.AccessLevel.NONE)
+    @Setter(lombok.AccessLevel.NONE)
+    private DecodedBlockActions decodedBlockActions;
     /**
      * @since v748
      */
@@ -116,8 +121,12 @@ public class PlayerAuthInputPacket extends DataPacket {
 
     @Override
     public void decode() {
-        this.blockActionData.clear();
-        this.decodedBlockActions.clear();
+        if (this.blockActionData != null) {
+            this.blockActionData.clear();
+        }
+        if (this.decodedBlockActions != null) {
+            this.decodedBlockActions.clear();
+        }
         this.pitch = this.getLFloat();
         this.yaw = this.getLFloat();
         this.position = this.getVector3f();
@@ -294,7 +303,9 @@ public class PlayerAuthInputPacket extends DataPacket {
                 }
             }
         }
-        this.decodedBlockActions.capture(this.blockActionData);
+        if (this.decodedBlockActions != null && this.blockActionData != null) {
+            this.decodedBlockActions.capture(this.blockActionData);
+        }
     }
 
     /**
@@ -304,6 +315,9 @@ public class PlayerAuthInputPacket extends DataPacket {
      * to filter or replace actions.
      */
     public List<PlayerBlockActionData> getDecodedBlockActions() {
+        if (this.decodedBlockActions == null || this.blockActionData == null) {
+            return List.of();
+        }
         return this.decodedBlockActions.replay(this.blockActionData);
     }
 
@@ -313,15 +327,51 @@ public class PlayerAuthInputPacket extends DataPacket {
                 pos == null ? null : new BlockVector3(pos.x, pos.y, pos.z), action.getFacing());
     }
 
+    private DecodedBlockActions ensureDecodedBlockActions() {
+        if (this.decodedBlockActions == null) {
+            this.decodedBlockActions = new DecodedBlockActions();
+        }
+        return this.decodedBlockActions;
+    }
+
+    private Map<PlayerActionType, PlayerBlockActionData> ensureBlockActionData() {
+        if (this.blockActionData == null && !this.blockActionDataExplicitNull) {
+            this.blockActionData = new EnumMap<>(PlayerActionType.class);
+        }
+        return this.blockActionData;
+    }
+
+    @Override
+    public DataPacket clone() {
+        // Even a clone made before decode must share the original map and replay state.
+        this.ensureBlockActionData();
+        this.ensureDecodedBlockActions();
+        return super.clone();
+    }
+
     private void addDecodedBlockAction(PlayerBlockActionData action) {
-        this.decodedBlockActions.add(action);
-        this.blockActionData.put(action.getAction(), action);
+        var actions = this.ensureBlockActionData();
+        if (actions != null) {
+            this.ensureDecodedBlockActions().add(action);
+            actions.put(action.getAction(), action);
+        }
+    }
+
+    public boolean hasBlockActionData() {
+        return this.blockActionData != null && !this.blockActionData.isEmpty();
+    }
+
+    public Map<PlayerActionType, PlayerBlockActionData> getBlockActionData() {
+        return this.ensureBlockActionData();
     }
 
     /** Replacing the legacy map explicitly also replaces the decoded action sequence. */
     public void setBlockActionData(Map<PlayerActionType, PlayerBlockActionData> actions) {
-        this.decodedBlockActions.clear();
+        if (this.decodedBlockActions != null) {
+            this.decodedBlockActions.clear();
+        }
         this.blockActionData = actions;
+        this.blockActionDataExplicitNull = actions == null;
     }
 
     /** The replay sequence and its comparison snapshot stay together across shallow packet clones. */
