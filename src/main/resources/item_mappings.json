@@ -482,7 +482,8 @@
     "6": "minecraft:mangrove_boat",
     "7": "minecraft:bamboo_raft",
     "8": "minecraft:cherry_boat",
-    "9": "minecraft:pale_oak_boat"
+    "9": "minecraft:pale_oak_boat",
+    "10": "minecraft:poplar_boat"
   },
   "minecraft:bucket": {
     "0": "minecraft:bucket",
@@ -610,6 +611,13 @@
     "144": "minecraft:bogged_spawn_egg",
     "146": "minecraft:creaking_spawn_egg",
     "147": "minecraft:happy_ghast_spawn_egg",
-    "148": "minecraft:copper_golem_spawn_egg"
+    "148": "minecraft:copper_golem_spawn_egg",
+    "149": "minecraft:nautilus_spawn_egg",
+    "150": "minecraft:zombie_nautilus_spawn_egg",
+    "151": "minecraft:parched_spawn_egg",
+    "152": "minecraft:camel_husk_spawn_egg",
+    "153": "minecraft:sulfur_cube_spawn_egg",
+    "155": "minecraft:frostbite_spawn_egg",
+    "157": "minecraft:trader_llama_spawn_egg"
   }
 }

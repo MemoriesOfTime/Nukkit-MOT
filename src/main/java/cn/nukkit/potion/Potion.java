@@ -71,6 +71,8 @@ public class Potion implements Cloneable {
     public static final int WEAVING = 44;
     public static final int OOZING = 45;
     public static final int INFESTED = 46;
+    public static final int FREEZING = 47;
+    public static final int FREEZING_LONG = 48;
 
     protected static Potion[] potions;
 
@@ -124,6 +126,8 @@ public class Potion implements Cloneable {
         potions[Potion.WEAVING] = new Potion(Potion.WEAVING);
         potions[Potion.OOZING] = new Potion(Potion.OOZING);
         potions[Potion.INFESTED] = new Potion(Potion.INFESTED);
+        potions[Potion.FREEZING] = new Potion(Potion.FREEZING);
+        potions[Potion.FREEZING_LONG] = new Potion(Potion.FREEZING_LONG);
     }
 
     public static Potion getPotion(int id) {
@@ -185,10 +189,13 @@ public class Potion implements Cloneable {
     }
 
     public void applyPotion(Entity entity) {
-        applyPotion(entity, 0.5);
+        applyPotion(entity, 1);
     }
 
-    public void applyPotion(Entity entity, double health) {
+    /**
+     * @param distanceFactor splash strength at the impact point; ignored when drinking
+     */
+    public void applyPotion(Entity entity, double distanceFactor) {
         if (!(entity instanceof EntityLiving)) {
             return;
         }
@@ -219,6 +226,10 @@ public class Potion implements Cloneable {
 
         applyEffect = event.getApplyEffect();
 
+        // Drinking always applies full strength; only a splash scales with the distance
+        // factor supplied by the caller (1.0 on a direct hit down to 0 at the rim).
+        double intensity = this.splash ? distanceFactor : 1;
+
         switch (this.id) {
             case INSTANT_HEALTH:
             case INSTANT_HEALTH_II:
@@ -226,9 +237,9 @@ public class Potion implements Cloneable {
                     break;
                 }
                 if (entity instanceof EntitySmite) {
-                    entity.attack(new EntityDamageEvent(entity, DamageCause.MAGIC, (float) (health * (6 << (applyEffect.getAmplifier() + 1)))));
+                    entity.attack(new EntityDamageEvent(entity, DamageCause.MAGIC, (float) (intensity * (6 << applyEffect.getAmplifier()))).setInstantPotionDamage());
                 } else {
-                    entity.heal(new EntityRegainHealthEvent(entity, (float) (health * (double) (4 << (applyEffect.getAmplifier() + 1))), EntityRegainHealthEvent.CAUSE_MAGIC));
+                    entity.heal(new EntityRegainHealthEvent(entity, (float) (intensity * (4 << applyEffect.getAmplifier())), EntityRegainHealthEvent.CAUSE_MAGIC));
                 }
                 break;
             case HARMING:
@@ -237,24 +248,24 @@ public class Potion implements Cloneable {
                     break;
                 }
                 if (entity instanceof EntitySmite) {
-                    entity.heal(new EntityRegainHealthEvent(entity, (float) (health * (double) (4 << (applyEffect.getAmplifier() + 1))), EntityRegainHealthEvent.CAUSE_MAGIC));
+                    entity.heal(new EntityRegainHealthEvent(entity, (float) (intensity * (4 << applyEffect.getAmplifier())), EntityRegainHealthEvent.CAUSE_MAGIC));
                 } else {
-                    entity.attack(new EntityDamageEvent(entity, DamageCause.MAGIC, (float) (health * (6 << applyEffect.getAmplifier()))));
+                    entity.attack(new EntityDamageEvent(entity, DamageCause.MAGIC, (float) (intensity * (6 << applyEffect.getAmplifier()))).setInstantPotionDamage());
                 }
                 break;
             case TURTLE_MASTER:
             case TURTLE_MASTER_LONG:
             case TURTLE_MASTER_II:
-                applyEffect.setDuration((int) ((splash ? health : 1) * (double) applyEffect.getDuration() + 0.5));
+                applyEffect.setDuration((int) (intensity * (double) applyEffect.getDuration() + 0.5));
                 entity.addEffect(applyEffect, this.splash ? EntityPotionEffectEvent.Cause.POTION_SPLASH : EntityPotionEffectEvent.Cause.POTION_DRINK);
                 Effect resistance = Effect.getEffect(Effect.DAMAGE_RESISTANCE);
                 resistance.setAmplifier(this.id == TURTLE_MASTER_II ? 3 : 2);
                 int resDuration = 20 * (this.id == TURTLE_MASTER_LONG ? 40 : 20);
-                resistance.setDuration((int) ((splash ? health : 1) * resDuration + 0.5));
+                resistance.setDuration((int) (intensity * resDuration + 0.5));
                 entity.addEffect(resistance, this.splash ? EntityPotionEffectEvent.Cause.POTION_SPLASH : EntityPotionEffectEvent.Cause.POTION_DRINK);
                 break;
             default:
-                applyEffect.setDuration((int) ((splash ? health : 1) * (double) applyEffect.getDuration() + 0.5));
+                applyEffect.setDuration((int) (intensity * (double) applyEffect.getDuration() + 0.5));
                 entity.addEffect(applyEffect, this.splash ? EntityPotionEffectEvent.Cause.POTION_SPLASH : EntityPotionEffectEvent.Cause.POTION_DRINK);
         }
     }
@@ -363,6 +374,10 @@ public class Potion implements Cloneable {
             case INFESTED:
                 effect = Effect.getEffect(Effect.INFESTED);
                 break;
+            case FREEZING:
+            case FREEZING_LONG:
+                effect = Effect.getEffect(Effect.FREEZING);
+                break;
             default:
                 return null;
         }
@@ -462,6 +477,8 @@ public class Potion implements Cloneable {
             case SLOW_FALLING_LONG -> 240;
             case SLOWNESS_IV -> 20;
             case WIND_CHARGED, WEAVING, OOZING, INFESTED -> 180;
+            case FREEZING -> 45;
+            case FREEZING_LONG -> 90;
             default -> 0;
         };
     }

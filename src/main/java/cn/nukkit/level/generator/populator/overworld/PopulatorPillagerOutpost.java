@@ -24,7 +24,6 @@ import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.ListTag;
 import cn.nukkit.plugin.InternalPlugin;
-import cn.nukkit.utils.Utils;
 
 import java.util.function.Consumer;
 
@@ -98,7 +97,7 @@ public class PopulatorPillagerOutpost extends Populator {
             random.setSeed((chunkX >> 4 ^ chunkZ >> 4 << 4) ^ level.getSeed());
             random.nextInt();
 
-            if (Utils.rand(1, 4) == 3) {
+            if (random.nextBoundedInt(4) == 2) {
                 final ReadableStructureTemplate template = WATCHTOWER;
                 int y = chunk.getHighestBlockAt(0, 0);
 

@@ -15,15 +15,14 @@
 ## 项目介绍
 Nukkit-MOT 是基于 [Nukkit](https://github.com/CloudburstMC/Nukkit) 的分支项目，具备多版本支持、网易客户端兼容以及良好的插件生态兼容性。
 
-只想玩新版本？不妨试试 [Lumi](https://github.com/KoshakMineDEV/Lumi) 或 [PowerNukkitX](https://github.com/PowerNukkitX/PowerNukkitX)
-
-### Nukkit-MOT 的新特性
-1. 支持 1.2 – 1.26.50 版本（可在配置中设置最低协议版本）
-2. 支持大多数实体的AI
-3. 支持下界（Nether）和末地（The End）世界
-4. 生成地牢和洞穴
-5. 支持原版命令
-6. 支持网易客户端
+### Nukkit-MOT 特性
+1. 支持 1.1 – 1.26.70 版本（可在配置中设置最低协议版本）
+2. 支持几乎所有原版方块
+3. 支持大多数实体的 AI
+4. 支持下界和末地
+5. 生成地牢、洞穴和其他结构
+6. 支持原版命令
+7. 支持网易客户端
 
 ## 如何安装？
 1. 安装 Java 21 或更高版本
@@ -40,7 +39,7 @@ docker run -d --name nukkit-mot \
   --restart unless-stopped \
   memoriesoftime/nukkit-mot:latest
 ```
-- `:latest` 和 `:<短SHA>` 是基于 master 分支构建的开发快照。
+- `:latest` 是基于 master 分支构建的开发快照，每次推送覆盖更新；需要固定某个构建时请用其 digest（`memoriesoftime/nukkit-mot@sha256:...`），镜像 label 中保留了完整 commit SHA。
 - `:1.26.30-R1` 这种 tag 是与 Maven Central 对应的稳定发布版。
 - 所有 worlds、plugins、players、`server.properties` 都存放在 `/data` 卷下。
 - `19132/udp` 为 RakNet 游戏端口，`19132/tcp` 为 NetherNet（WebRTC）信令端口；NetherNet 媒体复用同一个 UDP 端口，默认映射这两个端口即可。如不使用 NetherNet，可在 `nukkit-mot.yml` 关闭 `network-settings.nethernet`。
@@ -71,7 +70,7 @@ docker run -d --name nukkit-mot \
     <dependency>
         <groupId>com.nukkit-mot</groupId>
         <artifactId>nukkit-mot</artifactId>
-        <version>1.26.50-R1</version>
+        <version>1.26.70-R1</version>
         <scope>provided</scope>
     </dependency>
 </dependencies>
@@ -101,7 +100,7 @@ repositories {
 ```kts
 // 发布版
 dependencies {
-    compileOnly("com.nukkit-mot:nukkit-mot:1.26.50-R1")
+    compileOnly("com.nukkit-mot:nukkit-mot:1.26.70-R1")
 }
 
 // 开发版 (SNAPSHOT)

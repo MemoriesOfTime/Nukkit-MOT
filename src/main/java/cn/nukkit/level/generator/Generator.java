@@ -6,6 +6,8 @@ import cn.nukkit.level.ChunkManager;
 import cn.nukkit.level.DimensionData;
 import cn.nukkit.level.DimensionEnum;
 import cn.nukkit.level.Level;
+import cn.nukkit.level.format.generic.BaseFullChunk;
+import cn.nukkit.level.generator.populator.type.Populator;
 import cn.nukkit.math.NukkitRandom;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.NBTIO;
@@ -15,6 +17,7 @@ import cn.nukkit.utils.MainLogger;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -111,6 +114,25 @@ public abstract class Generator implements BlockID {
     public abstract void init(ChunkManager level, NukkitRandom random);
 
     public abstract void populateStructure(final int chunkX, final int chunkZ);
+
+    /**
+     * 在 population 线程内执行结构 populator，并使用不受 3×3 窗口限制的区块访问器。
+     * <p>
+     * Runs structure populators inside the population task with an unbounded chunk accessor.
+     */
+    protected final void runStructurePopulators(final ChunkManager source, final List<Populator> populators,
+                                                final int chunkX, final int chunkZ) {
+        final BaseFullChunk chunk = source.getChunk(chunkX, chunkZ);
+        if (chunk == null || chunk.getProvider() == null) {
+            return;
+        }
+
+        final long seed = 0xdeadbeef ^ (long) chunkX << 8 ^ chunkZ ^ source.getSeed();
+        final ChunkManager structureLevel = new StructureChunkManager(chunk.getProvider(), source.getSeed());
+        for (final Populator populator : populators) {
+            populator.populate(structureLevel, chunkX, chunkZ, new NukkitRandom(seed), chunk);
+        }
+    }
 
     public abstract void generateChunk(int chunkX, int chunkZ);
 

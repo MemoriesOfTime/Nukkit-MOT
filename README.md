@@ -15,15 +15,14 @@
 ## Introduction
 Nukkit-MOT is a fork of [Nukkit](https://github.com/CloudburstMC/Nukkit) that provides multi-version support, compatibility with NetEase clients, and a well-established plugin ecosystem.
 
-Only interested in newer versions? You might want to try [Lumi](https://github.com/KoshakMineDEV/Lumi) or [PowerNukkitX](https://github.com/PowerNukkitX/PowerNukkitX)
-
-### What's new in Nukkit-MOT?
-1. Support for 1.2 – 1.26.50 version (you can set the minimum protocol in the config)
-2. Supports most entities with AI
-3. Support for the nether world and The Еnd
-4. Generation of dungeons and caves
-5. Support for vanilla commands
-6. Support for NetEase clients
+### Nukkit-MOT Features
+1. Support for versions 1.1 – 1.26.70 (you can set the minimum protocol in the config)
+2. Support for almost all vanilla blocks
+3. Support for most entities with AI
+4. Support for the Nether and The End
+5. Generation of dungeons, caves and other structures
+6. Support for vanilla commands
+7. Support for NetEase clients
 
 ## How to install?
 1. Install Java 21 or higher
@@ -40,10 +39,10 @@ docker run -d --name nukkit-mot \
   --restart unless-stopped \
   memoriesoftime/nukkit-mot:latest
 ```
-- `:latest` and `:<short-sha>` are development snapshots built from the master branch.
+- `:latest` is a development snapshot built from the master branch, overwritten on every push. To pin an exact build, use its digest (`memoriesoftime/nukkit-mot@sha256:...`); the image labels carry the full commit SHA.
 - `:1.26.30-R1` style tags are stable releases mirroring Maven Central.
 - All worlds, plugins, players and `server.properties` live under the `/data` volume.
-- `19132/udp` is RakNet; `19132/tcp` is the NetherNet (WebRTC) signaling. NetherNet media reuses the same UDP port, so these two mappings cover a default setup — disable `network-settings.nethernet` in `nukkit-mot.yml` if you don't use it.
+- `19132/udp` is RakNet; `19132/tcp` is the NetherNet (WebRTC) signaling. NetherNet media reuses the same UDP port, so these two mappings cover a default setup. Keep NetherNet enabled: clients 1.26.60+ dropped RakNet and can only join over it.
 - Want NetherNet media on its own UDP port instead? Set `server-udp-ports` in `server.properties` (e.g. `19134`, then add `-p 19134:19134/udp`).
 
 ## Links
@@ -71,7 +70,7 @@ docker run -d --name nukkit-mot \
     <dependency>
         <groupId>com.nukkit-mot</groupId>
         <artifactId>nukkit-mot</artifactId>
-        <version>1.26.50-R1</version>
+        <version>1.26.70-R1</version>
         <scope>provided</scope>
     </dependency>
 </dependencies>
@@ -101,7 +100,7 @@ repositories {
 ```kts
 // Release
 dependencies {
-    compileOnly("com.nukkit-mot:nukkit-mot:1.26.50-R1")
+    compileOnly("com.nukkit-mot:nukkit-mot:1.26.70-R1")
 }
 
 // SNAPSHOT

@@ -3,6 +3,7 @@ package cn.nukkit.entity.mob;
 import cn.nukkit.Player;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockDoor;
+import cn.nukkit.entity.BaseEntity;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.EntitySmite;
 import cn.nukkit.event.entity.CreatureSpawnEvent;
@@ -19,14 +20,16 @@ import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.ListTag;
+import cn.nukkit.network.protocol.LevelSoundEventPacket;
 import cn.nukkit.network.protocol.MobArmorEquipmentPacket;
 import cn.nukkit.network.protocol.MobEquipmentPacket;
+import cn.nukkit.potion.Effect;
 import cn.nukkit.utils.Utils;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
@@ -34,8 +37,15 @@ public class EntityZombie extends EntityWalkingMob implements EntitySmite {
 
     public static final int NETWORK_ID = 32;
 
+    // Vanilla: 140 freezing ticks first, then 300 conversion ticks.
+    private static final int FREEZING_TICKS_FOR_CONVERSION = 140;
+    private static final int FROSTBITE_CONVERSION_TICKS = 300;
+
     private BlockDoor doorBreakingTarget = null;
     private int doorBreakCooldown = 0;
+
+    // No field initializer: it would overwrite the value loaded by initEntity.
+    private int frostbiteConversionTime;
 
     private int accumulatedDamage = 0;
     private static final int MAX_DOOR_DAMAGE = 1250;
@@ -124,13 +134,22 @@ public class EntityZombie extends EntityWalkingMob implements EntitySmite {
         } else {
             this.setRandomTool();
         }
+
+        if (this.namedTag.contains("FrostbiteConversionTime")) {
+            this.frostbiteConversionTime = this.namedTag.getInt("FrostbiteConversionTime");
+        }
     }
 
     @Override
     public void attackEntity(Entity target) {
+        // A same-tick conversion may close this entity; it must not attack.
+        if (this.closed) {
+            return;
+        }
+
         if (this.attackDelay > 23 && target.distanceSquared(this) <= 1) {
             this.attackDelay = 0;
-            HashMap<EntityDamageEvent.DamageModifier, Float> damage = new HashMap<>();
+            EnumMap<EntityDamageEvent.DamageModifier, Float> damage = new EnumMap<>(EntityDamageEvent.DamageModifier.class);
             damage.put(EntityDamageEvent.DamageModifier.BASE, (float) this.getDamage());
 
             if (target instanceof Player) {
@@ -156,6 +175,12 @@ public class EntityZombie extends EntityWalkingMob implements EntitySmite {
             return true;
         }
 
+        this.tickFrostbiteConversion(tickDiff);
+        // A conversion closed this entity; only the burn logic below is skipped.
+        if (this.closed) {
+            return true;
+        }
+
         if (!this.closed && level.shouldMobBurn(this)) {
             if (this.armor == null || this.armor[0] == null || this.armor[0].getId() == 0) {
                 this.setOnFire(100);
@@ -163,6 +188,70 @@ public class EntityZombie extends EntityWalkingMob implements EntitySmite {
         }
 
         return hasUpdate;
+    }
+
+    /**
+     * 细雪中完全冻结后连续 300 tick 转为霜冻生物；条件中断则进度清零。
+     * <p>
+     * A fully frozen zombie turns into a frostbite over 300 ticks; losing the condition resets the progress.
+     */
+    private void tickFrostbiteConversion(int tickDiff) {
+        if (this.closed || !this.isAlive()) {
+            return;
+        }
+
+        // Vanilla zombie villagers never freeze-convert.
+        if (this instanceof EntityZombieVillager
+                || !this.isInPowderSnow()
+                || this.getFreezingTicks() < FREEZING_TICKS_FOR_CONVERSION) {
+            this.frostbiteConversionTime = 0;
+            return;
+        }
+
+        this.frostbiteConversionTime += tickDiff;
+        if (this.frostbiteConversionTime < FROSTBITE_CONVERSION_TICKS) {
+            return;
+        }
+
+        // Reset at the threshold so a cancelled event retries only after a full cycle.
+        this.frostbiteConversionTime = 0;
+
+        CreatureSpawnEvent cse = new CreatureSpawnEvent(EntityFrostbite.NETWORK_ID, this, CreatureSpawnEvent.SpawnReason.CONVERSION, this);
+        level.getServer().getPluginManager().callEvent(cse);
+        if (cse.isCancelled()) {
+            return;
+        }
+
+        // Not a death: no drops run, so hand, name, flags and effects are copied here.
+        CompoundTag nbt = Entity.getDefaultNBT(this)
+                .putBoolean("HandItemSet", true)
+                .putBoolean("Persistent", this.isPersistent())
+                .putBoolean("Immobile", this.isImmobile())
+                .putBoolean("Baby", this.isBaby());
+        if (this.tool != null) {
+            nbt.put("Item", NBTIO.putItemHelper(this.tool));
+        }
+        if (this.hasCustomName()) {
+            nbt.putString("CustomName", this.getNameTag());
+            nbt.putBoolean("CustomNameVisible", this.isNameTagVisible());
+            nbt.putBoolean("CustomNameAlwaysVisible", this.isNameTagAlwaysVisible());
+        }
+        Entity ent = Entity.createEntity("Frostbite", this.chunk, nbt);
+        if (!(ent instanceof BaseEntity converted)) {
+            return;
+        }
+
+        converted.armor = this.armor == null ? null : this.armor.clone();
+        // Effects first: HEALTH_BOOST raises health, so set health last.
+        for (Effect effect : this.getEffects().values()) {
+            converted.addEffect(effect.clone(), null);
+        }
+        converted.setAbsorption(this.getAbsorption());
+        converted.setHealth(this.getHealth());
+        converted.fireTicks = this.fireTicks;
+        this.close();
+        converted.spawnToAll();
+        this.level.addLevelSoundEvent(converted, LevelSoundEventPacket.SOUND_CONVERT_TO_FROSTBITE);
     }
 
     @Override
@@ -402,6 +491,8 @@ public class EntityZombie extends EntityWalkingMob implements EntitySmite {
     @Override
     public void saveNBT() {
         super.saveNBT();
+
+        this.namedTag.putInt("FrostbiteConversionTime", this.frostbiteConversionTime);
 
         this.saveTool();
         this.saveArmor();

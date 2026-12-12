@@ -1,4 +1,6 @@
 import com.github.jengelman.gradle.plugins.shadow.transformers.Log4j2PluginsCacheFileTransformer
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
 plugins {
@@ -20,6 +22,10 @@ abstract class JavaAgentArgumentProvider : CommandLineArgumentProvider {
 
 group = "cn.nukkit"
 version = "MOT-SNAPSHOT"
+
+val skipTests = providers.gradleProperty("skip-tests")
+    .map { value -> value.isEmpty() || value.toBoolean() }
+    .getOrElse(false)
 
 java {
     // 用 JDK 21 构建，但字节码经下方 release=17 钉在 Java 17（与 pom.xml release=17 一致），
@@ -67,10 +73,20 @@ sourceSets.main {
 repositories {
     mavenLocal()
     mavenCentral()
-    maven("https://repo.opencollab.dev/maven-releases/")
-    maven("https://repo.opencollab.dev/maven-snapshots/")
-    maven("https://repo.lanink.cn/repository/maven-public/")
+    maven("https://repo.opencollab.dev/maven-releases/") {
+        mavenContent { releasesOnly() }
+    }
+    maven("https://repo.opencollab.dev/maven-snapshots/") {
+        mavenContent { snapshotsOnly() }
+    }
+    maven("https://repo.lanink.cn/repository/maven-releases/") {
+        mavenContent { releasesOnly() }
+    }
+    maven("https://repo.lanink.cn/repository/maven-snapshots/") {
+        mavenContent { snapshotsOnly() }
+    }
     maven("https://repo.okaeri.cloud/releases")
+    maven("https://maven.daporkchop.net/")
 }
 
 val mockitoAgent by configurations.creating {
@@ -93,6 +109,7 @@ dependencies {
     constraints {
         implementation("net.jodah:expiringmap:${libs.versions.expiringmap.get()}")
         implementation("org.slf4j:slf4j-api:${libs.versions.slf4j.api.get()}")
+        implementation("org.jspecify:jspecify:${libs.versions.jspecify.get()}")
         // Maven nearest-wins 解析出 2.18.0，Gradle highest-wins 会漂到 2.20，strictly 钉死对齐
         // Maven resolves 2.18.0 while Gradle highest-wins drifts to 2.20; pin strictly
         implementation("com.fasterxml.jackson.core:jackson-annotations") { version { strictly("2.18.0") } }
@@ -111,11 +128,15 @@ dependencies {
         // 改用下方 arch-detect：自带全部平台原生库；Use arch-detect below, it bundles every platform's natives
         exclude("dev.opencollab", "libdatachannel-java")
     }
+    api(libs.netty.transport.common) {
+        exclude("io.netty", "netty-transport")
+    }
     api(libs.libdatachannel)
     api(libs.libdatachannel.arch.detect) {
         exclude("dev.opencollab", "libdatachannel-java")
     }
     api(libs.raknet) {
+        exclude("dev.mot.netty", "netty-transport-common")
         exclude("io.netty", "netty-common")
         exclude("io.netty", "netty-codec-base")
         exclude("io.netty", "netty-buffer")
@@ -126,6 +147,7 @@ dependencies {
     api(libs.netty.epoll)
     api(libs.netty.codec.haproxy)
     api(libs.netty.codec.http)
+    api(libs.netty.handler)
     api(libs.nukkitx.natives)
 
     api(libs.cloudburst.common) {
@@ -137,6 +159,7 @@ dependencies {
 
     api(libs.fastutil)
     api(libs.guava)
+    api(libs.checker.qual)
     api(libs.gson)
     api(libs.caffeine) {
         exclude("org.checkerframework", "checker-qual")
@@ -249,8 +272,11 @@ buildTools.compileClasspath += sourceSets.main.get().output + sourceSets.main.ge
 val dependencyDownloadRepos = listOf(
     "https://repo1.maven.org/maven2/",
     "https://repo.opencollab.dev/maven-releases/",
+    "https://repo.opencollab.dev/maven-snapshots/",
     "https://repo.okaeri.cloud/releases",
     "https://maven.daporkchop.net/",
+    "https://repo.lanink.cn/repository/maven-releases/",
+    "https://repo.lanink.cn/repository/maven-snapshots/",
     "https://repo.lanink.cn/repository/maven-public/"
 )
 
@@ -369,13 +395,77 @@ tasks {
         dependsOn(buildTools.compileJavaTaskName)
     }
 
+    withType<Test>().configureEach {
+        enabled = !skipTests
+    }
+    named<JavaCompile>("compileTestJava") {
+        enabled = !skipTests
+    }
+
     test {
-        useJUnitPlatform()
+        useJUnitPlatform {
+            // 分配测量默认不跑；用 `./gradlew perfTest` 显式执行。
+            excludeTags("perf")
+        }
+        maxHeapSize = "2g"
+        // 隐式异常（NPE/AIOOBE）不走 fast-throw 预分配，测试才可比异常消息文本
+        // Keep implicit-exception messages intact so tests can compare them
+        jvmArgs("-XX:-OmitStackTraceInFastThrow")
         jvmArgumentProviders.add(
             objects.newInstance<JavaAgentArgumentProvider>().apply {
                 classpath.from(mockitoAgent)
             }
         )
+    }
+
+    register<Test>("perfTest") {
+        group = "verification"
+        description = "Runs allocation/perf-tagged tests (excluded from test)"
+        testClassesDirs = sourceSets.test.get().output.classesDirs
+        classpath = sourceSets.test.get().runtimeClasspath
+        maxHeapSize = "2g"
+        useJUnitPlatform {
+            includeTags("perf")
+        }
+        jvmArgs("-XX:-OmitStackTraceInFastThrow")
+        jvmArgumentProviders.add(
+            objects.newInstance<JavaAgentArgumentProvider>().apply {
+                classpath.from(mockitoAgent)
+            }
+        )
+    }
+
+    register<JavaExec>("packetCoverage") {
+        group = "verification"
+        description = "Generates packet cross-codec coverage report from the last test run"
+        dependsOn("test")
+        classpath = sourceSets.test.get().runtimeClasspath
+        mainClass.set("cn.nukkit.network.protocol.regression.PacketCoverageReport")
+    }
+
+    // 分配量基准：类名 *Benchmark、以 main() 运行，test 任务不会拾取。
+    // 按需执行 `./gradlew benchmark`；绝对字节数受 JIT/GC/JDK 影响，不作为门禁。
+    // Allocation benchmarks (main() entry points). Not part of `test`; run explicitly.
+    val benchmarkViewer = register<JavaExec>("benchmarkViewer") {
+        group = "verification"
+        description = "Runs the viewer snapshot allocation benchmark"
+        classpath = sourceSets.test.get().runtimeClasspath
+        mainClass.set("cn.nukkit.entity.EntityViewerSnapshotBenchmark")
+        jvmArgs("-XX:-DoEscapeAnalysis", "-Xms256m", "-Xmx512m")
+    }
+
+    val benchmarkZombie = register<JavaExec>("benchmarkZombie") {
+        group = "verification"
+        description = "Runs the zombie melee attack allocation benchmark"
+        classpath = sourceSets.test.get().runtimeClasspath
+        mainClass.set("cn.nukkit.entity.mob.EntityZombieAttackBenchmark")
+        jvmArgs("-XX:-DoEscapeAnalysis", "-Xms256m", "-Xmx512m")
+    }
+
+    register("benchmark") {
+        group = "verification"
+        description = "Runs all allocation benchmarks"
+        dependsOn(benchmarkViewer, benchmarkZombie)
     }
 
     // Minify all .json resources in the build output to shrink the JAR.
@@ -386,11 +476,26 @@ tasks {
             val minifyGson = com.google.gson.GsonBuilder().disableHtmlEscaping().create()
             @Suppress("DEPRECATION")
             val outDir = destinationDir
+            // 任务临时目录与输出同盘，保证原子替换可用，残留也不会进入资源树
+            // Task temp dir shares the output volume for atomic moves; leftovers never reach the resource tree
+            val tempDir = temporaryDir.toPath()
+            Files.createDirectories(tempDir)
             outDir.walkTopDown()
                 .filter { it.isFile && it.extension.equals("json", ignoreCase = true) }
                 .forEach { file ->
                     val parsed = com.google.gson.JsonParser.parseReader(file.reader(Charsets.UTF_8))
-                    file.writeText(minifyGson.toJson(parsed), Charsets.UTF_8)
+                    val tmp = Files.createTempFile(tempDir, file.name, ".tmp")
+                    try {
+                        Files.newBufferedWriter(tmp, Charsets.UTF_8).use { it.write(minifyGson.toJson(parsed)) }
+                        Files.move(tmp, file.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                    } catch (e: Exception) {
+                        try {
+                            Files.deleteIfExists(tmp)
+                        } catch (cleanup: Exception) {
+                            e.addSuppressed(cleanup)
+                        }
+                        throw e
+                    }
                     logger.debug("Minified ${file.name}")
                 }
         }
@@ -428,6 +533,10 @@ tasks {
         // Backwards compatible jar directory
         destinationDirectory.set(file("$projectDir/target"))
         archiveClassifier.set("")
+
+        // shadowJar 是文档化的构建入口，与 mvn package 一样同时产出 Lite 引导版
+        // shadowJar is the documented build entry; emit the Lite flavor like mvn package
+        dependsOn(liteJar)
 
         // 与 Maven shaded jar 对齐：内嵌 DEPENDENCIES.txt（Bootstrap 不在其入口，仅随包分发）
         // Match the Maven shaded jar, which also embeds DEPENDENCIES.txt
