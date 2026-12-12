@@ -1204,6 +1204,14 @@ public class StateBlockStorage {
 
     private record RandomTickPaletteMemo(int version, long epoch, long stamp, RandomTickPaletteStatus status) {}
 
+    // No new scan: only a previously certified, unchanged native palette can skip the section lock.
+    boolean hasCertifiedInertPalette(long epoch) {
+        RandomTickPaletteMemo memo = this.randomTickPaletteMemo;
+        return memo != null && memo.status == RandomTickPaletteStatus.INERT
+                && memo.epoch == epoch && memo.version == this.version
+                && this.cellsLock.validate(memo.stamp);
+    }
+
     // Exact storages only. RETRY is conservative for this tick and must not seed the section memo.
     RandomTickPaletteStatus randomTickPaletteStatus() {
         long epoch = Level.getRandomTickPaletteEpoch();

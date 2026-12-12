@@ -44,7 +44,7 @@ public class LevelDBChunkSection implements ChunkSection {
     // Lock-free reads: the array is replaced as a whole and published by one volatile store (see createLayerUnsafe).
     protected volatile StateBlockStorage[] storages;
 
-    // Positive-only memo. The storage owns any negative, including its write-lock validation.
+    // The section caches positives. The storage owns and validates any certified negative.
     private volatile RandomTickMemo randomTickMemo;
 
     private record RandomTickMemo(StateBlockStorage storage, int version, long epoch) {}
@@ -841,6 +841,17 @@ public class LevelDBChunkSection implements ChunkSection {
         if (memo != null && storage == memo.storage && epoch == memo.epoch
                 && storage.getVersion() == memo.version) {
             return true;
+        }
+        // A section writer can replace layer zero, and a cell writer can precede its version bump.
+        // Keep custom locks and borrowed palettes on the ordinary read path.
+        if (storage != null && storage.getClass() == StateBlockStorage.class
+                && this.lock instanceof ReentrantReadWriteLock nativeLock
+                && nativeLock.getClass() == ReentrantReadWriteLock.class
+                && this.readLock == nativeLock.readLock() && this.writeLock == nativeLock.writeLock()
+                && !nativeLock.isWriteLocked() && storage.hasCertifiedInertPalette(epoch)
+                && this.storages == current && current[0] == storage
+                && !nativeLock.isWriteLocked() && Level.getRandomTickPaletteEpoch() == epoch) {
+            return false;
         }
         // A busy writer is not evidence of an empty section. Fall back to the usual samples.
         if (!this.readLock.tryLock()) {
