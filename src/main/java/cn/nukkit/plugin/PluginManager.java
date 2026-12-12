@@ -6,6 +6,7 @@ import cn.nukkit.command.SimpleCommandMap;
 import cn.nukkit.event.*;
 import cn.nukkit.permission.Permissible;
 import cn.nukkit.permission.Permission;
+import cn.nukkit.utils.EventException;
 import cn.nukkit.utils.MainLogger;
 import cn.nukkit.utils.PluginException;
 import cn.nukkit.utils.Utils;
@@ -535,7 +536,7 @@ public class PluginManager {
                 try {
                     registration.callEvent(event);
                 } catch (Exception e) {
-                    log.error(this.server.getLanguage().translateString("nukkit.plugin.eventError", event.getEventName(), registration.getPlugin().getDescription().getFullName(), e.getMessage(), registration.getListener().getClass().getName()), e);
+                    log.error(this.server.getLanguage().translateString("nukkit.plugin.eventError", event.getEventName(), registration.getPlugin().getDescription().getFullName(), e.getMessage(), listenerName(registration.getListener())), e);
                 }
             }
         } catch (IllegalAccessException e) {
@@ -576,14 +577,7 @@ public class PluginManager {
             final Class<? extends Event> eventClass = checkClass.asSubclass(Event.class);
             method.setAccessible(true);
 
-            for (Class<?> clazz = eventClass; Event.class.isAssignableFrom(clazz); clazz = clazz.getSuperclass()) {
-                if (clazz.getAnnotation(Deprecated.class) != null) {
-                    if (this.server.deprecatedVerbose) {
-                        this.server.getLogger().warning(this.server.getLanguage().translateString("nukkit.plugin.deprecatedEvent", plugin.getName(), clazz.getName(), listener.getClass().getName() + "." + method.getName() + "()"));
-                    }
-                    break;
-                }
-            }
+            this.warnIfDeprecated(eventClass, plugin, listener.getClass().getName() + "." + method.getName() + "()");
             this.registerEvent(eventClass, listener, eh.priority(), new MethodEventExecutor(method), plugin, eh.ignoreCancelled());
         }
     }
@@ -601,7 +595,9 @@ public class PluginManager {
     }
 
     public <E extends Event> Listener registerEvent(Class<E> clazz, Consumer<E> handler, EventPriority priority, boolean ignoreCancelled, Plugin plugin) throws PluginException {
-        Listener listener = new Listener() {};
+        Objects.requireNonNull(handler, "handler");
+        this.requireHandlerList(clazz);
+        Listener listener = new LambdaListener(handler);
         EventExecutor executor = (ignored, event) -> {
             // Sibling events share the parent's HandlerList, so only dispatch the declared type
             if (!clazz.isInstance(event)) {
@@ -609,9 +605,15 @@ public class PluginManager {
             }
             @SuppressWarnings("unchecked")
             E typedEvent = (E) event;
-            handler.accept(typedEvent);
+            try {
+                handler.accept(typedEvent);
+            } catch (Throwable t) {
+                // callEvent only catches Exception, so an unwrapped Error would stop the tick loop
+                throw new EventException(t, t.getMessage());
+            }
         };
         this.registerEvent(clazz, listener, priority, executor, plugin, ignoreCancelled);
+        this.warnIfDeprecated(clazz, plugin, handler.getClass().getName());
         return listener;
     }
 
@@ -684,6 +686,52 @@ public class PluginManager {
             } else {
                 throw new IllegalAccessException("Unable to find handler list for event " + clazz.getName() + ". Static getHandlers method required!");
             }
+        }
+    }
+
+    private void warnIfDeprecated(Class<? extends Event> eventClass, Plugin plugin, String handlerName) {
+        for (Class<?> clazz = eventClass; Event.class.isAssignableFrom(clazz); clazz = clazz.getSuperclass()) {
+            if (clazz.getAnnotation(Deprecated.class) != null) {
+                if (this.server.deprecatedVerbose) {
+                    this.server.getLogger().warning(this.server.getLanguage().translateString("nukkit.plugin.deprecatedEvent", plugin.getName(), clazz.getName(), handlerName));
+                }
+                break;
+            }
+        }
+    }
+
+    /**
+     * 提前解析 HandlerList：registerEvent 会吞掉解析失败，不能让调用方拿到未注册的句柄。
+     * <p>
+     * Resolves the HandlerList up front: registerEvent swallows lookup failures, so the caller must not get an unregistered handle.
+     */
+    private void requireHandlerList(Class<? extends Event> event) throws PluginException {
+        try {
+            this.getEventListeners(event);
+        } catch (IllegalAccessException e) {
+            throw new PluginException(e.getMessage(), e);
+        }
+    }
+
+    private static String listenerName(Listener listener) {
+        return listener instanceof LambdaListener ? listener.toString() : listener.getClass().getName();
+    }
+
+    /**
+     * lambda 处理器的注册句柄；日志按处理器类名标识，而不是清一色的匿名类名。
+     * <p>
+     * Registration handle for a lambda handler; logs identify it by the handler class instead of one anonymous class name.
+     */
+    private static final class LambdaListener implements Listener {
+        private final Consumer<?> handler;
+
+        private LambdaListener(Consumer<?> handler) {
+            this.handler = handler;
+        }
+
+        @Override
+        public String toString() {
+            return "lambda " + handler.getClass().getName();
         }
     }
 }
