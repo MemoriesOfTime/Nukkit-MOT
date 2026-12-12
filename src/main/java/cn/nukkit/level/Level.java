@@ -981,7 +981,7 @@ public class Level implements ChunkManager, Metadatable {
         DataPacket packet = sound.encode();
         if (packet != null) {
             if (players == null) {
-                this.addChunkPacket((int) sound.x >> 4, (int) sound.z >> 4, packet);
+                this.addChunkPacket(sound.getChunkX(), sound.getChunkZ(), packet);
             } else {
                 Server.broadcastPacket(players, packet);
             }
@@ -2432,18 +2432,20 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     public int getFullLight(Vector3 pos) {
-        int y = (int) pos.y;
+        int y = pos.getFloorY();
         if (!this.isYInRange(y)) {
             return 0;
         }
-        FullChunk chunk = this.getChunk((int) pos.x >> 4, (int) pos.z >> 4, false);
+        int bx = pos.getFloorX();
+        int bz = pos.getFloorZ();
+        FullChunk chunk = this.getChunk(bx >> 4, bz >> 4, false);
         int level = 0;
         if (chunk != null) {
-            level = chunk.getBlockSkyLight((int) pos.x & 0x0f, y, (int) pos.z & 0x0f);
+            level = chunk.getBlockSkyLight(bx & 0x0f, y, bz & 0x0f);
             level -= this.skyLightSubtracted;
 
             if (level < 15) {
-                level = Math.max(chunk.getBlockLight((int) pos.x & 0x0f, y, (int) pos.z & 0x0f), level);
+                level = Math.max(chunk.getBlockLight(bx & 0x0f, y, bz & 0x0f), level);
             }
         }
 
@@ -3060,7 +3062,7 @@ public class Level implements ChunkManager, Metadatable {
             itemTag.setName("Item");
 
             EntityItem itemEntity = new EntityItem(
-                    this.getChunk((int) source.getX() >> 4, (int) source.getZ() >> 4, true),
+                    this.getChunk(source.getChunkX(), source.getChunkZ(), true),
                     new CompoundTag().putList(new ListTag<DoubleTag>("Pos").add(new DoubleTag("", source.getX()))
                                     .add(new DoubleTag("", source.getY())).add(new DoubleTag("", source.getZ())))
 
@@ -3109,7 +3111,7 @@ public class Level implements ChunkManager, Metadatable {
 
         if (item.getId() > 0 && item.getCount() > 0) {
             itemEntity = (EntityItem) Entity.createEntity("Item",
-                    this.getChunk((int) source.getX() >> 4, (int) source.getZ() >> 4, true),
+                    this.getChunk(source.getChunkX(), source.getChunkZ(), true),
                     new CompoundTag().putList(new ListTag<DoubleTag>("Pos").add(new DoubleTag("", source.getX()))
                                     .add(new DoubleTag("", source.getY())).add(new DoubleTag("", source.getZ())))
 
@@ -3689,7 +3691,7 @@ public class Level implements ChunkManager, Metadatable {
             if (entity == null || entity.getLevel() != this) {
                 return new Entity[]{};
             }
-            long chunkHash = chunkHash(((int) entity.x) >> 4, ((int) entity.z) >> 4);
+            long chunkHash = chunkHash(entity.getChunkX(), entity.getChunkZ());
             Entity[] cached = this.nearbyEntitiesCache.getIfPresent(entity.getId());
             if (entityNearbyCacheDirty.getIfPresent(chunkHash) != null || cached == null) {
                 cached = this.getNearbyEntities(bb, entity, loadChunks);
@@ -3702,7 +3704,7 @@ public class Level implements ChunkManager, Metadatable {
 
     public void setDirtyNearby(Entity entity) {
         if (entity == null || entity.getLevel() != this) return;
-        long chunkKey = chunkHash(((int) entity.x) >> 4, ((int) entity.z) >> 4);
+        long chunkKey = chunkHash(entity.getChunkX(), entity.getChunkZ());
         entityNearbyCacheDirty.put(chunkKey, true);
     }
 
@@ -3773,14 +3775,16 @@ public class Level implements ChunkManager, Metadatable {
             return null;
         }
 
-        int cx = (int) pos.x >> 4;
-        int cz = (int) pos.z >> 4;
+        int bx = pos.getFloorX();
+        int bz = pos.getFloorZ();
+        int cx = bx >> 4;
+        int cz = bz >> 4;
         if (chunk == null || cx != chunk.getX() || cz != chunk.getZ()) {
             chunk = this.getChunk(cx, cz, false);
         }
 
         if (chunk != null) {
-            return chunk.getTile((int) pos.x & 0x0f, by, (int) pos.z & 0x0f);
+            return chunk.getTile(bx & 0x0f, by, bz & 0x0f);
         }
 
         return null;
@@ -3807,14 +3811,16 @@ public class Level implements ChunkManager, Metadatable {
             return null;
         }
 
-        int cx = (int) pos.x >> 4;
-        int cz = (int) pos.z >> 4;
+        int bx = pos.getFloorX();
+        int bz = pos.getFloorZ();
+        int cx = bx >> 4;
+        int cz = bz >> 4;
         if (chunk == null || cx != chunk.getX() || cz != chunk.getZ()) {
             chunk = this.getChunkIfLoaded(cx, cz);
         }
 
         if (chunk != null) {
-            return chunk.getTile((int) pos.x & 0x0f, by, (int) pos.z & 0x0f);
+            return chunk.getTile(bx & 0x0f, by, bz & 0x0f);
         }
 
         return null;
