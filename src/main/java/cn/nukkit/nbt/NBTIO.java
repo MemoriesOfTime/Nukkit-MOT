@@ -5,6 +5,7 @@ import cn.nukkit.item.ItemID;
 import cn.nukkit.nbt.stream.FastByteArrayOutputStream;
 import cn.nukkit.nbt.stream.NBTInputStream;
 import cn.nukkit.nbt.stream.NBTOutputStream;
+import cn.nukkit.nbt.stream.PGZIPOutputStream;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.Tag;
 import cn.nukkit.network.protocol.ProtocolInfo;
@@ -15,14 +16,9 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.Objects;
-import java.util.zip.CRC32;
-import java.util.zip.Deflater;
-import java.util.zip.DeflaterOutputStream;
-import java.util.zip.GZIPInputStream;
-import java.util.zip.GZIPOutputStream;
+import java.util.zip.*;
 
 /**
  * A Named Binary Tag library for Nukkit Project
@@ -40,6 +36,18 @@ public class NBTIO {
 
     private static final ThreadLocal<DirectGzipCompressor> GZIP_COMPRESSOR = ThreadLocal.withInitial(DirectGzipCompressor::new);
 
+    private static void writePGZIPCompressed(byte[] raw, int length, OutputStream out) throws IOException {
+        PGZIPOutputStream pgzip = new PGZIPOutputStream(out);
+        pgzip.write(raw, 0, length);
+        pgzip.close();
+    }
+
+    /**
+     * 不超过 GZIP_DIRECT_CHUNK_SIZE 的输入在线程内压缩，更大的负载交给 PGZIP 分块并行（超过一块后线程内压缩会慢数倍）
+     * <p>
+     * Input up to GZIP_DIRECT_CHUNK_SIZE is compressed in-thread; larger payloads go to PGZIP blocks,
+     * which compress in parallel (past one block the in-thread compressor is several times slower)
+     */
     private static final class DirectGzipCompressor {
         final Deflater deflater = new Deflater(Deflater.BEST_SPEED, true);
         final CRC32 crc = new CRC32();
@@ -58,109 +66,32 @@ public class NBTIO {
             }
         }
 
-        byte[] compressToBytes(byte[] raw, int length) {
-            FastByteArrayOutputStream dst = ThreadCache.fbaos.get();
-            try {
-                dst.reset();
-                int pos = appendBytes(dst, 0, GZIP_HEADER, 0, GZIP_HEADER.length);
-                crc.reset();
-                deflater.reset();
-                if (length > 0) {
-                    crc.update(raw, 0, length);
-                    if (length <= GZIP_DIRECT_CHUNK_SIZE) {
-                        inBuf.clear();
-                        inBuf.put(raw, 0, length);
-                        inBuf.flip();
-                        deflater.setInput(inBuf);
-                    } else {
-                        int offset = 0;
-                        int remaining = length;
-                        while (remaining > 0) {
-                            int chunk = Math.min(remaining, GZIP_DIRECT_CHUNK_SIZE);
-                            inBuf.clear();
-                            inBuf.put(raw, offset, chunk);
-                            inBuf.flip();
-                            deflater.setInput(inBuf);
-                            while (!deflater.needsInput()) {
-                                outBuf.clear();
-                                int written = deflater.deflate(outBuf);
-                                if (written > 0) {
-                                    pos = appendDirect(dst, pos, outBuf, written);
-                                }
-                            }
-                            offset += chunk;
-                            remaining -= chunk;
-                        }
-                    }
-                }
-                deflater.finish();
-                while (!deflater.finished()) {
-                    outBuf.clear();
-                    int written = deflater.deflate(outBuf);
-                    if (written > 0) {
-                        pos = appendDirect(dst, pos, outBuf, written);
-                    }
-                }
-                writeTrailer(trailer, (int) crc.getValue(), length);
-                pos = appendBytes(dst, pos, trailer, 0, trailer.length);
-                dst.length = pos;
-                dst.position(pos);
-                byte[] out = dst.array;
-                if (out.length > MAX_RETAINED_OUT_BYTES) {
-                    ThreadCache.fbaos.remove();
-                    if (pos == out.length) {
-                        return out;
-                    }
-                }
-                return Arrays.copyOf(out, pos);
-            } finally {
-                if (dst.array.length > MAX_RETAINED_OUT_BYTES) {
-                    ThreadCache.fbaos.remove();
-                }
-                deflater.reset();
-            }
+        byte[] compressToBytes(byte[] raw, int length) throws IOException {
+            FastByteArrayOutputStream dst = ThreadCache.fbaos.get().reset();
+            compressToStream(raw, length, dst);
+            return dst.toByteArray();
         }
 
         void compressToStream(byte[] raw, int length, OutputStream out) throws IOException {
+            if (length > GZIP_DIRECT_CHUNK_SIZE) {
+                writePGZIPCompressed(raw, length, out);
+                return;
+            }
             try {
                 out.write(GZIP_HEADER);
                 crc.reset();
+                crc.update(raw, 0, length);
                 deflater.reset();
-                if (length > 0) {
-                    crc.update(raw, 0, length);
-                    if (length <= GZIP_DIRECT_CHUNK_SIZE) {
-                        inBuf.clear();
-                        inBuf.put(raw, 0, length);
-                        inBuf.flip();
-                        deflater.setInput(inBuf);
-                    } else {
-                        int offset = 0;
-                        int remaining = length;
-                        while (remaining > 0) {
-                            int chunk = Math.min(remaining, GZIP_DIRECT_CHUNK_SIZE);
-                            inBuf.clear();
-                            inBuf.put(raw, offset, chunk);
-                            inBuf.flip();
-                            deflater.setInput(inBuf);
-                            while (!deflater.needsInput()) {
-                                outBuf.clear();
-                                int written = deflater.deflate(outBuf);
-                                if (written > 0) {
-                                    writeDirectToStream(outBuf, written, streamCopy, out);
-                                }
-                            }
-                            offset += chunk;
-                            remaining -= chunk;
-                        }
-                    }
+                inBuf.clear();
+                inBuf.put(raw, 0, length);
+                inBuf.flip();
+                deflater.setInput(inBuf);
+                while (!deflater.needsInput()) {
+                    writeDeflated(out);
                 }
                 deflater.finish();
                 while (!deflater.finished()) {
-                    outBuf.clear();
-                    int written = deflater.deflate(outBuf);
-                    if (written > 0) {
-                        writeDirectToStream(outBuf, written, streamCopy, out);
-                    }
+                    writeDeflated(out);
                 }
                 writeTrailer(trailer, (int) crc.getValue(), length);
                 out.write(trailer);
@@ -170,24 +101,12 @@ public class NBTIO {
             }
         }
 
-        private static int appendBytes(FastByteArrayOutputStream dst, int pos, byte[] src, int off, int len) {
-            byte[] out = dst.array;
-            if (out.length - pos < len) {
-                out = FastByteArrayOutputStream.grow(out, pos + Math.max(len, out.length >> 1), pos);
-                dst.array = out;
+        private void writeDeflated(OutputStream out) throws IOException {
+            outBuf.clear();
+            int written = deflater.deflate(outBuf);
+            if (written > 0) {
+                writeDirectToStream(outBuf, written, streamCopy, out);
             }
-            System.arraycopy(src, off, out, pos, len);
-            return pos + len;
-        }
-
-        private static int appendDirect(FastByteArrayOutputStream dst, int pos, ByteBuffer src, int len) {
-            byte[] out = dst.array;
-            if (out.length - pos < len) {
-                out = FastByteArrayOutputStream.grow(out, pos + Math.max(len, out.length >> 1), pos);
-                dst.array = out;
-            }
-            src.get(0, out, pos, len);
-            return pos + len;
         }
 
         private static void writeDirectToStream(ByteBuffer src, int len, byte[] copyBuf, OutputStream out) throws IOException {
