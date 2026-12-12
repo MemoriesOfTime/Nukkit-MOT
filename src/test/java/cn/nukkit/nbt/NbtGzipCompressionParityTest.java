@@ -15,7 +15,6 @@ import java.util.List;
 import java.util.Random;
 import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.Deflater;
 import java.util.zip.GZIPInputStream;
@@ -63,16 +62,17 @@ class NbtGzipCompressionParityTest {
                         "GZIPInputStream parity bytes overload blob=" + blobSize + " order=" + order);
                 assertEquals(tag, NBTIO.readCompressed(new ByteArrayInputStream(compressedBytes), order));
 
-                AtomicBoolean closed = new AtomicBoolean();
+                AtomicInteger closes = new AtomicInteger();
                 ByteArrayOutputStream baos = new ByteArrayOutputStream() {
                     @Override
                     public void close() throws IOException {
-                        closed.set(true);
+                        closes.incrementAndGet();
                         super.close();
                     }
                 };
                 NBTIO.writeGZIPCompressed(tag, baos, order);
-                assertTrue(closed.get(), "writeGZIPCompressed(tag, OutputStream, order) must close stream");
+                assertEquals(1, closes.get(),
+                        "writeGZIPCompressed(tag, OutputStream, order) must close the stream exactly once");
                 assertArrayEquals(expectedRaw, gunzip(baos.toByteArray()),
                         "GZIPInputStream parity stream overload blob=" + blobSize + " order=" + order);
                 assertEquals(tag, NBTIO.readCompressed(new ByteArrayInputStream(baos.toByteArray()), order));

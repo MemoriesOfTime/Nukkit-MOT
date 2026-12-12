@@ -37,9 +37,34 @@ public class NBTIO {
     private static final ThreadLocal<DirectGzipCompressor> GZIP_COMPRESSOR = ThreadLocal.withInitial(DirectGzipCompressor::new);
 
     private static void writePGZIPCompressed(byte[] raw, int length, OutputStream out) throws IOException {
-        PGZIPOutputStream pgzip = new PGZIPOutputStream(out);
+        PGZIPOutputStream pgzip = new PGZIPOutputStream(new CloseShieldOutputStream(out));
         pgzip.write(raw, 0, length);
         pgzip.close();
+    }
+
+    /**
+     * 只转发写入、不关闭目标流：PGZIPOutputStream.close() 会连带关闭目标流，而目标流归调用方所有
+     * <p>
+     * Forwards writes without closing the target: PGZIPOutputStream.close() closes it too,
+     * but the target belongs to the caller
+     */
+    private static final class CloseShieldOutputStream extends FilterOutputStream {
+
+        CloseShieldOutputStream(OutputStream out) {
+            super(out);
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) throws IOException {
+            // 父类默认逐字节转发，这里保持整段写入
+            // The superclass default forwards byte by byte; keep the bulk write
+            out.write(b, off, len);
+        }
+
+        @Override
+        public void close() throws IOException {
+            out.flush();
+        }
     }
 
     /**
