@@ -1,7 +1,9 @@
 package cn.nukkit.level;
 
 import cn.nukkit.MockServer;
+import cn.nukkit.Server;
 import cn.nukkit.entity.Entity;
+import cn.nukkit.level.format.anvil.Anvil;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseFullChunk;
@@ -12,7 +14,6 @@ import cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Map;
 
@@ -38,9 +39,8 @@ class LevelEntitySnapshotTest {
     }
 
     @Test
-    void oldCallbackCannotRemoveAnEqualButDifferentEntityWithTheSameId() throws Exception {
+    void oldCallbackCannotRemoveAnEqualButDifferentEntityWithTheSameId() {
         Level fixture = mock(Level.class);
-        field(fixture, "updateEntities", new Long2ObjectNonBlockingMap<Entity>());
         when(fixture.getServer()).thenReturn(MockServer.get());
         when(fixture.getGameRules()).thenReturn(GameRules.getDefault());
         when(fixture.getChunkPlayers(0, 0)).thenReturn(Map.of());
@@ -53,19 +53,22 @@ class LevelEntitySnapshotTest {
         Entity replacement = new EqualIdEntity(7, chunk);
         assertEquals(old, replacement, "exercise Entity.equals rather than Mockito identity equality");
         assertNotSame(old, replacement);
-        Level level = mock(Level.class, CALLS_REAL_METHODS);
-        var scheduled = new Long2ObjectNonBlockingMap<Entity>();
-        field(level, "updateEntities", scheduled);
+        Level level = newLevel();
+        var scheduled = level.updateEntities;
         scheduled.put(7L, old);
         ((EqualIdEntity) old).update = () -> scheduled.put(7L, replacement);
         level.tickEntities(20);
         assertSame(replacement, scheduled.get(7L));
     }
 
-    private static void field(Object target, String name, Object value) throws Exception {
-        Field field = Level.class.getDeclaredField(name);
-        field.setAccessible(true);
-        field.set(target, value);
+    private static Level newLevel() {
+        Server server = mock(Server.class, RETURNS_DEEP_STUBS);
+        try (var ignored = mockConstruction(Anvil.class, (provider, context) -> {
+            when(provider.getGenerator()).thenReturn("normal");
+            when(provider.getLevel()).thenReturn((Level) context.arguments().get(0));
+        })) {
+            return new Level(server, "snapshot", "", Anvil.class);
+        }
     }
 
     private static Entity entity(long id, Level level, FullChunk chunk) {
@@ -111,25 +114,24 @@ class LevelEntitySnapshotTest {
     }
 
     @Test
-    void getEntitiesKeepsIndependentArrayContractAndReflectsReplacements() throws Exception {
-        Level level = mock(Level.class, CALLS_REAL_METHODS);
-        var entities = new Long2ObjectNonBlockingMap<Entity>();
-        field(level, "entities", entities);
+    void getEntitiesKeepsIndependentArrayContractAndReflectsReplacements() {
+        Level level = newLevel();
         Entity original = entity(1, level, null);
-        entities.put(1L, original);
+        when(original.getLevel()).thenReturn(level);
+        level.addEntity(original);
         Entity[] first = level.getEntities();
         first[0] = null;
         assertSame(original, level.getEntities()[0]);
         Entity replacement = entity(1, level, null);
-        entities.put(1L, replacement);
+        when(replacement.getLevel()).thenReturn(level);
+        level.addEntity(replacement);
         assertSame(replacement, level.getEntities()[0]);
     }
 
     @Test
-    void scheduledTickSkipsRemovedSnapshotMembersAndKeepsCallbackReplacement() throws Exception {
-        Level level = mock(Level.class, CALLS_REAL_METHODS);
-        var scheduled = new Long2ObjectNonBlockingMap<Entity>();
-        field(level, "updateEntities", scheduled);
+    void scheduledTickSkipsRemovedSnapshotMembersAndKeepsCallbackReplacement() {
+        Level level = newLevel();
+        var scheduled = level.updateEntities;
         scheduled.put(1L, entity(1, level, null));
         scheduled.put(2L, entity(2, level, null));
         List<Entity> order = scheduled.valuesSnapshot();
