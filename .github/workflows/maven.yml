@@ -135,9 +135,7 @@ jobs:
             "- Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             "" \
             "- \`Nukkit-MOT-SNAPSHOT.jar\` — full build with all dependencies bundled, ready to run offline." \
-            "- \`Nukkit-MOT-SNAPSHOT-Lite.jar\` — much smaller download; on first start it downloads the runtime dependencies (checksum-verified) into \`lib/\` and then launches. The first start requires internet access." \
-            "" \
-            "For stable versions use the versioned tag releases.")
+            "- \`Nukkit-MOT-SNAPSHOT-Lite.jar\` — much smaller download; on first start it downloads the runtime dependencies (checksum-verified) into \`lib/\` and then launches. The first start requires internet access.")
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --notes "$notes"
