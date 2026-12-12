@@ -28,6 +28,7 @@ public final class PreparedLevelDB {
     private final Path path;
     private final Thread mainThread;
     private final Opener opener;
+    private final boolean metadataOwned;
     private final CompletableFuture<Void> released = new CompletableFuture<>();
     private DB database;
     private CompoundTag metadata;
@@ -43,22 +44,31 @@ public final class PreparedLevelDB {
             // Read first: if metadata is invalid, there is no native handle to leak.
             CompoundTag metadata = LevelDBProvider.readLevelData(db.getParent());
             return new OpenedDatabase(LevelDBProvider.openDB(db.toFile()), metadata);
-        });
+        }, true);
     }
 
     static PreparedLevelDB reserve(Path finalWorldPath, Opener opener) throws IOException {
+        return reserve(finalWorldPath, opener, false);
+    }
+
+    private static PreparedLevelDB reserve(Path finalWorldPath, Opener opener, boolean metadataOwned) throws IOException {
         Path canonical = finalWorldPath.toFile().getCanonicalFile().toPath();
-        PreparedLevelDB token = new PreparedLevelDB(canonical, opener);
+        PreparedLevelDB token = new PreparedLevelDB(canonical, opener, metadataOwned);
         if (RESERVED.putIfAbsent(canonical, token) != null) {
             throw new IllegalStateException("World database preparation already reserved: " + canonical);
         }
         return token;
     }
 
-    private PreparedLevelDB(Path path, Opener opener) {
+    private PreparedLevelDB(Path path, Opener opener, boolean metadataOwned) {
         this.path = path;
         this.opener = opener;
+        this.metadataOwned = metadataOwned;
         this.mainThread = Thread.currentThread();
+    }
+
+    boolean isMetadataOwned() {
+        return this.metadataOwned;
     }
 
     /** Worker only, after the final directory rename; no Level or registry access. */
