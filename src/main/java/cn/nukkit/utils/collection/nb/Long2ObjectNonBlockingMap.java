@@ -1130,6 +1130,44 @@ public class Long2ObjectNonBlockingMap<TypeV>
         }
     }
 
+    /**
+     * Copies live keys in fastKeyIterator order. Slots are lookup hints only: a callback
+     * can remove, replace or move a key before the caller reaches it.
+     */
+    public final int captureLiveKeysAndSlots(long[] keys, int[] slots, int limit) {
+        if (limit < 0 || limit > keys.length || limit > slots.length) {
+            throw new IllegalArgumentException("Invalid snapshot limit");
+        }
+        if (limit == 0) return 0;
+        CHM table = snapshotTable();
+        int copied = 0;
+        if (get(NO_KEY) != null) {
+            keys[copied] = NO_KEY;
+            slots[copied++] = -1;
+        }
+        for (int slot = 0; copied < limit && slot < table._keys.length; slot++) {
+            long key = table._keys[slot];
+            if (key != NO_KEY && table.get_slot(slot, key) != null) {
+                keys[copied] = key;
+                slots[copied++] = slot;
+            }
+        }
+        return copied;
+    }
+
+    /** Resolve a key against the live map, never against a retained entity or an old table. */
+    @SuppressWarnings("unchecked")
+    public final TypeV getAtSnapshotSlot(int slot, long key) {
+        CHM table = _chm;
+        if (key == NO_KEY || slot < 0 || slot >= table._keys.length || table._keys[slot] != key) {
+            return get(key);
+        }
+        Object value = table.get_slot(slot, key);
+        // During a resize, an empty slot may contain a synthetic migration key.
+        // A miss at the hinted position is never proof that the live key is gone.
+        return value != null && table._keys[slot] == key ? (TypeV) value : get(key);
+    }
+
     // The main class for iterating over the NBHM.  It "snapshots" a clean
     // view of the K/V array.
     private class SnapshotV implements Iterator<TypeV>, Enumeration<TypeV> {
