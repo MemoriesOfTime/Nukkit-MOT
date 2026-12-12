@@ -4569,9 +4569,18 @@ public class Level implements ChunkManager, Metadatable {
         Preconditions.checkState(player.getLoaderId() > 0, player.getName() + " has no chunk loader");
         long index = Level.chunkHash(x, z);
 
-        this.getChunkSendQueue(player.getGameVersion()).computeIfAbsent(index, k ->
-                new Int2ObjectOpenHashMap<>()).put(player.getLoaderId(), player);
-        this.getPendingChunkRequests(player.getGameVersion()).add(index);
+        GameVersion protocol = player.getGameVersion();
+        Int2ObjectMap<Player> recipients = this.getChunkSendQueue(protocol)
+                .computeIfAbsent(index, k -> new Int2ObjectOpenHashMap<>());
+        int loader = player.getLoaderId();
+        Player previous = recipients.put(loader, player);
+        if (previous != null) {
+            // A callback may request the same slot again, even with the same Player.
+            for (ChunkDispatchWitness active = this.activeChunkDispatch; active != null; active = active.parent) {
+                if (active.owner == recipients) active.renew(loader);
+            }
+        }
+        this.getPendingChunkRequests(protocol).add(index);
     }
 
     private void sendChunk(int x, int z, long index, DataPacket packet) {
@@ -4585,10 +4594,14 @@ public class Level implements ChunkManager, Metadatable {
         Int2ObjectMap<Player> owner = queue.get(index);
         if (!this.isChunkOwnerCurrent(protocol, index, owner) || !this.retainChunkRecipients(protocol, index)) return;
         ChunkDispatchWitness dispatch = this.captureChunkDispatch(protocol, index, owner);
+        this.activeChunkDispatch = dispatch;
         try {
-            for (Player player : owner.values()) {
+            for (int i = 0; i < dispatch.players.length; i++) {
                 if (!this.isChunkOwnerCurrent(protocol, index, owner)) return;
+                if (!dispatch.ownsSlot(i)) continue;
+                Player player = dispatch.players[i];
                 if (this.isChunkRecipient(player, index) && this.isChunkOwnerCurrent(protocol, index, owner)) {
+                    if (!dispatch.ownsSlot(i)) continue;
                     dispatch.attempted.add(player);
                     player.sendChunk(x, z, packet);
                 }
@@ -4596,13 +4609,31 @@ public class Level implements ChunkManager, Metadatable {
         } catch (RuntimeException | Error failure) {
             this.removeAcceptedChunkRecipients(protocol, index, queue, owner, dispatch, failure);
             throw failure;
+        } finally {
+            this.activeChunkDispatch = dispatch.parent;
         }
-        this.completeChunkRequest(protocol, index, owner);
+        this.completeChunkRequest(protocol, index, owner, dispatch);
     }
 
-    /** Exception-only acceptance witness; successful delivery keeps the existing live iteration. */
+    // Nested deliveries run synchronously on the level thread.
+    private ChunkDispatchWitness activeChunkDispatch;
+
     private record ChunkDispatchWitness(long epoch, Player[] players, int[] loaders,
-                                         boolean[] initiallyPending, Set<Player> attempted) { }
+                                         boolean[] initiallyPending, Set<Player> attempted,
+                                         Int2ObjectMap<Player> owner, ChunkDispatchWitness parent) {
+        void renew(int loader) {
+            for (int i = 0; i < loaders.length; i++) {
+                if (loaders[i] == loader) {
+                    loaders[i] = 0; // Valid loader IDs are positive.
+                    return;
+                }
+            }
+        }
+
+        boolean ownsSlot(int i) {
+            return loaders[i] > 0 && owner.get(loaders[i]) == players[i];
+        }
+    }
 
     private ChunkDispatchWitness captureChunkDispatch(GameVersion protocol, long index, Int2ObjectMap<Player> recipients) {
         long epoch = this.currentChunkRequestEpoch(protocol, index);
@@ -4617,7 +4648,7 @@ public class Level implements ChunkManager, Metadatable {
             slot++;
         }
         return new ChunkDispatchWitness(epoch, players, loaders, initiallyPending,
-                Collections.newSetFromMap(new IdentityHashMap<>()));
+                Collections.newSetFromMap(new IdentityHashMap<>()), recipients, this.activeChunkDispatch);
     }
 
     private void removeAcceptedChunkRecipients(GameVersion protocol, long index,
@@ -4632,7 +4663,7 @@ public class Level implements ChunkManager, Metadatable {
                         || this.currentChunkRequestEpoch(protocol, index) != dispatch.epoch) break;
                 Player player = dispatch.players[i];
                 if (dispatch.initiallyPending[i] && dispatch.attempted.contains(player)
-                        && recipients.get(dispatch.loaders[i]) == player
+                        && dispatch.ownsSlot(i)
                         && Boolean.TRUE.equals(player.usedChunks.get(index))
                         && queue.get(index) == recipients
                         && this.currentChunkRequestEpoch(protocol, index) == dispatch.epoch) {
@@ -4653,9 +4684,19 @@ public class Level implements ChunkManager, Metadatable {
                 && this.getChunkSendQueue(protocol).get(index) == owner;
     }
 
-    private void completeChunkRequest(GameVersion protocol, long index, Int2ObjectMap<Player> owner) {
-        ConcurrentMap<Long, Int2ObjectMap<Player>> queue = this.getChunkSendQueue(protocol);
-        if (owner != null && queue.get(index) == owner && queue.remove(index, owner)) {
+    private void completeChunkRequest(GameVersion protocol, long index, Int2ObjectMap<Player> owner,
+                                      ChunkDispatchWitness dispatch) {
+        if (!this.isChunkOwnerCurrent(protocol, index, owner)) return;
+        if (dispatch != null) {
+            if (this.currentChunkRequestEpoch(protocol, index) != dispatch.epoch) return;
+            for (int i = 0; i < dispatch.players.length; i++) {
+                if (dispatch.ownsSlot(i)) owner.remove(dispatch.loaders[i]);
+            }
+        }
+        if (!owner.isEmpty()) {
+            this.releaseChunkRequest(protocol, index);
+            this.getPendingChunkRequests(protocol).add(index);
+        } else if (this.getChunkSendQueue(protocol).remove(index, owner)) {
             this.releaseChunkRequest(protocol, index);
         }
     }
@@ -5352,9 +5393,12 @@ public class Level implements ChunkManager, Metadatable {
                 boolean biomeBlobPrepared = false;
 
                 ChunkDispatchWitness dispatch = this.captureChunkDispatch(protocol, index, recipients);
+                this.activeChunkDispatch = dispatch;
                 try {
-                    for (Player player : recipients.values()) {
+                    for (int i = 0; i < dispatch.players.length; i++) {
                         if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
+                        if (!dispatch.ownsSlot(i)) continue;
+                        Player player = dispatch.players[i];
                         if (!this.isChunkRecipient(player, index) || !matchMVChunkProtocol(protocol, player.getGameVersion())) {
                             continue;
                         }
@@ -5370,6 +5414,7 @@ public class Level implements ChunkManager, Metadatable {
                                         pullCachePacket = this.buildPullLevelChunkPacket(protocol, x, z, subChunkCount, true, biomeBlobHash, null, borderBlocks);
                                     }
                                     if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
+                                    if (!dispatch.ownsSlot(i)) continue;
                                     dispatch.attempted.add(player);
                                     player.sendChunk(x, z, pullCachePacket);
                                     continue;
@@ -5381,6 +5426,7 @@ public class Level implements ChunkManager, Metadatable {
                                     pullRawPacket = this.buildPullLevelChunkPacket(protocol, x, z, subChunkCount, false, 0, biomes, borderBlocks);
                                 }
                                 if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
+                                if (!dispatch.ownsSlot(i)) continue;
                                 dispatch.attempted.add(player);
                                 player.sendChunk(x, z, pullRawPacket);
                             } else {
@@ -5388,6 +5434,7 @@ public class Level implements ChunkManager, Metadatable {
                                 // / Capture was off when this column was serialized (a /reload
                                 // flip window): fall back to a full send instead of a biome-less shell
                                 if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
+                                if (!dispatch.ownsSlot(i)) continue;
                                 dispatch.attempted.add(player);
                                 player.sendChunk(x, z, subChunkCount, payload, this.getDimension());
                             }
@@ -5397,16 +5444,19 @@ public class Level implements ChunkManager, Metadatable {
                             }
                             if (player.tryOpenBlobTransaction(blobPacket.blobIds)) {
                                 if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
+                                if (!dispatch.ownsSlot(i)) continue;
                                 dispatch.attempted.add(player);
                                 player.sendChunk(x, z, blobPacket);
                             } else {
                                 // pending 超限降级全量 / pending over cap: degrade to a full send
                                 if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
+                                if (!dispatch.ownsSlot(i)) continue;
                                 dispatch.attempted.add(player);
                                 player.sendChunk(x, z, subChunkCount, payload, this.getDimension());
                             }
                         } else {
                             if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
+                            if (!dispatch.ownsSlot(i)) continue;
                             dispatch.attempted.add(player);
                             player.sendChunk(x, z, subChunkCount, payload, this.getDimension());
                         }
@@ -5414,10 +5464,13 @@ public class Level implements ChunkManager, Metadatable {
                 } catch (RuntimeException | Error failure) {
                     this.removeAcceptedChunkRecipients(protocol, index, queue, recipients, dispatch, failure);
                     throw failure;
+                } finally {
+                    this.activeChunkDispatch = dispatch.parent;
                 }
+                this.completeChunkRequest(protocol, index, recipients, dispatch);
+            } else {
+                this.completeChunkRequest(protocol, index, recipients, null);
             }
-
-            this.completeChunkRequest(protocol, index, recipients);
         }
     }
 
