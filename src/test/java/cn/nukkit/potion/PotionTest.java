@@ -399,7 +399,8 @@ class PotionTest {
             44,44,1,33,0,3600
             45,45,1,34,0,3600
             46,46,1,35,0,3600
-            47,-1,-1,-1,-1,-1
+            47,47,1,38,0,900
+            48,48,1,38,0,1800
             """)
     void otherRegistryEntriesAndEffectsRetainSelectedNativeSnapshot(int id, int registeredId, int level,
             int effectId, int amplifier, int duration) {

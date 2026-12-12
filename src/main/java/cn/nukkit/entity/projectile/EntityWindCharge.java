@@ -1,5 +1,6 @@
 package cn.nukkit.entity.projectile;
 
+import cn.nukkit.Player;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.EntityLiving;
 import cn.nukkit.event.entity.EntityDamageByEntityEvent;
@@ -129,6 +130,12 @@ public class EntityWindCharge extends EntityProjectile {
         knockback.z -= (this.getZ() - entity.getZ()) * getKnockbackStrength();
 
         entity.setMotion(knockback);
+
+        // 与原版一致：被风弹弹起的玩家只结算冲击点以下的摔落
+        // Vanilla parity: a player launched by a wind charge only takes fall damage below the burst height
+        if (entity instanceof Player player) {
+            player.setIgnoreFallDamageFromCurrentImpulse(entity.y);
+        }
     }
 
     @Override
