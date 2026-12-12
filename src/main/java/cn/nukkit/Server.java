@@ -3863,6 +3863,7 @@ public class Server {
         Entity.registerEntity("Egg", EntityEgg.class);
         Entity.registerEntity("SmallFireBall", EntitySmallFireBall.class);
         Entity.registerEntity("IceBomb", EntityIceBomb.class);
+        Entity.registerEntity("IceBall", EntityIceBall.class);
         // 和原版名称不一样，已弃用
         // The name is different from the vanilla version and has been deprecated
         Entity.registerEntity("BlazeFireBall", EntityBlazeFireBall.class);
@@ -3919,6 +3920,7 @@ public class Server {
         Entity.registerEntity("Creaking", EntityCreaking.class);
         Entity.registerEntity("Parched", EntityParched.class);
         Entity.registerEntity("ZombieNautilus", EntityZombieNautilus.class);
+        Entity.registerEntity("Frostbite", EntityFrostbite.class);
         Entity.registerEntity("ElderGuardianGhost", EntityElderGuardianGhost.class);
         //Passive
         Entity.registerEntity("Bat", EntityBat.class);
