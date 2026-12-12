@@ -52,6 +52,8 @@ class ExplosionUpdateMembershipTest {
         when(level.getNearbyEntities(any(AxisAlignedBB.class), nullable(Entity.class)))
                 .thenReturn(new Entity[0]);
         when(level.getVibrationManager()).thenReturn(mock(VibrationManager.class));
+        when(level.setBlock(any(Vector3.class), anyInt(), any(Block.class))).thenReturn(true);
+        when(level.setBlockAtLayer(anyInt(), anyInt(), anyInt(), anyInt(), eq(Block.AIR), eq(0))).thenReturn(true);
 
         Set<Block> affected = new LinkedHashSet<>();
         affected.add(at(level, -1, 0, 0, 0));
@@ -115,7 +117,9 @@ class ExplosionUpdateMembershipTest {
             verify(level, times(affected.size())).setBlock(any(Vector3.class), anyInt(), any(Block.class));
             verify(level, times(visited.size())).getBlock(any(Vector3.class), eq(1));
         } else {
-            verify(level, times(affected.size())).setBlockAt(anyInt(), anyInt(), anyInt(), eq(Block.AIR));
+            verify(level, times(affected.size())).setBlockAtLayer(anyInt(), anyInt(), anyInt(), anyInt(),
+                    eq(Block.AIR), eq(0));
+            verify(level).setBlockAtLayer(10, 0, 10, 1, Block.AIR, 0);
         }
     }
 
