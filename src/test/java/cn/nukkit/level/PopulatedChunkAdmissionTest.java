@@ -49,6 +49,7 @@ class PopulatedChunkAdmissionTest {
         field.set(level, value);
         if (name.equals("chunkPopulationQueue")) {
             field(level, "chunkLightRetries", new Long2ObjectOpenHashMap<>());
+            field(level, "chunkGenerationQueue", new Long2ObjectOpenHashMap<>());
         }
     }
 
@@ -180,6 +181,7 @@ class PopulatedChunkAdmissionTest {
         ServerScheduler scheduler = mock(ServerScheduler.class);
         when(server.getScheduler()).thenReturn(scheduler);
         when(server.getLogger()).thenReturn(mock(MainLogger.class));
+        when(server.isPrimaryThread()).thenReturn(true);
         field(level, "server", server);
         Long2ObjectOpenHashMap<Boolean> queue = new Long2ObjectOpenHashMap<>();
         Long2LongOpenHashMap locks = new Long2LongOpenHashMap();
@@ -208,6 +210,10 @@ class PopulatedChunkAdmissionTest {
         doThrow(new IllegalStateException("light boom")).when(chunk).populateSkyLight();
         when(chunk.getX()).thenReturn(3);
         when(chunk.getZ()).thenReturn(5);
+        when(chunk.beginLightPopulation()).thenReturn(true);
+        BaseFullChunk lightCopy = mock(BaseFullChunk.class);
+        when(chunk.clone()).thenReturn(lightCopy);
+        doThrow(new IllegalStateException("light boom")).when(lightCopy).populateSkyLight();
         when(chunk.isGenerated()).thenReturn(true);
         doReturn(chunk).when(level).getChunk(anyInt(), anyInt(), eq(true));
         doReturn(chunk).when(level).getChunkIfLoaded(3, 5);
@@ -242,6 +248,8 @@ class PopulatedChunkAdmissionTest {
         Server server = mock(Server.class);
         ServerScheduler scheduler = mock(ServerScheduler.class);
         when(server.getScheduler()).thenReturn(scheduler);
+        when(server.getLogger()).thenReturn(mock(MainLogger.class));
+        when(server.isPrimaryThread()).thenReturn(true);
         field(level, "server", server);
         Long2ObjectOpenHashMap<Boolean> queue = new Long2ObjectOpenHashMap<>();
         Long2LongOpenHashMap locks = new Long2LongOpenHashMap();
@@ -257,6 +265,10 @@ class PopulatedChunkAdmissionTest {
 
         BaseFullChunk chunk = mock(BaseFullChunk.class);
         when(chunk.isPopulated()).thenReturn(true);
+        when(chunk.getX()).thenReturn(3);
+        when(chunk.getZ()).thenReturn(5);
+        when(chunk.beginLightPopulation()).thenReturn(true);
+        when(chunk.clone()).thenReturn(mock(BaseFullChunk.class));
         doReturn(chunk).when(level).getChunkIfLoaded(3, 5);
         level.scheduleChunkLightRetry(3, 5, chunk);
 
@@ -278,9 +290,11 @@ class PopulatedChunkAdmissionTest {
         ServerScheduler scheduler = mock(ServerScheduler.class);
         when(server.getScheduler()).thenReturn(scheduler);
         when(server.getLogger()).thenReturn(mock(MainLogger.class));
+        when(server.isPrimaryThread()).thenReturn(true);
         when(level.getId()).thenReturn(7);
         when(server.getLevel(7)).thenReturn(level);
         field(level, "server", server);
+        field(level, "provider", mock(LevelProvider.class));
         Long2ObjectOpenHashMap<Boolean> queue = new Long2ObjectOpenHashMap<>();
         Long2LongOpenHashMap locks = new Long2LongOpenHashMap();
         queue.put(Level.chunkHash(3, 5), Boolean.FALSE);
@@ -298,6 +312,7 @@ class PopulatedChunkAdmissionTest {
         when(chunk.getX()).thenReturn(3);
         when(chunk.getZ()).thenReturn(5);
         when(chunk.isPopulated()).thenReturn(true);
+        when(chunk.beginLightPopulation()).thenReturn(true);
         when(chunk.clone()).thenReturn(copy);
         doThrow(new IllegalStateException("light boom")).when(copy).populateSkyLight();
         doReturn(chunk).when(level).getChunkIfLoaded(3, 5);
@@ -438,7 +453,7 @@ class PopulatedChunkAdmissionTest {
         LightPopulationTask retry = fixture.startLightRecovery(3, 5);
         BaseFullChunk source = fixture.chunk(3, 5);
         retry.onRun();
-        when(source.getModificationVersion()).thenReturn(1L);
+        when(source.getMutationRevision()).thenReturn(1L);
 
         retry.onCompletion(fixture.server);
 
@@ -497,11 +512,13 @@ class PopulatedChunkAdmissionTest {
         PopulationFixture() throws Exception {
             when(server.getScheduler()).thenReturn(scheduler);
             when(server.getLogger()).thenReturn(mock(MainLogger.class));
+            when(server.isPrimaryThread()).thenReturn(true);
             when(server.getLevel(level.getId())).thenReturn(level);
             when(server.getPluginManager()).thenReturn(mock(cn.nukkit.plugin.PluginManager.class));
             field(level, "server", server);
             field(level, "provider", provider);
             field(level, "providerLock", new ReentrantReadWriteLock());
+            doAnswer(call -> chunks.get(call.getArgument(0))).when(provider).getLoadedChunk(anyLong());
             field(level, "chunkPopulationQueue", new Long2ObjectOpenHashMap<Boolean>());
             field(level, "chunkPopulationLock", new Long2LongOpenHashMap());
             field(level, "chunkGenerationQueue", new Long2ObjectOpenHashMap<Boolean>());
@@ -527,6 +544,8 @@ class PopulatedChunkAdmissionTest {
                 BaseFullChunk chunk = mock(BaseFullChunk.class);
                 when(chunk.getX()).thenReturn(x);
                 when(chunk.getZ()).thenReturn(z);
+                when(chunk.beginLightPopulation()).thenReturn(true);
+                when(chunk.getProvider()).thenReturn(provider);
                 return chunk;
             });
         }
@@ -543,6 +562,10 @@ class PopulatedChunkAdmissionTest {
             when(lit.getProvider()).thenReturn(provider);
             when(source.clone()).thenReturn(lit);
             when(lit.clone()).thenReturn(lit);
+            doAnswer(call -> {
+                when(source.isLightPopulated()).thenReturn(true);
+                return null;
+            }).when(source).applyLightingFrom(lit);
             level.scheduleChunkLightRetry(x, z, source);
             return (LightPopulationTask) tasks.get(tasks.size() - 1);
         }

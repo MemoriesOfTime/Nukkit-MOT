@@ -32,13 +32,18 @@ class LightPopulationTaskTest {
     private void setUp() {
         when(server.getScheduler()).thenReturn(scheduler);
         when(server.getLogger()).thenReturn(mock(MainLogger.class));
+        when(server.isPrimaryThread()).thenReturn(true);
         when(level.getId()).thenReturn(7);
+        when(level.getServer()).thenReturn(server);
+        when(level.getProvider()).thenReturn(mock(cn.nukkit.level.format.LevelProvider.class));
+        when(level.getChunkLoaders(3, 5)).thenReturn(new ChunkLoader[0]);
         when(server.getLevel(7)).thenReturn(level);
         when(level.isChunkLightRetryCurrent(3, 5, populationReceipt)).thenReturn(true);
 
         source = mock(BaseFullChunk.class);
         when(source.getX()).thenReturn(3);
         when(source.getZ()).thenReturn(5);
+        when(source.beginLightPopulation()).thenReturn(true);
         live = source;
         when(live.isPopulated()).thenReturn(true);
         when(level.getChunkIfLoaded(3, 5)).thenReturn(live);
@@ -67,21 +72,18 @@ class LightPopulationTaskTest {
     }
 
     @Test
-    void successfulLightPhaseMountsTheLitCopy() {
+    void successfulLightPhaseMergesLightingIntoTheLiveChunk() {
         setUp();
         BaseFullChunk copy = mock(BaseFullChunk.class);
-        BaseFullChunk lit = mock(BaseFullChunk.class);
         when(source.clone()).thenReturn(copy);
-        when(copy.clone()).thenReturn(lit);
-        when(lit.clone()).thenReturn(lit);
-        when(lit.getX()).thenReturn(3);
-        when(lit.getZ()).thenReturn(5);
 
         LightPopulationTask task = new LightPopulationTask(level, source);
         task.onRun();
         task.onCompletion(server);
 
-        verify(level).generateChunkCallback(eq(3), eq(5), same(lit), eq(true));
+        verify(source).applyLightingFrom(same(copy));
+        verify(level).resumeBlockLightAtChunkBoundary(same(source));
+        verify(level, never()).generateChunkCallback(anyInt(), anyInt(), any(), anyBoolean());
         verify(scheduler, never()).scheduleDelayedTask(any(), any(), anyInt());
     }
 
@@ -89,18 +91,16 @@ class LightPopulationTaskTest {
     void populationRetryAnnouncesTheColumnOnSuccess() {
         setUp();
         BaseFullChunk copy = mock(BaseFullChunk.class);
-        BaseFullChunk lit = mock(BaseFullChunk.class);
         when(source.clone()).thenReturn(copy);
-        when(copy.clone()).thenReturn(lit);
-        when(lit.clone()).thenReturn(lit);
-        when(lit.getX()).thenReturn(3);
-        when(lit.getZ()).thenReturn(5);
+        when(level.completeChunkLightRetry(3, 5, source, populationReceipt)).thenReturn(true);
 
         LightPopulationTask task = new LightPopulationTask(level, source, populationReceipt);
         task.onRun();
         task.onCompletion(server);
 
-        verify(level).completeChunkLightRetry(3, 5, lit, populationReceipt);
+        verify(source).applyLightingFrom(same(copy));
+        verify(level).completeChunkLightRetry(3, 5, source, populationReceipt);
+        verify(level).resumeBlockLightAtChunkBoundary(same(source));
     }
 
     @Test
@@ -215,19 +215,11 @@ class LightPopulationTaskTest {
     }
 
     @Test
-    void unmountableLitCopyPausesTheRetry() {
+    void uncapturableSnapshotPausesTheRetry() {
         setUp();
-        BaseFullChunk copy = mock(BaseFullChunk.class);
-        BaseFullChunk lit = mock(BaseFullChunk.class);
-        when(source.clone()).thenReturn(copy);
-        when(copy.clone()).thenReturn(lit);
-        when(lit.clone()).thenReturn(null);
-        when(lit.getX()).thenReturn(3);
-        when(lit.getZ()).thenReturn(5);
+        when(source.clone()).thenReturn(null);
 
-        LightPopulationTask task = new LightPopulationTask(level, source, populationReceipt);
-        task.onRun();
-        task.onCompletion(server);
+        LightPopulationTask.schedule(level, source, populationReceipt);
 
         verify(level, never()).generateChunkCallback(anyInt(), anyInt(), any(), anyBoolean());
         verify(level).pauseChunkLightRetry(3, 5, populationReceipt);
