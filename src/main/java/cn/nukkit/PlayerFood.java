@@ -54,12 +54,6 @@ public class PlayerFood {
             foodLevel = 0;
         }
 
-        if (foodLevel <= 6 && !(this.foodLevel <= 6)) {
-            if (this.player.isSprinting()) {
-                this.player.setSprinting(false);
-            }
-        }
-
         PlayerFoodLevelChangeEvent ev = new PlayerFoodLevelChangeEvent(this.player, foodLevel, saturationLevel);
         this.player.getServer().getPluginManager().callEvent(ev);
         if (ev.isCancelled()) {
@@ -72,7 +66,11 @@ public class PlayerFood {
             if (fsl > foodLevel0) fsl = foodLevel0;
             this.foodSaturationLevel = fsl;
         }
+        int previousFoodLevel = this.foodLevel;
         this.foodLevel = foodLevel0;
+        if (this.player.isFoodEnabled() && previousFoodLevel > 6 && this.foodLevel <= 6 && this.player.isSprinting()) {
+            this.player.setSprinting(false);
+        }
         this.sendFoodLevel();
     }
 
