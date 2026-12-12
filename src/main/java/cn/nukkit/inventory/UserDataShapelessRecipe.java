@@ -21,6 +21,15 @@ public class UserDataShapelessRecipe extends ShapelessRecipe {
         super(recipeId, priority, result, ingredients);
     }
 
+    public static void applyInputNbt(Item output, Collection<Item> inputs) {
+        for (Item input : inputs) {
+            if (input != null && !input.isNull() && input.hasCompoundTag()) {
+                output.setCompoundTag(input.getCompoundTag().clone());
+                return;
+            }
+        }
+    }
+
     @Override
     public RecipeType getType() {
         return RecipeType.SHULKER_BOX;
