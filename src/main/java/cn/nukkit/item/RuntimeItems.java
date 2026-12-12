@@ -64,7 +64,9 @@ public class RuntimeItems {
             // on, and nothing ever rebuilds it. Fail loudly instead of poisoning the cache.
             throw new IllegalStateException("RuntimeItems are not initialized yet");
         }
-        return MAPPINGS.computeIfAbsent(anchor, gv -> new RuntimeItemMapping(mappingEntries, gv));
+        // Startup registers custom items before the final encode. A reader can still
+        // obtain a complete palette earlier through getItemPalette().
+        return MAPPINGS.computeIfAbsent(anchor, gv -> new RuntimeItemMapping(mappingEntries, gv, true));
     }
 
     /**
