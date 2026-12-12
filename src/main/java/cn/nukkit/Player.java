@@ -343,6 +343,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     private boolean hasSpawnChunks;
     /** 主线程独占，保持视野与距离顺序 / Main-thread owned; preserves FOV and distance order. */
     protected final LongLinkedOpenHashSet loadQueue = new LongLinkedOpenHashSet();
+    private LongOpenHashSet chunkKeysScratch;
+    private int chunkKeysScratchTableSize;
     /** 重试队列上限：超限丢弃，由重排窗口按 usedChunks 重建候选 / Retry queue cap: over-cap entries drop and the reorder window rebuilds candidates from usedChunks. */
     static final int MAX_PENDING_CHUNK_RETRIES = 256;
     private final Queue<ChunkRetry> pendingChunkRetries = newPendingRetryQueue();
@@ -1888,7 +1890,17 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         this.lastOrderYaw = this.yaw;
 
         loadQueue.clear();
-        LongSet lastChunk = snapshotUsedChunkKeys();
+        int usedSize = this.usedChunks.size();
+        int tableSize = it.unimi.dsi.fastutil.HashCommon.arraySize(usedSize, it.unimi.dsi.fastutil.Hash.DEFAULT_LOAD_FACTOR);
+        // Keep the table size of a fresh snapshot, since it affects unload iteration order.
+        LongOpenHashSet lastChunk = this.chunkKeysScratch;
+        this.chunkKeysScratch = null;
+        if (lastChunk == null || this.chunkKeysScratchTableSize != tableSize) {
+            lastChunk = new LongOpenHashSet(usedSize);
+        }
+        this.populateUsedChunkKeys(lastChunk);
+        boolean reusableKeys = tableSize <= 1024 && lastChunk.size() <= it.unimi.dsi.fastutil.HashCommon.maxFill(
+                tableSize, it.unimi.dsi.fastutil.Hash.DEFAULT_LOAD_FACTOR);
 
         int centerX = (int) this.x >> 4;
         int centerZ = (int) this.z >> 4;
@@ -1965,17 +1977,27 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             }
         }
 
+        if (reusableKeys) {
+            lastChunk.clear();
+            this.chunkKeysScratchTableSize = tableSize;
+            this.chunkKeysScratch = lastChunk;
+        }
         return true;
     }
 
-    private LongSet snapshotUsedChunkKeys() {
-        if (this.usedChunks instanceof Long2ObjectNonBlockingMap<?> chunks) {
-            return new LongOpenHashSet(chunks.keySet());
+    private void populateUsedChunkKeys(LongOpenHashSet target) {
+        if (this.usedChunks instanceof Long2ObjectNonBlockingMap<?> chunks
+                && chunks.getClass() == Long2ObjectNonBlockingMap.class) {
+            LongIterator keys = chunks.fastKeyIterator();
+            while (keys.hasNext()) target.add(keys.nextLong());
+        } else if (this.usedChunks instanceof Long2ObjectMap<?> chunks) {
+            LongIterator keys = chunks.keySet().iterator();
+            while (keys.hasNext()) target.add(keys.nextLong());
+        } else {
+            for (Long key : this.usedChunks.keySet()) {
+                target.add(key.longValue());
+            }
         }
-        if (this.usedChunks instanceof Long2ObjectMap<?> chunks) {
-            return new LongOpenHashSet(chunks.keySet());
-        }
-        return new LongOpenHashSet(this.usedChunks.keySet());
     }
 
     private void sendChunkPublisherUpdate(NetworkChunkPublisherUpdatePacket packet) {
