@@ -410,6 +410,15 @@ public class RakNetPlayerSession extends SimpleChannelInboundHandler<RakMessage>
     }
 
     public InboundDrain serverTick(int packetBudget, long byteBudget) {
+        return this.drainInbound(packetBudget, byteBudget, null);
+    }
+
+    /** Main-thread fast path. Publish counts only after all packet handlers have returned. */
+    public void serverTick(int packetBudget, long byteBudget, InboundDrainCursor out) {
+        this.drainInbound(packetBudget, byteBudget, java.util.Objects.requireNonNull(out));
+    }
+
+    private InboundDrain drainInbound(int packetBudget, long byteBudget, InboundDrainCursor out) {
         DataPacket packet;
         int handled = 0;
         long handledBytes = 0L;
@@ -435,6 +444,11 @@ public class RakNetPlayerSession extends SimpleChannelInboundHandler<RakMessage>
                 && this.queuedInboundPackets.get() <= INBOUND_LOW_WATER_PACKETS
                 && this.queuedInboundBytes.get() <= INBOUND_LOW_WATER_BYTES) {
             this.inboundThrottled = false;
+        }
+        if (out != null) {
+            out.packets = handled;
+            out.bytes = handledBytes;
+            return InboundDrain.EMPTY;
         }
         return handled == 0 ? InboundDrain.EMPTY : new InboundDrain(handled, handledBytes);
     }
@@ -985,6 +999,12 @@ public class RakNetPlayerSession extends SimpleChannelInboundHandler<RakMessage>
 
     public record InboundDrain(int packets, long bytes) {
         static final InboundDrain EMPTY = new InboundDrain(0, 0L);
+    }
+
+    /** Reused by the main thread across sessions in a single transport. */
+    public static final class InboundDrainCursor {
+        public int packets;
+        public long bytes;
     }
 
     /** Called only on the event loop. Never decrypt retained payloads a second time. */
