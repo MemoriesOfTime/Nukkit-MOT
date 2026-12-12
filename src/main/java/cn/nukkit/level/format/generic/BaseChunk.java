@@ -180,6 +180,8 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
             setChanged();
             return previous;
         } finally {
+            // The writer may have waited for a section lock after its earlier dirty mark.
+            this.invalidateNetworkSnapshot();
             removeInvalidTile(x, y, z);
         }
     }
@@ -192,8 +194,11 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
     @Override
     public boolean setFullBlockId(int x, int y, int z, int layer, int fullId) {
         int Y = y >> 4;
+        if (fullId == 0 && canSkipEmptyAirWrite(Y)) {
+            removeInvalidTile(x, y, z);
+            return false;
+        }
         try {
-            if (fullId == 0 && canSkipEmptyAirWrite(Y)) return false;
             setChanged();
             boolean changed = this.getSection(Y).setFullBlockId(x, y & 0x0f, z, layer, fullId);
             this.updateBorderBlockBits(x, y, z, layer, fullId >> Block.DATA_BITS);
@@ -205,6 +210,8 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
             setChanged();
             return changed;
         } finally {
+            // The writer may have waited for a section lock after its earlier dirty mark.
+            this.invalidateNetworkSnapshot();
             removeInvalidTile(x, y, z);
         }
     }
@@ -217,8 +224,11 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
     @Override
     public boolean setBlockAtLayer(int x, int y, int z, int layer, int blockId, int meta) {
         int Y = y >> 4;
+        if (blockId == 0 && canSkipEmptyAirWrite(Y)) {
+            removeInvalidTile(x, y, z);
+            return false;
+        }
         try {
-            if (blockId == 0 && canSkipEmptyAirWrite(Y)) return false;
             setChanged();
             boolean changed = this.getSection(Y).setBlockAtLayer(x, y & 0x0f, z, layer, blockId, meta);
             this.updateBorderBlockBits(x, y, z, layer, blockId);
@@ -230,6 +240,8 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
             setChanged();
             return changed;
         } finally {
+            // The writer may have waited for a section lock after its earlier dirty mark.
+            this.invalidateNetworkSnapshot();
             removeInvalidTile(x, y, z);
         }
     }
@@ -252,6 +264,8 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
             this.updateBorderBlockBits(x, y, z, layer, id);
             setChanged();
         } finally {
+            // The writer may have waited for a section lock after its earlier dirty mark.
+            this.invalidateNetworkSnapshot();
             removeInvalidTile(x, y, z);
         }
     }
@@ -292,6 +306,8 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
             this.getSection(Y).setBlockData(x, y & 0x0f, z, layer, data);
             setChanged();
         } finally {
+            // The writer may have waited for a section lock after its earlier dirty mark.
+            this.invalidateNetworkSnapshot();
             removeInvalidTile(x, y, z);
         }
     }
