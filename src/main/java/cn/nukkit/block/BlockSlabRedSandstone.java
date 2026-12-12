@@ -1,8 +1,10 @@
 package cn.nukkit.block;
 
+import cn.nukkit.GameVersion;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemBlock;
 import cn.nukkit.item.ItemTool;
+import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.utils.BlockColor;
 
 /**
@@ -27,6 +29,11 @@ public class BlockSlabRedSandstone extends BlockSlab {
     @Override
     public int getId() {
         return RED_SANDSTONE_SLAB;
+    }
+
+    @Override
+    public boolean isStateSupportedOn(GameVersion version) {
+        return version.getProtocol() >= ProtocolInfo.v1_2_0 || (this.getDamage() & 0x07) <= PURPUR;
     }
 
     private static final String[] NAMES = new String[]{
