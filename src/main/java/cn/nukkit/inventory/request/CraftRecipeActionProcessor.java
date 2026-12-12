@@ -97,7 +97,7 @@ public class CraftRecipeActionProcessor implements ItemStackRequestActionProcess
         Item recipeResult = recipe instanceof MultiRecipe ? null : recipe.getResult();
         if (recipeResult != null) {
             if (recipe instanceof UserDataShapelessRecipe) {
-                applyInputNbt(recipeResult, collectCraftingInputList(player));
+                UserDataShapelessRecipe.applyInputNbt(recipeResult, collectCraftingInputList(player));
             }
             recipeResult = fireCraftItemEvent(player, recipe, recipeResult);
             if (recipeResult == null) {
@@ -184,7 +184,7 @@ public class CraftRecipeActionProcessor implements ItemStackRequestActionProcess
                 PlayerUIComponent.CREATED_ITEM_OUTPUT_UI_SLOT,
                 output.getCount(), output.getStackNetId(),
                 output.hasCustomName() ? output.getCustomName() : "",
-                output.getDamage(), ""
+                ItemStackRequestActionProcessor.durabilityCorrection(output), ""
         );
         return context.success(List.of(new ItemStackResponseContainer(
                 ContainerSlotType.CREATED_OUTPUT,
@@ -384,7 +384,7 @@ public class CraftRecipeActionProcessor implements ItemStackRequestActionProcess
                 PlayerUIComponent.CREATED_ITEM_OUTPUT_UI_SLOT,
                 output.getCount(), output.getStackNetId(),
                 output.hasCustomName() ? output.getCustomName() : "",
-                output.getDamage(), ""
+                ItemStackRequestActionProcessor.durabilityCorrection(output), ""
         );
         return context.success(List.of(new ItemStackResponseContainer(
                 ContainerSlotType.CREATED_OUTPUT,
@@ -438,18 +438,6 @@ public class CraftRecipeActionProcessor implements ItemStackRequestActionProcess
             }
         }
         return items;
-    }
-
-    /**
-     * Copies the NBT of the first NBT-carrying input onto the output, so {@link UserDataShapelessRecipe} dyeing keeps container contents.
-     */
-    static void applyInputNbt(Item output, List<Item> inputs) {
-        for (Item inputItem : inputs) {
-            if (inputItem != null && !inputItem.isNull() && inputItem.hasCompoundTag()) {
-                output.setCompoundTag(inputItem.getCompoundTag());
-                return;
-            }
-        }
     }
 
     private static CraftingGrid getActiveCraftingGrid(Player player) {
@@ -816,7 +804,7 @@ public class CraftRecipeActionProcessor implements ItemStackRequestActionProcess
                 PlayerUIComponent.CREATED_ITEM_OUTPUT_UI_SLOT,
                 output.getCount(), output.getStackNetId(),
                 output.hasCustomName() ? output.getCustomName() : "",
-                output.getDamage(), ""
+                ItemStackRequestActionProcessor.durabilityCorrection(output), ""
         );
         return context.success(List.of(new ItemStackResponseContainer(
                 ContainerSlotType.CREATED_OUTPUT,

@@ -218,7 +218,6 @@ public class RepairItemTransaction extends InventoryTransaction {
                 }
 
                 Int2IntMap enchantments = new Int2IntOpenHashMap();
-                enchantments.defaultReturnValue(-1);
                 for (Enchantment enchantment : this.inputItem.getEnchantments()) {
                     enchantments.put(enchantment.getId(), enchantment.getLevel());
                 }
@@ -283,7 +282,8 @@ public class RepairItemTransaction extends InventoryTransaction {
                 }
 
                 for (Enchantment enchantment : outputEnchantments) {
-                    if (enchantments.get(enchantment.getId()) != enchantment.getLevel()) {
+                    int id = enchantment.getId();
+                    if (!enchantments.containsKey(id) || enchantments.remove(id) != enchantment.getLevel()) {
                         source.getServer().getLogger().debug("failed: enchantment level");
                         return false;
                     }

@@ -9,7 +9,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.function.Consumer;
 
-/** Operation-owned scratch storage for the built-in synchronous compression providers. */
+/** Frames outgoing packets with reusable scratch storage for built-in synchronous compression. */
 final class PacketBatcher {
     static final int MAX_BATCH_BYTES = 3 * 1024 * 1024;
     // One idle scratch per thread: retained memory <= thread count * (3 MiB + one varint).
@@ -75,7 +75,7 @@ final class PacketBatcher {
                     source = packet.getBuffer();
                     length = source.length;
                 }
-                if (batched.getCount() + length > MAX_BATCH_BYTES) {
+                if (shouldFlushBatch(batched, length)) {
                     // The old path snapshots this packet BEFORE the preceding batch is sent.
                     // Keep that ownership boundary even when a send callback reenters or edits it.
                     if (borrowed) source = Arrays.copyOf(source, length);
@@ -84,13 +84,41 @@ final class PacketBatcher {
                 }
                 append(batched, source, length);
             }
-            send.accept(batched);
+            if (batched.getCount() > 0) {
+                send.accept(batched);
+            }
         } finally {
             batched.reset();
             if (batched.getBufferUnsafe().length <= MAX_RETAINED_BYTES && scratch.idle == null) {
                 scratch.idle = batched;
             }
         }
+    }
+
+    static void sendWithFreshBuffers(Collection<DataPacket> packets, Consumer<BinaryStream> send) {
+        // 插件压缩器可能保留批次缓冲区。 A plugin compressor may retain its input buffer.
+        BinaryStream batched = new BinaryStream();
+        for (DataPacket packet : packets) {
+            if (packet instanceof BatchPacket) {
+                throw new IllegalArgumentException("Cannot batch BatchPacket");
+            }
+            packet.tryEncode();
+            byte[] buf = packet.getBuffer();
+            if (shouldFlushBatch(batched, buf.length)) {
+                send.accept(batched);
+                batched = new BinaryStream();
+            }
+            batched.putUnsignedVarInt(buf.length);
+            batched.put(buf);
+        }
+        if (batched.getCount() > 0) {
+            send.accept(batched);
+        }
+    }
+
+    private static boolean shouldFlushBatch(BinaryStream batched, int nextPacketBytes) {
+        int batchBytes = batched.getCount();
+        return batchBytes > 0 && nextPacketBytes > MAX_BATCH_BYTES - batchBytes;
     }
 
     private static void append(BinaryStream stream, byte[] source, int length) {
