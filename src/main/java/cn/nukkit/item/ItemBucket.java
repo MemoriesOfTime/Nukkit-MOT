@@ -346,6 +346,10 @@ public class ItemBucket extends Item {
     @Override
     public boolean isSupportedOn(GameVersion protocolId) {
         int damage = this.getDamage();
+        if (protocolId.getProtocol() < ProtocolInfo.v1_2_0) {
+            return damage == EMPTY_BUCKET || damage == MILK_BUCKET
+                    || damage == WATER_BUCKET || damage == LAVA_BUCKET;
+        }
         if (damage <= 10) {
             return true;
         }
