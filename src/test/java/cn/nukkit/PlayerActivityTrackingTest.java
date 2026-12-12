@@ -61,7 +61,8 @@ class PlayerActivityTrackingTest {
             ProtocolInfo.v1_21_50,
             ProtocolInfo.v1_26_40,
             ProtocolInfo.v1_26_50_27,
-            ProtocolInfo.v1_26_60
+            ProtocolInfo.v1_26_60,
+            ProtocolInfo.v1_26_70
     })
     void decodedAuthInputSeparatesPassivePhysicsFlagsFromHumanControls(int protocol) {
         EnumSet<AuthInputAction> passive = EnumSet.of(
@@ -87,7 +88,9 @@ class PlayerActivityTrackingTest {
         }
         if (protocol >= ProtocolInfo.v1_26_40) {
             passive.add(AuthInputAction.SNEAK_CURRENT_RAW);
-            passive.add(AuthInputAction.INTERNAL_UPDATE);
+            if (protocol < ProtocolInfo.v1_26_70) {
+                passive.add(AuthInputAction.SWAP_OFFHAND);
+            }
         }
 
         PlayerAuthInputPacket passivePacket = decodeAuthInput(protocol, passive, 0f, 0f, 0f, 0f);

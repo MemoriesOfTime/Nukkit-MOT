@@ -778,13 +778,23 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
      * NPC dialog, or data-driven UI screen tracked by the server.
      */
     public boolean hasActiveUiScreen() {
-        return this.inventoryOpen
+        if (this.inventoryOpen
                 || this.topWindow != null
                 || this.formOpen
-                || (this.playerHandle != null
-                    && (!this.playerHandle.getFormWindows().isEmpty()
-                        || !this.playerHandle.getDialogWindows().asMap().isEmpty()))
-                || DataDrivenScreen.getActiveScreen(this) != null;
+                || DataDrivenScreen.getActiveScreen(this) != null) {
+            return true;
+        }
+        if (this.playerHandle != null) {
+            if (!this.playerHandle.getFormWindows().isEmpty()) {
+                return true;
+            }
+            var dialogs = this.playerHandle.getDialogWindows();
+            if (dialogs != null && !dialogs.asMap().isEmpty()) {
+                dialogs.cleanUp();
+                return !dialogs.asMap().isEmpty();
+            }
+        }
+        return false;
     }
 
     public boolean updateInventoryOptionsPacked(int packed) {
