@@ -3730,6 +3730,7 @@ public class Level implements ChunkManager, Metadatable {
         int maxX = NukkitMath.floorDouble((bb.getMaxX() + 2) * 0.0625);
         int minZ = NukkitMath.floorDouble((bb.getMinZ() - 2) * 0.0625);
         int maxZ = NukkitMath.floorDouble((bb.getMaxZ() + 2) * 0.0625);
+        Player first = null;
         ArrayList<Player> found = null;
         for (int x = minX; x <= maxX; ++x) {
             for (int z = minZ; z <= maxZ; ++z) {
@@ -3745,13 +3746,21 @@ public class Level implements ChunkManager, Metadatable {
                     if (player.boundingBox.intersectsWith(bb)) {
                         // A custom player's callbacks can change the animal's targeting mode.
                         if (player.getClass() != Player.class) return null;
-                        if (found == null) found = new ArrayList<>();
-                        found.add(player);
+                        if (first == null) {
+                            first = player;
+                        } else {
+                            if (found == null) {
+                                found = new ArrayList<>(4);
+                                found.add(first);
+                            }
+                            found.add(player);
+                        }
                     }
                 }
             }
         }
-        NearbyPlayerTargets players = found == null ? NearbyPlayerTargets.EMPTY : new NearbyPlayerTargets(found);
+        NearbyPlayerTargets players = first == null ? NearbyPlayerTargets.EMPTY
+                : new NearbyPlayerTargets(found == null ? List.of(first) : found);
         this.nearbyEntitiesCache.put(id, players);
         entityNearbyCacheDirty.invalidate(chunkHash);
         return players;
