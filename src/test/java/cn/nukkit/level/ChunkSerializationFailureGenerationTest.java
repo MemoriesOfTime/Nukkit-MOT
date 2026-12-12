@@ -70,11 +70,14 @@ class ChunkSerializationFailureGenerationTest {
             assertEquals(2L, f.generations.get(INDEX));
 
             f.work.remove().run();
-            f.level.doTick(204);
+            f.level.drainFailedChunkRequests();
             assertFalse(f.tasks().contains(INDEX), "current failure still permits a fresh request");
             assertFalse(f.starts().containsKey(INDEX));
-            f.requestAt(205);
-            assertEquals(1, f.work.size(), "the failed current request can be resubmitted");
+            when(f.server.getTick()).thenReturn(204);
+            f.level.doTick(204);
+            assertEquals(1, f.work.size(), "the failed current request is autonomously resubmitted");
+            assertEquals(3L, f.generations.get(INDEX));
+            assertEquals(204L, f.starts().get(INDEX));
         }
     }
 
@@ -108,9 +111,13 @@ class ChunkSerializationFailureGenerationTest {
             f.requestAt(1);
             if (mode == Mode.ASYNC) f.work.remove().run();
             assertTrue(f.tasks().contains(INDEX), "worker must only enqueue failure");
-            f.level.doTick(2);
+            f.level.drainFailedChunkRequests();
             assertFalse(f.tasks().contains(INDEX));
             assertFalse(f.starts().containsKey(INDEX));
+            when(f.server.getTick()).thenReturn(2);
+            f.level.doTick(2);
+            assertEquals(2L, f.generations.get(INDEX), "retained pending demand retries autonomously on the next tick");
+            assertEquals(2L, f.starts().get(INDEX));
         }
     }
 
@@ -125,8 +132,10 @@ class ChunkSerializationFailureGenerationTest {
             f.requestAt(1);
             if (mode == Mode.ASYNC) f.work.remove().run();
             assertEquals(1, level.failures);
-            f.level.doTick(2);
+            f.level.drainFailedChunkRequests();
             assertFalse(f.tasks().contains(INDEX));
+            f.level.doTick(2);
+            assertEquals(2L, f.generations.get(INDEX));
         }
     }
 
@@ -135,9 +144,13 @@ class ChunkSerializationFailureGenerationTest {
         Fixture f = new Fixture(ProviderKind.ANVIL, Mode.ASYNC, mock(Level.class, CALLS_REAL_METHODS));
         f.acceptTimeoutRetry();
         f.level.onAsyncChunkRequestFailed(VERSION, X, Z);
-        f.level.doTick(203);
+        f.level.drainFailedChunkRequests();
         assertFalse(f.tasks().contains(INDEX));
         assertFalse(f.starts().containsKey(INDEX));
+        when(f.server.getTick()).thenReturn(203);
+        f.level.doTick(203);
+        assertEquals(3L, f.generations.get(INDEX));
+        assertEquals(203L, f.starts().get(INDEX));
     }
 
     private static void failSerialization(MockedStatic<NetworkChunkSerializer> serializer) {
