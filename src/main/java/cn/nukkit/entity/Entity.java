@@ -3790,7 +3790,7 @@ public abstract class Entity extends Location implements Metadatable {
         int py = this.getFloorY();
         int pz = this.getFloorZ();
         int top = this.level.getMaxBlockY();
-        // Skip only leading immutable native air sections; do not trust a stale heightmap.
+        // Scan native columns up to a section at a time without trusting the heightmap.
         // Custom bounds/offset getters and sections retain every original scalar callback.
         if (top >= py && (top & 15) == 15 && this.level.getClass() == Level.class
                 && this.chunk != null && this.chunk.getClass() == LevelDBChunk.class
@@ -3809,10 +3809,23 @@ public abstract class Entity extends Location implements Metadatable {
                     while (top >= py && top >= min && top >= Integer.MIN_VALUE + 16) {
                         // Match getSection(float); invalid indices must keep its diagnostic path.
                         int index = (int) (offset + (float) (top >> 4));
-                        if (sections == null || index < 0 || index >= sections.length
-                                || sections[index] == null || sections[index].getClass() != EmptyChunkSection.class) {
+                        if (sections == null || index < 0 || index >= sections.length) {
                             break;
                         }
+                        ChunkSection section = sections[index];
+                        if (section == null) break;
+                        if (section.getClass() == EmptyChunkSection.class) {
+                            top -= 16;
+                            continue;
+                        }
+                        if (section.getClass() != LevelDBChunkSection.class) break;
+                        int bottom = Math.max(Math.max(py, min), top - 15);
+                        Boolean covered = ((LevelDBChunkSection) section).tryHasNonAirInColumn(
+                                px & 15, pz & 15, bottom & 15, top & 15);
+                        if (covered == null || sections[index] != section || nativeChunk.getSections() != sections) {
+                            break;
+                        }
+                        if (covered) return false;
                         top -= 16;
                     }
                 }
