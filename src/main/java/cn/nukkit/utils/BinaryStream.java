@@ -1605,6 +1605,16 @@ public class BinaryStream {
         int auxValue = (((item.hasMeta() ? item.getDamage() : -1) & 0x7fff) << 8) | item.getCount();
         this.putVarInt(auxValue);
         byte[] nbt = item.getCompoundTag();
+        if (item instanceof ItemMap map) {
+            CompoundTag converted = ItemMap.withStringMapUuid(map.getNamedTag());
+            if (converted != null) {
+                try {
+                    nbt = NBTIO.write(converted, ByteOrder.LITTLE_ENDIAN);
+                } catch (IOException e) {
+                    throw new RuntimeException(e);
+                }
+            }
+        }
         this.putLShort(nbt.length);
         this.put(nbt);
         this.putVarInt(0); //CanPlaceOn entry count
