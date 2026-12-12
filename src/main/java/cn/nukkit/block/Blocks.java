@@ -1,14 +1,9 @@
 package cn.nukkit.block;
 
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
-
 import static cn.nukkit.block.Block.list;
 import static cn.nukkit.block.BlockID.*;
 
 public class Blocks {
-
-    private static final Logger log = LogManager.getLogger(Blocks.class);
 
     static {
         list[AIR] = BlockAir.class; //0
@@ -160,7 +155,7 @@ public class Blocks {
         list[LIGHT_WEIGHTED_PRESSURE_PLATE] = BlockWeightedPressurePlateLight.class; //147
         list[HEAVY_WEIGHTED_PRESSURE_PLATE] = BlockWeightedPressurePlateHeavy.class; //148
         list[UNPOWERED_COMPARATOR] = BlockRedstoneComparatorUnpowered.class; //149
-        list[POWERED_COMPARATOR] = BlockRedstoneComparatorPowered.class; //149
+        list[POWERED_COMPARATOR] = BlockRedstoneComparatorPowered.class; //150
         list[DAYLIGHT_DETECTOR] = BlockDaylightDetector.class; //151
         list[REDSTONE_BLOCK] = BlockRedstone.class; //152
         list[QUARTZ_ORE] = BlockOreQuartz.class; //153
@@ -220,8 +215,8 @@ public class Blocks {
         list[FROSTED_ICE] = BlockIceFrosted.class; //207
         list[END_ROD] = BlockEndRod.class; //208
         list[END_GATEWAY] = BlockEndGateway.class; //209
-        // 210 Allow in Education Edition
-        // 211 Deny in Education Edition
+        list[ALLOW] = BlockAllow.class; //210
+        list[DENY] = BlockDeny.class; //211
         list[BORDER_BLOCK] = BlockBorder.class; //212
         list[MAGMA] = BlockMagma.class; //213
         list[BLOCK_NETHER_WART_BLOCK] = BlockNetherWartBlock.class; //214
@@ -255,7 +250,7 @@ public class Blocks {
         list[CAMERA_BLOCK] = BlockCamera.class; //242
         list[PODZOL] = BlockPodzol.class; //243
         list[BEETROOT_BLOCK] = BlockBeetroot.class; //244
-        list[STONECUTTER] = BlockStonecutter.class; //244
+        list[STONECUTTER] = BlockStonecutter.class; //245
         list[GLOWING_OBSIDIAN] = BlockObsidianGlowing.class; //246
         list[NETHER_REACTOR] = BlockNetherReactor.class; //247
         list[INFO_UPDATE] = BlockInfoUpdate.class; //248
@@ -359,6 +354,7 @@ public class Blocks {
         list[LANTERN] = BlockLantern.class; //463
         list[CAMPFIRE_BLOCK] = BlockCampfire.class; //464
         list[LAVA_CAULDRON] = BlockCauldronLava.class; //465
+        list[JIGSAW] = BlockJigsaw.class; //466
         list[WOOD_BARK] = BlockWoodBark.class; //467
         list[COMPOSTER] = BlockComposter.class; //468
         list[LIT_BLAST_FURNACE] = BlockBlastFurnaceLit.class; //469
@@ -387,7 +383,6 @@ public class Blocks {
         list[SOUL_FIRE] = BlockSoulFire.class; //492
         list[NETHER_SPROUTS_BLOCK] = BlockNetherSprouts.class; //493
         list[TARGET] = BlockTarget.class; //494
-
         list[STRIPPED_CRIMSON_STEM] = BlockStemStrippedCrimson.class; //495
         list[STRIPPED_WARPED_STEM] = BlockStemStrippedWarped.class; //496
         list[CRIMSON_PLANKS] = BlockPlanksCrimson.class; //497
@@ -460,7 +455,8 @@ public class Blocks {
         list[COPPER_ORE] = BlockOreCopper.class; //566
         list[LIGHTNING_ROD] = BlockLightningRod.class; //567
         list[CRAFTER] = BlockCrafter.class; //568
-
+        list[VAULT] = BlockVault.class; //569
+        list[TRIAL_SPAWNER] = BlockTrialSpawner.class; //570
         list[HEAVY_CORE] = BlockHeavyCore.class; //571
         list[DRIPSTONE_BLOCK] = BlockDripstone.class; //572
         list[ROOTED_DIRT] = BlockDirtRooted.class; //573
@@ -652,12 +648,11 @@ public class Blocks {
         list[BAMBOO_MOSAIC] = BlockBambooMosaic.class; //764
         list[BAMBOO_PLANKS] = BlockPlanksBamboo.class; //765
         list[BAMBOO_BUTTON] = BlockButtonBamboo.class; //766
-        list[BAMBOO_STAIRS] = BlockStairsBamboo.class; //777
+        list[BAMBOO_STAIRS] = BlockStairsBamboo.class; //767
         list[BAMBOO_SLAB] = BlockSlabBamboo.class; //768
         list[BAMBOO_PRESSURE_PLATE] = BlockPressurePlateBamboo.class; //769
-        list[BAMBOO_FENCE] = BlockFenceBamboo.class; //769
+        list[BAMBOO_FENCE] = BlockFenceBamboo.class; //770
         list[BAMBOO_FENCE_GATE] = BlockFenceGateBamboo.class; //771
-
         list[BAMBOO_DOOR] = BlockDoorBamboo.class; //772
         list[BAMBOO_STANDING_SIGN] = BlockBambooSignPost.class; //773
         list[BAMBOO_WALL_SIGN] = BlockBambooWallSign.class; //774
@@ -667,7 +662,6 @@ public class Blocks {
         list[BAMBOO_MOSAIC_STAIRS] = BlockStairsBambooMosaic.class; //778
         list[BAMBOO_MOSAIC_SLAB] = BlockSlabBambooMosaic.class; //779
         list[BAMBOO_MOSAIC_DOUBLE_SLAB] = BlockDoubleSlabBambooMosaic.class; //780
-
         list[CHISELED_BOOKSHELF] = BlockBookshelfChiseled.class; //781
         list[BAMBOO_BLOCK] = BlockBambooBlock.class; //782
         list[STRIPPED_BAMBOO_BLOCK] = BlockStrippedBambooBlock.class; //783
@@ -722,7 +716,6 @@ public class Blocks {
         list[TUFF_BRICK_STAIRS] = BlockStairsTuffBrick.class; //1012
         list[TUFF_BRICK_WALL] = BlockWallTuffBrick.class; //1013
         list[CHISELED_TUFF_BRICKS] = BlockTuffBricksChiseled.class; //1014
-
         list[CHISELED_COPPER] = BlockCopperChiseled.class; //1015
         list[EXPOSED_CHISELED_COPPER] = BlockCopperChiseledExposed.class; //1016
         list[WEATHERED_CHISELED_COPPER] = BlockCopperChiseledWeathered.class; //1017
@@ -873,7 +866,6 @@ public class Blocks {
         list[WAXED_EXPOSED_COPPER_LANTERN] = BlockLanternCopperExposedWaxed.class; //1343
         list[WAXED_WEATHERED_COPPER_LANTERN] = BlockLanternCopperWeatheredWaxed.class; //1344
         list[WAXED_OXIDIZED_COPPER_LANTERN] = BlockLanternCopperOxidizedWaxed.class; //1345
-
         list[GOLDEN_DANDELION] = BlockDandelionGolden.class; //1346
         list[SULFUR] = BlockSulfur.class; //1347
         list[SULFUR_SLAB] = BlockSlabSulfur.class; //1348
@@ -908,7 +900,7 @@ public class Blocks {
         list[CINNABAR_BRICK_STAIRS] = BlockStairsCinnabarBrick.class; //1377
         list[CINNABAR_BRICK_WALL] = BlockWallCinnabarBrick.class; //1378
         list[CHISELED_CINNABAR] = BlockCinnabarChiseled.class; //1379
-
+        list[SULFUR_SPIKE] = BlockSulfurSpike.class; //1380
         list[POPLAR_BUTTON] = BlockButtonPoplar.class; //1381
         list[POPLAR_DOOR] = BlockDoorPoplar.class; //1382
         list[POPLAR_FENCE] = BlockFencePoplar.class; //1383
@@ -931,7 +923,7 @@ public class Blocks {
         list[RED_POPLAR_LEAVES] = BlockLeavesPoplarRed.class; //1400
         list[YELLOW_POPLAR_LEAVES] = BlockLeavesPoplarYellow.class; //1401
         list[POPLAR_SHELF] = BlockShelfPoplar.class; //1402
-
+        list[RED_SHRUB] = BlockRedShrub.class; //1403
         list[RED_WOOL_STAIRS] = BlockStairsWoolRed.class; //1404
         list[WHITE_WOOL_STAIRS] = BlockStairsWoolWhite.class; //1405
         list[BLUE_WOOL_STAIRS] = BlockStairsWoolBlue.class; //1406
@@ -948,7 +940,6 @@ public class Blocks {
         list[GREEN_WOOL_STAIRS] = BlockStairsWoolGreen.class; //1417
         list[BROWN_WOOL_STAIRS] = BlockStairsWoolBrown.class; //1418
         list[BLACK_WOOL_STAIRS] = BlockStairsWoolBlack.class; //1419
-
         list[WHITE_WOOL_SLAB] = BlockSlabWoolWhite.class; //1420
         list[LIGHT_GRAY_WOOL_SLAB] = BlockSlabWoolLightGray.class; //1421
         list[GRAY_WOOL_SLAB] = BlockSlabWoolGray.class; //1422
@@ -965,7 +956,6 @@ public class Blocks {
         list[PURPLE_WOOL_SLAB] = BlockSlabWoolPurple.class; //1433
         list[MAGENTA_WOOL_SLAB] = BlockSlabWoolMagenta.class; //1434
         list[PINK_WOOL_SLAB] = BlockSlabWoolPink.class; //1435
-
         list[WHITE_WOOL_DOUBLE_SLAB] = BlockDoubleSlabWoolWhite.class; //1436
         list[LIGHT_GRAY_WOOL_DOUBLE_SLAB] = BlockDoubleSlabWoolLightGray.class; //1437
         list[GRAY_WOOL_DOUBLE_SLAB] = BlockDoubleSlabWoolGray.class; //1438
@@ -982,7 +972,8 @@ public class Blocks {
         list[PURPLE_WOOL_DOUBLE_SLAB] = BlockDoubleSlabWoolPurple.class; //1449
         list[MAGENTA_WOOL_DOUBLE_SLAB] = BlockDoubleSlabWoolMagenta.class; //1450
         list[PINK_WOOL_DOUBLE_SLAB] = BlockDoubleSlabWoolPink.class; //1451
-
+        list[SHELF_MUSHROOM] = BlockShelfMushroom.class; //1452
+        list[STRAW_BED] = BlockStrawBed.class; //1453
         list[RED_CONCRETE_STAIRS] = BlockStairsConcreteRed.class; //1454
         list[WHITE_CONCRETE_STAIRS] = BlockStairsConcreteWhite.class; //1455
         list[BLUE_CONCRETE_STAIRS] = BlockStairsConcreteBlue.class; //1456
@@ -999,7 +990,6 @@ public class Blocks {
         list[GREEN_CONCRETE_STAIRS] = BlockStairsConcreteGreen.class; //1467
         list[BROWN_CONCRETE_STAIRS] = BlockStairsConcreteBrown.class; //1468
         list[BLACK_CONCRETE_STAIRS] = BlockStairsConcreteBlack.class; //1469
-
         list[WHITE_CONCRETE_SLAB] = BlockSlabConcreteWhite.class; //1470
         list[LIGHT_GRAY_CONCRETE_SLAB] = BlockSlabConcreteLightGray.class; //1471
         list[GRAY_CONCRETE_SLAB] = BlockSlabConcreteGray.class; //1472
@@ -1016,7 +1006,6 @@ public class Blocks {
         list[PURPLE_CONCRETE_SLAB] = BlockSlabConcretePurple.class; //1483
         list[MAGENTA_CONCRETE_SLAB] = BlockSlabConcreteMagenta.class; //1484
         list[PINK_CONCRETE_SLAB] = BlockSlabConcretePink.class; //1485
-
         list[WHITE_CONCRETE_DOUBLE_SLAB] = BlockDoubleSlabConcreteWhite.class; //1486
         list[LIGHT_GRAY_CONCRETE_DOUBLE_SLAB] = BlockDoubleSlabConcreteLightGray.class; //1487
         list[GRAY_CONCRETE_DOUBLE_SLAB] = BlockDoubleSlabConcreteGray.class; //1488
@@ -1033,6 +1022,37 @@ public class Blocks {
         list[PURPLE_CONCRETE_DOUBLE_SLAB] = BlockDoubleSlabConcretePurple.class; //1499
         list[MAGENTA_CONCRETE_DOUBLE_SLAB] = BlockDoubleSlabConcreteMagenta.class; //1500
         list[PINK_CONCRETE_DOUBLE_SLAB] = BlockDoubleSlabConcretePink.class; //1501
+        list[ICICLE] = BlockIcicle.class; //1502
+        list[ICE_CRYSTAL] = BlockIceCrystal.class; //1503
+        list[BRITTLE_ICE] = BlockBrittleIce.class; //1504
+        list[PACKED_ICE_BRICKS] = BlockPackedIceBricks.class; //1505
+
+        list[PACKED_ICE_BRICK_SLAB] = BlockSlabPackedIceBrick.class; //1511
+        list[PACKED_ICE_BRICK_STAIRS] = BlockStairsPackedIceBrick.class; //1512
+        list[CHISELED_PACKED_ICE] = BlockChiseledPackedIce.class; //1513
+        list[PACKED_ICE_BRICK_WALL] = BlockWallPackedIceBrick.class; //1514
+        list[PACKED_ICE_BRICK_DOUBLE_SLAB] = BlockDoubleSlabPackedIceBrick.class; //1515
+        list[SNOW_BRICKS] = BlockSnowBricks.class; //1516
+        list[SNOW_BRICK_STAIRS] = BlockStairsSnowBrick.class; //1517
+        list[SNOW_BRICK_SLAB] = BlockSlabSnowBrick.class; //1518
+        list[SNOW_BRICK_DOUBLE_SLAB] = BlockDoubleSlabSnowBrick.class; //1519
+        list[SNOW_BRICK_WALL] = BlockWallSnowBrick.class; //1520
+        list[CALCITE_STAIRS] = BlockStairsCalcite.class; //1521
+        list[CALCITE_SLAB] = BlockSlabCalcite.class; //1522
+        list[CALCITE_DOUBLE_SLAB] = BlockDoubleSlabCalcite.class; //1523
+        list[CALCITE_WALL] = BlockWallCalcite.class; //1524
+        list[CALCITE_PILLAR] = BlockCalcitePillar.class; //1525
+        list[POLISHED_CALCITE_STAIRS] = BlockStairsPolishedCalcite.class; //1526
+        list[POLISHED_CALCITE_SLAB] = BlockSlabPolishedCalcite.class; //1527
+        list[POLISHED_CALCITE_DOUBLE_SLAB] = BlockDoubleSlabPolishedCalcite.class; //1528
+        list[POLISHED_CALCITE_WALL] = BlockWallPolishedCalcite.class; //1529
+        list[POLISHED_CALCITE] = BlockPolishedCalcite.class; //1530
+        list[POLISHED_CALCITE_BRICK_STAIRS] = BlockStairsPolishedCalciteBrick.class; //1531
+        list[POLISHED_CALCITE_BRICK_SLAB] = BlockSlabPolishedCalciteBrick.class; //1532
+        list[POLISHED_CALCITE_BRICK_DOUBLE_SLAB] = BlockDoubleSlabPolishedCalciteBrick.class; //1533
+        list[POLISHED_CALCITE_BRICK_WALL] = BlockWallPolishedCalciteBrick.class; //1534
+        list[POLISHED_CALCITE_BRICKS] = BlockPolishedCalciteBricks.class; //1535
+        list[CHISELED_SOULSHALE] = BlockChiseledSoulshale.class; //1536
     }
 
     static void init() {

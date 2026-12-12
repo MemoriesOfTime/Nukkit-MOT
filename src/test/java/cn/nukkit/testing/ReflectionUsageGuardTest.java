@@ -31,9 +31,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
  */
 class ReflectionUsageGuardTest {
 
-    /** 存量基线（2026-11-21 复核后统计）。只允许调低。 */
-    private static final int BASELINE_OFFENDING_FILES = 180;
-    private static final int BASELINE_OCCURRENCES = 356;
+    /** 存量基线（2026-11-21 复核后统计；2026-12-12 删除 PaletteLoaderStreamOwnershipTest 后各下调 1）。只允许调低。 */
+    private static final int BASELINE_OFFENDING_FILES = 179;
+    private static final int BASELINE_OCCURRENCES = 355;
 
     private static final Pattern PRIVATE_STATE_ACCESS = Pattern.compile(
             "getDeclaredField\\(|getDeclaredMethod\\(|privateLookupIn\\(");
