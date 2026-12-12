@@ -1,6 +1,5 @@
 package cn.nukkit.level.generator;
 
-import cn.nukkit.Server;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.block.BlockStone;
@@ -11,19 +10,18 @@ import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.generator.noise.vanilla.f.NoiseGeneratorOctavesF;
 import cn.nukkit.level.generator.object.ore.OreType;
-import cn.nukkit.level.generator.populator.impl.*;
+import cn.nukkit.level.generator.populator.impl.PopulatorBedrock;
+import cn.nukkit.level.generator.populator.impl.PopulatorCaves;
+import cn.nukkit.level.generator.populator.impl.PopulatorGroundCover;
+import cn.nukkit.level.generator.populator.impl.PopulatorOre;
 import cn.nukkit.level.generator.populator.overworld.*;
 import cn.nukkit.level.generator.populator.type.Populator;
-import cn.nukkit.level.generator.task.ChunkPopulationTask;
 import cn.nukkit.math.MathHelper;
 import cn.nukkit.math.NukkitRandom;
 import cn.nukkit.math.Vector3;
 import com.google.common.collect.ImmutableList;
 
-import java.util.Collections;
-import java.util.List;
-import java.util.Map;
-import java.util.SplittableRandom;
+import java.util.*;
 
 /**
  * Nukkit's terrain generator
@@ -65,7 +63,7 @@ public class OldNormal extends Generator {
             new PopulatorCaves(),
             new PopulatorBedrock()
     );
-    private List<Populator> structurePopulators = ImmutableList.of(
+    private List<Populator> structurePopulators = new ArrayList<>(ImmutableList.of(
         new PopulatorFossil(),
         new PopulatorShipwreck(),
         new PopulatorSwampHut(),
@@ -79,7 +77,7 @@ public class OldNormal extends Generator {
         new PopulatorMineshaft(),
         new PopulatorDesertWell(),
         new PopulatorDungeon()
-    );
+    ));
     public static final int seaHeight = 64; // should be 62
     public NoiseGeneratorOctavesF scaleNoise;
     public NoiseGeneratorOctavesF depthNoise;
@@ -138,6 +136,8 @@ public class OldNormal extends Generator {
         this.localSeed2 = random1.nextLong();
         this.nukkitRandom.setSeed(this.level.getSeed());
         this.selector = new BiomeSelector(this.nukkitRandom);
+        this.structurePopulators.removeIf(PopulatorOceanMonument.class::isInstance);
+        this.structurePopulators.add(new PopulatorOceanMonument(this.selector));
 
         this.minLimitPerlinNoise = new NoiseGeneratorOctavesF(random, 16);
         this.maxLimitPerlinNoise = new NoiseGeneratorOctavesF(random, 16);
@@ -148,10 +148,7 @@ public class OldNormal extends Generator {
 
     @Override
     public void populateStructure(final int chunkX, final int chunkZ) {
-        final BaseFullChunk chunk = level.getChunk(chunkX, chunkZ);
-        for (final Populator populator : structurePopulators) {
-            Server.getInstance().computeThreadPool.submit(new ChunkPopulationTask(level, chunk, populator));
-        }
+        this.runStructurePopulators(this.level, this.structurePopulators, chunkX, chunkZ);
     }
 
     @Override
@@ -330,6 +327,8 @@ public class OldNormal extends Generator {
         for (Populator populator : this.populators) {
             populator.populate(this.level, chunkX, chunkZ, this.nukkitRandom, level.getChunk(chunkX, chunkZ));
         }
+
+        this.populateStructure(chunkX, chunkZ);
 
         Biome biome = EnumBiome.getBiome(level.getChunk(chunkX, chunkZ).getBiomeId(7, 7));
         biome.populateChunk(this.level, chunkX, chunkZ, this.nukkitRandom);

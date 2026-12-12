@@ -58,6 +58,7 @@ import cn.nukkit.lang.TranslationContainer;
 import cn.nukkit.level.*;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.generic.BaseFullChunk;
+import cn.nukkit.level.generator.End;
 import cn.nukkit.level.particle.ItemBreakParticle;
 import cn.nukkit.level.particle.PunchBlockParticle;
 import cn.nukkit.level.sound.ExperienceOrbSound;
@@ -365,6 +366,21 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     private int lastOrderChunkX = Integer.MIN_VALUE;
     private int lastOrderChunkZ = Integer.MIN_VALUE;
     private double lastOrderYaw = Double.NaN;
+    private ChunkOrderState lastChunkOrderState;
+    private boolean chunkOrderDirty = true;
+    private LongArrayList inFovScratch;
+    private LongArrayList outFovScratch;
+
+    record ChunkOrderState(Level level, long deliveryEpoch, int centerX, int centerZ,
+                           int chunkRadius, int orderRadius, boolean spawned) { }
+
+    static boolean shouldSkipChunkOrdering(boolean queueEmpty, boolean orderDirty, boolean retriesEmpty,
+                                           boolean noPendingChunkSends, boolean publisherUpdatePending,
+                                           ChunkOrderState current, ChunkOrderState previous) {
+        return queueEmpty && !orderDirty && retriesEmpty && noPendingChunkSends && !publisherUpdatePending
+                && current.equals(previous);
+    }
+
     // 借鉴 PNX,默认 100° / Adapted from PNX, default 100°
     private static final double FOV_DEGREES = 100.0;
 
@@ -1365,11 +1381,15 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 }
             }
 
-            this.usedChunks.remove(index);
+            if (this.usedChunks.remove(index) != null) {
+                this.chunkOrderDirty = true;
+            }
             this.forgetColumnData(index);
         }
         level.unregisterChunkLoader(this, x, z);
-        this.loadQueue.remove(index);
+        if (this.loadQueue.remove(index)) {
+            this.chunkOrderDirty = true;
+        }
     }
 
     private void unloadChunks(boolean online) {
@@ -1878,26 +1898,37 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             return false;
         }
 
-        long sourceOrderEpoch = ++this.chunkOrderEpoch;
         Level sourceLevel = this.level;
         long sourceEpoch = this.chunkDeliveryEpoch;
+        int centerX = (int) this.x >> 4;
+        int centerZ = (int) this.z >> 4;
+        int radius = spawned ? this.chunkRadius : Math.max(this.chunkRadius, server.c_s_spawnThreshold);
+        ChunkOrderState orderState = new ChunkOrderState(sourceLevel, sourceEpoch, centerX, centerZ,
+                this.chunkRadius, radius, this.spawned);
+        // Scan pending sends only when all constant-time checks would allow skipping.
+        if (shouldSkipChunkOrdering(this.loadQueue.isEmpty(), this.chunkOrderDirty,
+                this.pendingChunkRetries.isEmpty(), true, this.chunkPublisherUpdatePending,
+                orderState, this.lastChunkOrderState) && !this.usedChunks.containsValue(Boolean.FALSE)) {
+            this.nextChunkOrderRun = 20;
+            return true;
+        }
+
+        this.chunkOrderDirty = false;
+        this.lastChunkOrderState = orderState;
+        long sourceOrderEpoch = ++this.chunkOrderEpoch;
         this.nextChunkOrderRun = 20;
-        this.lastOrderChunkX = (int) this.x >> 4;
-        this.lastOrderChunkZ = (int) this.z >> 4;
+        this.lastOrderChunkX = centerX;
+        this.lastOrderChunkZ = centerZ;
         this.lastOrderYaw = this.yaw;
 
         loadQueue.clear();
         Long2ObjectOpenHashMap<Boolean> lastChunk = new Long2ObjectOpenHashMap<>(this.usedChunks);
-
-        int centerX = (int) this.x >> 4;
-        int centerZ = (int) this.z >> 4;
 
         // Before the first spawn the client already waits for every chunk inside the publisher
         // radius (chunkRadius, never below 3). Capping the pre-spawn radius to sqrt(spawn-threshold)
         // left the outer ring unsent, so the client hung in the air until its own timeout and only
         // then sent SetLocalPlayerAsInitialized. PocketMine-MP and PowerNukkitX send the full view
         // distance before spawn and use the threshold only to decide when PLAYER_SPAWN goes out.
-        int radius = spawned ? this.chunkRadius : Math.max(this.chunkRadius, server.c_s_spawnThreshold);
         int radiusSqr = radius * radius;
 
         // FOV 朝向优先(借鉴 PNX):视野内先入队,组内近→远;LongLinkedOpenHashSet 保插入序
@@ -1905,8 +1936,13 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         double dirX = -Math.sin(Math.toRadians(this.yaw));
         double dirZ = Math.cos(Math.toRadians(this.yaw));
         double cosFov = Math.cos(Math.toRadians(FOV_DEGREES));
-        LongArrayList inFov = new LongArrayList();
-        LongArrayList outFov = new LongArrayList();
+        LongArrayList inFov = this.inFovScratch;
+        LongArrayList outFov = this.outFovScratch;
+        // A nested order pass must never overwrite the lists in use.
+        this.inFovScratch = null;
+        this.outFovScratch = null;
+        if (inFov == null) inFov = new LongArrayList();
+        if (outFov == null) outFov = new LongArrayList();
 
         long index;
         for (int x = 0; x <= radius; x++) {
@@ -1944,8 +1980,12 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             }
         }
 
-        for (long l : inFov) this.loadQueue.add(l);
-        for (long l : outFov) this.loadQueue.add(l);
+        for (int i = 0; i < inFov.size(); i++) this.loadQueue.add(inFov.getLong(i));
+        for (int i = 0; i < outFov.size(); i++) this.loadQueue.add(outFov.getLong(i));
+        inFov.clear();
+        outFov.clear();
+        if (inFov.elements().length <= 1024) this.inFovScratch = inFov;
+        if (outFov.elements().length <= 1024) this.outFovScratch = outFov;
 
         LongIterator keys = lastChunk.keySet().iterator();
         while (keys.hasNext()) {
@@ -2844,7 +2884,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 } else {
                     Level end = this.getServer().getLevelByName("the_end");
                     if (end != null) {
-                        Position pos = new Position(100.5, 49, 0.5, end);
+                        Vector3 endSpawn = End.spawnPoint();
+                        Position pos = new Position(endSpawn.getX() + 0.5, endSpawn.getY() - 1, endSpawn.getZ() + 0.5, end);
 
                         FullChunk chunk = end.getChunk(pos.getChunkX(), pos.getChunkZ(), false);
                         if (chunk == null || !(chunk.isGenerated() || chunk.isPopulated())) {
@@ -7488,7 +7529,14 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     public void sendCommandOutput(CommandOutputContainer container) {
         if (this.level.getGameRules().getBoolean(GameRule.SEND_COMMAND_FEEDBACK)) {
             var pk = new CommandOutputPacket();
-            pk.messages.addAll(container.getMessages());
+            // 客户端只替换消息键，不解析参数中的 %key，因此参数需在服务端翻译
+            // The client resolves the message id only, not %key parameters, so localize them here
+            for (var msg : container.getMessages()) {
+                String[] params = msg.getParameters();
+                String[] localized = this.server.getLanguage().translateParamKeys(params);
+                pk.messages.add(localized == params ? msg
+                        : new CommandOutputMessage(msg.isInternal(), msg.getMessageId(), localized, msg.getRawMessage()));
+            }
             pk.commandOriginData = new CommandOriginData(CommandOriginData.Origin.PLAYER, this.getUniqueId(), "", null);//Only players can effect
             pk.type = CommandOutputType.ALL_OUTPUT;//Useless
             pk.successCount = container.getSuccessCount();//Useless,maybe used for server-client interaction
@@ -7512,10 +7560,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (!this.server.isLanguageForced()) {
             pk.type = TextPacket.TYPE_TRANSLATION;
             pk.message = this.server.getLanguage().translateString(message, parameters, "nukkit.");
-            for (int i = 0; i < parameters.length; i++) {
-                parameters[i] = this.server.getLanguage().translateString(parameters[i], parameters, "nukkit.");
-            }
-            pk.parameters = parameters;
+            pk.parameters = this.server.getLanguage().translateParamKeys(parameters);
         } else {
             pk.type = TextPacket.TYPE_RAW;
             pk.message = this.server.getLanguage().translateString(message, parameters);
@@ -9425,7 +9470,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     @Override
     public void onChunkChanged(FullChunk chunk) {
         long index = Level.chunkHash(chunk.getX(), chunk.getZ());
-        this.usedChunks.remove(index);
+        if (this.usedChunks.remove(index) != null) {
+            this.chunkOrderDirty = true;
+        }
         this.forgetColumnData(index);
     }
 

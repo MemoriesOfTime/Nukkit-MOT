@@ -37,6 +37,7 @@ import cn.nukkit.level.format.anvil.Anvil;
 import cn.nukkit.level.format.leveldb.LevelDBProvider;
 import cn.nukkit.level.generator.*;
 import cn.nukkit.level.generator.Void;
+import cn.nukkit.level.generator.populator.overworld.PopulatorStronghold;
 import cn.nukkit.level.tickingarea.manager.SimpleTickingAreaManager;
 import cn.nukkit.level.tickingarea.manager.TickingAreaManager;
 import cn.nukkit.level.tickingarea.storage.JSONTickingAreaStorage;
@@ -1021,6 +1022,10 @@ public class Server {
             this.forceShutdown();
             return;
         }
+
+        // 要塞坐标依赖默认世界种子，且必须早于 spawn 区块的结构生成
+        // Stronghold positions depend on the default level seed and must be ready before spawn chunks populate
+        PopulatorStronghold.init();
 
         for (Map.Entry<Integer, Level> entry : this.getLevels().entrySet()) {
             Level level = entry.getValue();
@@ -3863,6 +3868,7 @@ public class Server {
         Entity.registerEntity("Egg", EntityEgg.class);
         Entity.registerEntity("SmallFireBall", EntitySmallFireBall.class);
         Entity.registerEntity("IceBomb", EntityIceBomb.class);
+        Entity.registerEntity("IceBall", EntityIceBall.class);
         // 和原版名称不一样，已弃用
         // The name is different from the vanilla version and has been deprecated
         Entity.registerEntity("BlazeFireBall", EntityBlazeFireBall.class);
@@ -3919,6 +3925,7 @@ public class Server {
         Entity.registerEntity("Creaking", EntityCreaking.class);
         Entity.registerEntity("Parched", EntityParched.class);
         Entity.registerEntity("ZombieNautilus", EntityZombieNautilus.class);
+        Entity.registerEntity("Frostbite", EntityFrostbite.class);
         Entity.registerEntity("ElderGuardianGhost", EntityElderGuardianGhost.class);
         //Passive
         Entity.registerEntity("Bat", EntityBat.class);
@@ -4037,6 +4044,9 @@ public class Server {
         BlockEntity.registerBlockEntity(BlockEntity.POTENT_SULFUR, BlockEntityPotentSulfur.class);
         BlockEntity.registerBlockEntity(BlockEntity.CHISELED_BOOKSHELF, BlockEntityChiseledBookshelf.class);
         BlockEntity.registerBlockEntity(BlockEntity.CRAFTER, BlockEntityCrafter.class);
+        BlockEntity.registerBlockEntity(BlockEntity.JIGSAW, BlockEntityJigsaw.class);
+        BlockEntity.registerBlockEntity(BlockEntity.TRIAL_SPAWNER, BlockEntityTrialSpawner.class);
+        BlockEntity.registerBlockEntity(BlockEntity.VAULT, BlockEntityVault.class);
         BlockEntity.registerBlockEntity(BlockEntity.SHELF, BlockEntityShelf.class);
         BlockEntity.registerBlockEntity(BlockEntity.COPPER_GOLEM_STATUE, BlockEntityCopperGolemStatue.class);
         BlockEntity.registerBlockEntity(BlockEntity.CREAKING_HEART, BlockEntityCreakingHeart.class);

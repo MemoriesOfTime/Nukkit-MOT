@@ -1582,6 +1582,41 @@ public class LevelDBProvider implements LevelProvider {
         return db;
     }
 
+    /**
+     * 读取世界级键的原始值；读锁与 DB 关闭互斥，关闭后抛 {@link DBException}。
+     * <p>
+     * Reads a world-level key under the lock that excludes DB close; throws {@link DBException} when closed.
+     */
+    @Nullable
+    public byte[] readWorldKey(byte[] key) {
+        this.dbReadCloseLock.readLock().lock();
+        try {
+            if (this.closed) {
+                throw new DBException("LevelDB is closed for: " + this.getName());
+            }
+            return this.db.get(key);
+        } finally {
+            this.dbReadCloseLock.readLock().unlock();
+        }
+    }
+
+    /**
+     * 写入世界级键；读锁与 DB 关闭互斥，关闭后抛 {@link DBException}。
+     * <p>
+     * Writes a world-level key under the lock that excludes DB close; throws {@link DBException} when closed.
+     */
+    public void writeWorldKey(byte[] key, byte[] value) {
+        this.dbReadCloseLock.readLock().lock();
+        try {
+            if (this.closed) {
+                throw new DBException("LevelDB is closed for: " + this.getName());
+            }
+            this.db.put(key, value);
+        } finally {
+            this.dbReadCloseLock.readLock().unlock();
+        }
+    }
+
     @Override
     public void setChunk(int chunkX, int chunkZ, FullChunk chunk) {
         if (!(chunk instanceof LevelDBChunk)) throw new IllegalArgumentException("Only LevelDB chunks are supported");

@@ -2,14 +2,17 @@ package cn.nukkit.level.generator.populator.impl;
 
 import cn.nukkit.level.ChunkManager;
 import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.level.generator.End;
 import cn.nukkit.level.generator.populator.type.Populator;
 import cn.nukkit.math.NukkitRandom;
+import cn.nukkit.math.Vector3;
 
 public class PopulatorEndPlatform extends Populator {
 
     @Override
     public void populate(ChunkManager level, int chunkX, int chunkZ, NukkitRandom random, FullChunk chunk) {
-        if(100 >> 4 != chunkX || 0 != chunkZ) {
+        Vector3 spawn = End.spawnPoint();
+        if (spawn.getFloorX() >> 4 != chunkX || spawn.getFloorZ() != chunkZ) {
             return;
         }
 
@@ -17,16 +20,18 @@ public class PopulatorEndPlatform extends Populator {
     }
 
     public void place(ChunkManager level) {
-        int centerX = 100;
-        int centerY = 0;
+        Vector3 spawn = End.spawnPoint();
+        int centerX = spawn.getFloorX();
+        int centerZ = spawn.getFloorZ();
+        // 平台顶面比出生点低一格，黑曜石再低一层，再往上三层清空
+        int surfaceY = spawn.getFloorY() - 1;
 
-        for (int i = -2; i <= 2; i++) {
-            for (int j = -2; j <= 2; j++) {
-                int x = centerX + j;
-                int y = centerY + i;
-                level.setBlockAt(x, 48, y, OBSIDIAN);
-                level.setBlockAt(x, 49, y, AIR);
-                level.setBlockAt(x, 50, y, AIR);
+        for (int x = centerX - 2; x <= centerX + 2; x++) {
+            for (int z = centerZ - 2; z <= centerZ + 2; z++) {
+                level.setBlockAt(x, surfaceY - 1, z, OBSIDIAN);
+                for (int y = surfaceY; y <= surfaceY + 2; y++) {
+                    level.setBlockAt(x, y, z, AIR);
+                }
             }
         }
     }

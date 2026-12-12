@@ -450,28 +450,31 @@ public final class VillagePieces {
         public PieceWeight previousPiece;
 
         //\\ VillageStart::VillageStart(BiomeSource *,Random &,int,int,int)
-        public StartPiece(final ChunkManager level, final int genDepth, final NukkitRandom random, final int x, final int z, final List<PieceWeight> availablePieces, final int size) {
+        // biome 由入口闸门的取样点传入，避免 StartPiece 另取 (2,2) 在群系边界上得到不同结果。
+        // biome comes from the entry gate's sample point; sampling (2,2) here again could disagree on biome borders.
+        public StartPiece(final ChunkManager level, final int genDepth, final NukkitRandom random, final int x, final int z, final int biome, final List<PieceWeight> availablePieces, final int size) {
             super(null, 0, random, x, z);
             world = level;
             this.availablePieces = availablePieces;
             this.size = size;
 
-            final BaseFullChunk chunk = level.getChunk(x >> 4, z >> 4);
-            if (chunk != null) {
-                final int biome = chunk.getBiomeId(x & 0xf, z & 0xf);
-
-                if (biome == EnumBiome.DESERT.id) {
-                    setType(PopulatorVillage.Type.DESERT);
-                } else if (biome == EnumBiome.SAVANNA.id) {
-                    setType(PopulatorVillage.Type.SAVANNA);
-                } else if (biome == EnumBiome.TAIGA.id) {
-                    setType(PopulatorVillage.Type.TAIGA);
-                }
+            if (biome == EnumBiome.DESERT.id) {
+                setType(PopulatorVillage.Type.DESERT);
+            } else if (biome == EnumBiome.SAVANNA.id) {
+                setType(PopulatorVillage.Type.SAVANNA);
+            } else if (biome == EnumBiome.TAIGA.id) {
+                setType(PopulatorVillage.Type.TAIGA);
+            } else if (biome == EnumBiome.ICE_PLAINS.id || biome == EnumBiome.COLD_TAIGA.id) {
+                setType(PopulatorVillage.Type.COLD);
             }
 
             isZombieVillage = random.nextBoundedInt(50) == 0;
 
             yOffset = 2;
+        }
+
+        public PopulatorVillage.Type getVillageType() {
+            return type;
         }
 
         @Override

@@ -18,6 +18,11 @@ import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.ListTag;
 import cn.nukkit.plugin.InternalPlugin;
 
+/**
+ * 地牢：每区块 8 次尝试（BE 参数；JE monster_room 为 10 次），Y 取自 provider 的 min/max。
+ * <p>
+ * Dungeons: 8 attempts per chunk (BE parity; JE monster_room uses 10), Y sampled from the provider range.
+ */
 public class PopulatorDungeon extends Populator {
     private static final int[] MOBS = {EntitySkeleton.NETWORK_ID, EntityZombie.NETWORK_ID, EntityZombie.NETWORK_ID, EntitySpider.NETWORK_ID};
 
@@ -25,11 +30,13 @@ public class PopulatorDungeon extends Populator {
     public void populate(final ChunkManager level, final int chunkX, final int chunkZ, final NukkitRandom random, final FullChunk chunk) {
         final int sourceX = chunkX << 4;
         final int sourceZ = chunkZ << 4;
+        final int minY = level.getMinBlockY();
+        final int yRange = level.getMaxBlockY() - minY + 1;
 
         chance:
         for (int chance = 0; chance < 8; ++chance) {
             final int x = sourceX + random.nextBoundedInt(16) + 8;
-            final int y = random.nextBoundedInt(256);
+            final int y = minY + random.nextBoundedInt(yRange);
             final int z = sourceZ + random.nextBoundedInt(16) + 8;
 
             final int xv = random.nextBoundedInt(2) + 2;
@@ -76,7 +83,7 @@ public class PopulatorDungeon extends Populator {
                                 if (id != BlockID.CHEST) {
                                     level.setBlockAt(tx, ty, tz, BlockID.AIR);
                                 }
-                            } else if (ty >= 0 && !Block.isBlockSolidById(level.getBlockIdAt(tx, ty - 1, tz))) {
+                            } else if (!Block.isBlockSolidById(level.getBlockIdAt(tx, ty - 1, tz))) {
                                 level.setBlockAt(tx, ty, tz, BlockID.AIR);
                             } else if (Block.isBlockSolidById(id) && id != BlockID.CHEST) {
                                 if (dy == -1 && random.nextBoundedInt(4) != 0) {

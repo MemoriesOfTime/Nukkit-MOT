@@ -6,6 +6,7 @@ pipeline {
     }
     options {
         buildDiscarder(logRotator(artifactNumToKeepStr: '5'))
+        timeout(time: 60, unit: 'MINUTES')
     }
     triggers {
         GenericTrigger (
