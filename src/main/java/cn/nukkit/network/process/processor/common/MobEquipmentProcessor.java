@@ -6,6 +6,7 @@ import cn.nukkit.PlayerHandle;
 import cn.nukkit.inventory.Inventory;
 import cn.nukkit.inventory.PlayerInventory;
 import cn.nukkit.item.Item;
+import cn.nukkit.item.ItemSpear;
 import cn.nukkit.network.process.DataPacketProcessor;
 import cn.nukkit.network.process.UsingItemReceive;
 import cn.nukkit.network.protocol.DataPacket;
@@ -55,7 +56,10 @@ public class MobEquipmentProcessor extends DataPacketProcessor<MobEquipmentPacke
             PlayerInventory playerInventory = (PlayerInventory) inv;
             int previousHeldIndex = playerInventory.getHeldItemIndex();
             playerInventory.equipItem(pk.hotbarSlot);
-            if (UsingItemReceive.shouldClearUsingOnMobEquipment(player.isJavaClient(), player.isUsingItem(), previousHeldIndex, pk.hotbarSlot)) {
+            boolean sameSpearSlot = previousHeldIndex == pk.hotbarSlot
+                    && playerInventory.getItemInHandFast() instanceof ItemSpear;
+            if (!sameSpearSlot && UsingItemReceive.shouldClearUsingOnMobEquipment(player.isJavaClient(),
+                    player.isUsingItem(), previousHeldIndex, pk.hotbarSlot)) {
                 player.setUsingItem(false);
             }
         } else {

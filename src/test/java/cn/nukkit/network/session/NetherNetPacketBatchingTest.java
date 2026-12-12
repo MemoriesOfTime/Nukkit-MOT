@@ -19,10 +19,12 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.management.ManagementFactory;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -171,7 +173,42 @@ class NetherNetPacketBatchingTest {
     void legacyCustomCompressionProviderStillFramesBatches() throws Exception {
         // 只实现旧接口（compress/decompress/getPrefix）的插件编码器不能因新增的能力方法被断开
         // A plugin codec implementing only the old surface must not be disconnected by the new capability method
-        CompressionProvider legacy = new CompressionProvider() {
+        Fixture fixture = new Fixture(GameVersion.V1_26_50, legacyCompressionProvider());
+        assertEquals(1, fixture.send(List.of(packet(GameVersion.V1_26_50, 1, 64))).size(),
+                "a legacy plugin codec must keep framing on prefixed transports");
+        assertNotEquals(SessionLoginPhase.DISCONNECTED, fixture.session.getState().getLogin().getPhase());
+    }
+
+    @ParameterizedTest(name = "large first packet without empty batch (plugin codec: {0})")
+    @ValueSource(booleans = {false, true})
+    void oversizedFirstPacketSendsAloneWithoutAnEmptyBatch(boolean pluginCodec) throws Exception {
+        GameVersion version = GameVersion.V1_26_70;
+        Fixture fixture = new Fixture(version,
+                pluginCodec ? legacyCompressionProvider() : CompressionProvider.ZLIB_RAW);
+        DataPacket large = packet(version, 1, PacketBatcher.MAX_BATCH_BYTES + 1);
+        DataPacket next = packet(version, 2, 64);
+
+        List<byte[]> frames = fixture.send(List.of(large, next));
+
+        assertEquals(2, frames.size(), "exactly one batch per packet");
+        assertSinglePacket(frames.get(0), large);
+        assertSinglePacket(frames.get(1), next);
+        assertTrue(fixture.send(List.of()).isEmpty(), "an empty queue sends no batch");
+    }
+
+    private static void assertSinglePacket(byte[] frame, DataPacket packet) throws Exception {
+        byte[] expected = packet.getBuffer();
+        assertEquals(CompressionProvider.ZLIB_RAW.getPrefix(), frame[0]);
+        byte[] body = CompressionProvider.ZLIB_RAW.decompress(Arrays.copyOfRange(frame, 1, frame.length),
+                expected.length + 6);
+        BinaryStream batch = new BinaryStream(body);
+        assertEquals(expected.length, batch.getUnsignedVarInt());
+        assertArrayEquals(expected, batch.get(expected.length));
+        assertTrue(batch.feof(), "the batch contains only the expected packet");
+    }
+
+    private static CompressionProvider legacyCompressionProvider() {
+        return new CompressionProvider() {
             @Override
             public byte[] compress(BinaryStream packet, int level) throws Exception {
                 return CompressionProvider.ZLIB_RAW.compress(packet, level);
@@ -187,11 +224,6 @@ class NetherNetPacketBatchingTest {
                 return CompressionProvider.ZLIB_RAW.getPrefix();
             }
         };
-
-        Fixture fixture = new Fixture(GameVersion.V1_26_50, legacy);
-        assertEquals(1, fixture.send(List.of(packet(GameVersion.V1_26_50, 1, 64))).size(),
-                "a legacy plugin codec must keep framing on prefixed transports");
-        assertNotEquals(SessionLoginPhase.DISCONNECTED, fixture.session.getState().getLogin().getPhase());
     }
 
     @Test

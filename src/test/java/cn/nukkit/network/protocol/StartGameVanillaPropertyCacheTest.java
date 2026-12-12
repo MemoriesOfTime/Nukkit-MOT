@@ -6,13 +6,16 @@ import cn.nukkit.block.custom.CustomBlockDefinition;
 import cn.nukkit.level.GameRules;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.network.protocol.types.AuthoritativeMovementMode;
-import java.util.Arrays;
-import java.util.List;
-import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.List;
+import java.util.stream.Stream;
+
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
@@ -42,6 +45,18 @@ class StartGameVanillaPropertyCacheTest {
             verify(p, never()).putNbtTag(any());
         }
     }
+    @Test void dataDrivenBlocksFollowProtocol() {
+        StartGamePacket v2259 = packet(GameVersion.V1_26_70); v2259.entityUniqueId = 21;
+        v2259.encode();
+        assertTrue(new String(v2259.getBuffer(), StandardCharsets.ISO_8859_1)
+                .contains("minecraft:calcite_slab"), "1.26.70 must send its own data-driven block list");
+
+        StartGamePacket v2260 = packet(GameVersion.V1_26_60); v2260.entityUniqueId = 21;
+        v2260.encode();
+        assertFalse(new String(v2260.getBuffer(), StandardCharsets.ISO_8859_1)
+                .contains("minecraft:calcite_slab"), "1.26.60 must keep the 2193 data-driven block list");
+    }
+
     @Test void packetBytesAndSessionFieldsCannotCorruptSharedPalette() {
         StartGamePacket first = packet(GameVersion.V1_26_50); first.entityUniqueId = 21;
         first.encode(); byte[] original = first.getBuffer().clone();
