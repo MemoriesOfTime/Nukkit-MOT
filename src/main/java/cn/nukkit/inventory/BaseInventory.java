@@ -113,7 +113,7 @@ public abstract class BaseInventory implements Inventory {
         return title;
     }
 
-    private Item slotGet(int index) {
+    final Item slotGet(int index) {
         Map<Integer, Item> map = this.slots;
         return map instanceof Int2ObjectOpenHashMap<Item> fast ? fast.get(index) : map.get(index);
     }
@@ -128,7 +128,7 @@ public abstract class BaseInventory implements Inventory {
         return map instanceof Int2ObjectOpenHashMap<Item> fast ? fast.containsKey(index) : map.containsKey(index);
     }
 
-    private void slotPut(int index, Item value) {
+    final void slotPut(int index, Item value) {
         Map<Integer, Item> map = this.slots;
         if (map instanceof Int2ObjectOpenHashMap<Item> fast) {
             fast.put(index, value);
@@ -137,7 +137,7 @@ public abstract class BaseInventory implements Inventory {
         }
     }
 
-    private void slotRemove(int index) {
+    final void slotRemove(int index) {
         Map<Integer, Item> map = this.slots;
         if (map instanceof Int2ObjectOpenHashMap<Item> fast) {
             fast.remove(index);
@@ -396,7 +396,7 @@ public abstract class BaseInventory implements Inventory {
             Item old = slot.clone();
             slot.setCount(slot.getCount() + amount);
             overflow.setCount(overflow.getCount() - amount);
-            this.slots.put(i, slot.clone());
+            this.slotPut(i, slot.clone());
             this.onSlotChange(i, old, false);
         }
         for (int i = 0; i < this.getSize() && overflow.getCount() > 0; ++i) {
@@ -414,7 +414,7 @@ public abstract class BaseInventory implements Inventory {
             if (chunk instanceof ItemBundle bundle) {
                 ensureUniqueBundleId(i, bundle);
             }
-            this.slots.put(i, chunk.clone());
+            this.slotPut(i, chunk.clone());
             this.onSlotChange(i, old, false);
         }
         if (overflow.getCount() > 0) {

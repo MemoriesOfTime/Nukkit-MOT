@@ -228,11 +228,11 @@ public class PlayerInventory extends BaseInventory {
             if (!replacement.isNull()) after.setCompoundTag(replacement.getCompoundTag().clone());
             if (!replacement.isNull() && replacement.getStackNetId() == 0) replacement.autoAssignStackNetworkId();
             if (remaining != null && !remaining.isNull() && remaining.getStackNetId() == 0) remaining.autoAssignStackNetworkId();
-            if (replacement.isNull()) this.slots.remove(heldSlot);
-            else this.slots.put(heldSlot, replacement);
+            if (replacement.isNull()) this.slotRemove(heldSlot);
+            else this.slotPut(heldSlot, replacement);
             if (ammunitionInventory != null) {
-                if (remaining.isNull()) ammunitionInventory.slots.remove(ammunitionSlot);
-                else ammunitionInventory.slots.put(ammunitionSlot, remaining);
+                if (remaining.isNull()) ammunitionInventory.slotRemove(ammunitionSlot);
+                else ammunitionInventory.slotPut(ammunitionSlot, remaining);
             }
             this.onSlotChange(heldSlot, before, true);
             if (ammunitionInventory != null) {
@@ -466,7 +466,7 @@ public class PlayerInventory extends BaseInventory {
         item = parts[0];
 
         Item old = this.getItem(index);
-        this.slots.put(index, item.clone());
+        this.slotPut(index, item.clone());
         this.onSlotChange(index, old, send);
         this.routeOverflow(parts[1]);
         return true;
@@ -478,7 +478,7 @@ public class PlayerInventory extends BaseInventory {
     }
 
     private boolean clear(int index, boolean send, long expectedHeldRevision) {
-        Item old = this.slots.get(index);
+        Item old = this.slotGet(index);
         if (old != null) {
             Item item = new ItemBlock(Block.get(BlockID.AIR), null, 0);
             if (index >= this.getSize() && index < this.size) {
@@ -511,9 +511,9 @@ public class PlayerInventory extends BaseInventory {
                 return false;
             }
             if (item.getId() != Item.AIR) {
-                this.slots.put(index, item.clone());
+                this.slotPut(index, item.clone());
             } else {
-                this.slots.remove(index);
+                this.slotRemove(index);
             }
 
             this.onSlotChange(index, old, send);
