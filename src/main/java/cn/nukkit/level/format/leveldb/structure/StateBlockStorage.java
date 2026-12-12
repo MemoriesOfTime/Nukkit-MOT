@@ -125,7 +125,7 @@ public class StateBlockStorage {
             .expireAfterAccess(1, TimeUnit.MINUTES)
             .build();
 
-    private List<BlockStateSnapshot> palette;
+    List<BlockStateSnapshot> palette;
     private BitArray bitArray;
     private volatile boolean shared;
     // Snapshot acknowledgements must also notice public storage mutations that bypass section setters.
