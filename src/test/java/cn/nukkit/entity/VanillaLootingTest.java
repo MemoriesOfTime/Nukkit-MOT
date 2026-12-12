@@ -41,24 +41,16 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
 class VanillaLootingTest {
-    // New API regression cases compile on the old public core; they are GREEN-only contracts.
     private static Item[] apply(EntityLiving entity, Item weapon, Item[] drops, java.util.function.DoubleSupplier random) {
-        return assertDoesNotThrow(() -> {
-            var type = Class.forName("cn.nukkit.entity.VanillaLooting");
-            var method = type.getDeclaredMethod("apply", EntityLiving.class, Item.class, Item[].class, java.util.function.DoubleSupplier.class);
-            method.setAccessible(true);
-            return (Item[]) method.invoke(null, entity, weapon, drops, random);
-        });
+        return VanillaLooting.apply(entity, weapon, drops, random);
     }
+
     private static Item deathWeapon(EntityLiving entity) {
-        return assertDoesNotThrow(() -> {
-            var method = EntityLiving.class.getDeclaredMethod("getDeathLootingWeapon");
-            method.setAccessible(true);
-            return (Item) method.invoke(entity);
-        });
+        return entity.getDeathLootingWeapon();
     }
+
     private static Item[] weaponDrops(EntityLiving entity, Item weapon) {
-        return assertDoesNotThrow(() -> (Item[]) EntityLiving.class.getMethod("getDrops", Item.class).invoke(entity, weapon));
+        return entity.getDrops(weapon);
     }
 
     private Level level;
