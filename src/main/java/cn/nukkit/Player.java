@@ -39,6 +39,7 @@ import cn.nukkit.form.window.FormWindowDialog;
 import cn.nukkit.inventory.*;
 import cn.nukkit.inventory.request.ItemStackRequestHandler;
 import cn.nukkit.inventory.transaction.*;
+import cn.nukkit.inventory.transaction.action.BeaconItemAction;
 import cn.nukkit.inventory.transaction.action.DropItemAction;
 import cn.nukkit.inventory.transaction.action.InventoryAction;
 import cn.nukkit.inventory.transaction.action.SlotChangeAction;
@@ -509,6 +510,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     private double lastRightClickTime = 0.0;
     private long lastClickAirTime = 0;
     private CrossbowInput crossbowInput;
+    private SpearCharge spearCharge;
+    private SpearPress spearPress;
     /**
      * Server tick of the last accepted spear jab ({@link InventoryTransactionPacket#USE_ITEM_ACTION_USE_AS_ATTACK}).
      */
@@ -567,6 +570,14 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
      * 上一次被甜浆果丛伤害的tick
      */
     protected int lastSweetBerryBushDamageTick;
+
+    /**
+     * 当前风弹爆发或重锤猛击的冲击点高度（NaN 表示无）；落地时只结算该点以下的摔落。
+     * <p>
+     * Height of the active wind-charge burst or mace smash impulse (NaN when none);
+     * on landing only the drop below this height deals fall damage.
+     */
+    private double impulseImpactY = Double.NaN;
 
     private float speedToSend = DEFAULT_SPEED;
 
@@ -1058,6 +1069,35 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         this.inAirTicks = 0;
     }
 
+    /**
+     * 记录最新冲击点，冲击点以上部分的摔落不造成伤害。
+     * <p>
+     * Records the latest impulse impact; the drop above its height deals no fall damage.
+     */
+    public void setIgnoreFallDamageFromCurrentImpulse(double impactY) {
+        this.impulseImpactY = impactY;
+    }
+
+    /**
+     * 合并重锤猛击冲击点，保留较低高度以延续当前冲击的摔落结算。
+     * <p>
+     * Merges a mace smash impact, keeping the lower height for the active impulse.
+     */
+    public void setIgnoreFallDamageFromCurrentMaceSmash(double impactY) {
+        this.impulseImpactY = Double.isNaN(this.impulseImpactY) ? impactY : Math.min(this.impulseImpactY, impactY);
+    }
+
+    @Override
+    protected void updateFallState(boolean onGround) {
+        if (onGround && !Double.isNaN(this.impulseImpactY) && this.highestPosition > this.y) {
+            // 先把最高点收窄到冲击点，父类按收窄后的高度结算并重置
+            // Clamp the apex to the impulse height first; the superclass settles and resets from there
+            this.highestPosition = this.y + Math.max(0, Math.min(this.highestPosition - this.y, this.impulseImpactY - this.y));
+            this.impulseImpactY = Double.NaN;
+        }
+        super.updateFallState(onGround);
+    }
+
     @Override
     public boolean isOnline() {
         return this.connected && this.loggedIn;
@@ -1167,14 +1207,11 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
      * @return commands enabled
      */
     public boolean isEnableClientCommand() {
-        return this.enableClientCommand && this.protocol >= ProtocolInfo.v1_2_0;
+        return this.enableClientCommand;
     }
 
     public void setEnableClientCommand(boolean enable) {
         this.enableClientCommand = enable;
-        if (this.protocol < ProtocolInfo.v1_2_0) {
-            return;
-        }
         SetCommandsEnabledPacket pk = new SetCommandsEnabledPacket();
         pk.enabled = enable;
         this.dataPacket(pk);
@@ -1182,10 +1219,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     public void sendCommandData() {
-        if (this.protocol < ProtocolInfo.v1_2_0) {
-            return;
-        }
-        Map<String, CommandDataVersions> data = new HashMap<>();
+        Map<String, CommandDataVersions> data = new LinkedHashMap<>();
 
         for (Command command : this.server.getCommandMap().getCommands().values()) {
             //1.20.0+客户端自带help命令
@@ -1426,6 +1460,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (!value && this.crossbowInput != null) {
             this.crossbowInput.reset();
         }
+        this.spearPress = null;
+        this.spearCharge = value && this.inventory != null
+                && this.inventory.getItemInHandFast() instanceof ItemSpear spear && spear.isSupportedOn(this.gameVersion)
+                ? new SpearCharge(this.inventory.getHeldItemRevision(), this.level, this.gamemode) : null;
         this.startAction = value ? this.server.getTick() : -1;
         this.setDataFlag(DATA_FLAGS, DATA_FLAG_ACTION, value);
     }
@@ -2645,7 +2683,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         // Resolve transient items under the accepted transition's old mode: recover finite
         // items and discard creative items before a delayed close can use the new mode.
         // Cancelled transitions must leave the inventory available to its current owner.
-        this.resetCrossbowInputState();
+        this.resetTransientItemUse();
         this.resetCraftingGridType();
         this.resolveOpenTradeInputs();
 
@@ -2803,6 +2841,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
      * <p>
      * Wind Charged / Weaving / Oozing / Infested were introduced in 1.21.0
      * (protocol v685); sending them to older clients crashes the client.
+     * Freezing was introduced in 1.26.70 (protocol v2259).
      *
      * @param effectId effect id to check
      * @return whether the player's client can receive a packet for this effect
@@ -2812,9 +2851,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             return effectId != Effect.WIND_CHARGED
                     && effectId != Effect.WEAVING
                     && effectId != Effect.OOZING
-                    && effectId != Effect.INFESTED;
+                    && effectId != Effect.INFESTED
+                    && effectId != Effect.FREEZING;
         }
-        return true;
+        return this.protocol >= ProtocolInfo.v1_26_70 || effectId != Effect.FREEZING;
     }
 
     @Override
@@ -3969,10 +4009,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 hasUpdated = true;
             }
 
-            // Server-side auto-completion for consumable items
-            if (processAutoCompletion()) {
-                hasUpdated = true;
-            }
+            hasUpdated |= this.spearCharge == null ? this.processAutoCompletion() : this.tickSpearCharge();
         } else {
             if (noShieldTicks > 0) {
                 noShieldTicks -= tickDiff;
@@ -4024,6 +4061,50 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         return true;
     }
 
+    private boolean tickSpearCharge() {
+        SpearCharge charge = this.spearCharge;
+        long revision = this.inventory.getHeldItemRevision();
+        if (revision != charge.heldItemRevision || this.level != charge.level || this.gamemode != charge.gamemode
+                || !this.isAlive() || !(this.inventory.getItemInHandFast() instanceof ItemSpear)) {
+            this.setUsingItem(false);
+            return true;
+        }
+        ItemSpear spear = (ItemSpear) this.inventory.getItemInHand();
+        var result = spear.onChargeTick(this, this.server.getTick() - this.startAction, charge.lastContactTicks);
+        if (result == ItemSpear.ChargeTickResult.NO_HIT) {
+            return false;
+        }
+
+        long updatedRevision = this.inventory.getHeldItemRevision();
+        if (this.spearCharge == charge && updatedRevision != revision) {
+            // 只允许本次命中的耐久回写延续冲锋。
+            // Only this hit's durability update may carry the charge forward.
+            if (result == ItemSpear.ChargeTickResult.DURABILITY_UPDATED && updatedRevision == revision + 1
+                    && spear.equalsExact(this.inventory.getItemInHandFast())) {
+                charge.heldItemRevision = updatedRevision;
+            } else {
+                this.setUsingItem(false);
+            }
+        }
+        return true;
+    }
+
+    private static final class SpearCharge {
+        private final Long2IntMap lastContactTicks = new Long2IntOpenHashMap();
+        private final Level level;
+        private final int gamemode;
+        private long heldItemRevision;
+
+        private SpearCharge(long heldItemRevision, Level level, int gamemode) {
+            this.heldItemRevision = heldItemRevision;
+            this.level = level;
+            this.gamemode = gamemode;
+        }
+    }
+
+    private record SpearPress(long heldItemRevision, boolean allowed) {
+    }
+
     /**
      * Start hold-to-use from AuthInput START_USING_ITEM / PlayerAction START_USING_ITEM
      * using the <em>server</em> held stack. Java chew/drink is local, so the client
@@ -4031,8 +4112,24 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
      * {@code DATA_FLAG_ACTION} after this path succeeds.
      */
     boolean tryStartUsingHeldItem(Item item) {
+        return this.tryStartUsingHeldItem(item, this.getDirection());
+    }
+
+    private boolean tryStartUsingHeldItem(Item item, BlockFace face) {
         if (item instanceof ItemCrossbow crossbow) {
             return this.crossbowInput().start(crossbow);
+        }
+        long spearRevision = -1;
+        SpearPress press = null;
+        if (item instanceof ItemSpear spear) {
+            if (this.isSpectator() || !spear.isSupportedOn(this.gameVersion)
+                    || spear.getDamage() >= spear.getMaxDurability()) {
+                return false;
+            }
+            spearRevision = this.inventory.getHeldItemRevision();
+            if (this.spearPress != null && this.spearPress.heldItemRevision() == spearRevision) {
+                press = this.spearPress;
+            }
         }
         if (!UsingItemReceive.shouldStartUsing(
                 this.spawned && this.isAlive(),
@@ -4042,25 +4139,71 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             return false;
         }
         Vector3 direction = this.getDirectionVector();
-        PlayerInteractEvent interactEvent = new PlayerInteractEvent(this, item, direction, this.getDirection(), Action.RIGHT_CLICK_AIR);
-        if (this.isSpectator()) {
-            interactEvent.setCancelled();
-        }
-        this.server.getPluginManager().callEvent(interactEvent);
-        if (interactEvent.isCancelled()) {
+        boolean allowed = press != null ? press.allowed() : this.allowRightClickAir(item, direction, face);
+        if (!allowed || (spearRevision >= 0 && spearRevision != this.inventory.getHeldItemRevision())) {
             this.needSendHeldItem = true;
             return false;
+        }
+        if (press != null) {
+            this.spearPress = null;
         }
         if (!item.onClickAir(this, direction) || !item.canRelease()) {
             return false;
         }
-        if (this.isSurvival() || this.isAdventure()) {
+        if (spearRevision >= 0) {
+            if (spearRevision != this.inventory.getHeldItemRevision() || this.isUsingItem()) {
+                return false;
+            }
+            if ((this.isSurvival() || this.isAdventure()) && !item.equalsExact(this.inventory.getItemInHandFast())
+                    && !this.inventory.setItemInHandIfUnchanged(item, spearRevision)) {
+                return false;
+            }
+        } else if (this.isSurvival() || this.isAdventure()) {
             if (item.getId() == 0 || this.inventory.getItemInHandFast().getId() == item.getId()) {
                 this.inventory.setItemInHand(item);
             }
         }
         this.setUsingItem(true);
         return true;
+    }
+
+    private boolean allowRightClickAir(Item item, Vector3 direction, BlockFace face) {
+        PlayerInteractEvent event = new PlayerInteractEvent(this, item, direction, face, Action.RIGHT_CLICK_AIR);
+        if (this.isSpectator()) {
+            event.setCancelled();
+        }
+        this.server.getPluginManager().callEvent(event);
+        return !event.isCancelled();
+    }
+
+    private void handleSpearClick(UseItemData use) {
+        if (!this.spawned || !this.isAlive() || this.isSpectator() || this.isUsingItem() || use.hand != 0) {
+            return;
+        }
+        if (!(this.inventory.getItemInHandFast() instanceof ItemSpear spear) || !spear.isSupportedOn(this.gameVersion)
+                || use.hotbarSlot != this.inventory.getHeldItemIndex()
+                || use.itemInHand == null || !spear.equalsFast(use.itemInHand)) {
+            this.needSendHeldItem = true;
+            return;
+        }
+
+        long revision = this.inventory.getHeldItemRevision();
+        if (use.hasTriggerType && use.triggerType == UseItemData.TRIGGER_SIMULATION_TICK) {
+            if (this.spearPress != null && this.spearPress.heldItemRevision() == revision && this.spearPress.allowed()) {
+                this.tryStartUsingHeldItem(this.inventory.getItemInHand(), use.face);
+            }
+        } else if ((!use.hasTriggerType || use.triggerType == UseItemData.TRIGGER_PLAYER_INPUT
+                || use.triggerType == UseItemData.TRIGGER_UNKNOWN) && this.tryAcceptClickAir()) {
+            // 先触发点击事件，等到持续输入再开始使用。
+            // Fire the interaction event on the press and wait for a continuation before using.
+            boolean allowed = this.allowRightClickAir(this.inventory.getItemInHand(), this.getDirectionVector(), use.face);
+            if (!allowed) {
+                this.needSendHeldItem = true;
+            }
+            if (!this.isUsingItem() && this.inventory.getHeldItemRevision() == revision) {
+                this.spearPress = new SpearPress(revision, allowed);
+            }
+        }
     }
 
     private CrossbowInput crossbowInput() {
@@ -4080,6 +4223,14 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (this.crossbowInput != null) {
             if (this.crossbowInput.isCharging()) this.setUsingItem(false);
             else this.crossbowInput.reset();
+        }
+    }
+
+    private void resetTransientItemUse() {
+        if (this.spearCharge != null || this.spearPress != null) {
+            this.setUsingItem(false);
+        } else {
+            this.resetCrossbowInputState();
         }
     }
 
@@ -4647,6 +4798,17 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                                     }
                                 }
                             }
+                            for (RuntimeItemMapping.RuntimeEntry paletteEntry : RuntimeItems.getMapping(this.gameVersion).getItemPaletteEntries()) {
+                                if (paletteEntry.isCustomItem() && Item.getCustomItemDefinition(paletteEntry.getIdentifier()) == null) {
+                                    entries.add(new ItemComponentPacket.ItemDefinition(
+                                            paletteEntry.getIdentifier(),
+                                            paletteEntry.getRuntimeId(),
+                                            false,
+                                            2, // ItemVersion.NONE: 方块物品形态 / block item form
+                                            null
+                                    ));
+                                }
+                            }
                             itemComponentPacket.setEntries(entries);
                         } else {
                             if (!Item.getCustomItemDefinition().isEmpty()) {
@@ -4806,6 +4968,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             this.inventory.sendCreativeContents();
             this.server.sendFullPlayerListData(this);
             this.server.sendRecipeList(this);
+
+            if (this.isEnableClientCommand()) {
+                this.sendCommandData();
+            }
 
             if (this.isOp() || this.hasPermission("nukkit.textcolor")) {
                 this.setRemoveFormat(false);
@@ -5080,7 +5246,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 this.handleAuthInputItemStackRequest(authPacket);
 
                 if (!this.isMovementServerAuthoritative()) {
-                    this.handleAuthInputCrossbow(authPacket);
+                    this.handleAuthInputHoldToUse(authPacket);
                     return;
                 }
 
@@ -5208,9 +5374,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 Item authHeldItem = !authStartUsingItem || this.inventory == null
                         ? null : this.inventory.getItemInHand();
                 boolean authHoldToUse = UsingItemReceive.isHoldToUseItem(authHeldItem);
-                // 弩的开始输入留到移动接受后处理。
-                // Defer crossbow starts until movement has been accepted.
-                if (!(authHeldItem instanceof ItemCrossbow) && UsingItemReceive.shouldStartUsingFromAuthInput(
+                // 弩与长矛在移动被接受后开始使用。
+                // Defer crossbow and spear starts until movement has been accepted.
+                if (!(authHeldItem instanceof ItemCrossbow) && !(authHeldItem instanceof ItemSpear)
+                        && UsingItemReceive.shouldStartUsingFromAuthInput(
                         this.spawned && this.isAlive(),
                         this.isSpectator() && this.server.useClientSpectator,
                         this.isUsingItem(),
@@ -5221,7 +5388,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
                 if (authPacket.getInputData().contains(AuthInputAction.START_SPRINTING)) {
                     PlayerToggleSprintEvent playerToggleSprintEvent = new PlayerToggleSprintEvent(this, true);
-                    if ((this.foodData.getLevel() <= 6 && !this.getAdventureSettings().get(Type.FLYING)) ||
+                    if ((this.foodData.getLevel() <= 6 && this.isFoodEnabled()) ||
                             this.riding != null || this.sleeping != null || this.hasEffect(Effect.BLINDNESS) ||
                             (this.isSneaking() && !authPacket.getInputData().contains(AuthInputAction.STOP_SNEAKING))) {
                         playerToggleSprintEvent.setCancelled(true);
@@ -5482,7 +5649,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
                 double distSqrt = clientPosition.distanceSquared(this);
                 if (this.forceMovement == null && distSqrt == 0.0 && authPacket.getYaw() % 360 == this.yaw && authPacket.getPitch() % 360 == this.pitch) {
-                    this.handleAuthInputCrossbow(authPacket);
+                    this.handleAuthInputHoldToUse(authPacket);
                     break;
                 }
 
@@ -5526,7 +5693,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                         this.pendingPassiveMove = false;
                     }
                     this.forceMovement = null;
-                    this.handleAuthInputCrossbow(authPacket);
+                    this.handleAuthInputHoldToUse(authPacket);
                 }
 
                 break;
@@ -6090,22 +6257,25 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 //                    }
                 }
                 break;
-            case ProtocolInfo.BLOCK_ENTITY_DATA_PACKET:
+            case ProtocolInfo.BLOCK_ENTITY_DATA_PACKET: {
                 if (!this.spawned || !this.isAlive()) {
                     break;
                 }
                 BlockEntityDataPacket blockEntityDataPacket = (BlockEntityDataPacket) packet;
-                this.craftingType = CRAFTING_SMALL;
-                this.resetCraftingGridType();
-
                 pos = this.temporalVector.setComponents(blockEntityDataPacket.x, blockEntityDataPacket.y, blockEntityDataPacket.z);
-                if (pos.distanceSquared(this) > 10000) {
-                    break;
+                BlockEntity target = pos.distanceSquared(this) <= 10000 ? this.level.getBlockEntity(pos) : null;
+                boolean beaconUpdate = target instanceof BlockEntityBeacon;
+                if (!beaconUpdate) {
+                    this.craftingType = CRAFTING_SMALL;
+                    this.resetCraftingGridType();
                 }
                 this.recordClientInput();
 
-                BlockEntity t = this.level.getBlockEntity(pos);
-                if (t instanceof BlockEntitySpawnable) {
+                if (target instanceof BlockEntitySpawnable spawnable) {
+                    if (beaconUpdate && this.isInventorySAIGateActive()) {
+                        spawnable.spawnTo(this);
+                        break;
+                    }
                     CompoundTag nbt;
                     try {
                         nbt = NBTIO.read(blockEntityDataPacket.namedTag, ByteOrder.LITTLE_ENDIAN, true);
@@ -6113,11 +6283,17 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                         throw new RuntimeException(e);
                     }
 
-                    if (!((BlockEntitySpawnable) t).updateCompoundTag(nbt, this)) {
-                        ((BlockEntitySpawnable) t).spawnTo(this);
+                    if (!spawnable.updateCompoundTag(nbt, this)) {
+                        spawnable.spawnTo(this);
+                        if (beaconUpdate) {
+                            this.needSendInventory = true;
+                        }
+                    } else if (beaconUpdate) {
+                        this.resetCraftingGridType();
                     }
                 }
                 break;
+            }
             default:
                 break;
         }
@@ -6161,16 +6337,24 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         }
     }
 
-    private void handleAuthInputCrossbow(PlayerAuthInputPacket authPacket) {
-        if (UsingItemReceive.authInputStartsUsingItem(authPacket)
-                && this.inventory != null && this.inventory.getItemInHandFast() instanceof ItemCrossbow) {
+    private void handleAuthInputHoldToUse(PlayerAuthInputPacket authPacket) {
+        InventoryTransactionPacket authUse = authPacket.getItemUseTransaction();
+        boolean start = UsingItemReceive.authInputStartsUsingItem(authPacket);
+        if (this.inventory == null || (!start && authUse == null)) {
+            return;
+        }
+        Item held = this.inventory.getItemInHandFast();
+        if (start && (held instanceof ItemCrossbow || held instanceof ItemSpear)) {
             this.tryStartUsingHeldItem(this.inventory.getItemInHand());
         }
-        InventoryTransactionPacket authUse = authPacket.getItemUseTransaction();
         if (authUse != null && authUse.transactionData instanceof UseItemData use
-                && use.actionType == InventoryTransactionPacket.USE_ITEM_ACTION_CLICK_AIR
-                && this.inventory != null && this.inventory.getItemInHandFast() instanceof ItemCrossbow) {
-            this.crossbowInput().click(use, CrossbowInput.Source.AUTH_INPUT);
+                && use.actionType == InventoryTransactionPacket.USE_ITEM_ACTION_CLICK_AIR) {
+            held = this.inventory.getItemInHandFast();
+            if (held instanceof ItemCrossbow) {
+                this.crossbowInput().click(use, CrossbowInput.Source.AUTH_INPUT);
+            } else if (held instanceof ItemSpear) {
+                this.handleSpearClick(use);
+            }
         }
     }
 
@@ -6299,6 +6483,13 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
             if (a == null) {
                 this.getServer().getLogger().debug("Unmatched inventory action from " + this.username + ": " + networkInventoryAction);
+                this.needSendInventory = true;
+                return;
+            }
+
+            if (a instanceof BeaconItemAction) {
+                // 伴随提示的槽位扣款由客户端预演，服务器在方块实体确认包到达时结算。
+                // The client predicts the debit in this packet. The server settles it on block entity confirmation.
                 this.needSendInventory = true;
                 return;
             }
@@ -6555,11 +6746,16 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                         break;
                     }
 
-                    if (useItemData.actionType == InventoryTransactionPacket.USE_ITEM_ACTION_CLICK_AIR
-                            && (inventory.getItemInHandFast() instanceof ItemCrossbow
-                            || useItemData.itemInHand instanceof ItemCrossbow)) {
-                        this.crossbowInput().click(useItemData);
-                        break;
+                    if (useItemData.actionType == InventoryTransactionPacket.USE_ITEM_ACTION_CLICK_AIR) {
+                        Item held = inventory.getItemInHandFast();
+                        if (held instanceof ItemCrossbow || useItemData.itemInHand instanceof ItemCrossbow) {
+                            this.crossbowInput().click(useItemData);
+                            break;
+                        }
+                        if (held instanceof ItemSpear || useItemData.itemInHand instanceof ItemSpear) {
+                            this.handleSpearClick(useItemData);
+                            break;
+                        }
                     }
 
                     boolean heldSlotChanged = inventory.getHeldItemIndex() != useItemData.hotbarSlot;
@@ -6729,13 +6925,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                                 break;
                             }
 
-                            PlayerInteractEvent interactEvent = new PlayerInteractEvent(this, item, directionVector, face, Action.RIGHT_CLICK_AIR);
-                            if (this.isSpectator()) {
-                                interactEvent.setCancelled();
-                            }
-                            this.server.getPluginManager().callEvent(interactEvent);
-
-                            if (interactEvent.isCancelled()) {
+                            if (!this.allowRightClickAir(item, directionVector, face)) {
                                 this.needSendHeldItem = true;
                                 break;
                             }
@@ -6939,6 +7129,11 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                     }
 
                     ReleaseItemData releaseItemData = (ReleaseItemData) transactionPacket.transactionData;
+                    boolean releasingSpear = this.inventory.getItemInHandFast() instanceof ItemSpear;
+                    if (releasingSpear && (releaseItemData.hand != 0
+                            || releaseItemData.hotbarSlot != this.inventory.getHeldItemIndex())) {
+                        break;
+                    }
                     try {
                         switch (releaseItemData.actionType) {
                             case InventoryTransactionPacket.RELEASE_ITEM_ACTION_RELEASE:
@@ -6955,7 +7150,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                                     // 早释放同样必须结束使用：ViaProxy Java 的 RELEASE_USE_ITEM 会翻译到这里，不能因 ticksUsed 小而保留
                                     // An early release must still end the use: ViaProxy Java RELEASE_USE_ITEM maps here
                                     this.setUsingItem(false);
-                                } else {
+                                } else if (!releasingSpear) {
                                     this.inventory.sendContents(this);
                                 }
                                 return;
@@ -7893,7 +8088,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             pendingLoginVerification = null;
         }
         if (this.connected && !this.closed) {
-            this.resetCrossbowInputState();
+            this.resetTransientItemUse();
             if (notify && !reason.isEmpty()) {
                 DisconnectPacket pk = new DisconnectPacket();
                 pk.reason = failReason != null ? failReason : DisconnectFailReason.DISCONNECTED;
@@ -8246,7 +8441,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         this.server.getPluginManager().callEvent(ev);
 
         if (!ev.isCancelled()) {
-            this.resetCrossbowInputState();
+            this.resetTransientItemUse();
             if (this.fishing != null) {
                 this.stopFishing(false);
             }
@@ -8924,7 +9119,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
         // HACK: solve the client-side teleporting bug (inside into the block)
         if (super.teleport(to.getY() == to.getFloorY() ? to.add(0, 0.00001, 0) : to, null)) { // null to prevent fire of duplicate EntityTeleportEvent
-            this.resetCrossbowInputState();
+            this.resetTransientItemUse();
             this.cancelPendingPortalTransfer();
             this.removeAllWindows();
             this.formOpen = false;
@@ -9370,13 +9565,12 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             // Don't trust the client to handle this
             this.moveBlockUIContents(Player.ANVIL_WINDOW_ID); // LOOM_WINDOW_ID is the same as ANVIL_WINDOW_ID?
             this.moveBlockUIContents(Player.ENCHANT_WINDOW_ID);
-            this.moveBlockUIContents(Player.BEACON_WINDOW_ID);
             this.moveBlockUIContents(Player.GRINDSTONE_WINDOW_ID);
             this.moveBlockUIContents(Player.SMITHING_WINDOW_ID);
             this.moveBlockUIContents(Player.STONECUTTER_WINDOW_ID);
             this.moveBlockUIContents(Player.CARTOGRAPHY_WINDOW_ID);
 
-            this.playerUIInventory.clearAll();
+            this.playerUIInventory.resetContents();
 
             if (this.craftingGrid instanceof BigCraftingGrid && this.connected) {
                 this.craftingGrid = this.playerUIInventory.getCraftingGrid();
@@ -9619,7 +9813,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     @Override
     protected void preSwitchLevel() {
-        this.resetCrossbowInputState();
+        this.resetTransientItemUse();
         // Remove old chunks
         this.unloadChunks(true);
     }
