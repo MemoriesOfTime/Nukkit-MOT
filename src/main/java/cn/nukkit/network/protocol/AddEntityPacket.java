@@ -185,6 +185,9 @@ public class AddEntityPacket extends DataPacket {
         mapping.put(EntitySulfurCube.NETWORK_ID, "minecraft:sulfur_cube");
         // v1_26_40
         mapping.put(EntityCushion.NETWORK_ID, "minecraft:cushion");
+        // v1_26_70
+        mapping.put(EntityFrostbite.NETWORK_ID, "minecraft:frostbite");
+        mapping.put(EntityIceBall.NETWORK_ID, "minecraft:ice_ball");
         // technical / Education
         mapping.put(EntityElderGuardianGhost.NETWORK_ID, "minecraft:elder_guardian_ghost");
     }
@@ -303,6 +306,10 @@ public class AddEntityPacket extends DataPacket {
         }
 
         // 版本回退：从新到旧，对旧版本客户端不认识的实体替换为已有实体
+        if (this.protocol < ProtocolInfo.v1_26_70) {
+            if (this.type == EntityFrostbite.NETWORK_ID) return "minecraft:zombie";
+            if (this.type == EntityIceBall.NETWORK_ID) return "minecraft:snowball";
+        }
         if (this.protocol < ProtocolInfo.v1_26_40) {
             if (this.type == EntityCushion.NETWORK_ID) return "minecraft:armor_stand";
         }

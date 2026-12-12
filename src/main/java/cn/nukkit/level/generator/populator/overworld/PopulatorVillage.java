@@ -36,7 +36,7 @@ public class PopulatorVillage extends Populator {
 
             if (chunkX == cX * SPACING + random.nextBoundedInt(SPACING - SEPARATION) && chunkZ == cZ * SPACING + random.nextBoundedInt(SPACING - SEPARATION)) {
                 //\\ VillageFeature::createStructureStart(Dimension &,Random &,ChunkPos const &)
-                final VillageStart start = new VillageStart(level, chunkX, chunkZ);
+                final VillageStart start = new VillageStart(level, chunkX, chunkZ, biome);
                 start.generatePieces(level, chunkX, chunkZ);
 
                 if (start.isValid()) { //TODO: serialize nbt
@@ -82,15 +82,17 @@ public class PopulatorVillage extends Populator {
     }
 
     public static class VillageStart extends StructureStart {
+        private final int biome;
         private boolean valid;
 
-        public VillageStart(final ChunkManager level, final int chunkX, final int chunkZ) {
+        public VillageStart(final ChunkManager level, final int chunkX, final int chunkZ, final int biome) {
             super(level, chunkX, chunkZ);
+            this.biome = biome;
         }
 
         @Override
         public void generatePieces(final ChunkManager level, final int chunkX, final int chunkZ) {
-            final VillagePieces.StartPiece start = new VillagePieces.StartPiece(level, 0, random, (chunkX << 4) + 2, (chunkZ << 4) + 2, VillagePieces.getStructureVillageWeightedPieceList(random, SIZE), SIZE);
+            final VillagePieces.StartPiece start = new VillagePieces.StartPiece(level, 0, random, (chunkX << 4) + 2, (chunkZ << 4) + 2, biome, VillagePieces.getStructureVillageWeightedPieceList(random, SIZE), SIZE);
             pieces.add(start);
             start.addChildren(start, pieces, random);
 

@@ -12,18 +12,149 @@ import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.utils.ThreadCache;
 
 import java.io.*;
+import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.Collection;
-import java.util.zip.Deflater;
-import java.util.zip.DeflaterOutputStream;
-import java.util.zip.GZIPInputStream;
+import java.util.Objects;
+import java.util.zip.*;
 
 /**
  * A Named Binary Tag library for Nukkit Project
  */
 public class NBTIO {
+
+    private static final int MAX_RETAINED_OUT_BYTES = 1024 * 1024;
+    private static final int GZIP_DIRECT_CHUNK_SIZE = 64 * 1024;
+    private static final int GZIP_STREAM_COPY_SIZE = 8192;
+    private static final byte[] GZIP_HEADER = new byte[]{
+            0x1f, (byte) 0x8b, Deflater.DEFLATED, 0,
+            0, 0, 0, 0,
+            0, 3
+    };
+
+    private static final ThreadLocal<DirectGzipCompressor> GZIP_COMPRESSOR = ThreadLocal.withInitial(DirectGzipCompressor::new);
+
+    private static void writePGZIPCompressed(byte[] raw, int length, OutputStream out) throws IOException {
+        PGZIPOutputStream pgzip = new PGZIPOutputStream(new CloseShieldOutputStream(out));
+        pgzip.write(raw, 0, length);
+        pgzip.close();
+    }
+
+    /**
+     * 只转发写入、不关闭目标流：PGZIPOutputStream.close() 会连带关闭目标流，而目标流归调用方所有
+     * <p>
+     * Forwards writes without closing the target: PGZIPOutputStream.close() closes it too,
+     * but the target belongs to the caller
+     */
+    private static final class CloseShieldOutputStream extends FilterOutputStream {
+
+        CloseShieldOutputStream(OutputStream out) {
+            super(out);
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) throws IOException {
+            // 父类默认逐字节转发，这里保持整段写入
+            // The superclass default forwards byte by byte; keep the bulk write
+            out.write(b, off, len);
+        }
+
+        @Override
+        public void close() throws IOException {
+            out.flush();
+        }
+    }
+
+    /**
+     * 不超过 GZIP_DIRECT_CHUNK_SIZE 的输入在线程内压缩，更大的负载交给 PGZIP 分块并行（超过一块后线程内压缩会慢数倍）
+     * <p>
+     * Input up to GZIP_DIRECT_CHUNK_SIZE is compressed in-thread; larger payloads go to PGZIP blocks,
+     * which compress in parallel (past one block the in-thread compressor is several times slower)
+     */
+    private static final class DirectGzipCompressor {
+        final Deflater deflater = new Deflater(Deflater.BEST_SPEED, true);
+        final CRC32 crc = new CRC32();
+        final ByteBuffer inBuf = ByteBuffer.allocateDirect(GZIP_DIRECT_CHUNK_SIZE);
+        final ByteBuffer outBuf = ByteBuffer.allocateDirect(GZIP_DIRECT_CHUNK_SIZE);
+        final byte[] streamCopy = new byte[GZIP_STREAM_COPY_SIZE];
+        final byte[] trailer = new byte[8];
+        FastByteArrayOutputStream rawBuf = new FastByteArrayOutputStream(1024);
+        boolean inUse;
+
+        void releaseRawBuffer() {
+            if (rawBuf.array.length > MAX_RETAINED_OUT_BYTES) {
+                rawBuf = new FastByteArrayOutputStream(1024);
+            } else {
+                rawBuf.reset();
+            }
+        }
+
+        byte[] compressToBytes(byte[] raw, int length) throws IOException {
+            FastByteArrayOutputStream dst = ThreadCache.fbaos.get().reset();
+            compressToStream(raw, length, dst);
+            return dst.toByteArray();
+        }
+
+        void compressToStream(byte[] raw, int length, OutputStream out) throws IOException {
+            if (length > GZIP_DIRECT_CHUNK_SIZE) {
+                writePGZIPCompressed(raw, length, out);
+                return;
+            }
+            try {
+                out.write(GZIP_HEADER);
+                crc.reset();
+                crc.update(raw, 0, length);
+                deflater.reset();
+                inBuf.clear();
+                inBuf.put(raw, 0, length);
+                inBuf.flip();
+                deflater.setInput(inBuf);
+                while (!deflater.needsInput()) {
+                    writeDeflated(out);
+                }
+                deflater.finish();
+                while (!deflater.finished()) {
+                    writeDeflated(out);
+                }
+                writeTrailer(trailer, (int) crc.getValue(), length);
+                out.write(trailer);
+                out.flush();
+            } finally {
+                deflater.reset();
+            }
+        }
+
+        private void writeDeflated(OutputStream out) throws IOException {
+            outBuf.clear();
+            int written = deflater.deflate(outBuf);
+            if (written > 0) {
+                writeDirectToStream(outBuf, written, streamCopy, out);
+            }
+        }
+
+        private static void writeDirectToStream(ByteBuffer src, int len, byte[] copyBuf, OutputStream out) throws IOException {
+            int offset = 0;
+            while (offset < len) {
+                int chunk = Math.min(len - offset, copyBuf.length);
+                src.get(offset, copyBuf, 0, chunk);
+                out.write(copyBuf, 0, chunk);
+                offset += chunk;
+            }
+        }
+
+        private static void writeTrailer(byte[] trailer, int crcValue, int uncompressedLength) {
+            trailer[0] = (byte) crcValue;
+            trailer[1] = (byte) (crcValue >>> 8);
+            trailer[2] = (byte) (crcValue >>> 16);
+            trailer[3] = (byte) (crcValue >>> 24);
+            trailer[4] = (byte) uncompressedLength;
+            trailer[5] = (byte) (uncompressedLength >>> 8);
+            trailer[6] = (byte) (uncompressedLength >>> 16);
+            trailer[7] = (byte) (uncompressedLength >>> 24);
+        }
+    }
 
     public static CompoundTag putItemHelper(Item item) {
         return putItemHelper(item, null);
@@ -307,9 +438,7 @@ public class NBTIO {
     }
 
     public static byte[] writeGZIPCompressed(CompoundTag tag, ByteOrder endianness) throws IOException {
-        FastByteArrayOutputStream baos = ThreadCache.fbaos.get().reset();
-        writeGZIPCompressed(tag, baos, endianness);
-        return baos.toByteArray();
+        return writeGZIPCompressedBytes(tag, endianness, false);
     }
 
     public static void writeGZIPCompressed(CompoundTag tag, OutputStream outputStream) throws IOException {
@@ -317,7 +446,7 @@ public class NBTIO {
     }
 
     public static void writeGZIPCompressed(CompoundTag tag, OutputStream outputStream, ByteOrder endianness) throws IOException {
-        write(tag, new PGZIPOutputStream(outputStream), endianness);
+        writeGZIPCompressedStream(tag, outputStream, endianness, false);
     }
 
     public static byte[] writeNetworkGZIPCompressed(CompoundTag tag) throws IOException {
@@ -325,9 +454,7 @@ public class NBTIO {
     }
 
     public static byte[] writeNetworkGZIPCompressed(CompoundTag tag, ByteOrder endianness) throws IOException {
-        FastByteArrayOutputStream baos = ThreadCache.fbaos.get().reset();
-        writeNetworkGZIPCompressed(tag, baos, endianness);
-        return baos.toByteArray();
+        return writeGZIPCompressedBytes(tag, endianness, true);
     }
 
     public static void writeNetworkGZIPCompressed(CompoundTag tag, OutputStream outputStream) throws IOException {
@@ -335,7 +462,52 @@ public class NBTIO {
     }
 
     public static void writeNetworkGZIPCompressed(CompoundTag tag, OutputStream outputStream, ByteOrder endianness) throws IOException {
-        write(tag, new PGZIPOutputStream(outputStream), endianness, true);
+        writeGZIPCompressedStream(tag, outputStream, endianness, true);
+    }
+
+    private static byte[] writeGZIPCompressedBytes(CompoundTag tag, ByteOrder endianness, boolean network) throws IOException {
+        DirectGzipCompressor compressor = GZIP_COMPRESSOR.get();
+        if (compressor.inUse) {
+            ByteArrayOutputStream fallback = new ByteArrayOutputStream(256);
+            write(tag, new GZIPOutputStream(fallback), endianness, network);
+            return fallback.toByteArray();
+        }
+        compressor.inUse = true;
+        try {
+            compressor.rawBuf.reset();
+            try (NBTOutputStream nbt = new NBTOutputStream(compressor.rawBuf, endianness, network)) {
+                Tag.writeNamedTag(tag, nbt);
+            }
+            return compressor.compressToBytes(compressor.rawBuf.array, (int) compressor.rawBuf.position());
+        } finally {
+            compressor.inUse = false;
+            compressor.releaseRawBuffer();
+        }
+    }
+
+    private static void writeGZIPCompressedStream(
+            CompoundTag tag,
+            OutputStream outputStream,
+            ByteOrder endianness,
+            boolean network
+    ) throws IOException {
+        Objects.requireNonNull(outputStream, "outputStream");
+        DirectGzipCompressor compressor = GZIP_COMPRESSOR.get();
+        if (compressor.inUse) {
+            write(tag, new GZIPOutputStream(outputStream), endianness, network);
+            return;
+        }
+        compressor.inUse = true;
+        try (OutputStream out = outputStream) {
+            compressor.rawBuf.reset();
+            try (NBTOutputStream nbt = new NBTOutputStream(compressor.rawBuf, endianness, network)) {
+                Tag.writeNamedTag(tag, nbt);
+            }
+            compressor.compressToStream(compressor.rawBuf.array, (int) compressor.rawBuf.position(), out);
+        } finally {
+            compressor.inUse = false;
+            compressor.releaseRawBuffer();
+        }
     }
 
     public static void writeZLIBCompressed(CompoundTag tag, OutputStream outputStream) throws IOException {
@@ -351,7 +523,12 @@ public class NBTIO {
     }
 
     public static void writeZLIBCompressed(CompoundTag tag, OutputStream outputStream, int level, ByteOrder endianness) throws IOException {
-        write(tag, new DeflaterOutputStream(outputStream, new Deflater(level)), endianness);
+        Deflater deflater = new Deflater(level);
+        try {
+            write(tag, new DeflaterOutputStream(outputStream, deflater), endianness);
+        } finally {
+            deflater.end();
+        }
     }
 
     public static void safeWrite(CompoundTag tag, File file) throws IOException {

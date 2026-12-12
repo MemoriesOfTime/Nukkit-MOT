@@ -2,6 +2,7 @@ package cn.nukkit.level.structure;
 
 import cn.nukkit.Server;
 import cn.nukkit.block.Block;
+import cn.nukkit.block.BlockLayer;
 import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.level.BlockPalette;
@@ -91,6 +92,7 @@ public final class StructurePlacement {
         private final int sizeZ;
         private final int plane;
         private final int[] stateIds;
+        private final boolean[] waterloggable;
 
         private Context(Structure structure, Level level, StructurePlacementOptions options) {
             this.structure = structure;
@@ -101,6 +103,7 @@ public final class StructurePlacement {
             this.sizeZ = structure.getSizeZ();
             this.plane = this.sizeY * this.sizeZ;
             this.stateIds = this.resolveStateIds();
+            this.waterloggable = this.options.waterlogged ? this.resolveWaterloggable() : null;
         }
 
         /**
@@ -131,6 +134,21 @@ public final class StructurePlacement {
                 }
             }
             return ids;
+        }
+
+        /**
+         * 预计算每个调色板条目是否可含水，避免逐格放置时反复创建方块实例。
+         * <p>
+         * Precomputes whether each palette entry is waterloggable, so per-cell placement builds no block instances.
+         */
+        private boolean[] resolveWaterloggable() {
+            boolean[] result = new boolean[this.stateIds.length];
+            for (int i = 0; i < result.length; i++) {
+                int legacyId = this.stateIds[i];
+                result[i] = Block.get(legacyId >> Block.DATA_BITS, legacyId & Block.DATA_MASK)
+                        .getWaterloggingType() != Block.WaterloggingType.NO_WATERLOGGING;
+            }
+            return result;
         }
 
         private void place() {
@@ -174,8 +192,39 @@ public final class StructurePlacement {
                 return;
             }
             int[] dest = this.transform(x, y, z);
+            boolean keepWater = this.keepsWater(index, dest);
             this.placeLayerBlock(index, 1, dest);
             this.placeLayerBlock(index, 0, dest);
+            if (keepWater) {
+                this.waterlog(dest);
+            }
+        }
+
+        /**
+         * waterlogged 仅在模板方块可含水、且目标格两层之一原本是水时生效。
+         * <p>
+         * The waterlogged flag applies only when the template block is waterloggable and the destination
+         * already holds water in either layer.
+         */
+        private boolean keepsWater(int sourceIndex, int[] dest) {
+            if (!this.options.waterlogged) {
+                return false;
+            }
+            int paletteIndex = this.structure.getBlockIndex(0, sourceIndex);
+            if (paletteIndex >= this.waterloggable.length || !this.waterloggable[paletteIndex]) {
+                return false;
+            }
+            int x = this.options.position.x + dest[0];
+            int y = this.options.position.y + dest[1];
+            int z = this.options.position.z + dest[2];
+            return this.level.getBlock(x, y, z).isWater()
+                    || this.level.getBlock(x, y, z, BlockLayer.WATERLOGGED.ordinal()).isWater();
+        }
+
+        private void waterlog(int[] dest) {
+            this.level.setBlock(this.options.position.x + dest[0], this.options.position.y + dest[1],
+                    this.options.position.z + dest[2], BlockLayer.WATERLOGGED.ordinal(),
+                    Block.get(Block.STILL_WATER), false, false);
         }
 
         private void placeLayerBlock(int sourceIndex, int layer, int[] dest) {
