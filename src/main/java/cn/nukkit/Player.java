@@ -2921,24 +2921,31 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
         if (this.server.isNetherAllowed()) {
             if (this.server.vanillaPortals && (this.inPortalTicks == 40 || this.inPortalTicks == 10 && this.gamemode == CREATIVE) && this.portalPos == null) {
-                Position portalPos = this.level.calculatePortalMirror(this);
+                // Without a remembered world call the 1-arg overload so levels/tests overriding
+                // calculatePortalMirror(Vector3) keep working unchanged.
+                Level returnLevel = this.netherReturnLevel();
+                Position portalPos = returnLevel == null
+                        ? this.level.calculatePortalMirror(this)
+                        : this.level.calculatePortalMirror(this, returnLevel);
                 if (portalPos == null) {
                     return;
                 }
 
-                for (int x = -1; x < 2; x++) {
-                    for (int z = -1; z < 2; z++) {
-                        int chunkX = (portalPos.getFloorX() >> 4) + x, chunkZ = (portalPos.getFloorZ() >> 4) + z;
-                        FullChunk chunk = portalPos.level.getChunk(chunkX, chunkZ, false);
-                        if (chunk == null || !(chunk.isGenerated() || chunk.isPopulated())) {
-                            portalPos.level.generateChunk(chunkX, chunkZ, true);
-                        }
-                    }
-                }
+                warmPortalDestinationChunks(portalPos);
                 this.portalPos = portalPos;
             }
 
             if (this.inPortalTicks == this.server.portalTicks || (this.server.vanillaPortals && this.inPortalTicks == 25 && this.gamemode == CREATIVE)) {
+                if (this.server.vanillaPortals && this.portalPos != null
+                        && !BlockNetherPortal.isPortalDestinationReady(this.portalPos)) {
+                    // Destination chunks are still generating asynchronously: keep warming
+                    // them on the server thread and retry on the next tick rather than
+                    // racing chunk generation with portal search or frame construction.
+                    warmPortalDestinationChunks(this.portalPos);
+                    this.inPortalTicks--;
+                    return;
+                }
+
                 EntityPortalEnterEvent ev = new EntityPortalEnterEvent(this, EntityPortalEnterEvent.PortalType.NETHER);
 
                 if (this.portalPos == null && this.inPortalTicks >= 80) {
@@ -2975,26 +2982,100 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                                     return;
                                 }
                                 if (foundPortal == null) {
-                                    BlockNetherPortal.spawnPortal(portalTarget);
-                                    teleport(portalTarget.add(1.5, 1, 0.5), TeleportCause.NETHER_PORTAL);
+                                    if (!BlockNetherPortal.isPortalDestinationReady(portalTarget)) {
+                                        // Destination chunks unloaded or are no longer generated; do not
+                                        // build a frame on ungenerated terrain.
+                                        inPortalTicks = 0;
+                                        return;
+                                    }
+                                    Position spawnedPortal = BlockNetherPortal.spawnPortalAndGetPosition(portalTarget);
+                                    Position frame = spawnedPortal != null ? spawnedPortal : portalTarget;
+                                    if (teleport(frame.add(1.5, 1, 0.5), TeleportCause.NETHER_PORTAL)) {
+                                        updateNetherReturnWorld(portalOrigin, frame.level);
+                                    }
                                 } else {
-                                    teleport(BlockNetherPortal.getSafePortal(foundPortal), TeleportCause.NETHER_PORTAL);
+                                    if (!BlockNetherPortal.isPortalLoaded(foundPortal)) {
+                                        // Candidate frame vanished or its chunk unloaded while the worker ran.
+                                        inPortalTicks = 0;
+                                        return;
+                                    }
+                                    Position safeExit = BlockNetherPortal.getSafePortal(foundPortal);
+                                    if (teleport(safeExit, TeleportCause.NETHER_PORTAL)) {
+                                        updateNetherReturnWorld(portalOrigin, safeExit.level);
+                                    }
                                 }
                             });
                         }
                     });
                 } else {
                     if (this.getLevel().getDimension() == Level.DIMENSION_NETHER) {
-                        this.teleport(this.getServer().getDefaultLevel().getSafeSpawn(), TeleportCause.NETHER_PORTAL);
+                        Level origin = this.level;
+                        Level returnLevel = this.netherReturnLevel();
+                        Level targetLevel = returnLevel != null ? returnLevel : this.getServer().getDefaultLevel();
+                        if (targetLevel != null && this.teleport(targetLevel.getSafeSpawn(), TeleportCause.NETHER_PORTAL)) {
+                            updateNetherReturnWorld(origin, targetLevel);
+                        }
                     } else {
                         Level nether = this.getServer().getNetherWorld(this.level.getName());
                         if (nether != null) {
-                            this.teleport(nether.getSafeSpawn(), TeleportCause.NETHER_PORTAL);
+                            Level origin = this.level;
+                            if (this.teleport(nether.getSafeSpawn(), TeleportCause.NETHER_PORTAL)) {
+                                updateNetherReturnWorld(origin, nether);
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    /**
+     * Player data tag storing the non-Nether world a player departed from through a portal.
+     */
+    private static final String NETHER_RETURN_WORLD_TAG = "NetherReturnWorld";
+
+    private static void warmPortalDestinationChunks(Position portalPos) {
+        if (portalPos == null || portalPos.level == null) {
+            return;
+        }
+        int originChunkX = portalPos.getFloorX() >> 4;
+        int originChunkZ = portalPos.getFloorZ() >> 4;
+        for (int x = -1; x < 2; x++) {
+            for (int z = -1; z < 2; z++) {
+                int chunkX = originChunkX + x;
+                int chunkZ = originChunkZ + z;
+                FullChunk chunk = portalPos.level.getChunk(chunkX, chunkZ, false);
+                if (chunk == null || !chunk.isGenerated()) {
+                    portalPos.level.generateChunk(chunkX, chunkZ, true);
+                }
+            }
+        }
+    }
+
+    private void updateNetherReturnWorld(Level origin, Level destination) {
+        if (this.namedTag == null || origin == null || destination == null) {
+            return;
+        }
+        if (origin.getDimension() != Level.DIMENSION_NETHER
+                && destination.getDimension() == Level.DIMENSION_NETHER) {
+            this.namedTag.putString(NETHER_RETURN_WORLD_TAG, origin.getFolderName());
+        } else if (origin.getDimension() == Level.DIMENSION_NETHER
+                && destination.getDimension() != Level.DIMENSION_NETHER) {
+            this.namedTag.remove(NETHER_RETURN_WORLD_TAG);
+        }
+    }
+
+    /**
+     * Returns the remembered non-Nether world to return to from the Nether, or {@code null}
+     * if unknown or no longer loaded.
+     */
+    private Level netherReturnLevel() {
+        String world = this.namedTag == null ? null : this.namedTag.getString(NETHER_RETURN_WORLD_TAG);
+        if (world == null || world.isEmpty()) {
+            return null;
+        }
+        Level level = this.server.getLevelByName(world);
+        return level != null && level.getDimension() != Level.DIMENSION_NETHER ? level : null;
     }
 
     /**

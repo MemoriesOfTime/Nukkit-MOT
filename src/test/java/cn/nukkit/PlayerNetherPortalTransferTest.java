@@ -13,6 +13,7 @@ import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.vibration.VibrationManager;
 import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.math.Vector3;
+import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.plugin.InternalPlugin;
 import cn.nukkit.plugin.PluginManager;
 import cn.nukkit.scheduler.AsyncTask;
@@ -20,6 +21,7 @@ import cn.nukkit.scheduler.ServerScheduler;
 import cn.nukkit.utils.CollisionHelper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -73,7 +75,14 @@ class PlayerNetherPortalTransferTest {
         collisions = mock(CollisionHelper.class);
         when(player.getCollisionHelper()).thenReturn(collisions);
         doCallRealMethod().when(player).checkBlockCollision();
-        portals = mockStatic(BlockNetherPortal.class);
+        portals = mockStatic(BlockNetherPortal.class, call -> {
+            String name = call.getMethod().getName();
+            if (name.equals("isPortalDestinationReady") || name.equals("isPortalLoaded")
+                    || name.equals("isYInRange") || name.equals("usablePortalChunk")) {
+                return call.callRealMethod();
+            }
+            return RETURNS_DEFAULTS.answer(call);
+        });
     }
 
     @AfterEach
@@ -99,7 +108,7 @@ class PlayerNetherPortalTransferTest {
         transfers.remove().run();
 
         portals.verify(() -> BlockNetherPortal.findNearestPortal(target));
-        portals.verify(() -> BlockNetherPortal.spawnPortal(any()), never());
+        portals.verify(() -> BlockNetherPortal.spawnPortalAndGetPosition(any()), never());
         verify(player, never()).teleport(any(Position.class), eq(TeleportCause.NETHER_PORTAL));
         assertNull(player.portalPos);
         assertEquals(0, player.inPortalTicks);
@@ -126,7 +135,7 @@ class PlayerNetherPortalTransferTest {
         }
         transfers.remove().run();
 
-        portals.verify(() -> BlockNetherPortal.spawnPortal(any()), never());
+        portals.verify(() -> BlockNetherPortal.spawnPortalAndGetPosition(any()), never());
         verify(player, never()).teleport(any(Position.class), eq(TeleportCause.NETHER_PORTAL));
         assertNull(player.portalPos);
         assertEquals(0, player.inPortalTicks);
@@ -175,7 +184,7 @@ class PlayerNetherPortalTransferTest {
         assertSame(target, player.portalPos);
         assertEquals(81, player.inPortalTicks);
         finishLookup();
-        portals.verify(() -> BlockNetherPortal.spawnPortal(target));
+        portals.verify(() -> BlockNetherPortal.spawnPortalAndGetPosition(target));
         verify(player).teleport(target.add(1.5, 1, 0.5), TeleportCause.NETHER_PORTAL);
     }
 
@@ -194,13 +203,13 @@ class PlayerNetherPortalTransferTest {
 
         assertSame(nextTarget, player.portalPos);
         assertEquals(40, player.inPortalTicks);
-        portals.verify(() -> BlockNetherPortal.spawnPortal(any()), never());
+        portals.verify(() -> BlockNetherPortal.spawnPortalAndGetPosition(any()), never());
         verify(player, never()).teleport(any(Position.class), eq(TeleportCause.NETHER_PORTAL));
 
         scheduleTransfer();
         finishLookup();
 
-        portals.verify(() -> BlockNetherPortal.spawnPortal(nextTarget));
+        portals.verify(() -> BlockNetherPortal.spawnPortalAndGetPosition(nextTarget));
         verify(player).teleport(nextTarget.add(1.5, 1, 0.5), TeleportCause.NETHER_PORTAL);
         assertNull(player.portalPos);
     }
@@ -226,7 +235,7 @@ class PlayerNetherPortalTransferTest {
             finishLookup();
         }
 
-        portals.verify(() -> BlockNetherPortal.spawnPortal(any()), times(1));
+        portals.verify(() -> BlockNetherPortal.spawnPortalAndGetPosition(any()), times(1));
         verify(player, times(1)).teleport(any(Position.class), eq(TeleportCause.NETHER_PORTAL));
         verify(player).teleport(nextTarget.add(1.5, 1, 0.5), TeleportCause.NETHER_PORTAL);
         assertNull(player.portalPos);
@@ -252,10 +261,10 @@ class PlayerNetherPortalTransferTest {
 
         portals.verify(() -> BlockNetherPortal.findNearestPortal(target));
         if (portalExists) {
-            portals.verify(() -> BlockNetherPortal.spawnPortal(any()), never());
+            portals.verify(() -> BlockNetherPortal.spawnPortalAndGetPosition(any()), never());
             verify(player).teleport(safe, TeleportCause.NETHER_PORTAL);
         } else {
-            portals.verify(() -> BlockNetherPortal.spawnPortal(target));
+            portals.verify(() -> BlockNetherPortal.spawnPortalAndGetPosition(target));
             verify(player).teleport(target.add(1.5, 1, 0.5), TeleportCause.NETHER_PORTAL);
         }
         assertNull(player.portalPos);
@@ -277,17 +286,132 @@ class PlayerNetherPortalTransferTest {
 
         finishLookup();
 
-        portals.verify(() -> BlockNetherPortal.spawnPortal(any()), never());
+        portals.verify(() -> BlockNetherPortal.spawnPortalAndGetPosition(any()), never());
         verify(player, never()).teleport(any(Position.class), eq(TeleportCause.NETHER_PORTAL));
         assertNull(player.portalPos);
         assertEquals(0, player.inPortalTicks);
     }
 
+    @Test
+    void ungeneratedDestinationDefersTransferUntilGenerationCompletes() {
+        Position target = new Position(10, 64, 10, mock(Level.class));
+        BaseFullChunk chunk = mock(BaseFullChunk.class);
+        when(chunk.isGenerated()).thenReturn(false);
+        when(target.level.getChunk(anyInt(), anyInt(), eq(false))).thenReturn(chunk);
+        when(target.level.getChunkIfLoaded(anyInt(), anyInt())).thenReturn(chunk);
+        when(player.level.calculatePortalMirror(player)).thenReturn(target);
+        when(collisions.getCollisionBlocks()).thenReturn(new Block[]{Block.get(Block.NETHER_PORTAL)});
+
+        player.gamemode = Player.CREATIVE;
+        player.inPortalTicks = 9;
+        player.checkBlockCollision();
+        assertSame(target, player.portalPos);
+        verify(target.level, times(9)).generateChunk(anyInt(), anyInt(), eq(true));
+
+        // At creative transfer tick (25), chunks are still generating: must defer and not spawn.
+        player.inPortalTicks = 24;
+        player.checkBlockCollision();
+        assertTrue(lookups.isEmpty(), "async lookup must not run before destination chunks finish generating");
+        portals.verify(() -> BlockNetherPortal.spawnPortalAndGetPosition(any()), never());
+        verify(player, never()).teleport(any(Position.class), eq(TeleportCause.NETHER_PORTAL));
+        assertSame(target, player.portalPos);
+        assertEquals(24, player.inPortalTicks, "countdown stays poised to retry on the next tick");
+
+        // Once generation completes, the next tick proceeds cleanly.
+        when(chunk.isGenerated()).thenReturn(true);
+        player.checkBlockCollision();
+        assertEquals(1, lookups.size());
+        finishLookup();
+
+        portals.verify(() -> BlockNetherPortal.spawnPortalAndGetPosition(target));
+        verify(player).teleport(target.add(1.5, 1, 0.5), TeleportCause.NETHER_PORTAL);
+    }
+
+    @Test
+    void callbackRejectsSpawnWhenDestinationChunkUnloadsDuringLookup() {
+        Position target = enterPortal();
+        scheduleTransfer();
+        lookups.remove().onRun();
+
+        // Simulate destination chunk unloading while the async lookup was in flight.
+        when(target.level.getChunkIfLoaded(anyInt(), anyInt())).thenReturn(null);
+        transfers.remove().run();
+
+        portals.verify(() -> BlockNetherPortal.spawnPortalAndGetPosition(any()), never());
+        verify(player, never()).teleport(any(Position.class), eq(TeleportCause.NETHER_PORTAL));
+        assertNull(player.portalPos);
+        assertEquals(0, player.inPortalTicks);
+    }
+
+    @Test
+    void callbackRejectsFoundPortalWhenFrameVanishesDuringLookup() {
+        Position target = enterPortal();
+        Position found = new Position(20, 70, 20, target.level);
+        portals.when(() -> BlockNetherPortal.findNearestPortal(target)).thenReturn(found);
+        scheduleTransfer();
+        lookups.remove().onRun();
+
+        // Frame block was broken before the main-thread callback executed.
+        BaseFullChunk chunk = target.level.getChunkIfLoaded(found.getFloorX() >> 4, found.getFloorZ() >> 4);
+        when(chunk.getBlockId(found.getFloorX() & 15, found.getFloorY(), found.getFloorZ() & 15)).thenReturn(Block.AIR);
+        transfers.remove().run();
+
+        portals.verify(() -> BlockNetherPortal.getSafePortal(any()), never());
+        portals.verify(() -> BlockNetherPortal.spawnPortalAndGetPosition(any()), never());
+        verify(player, never()).teleport(any(Position.class), eq(TeleportCause.NETHER_PORTAL));
+        assertNull(player.portalPos);
+        assertEquals(0, player.inPortalTicks);
+    }
+
+    @Test
+    void netherReturnWorldRecordedOnlyAfterSuccessfulTransferAndClearedOnReturn() {
+        enableRealTeleports();
+        player.namedTag = new CompoundTag();
+        Level overworld = player.level;
+        when(overworld.getDimension()).thenReturn(Level.DIMENSION_OVERWORLD);
+        when(overworld.getFolderName()).thenReturn("survival");
+
+        Position netherTarget = enterPortal();
+        when(netherTarget.level.getDimension()).thenReturn(Level.DIMENSION_NETHER);
+        when(netherTarget.level.getVibrationManager()).thenReturn(mock(VibrationManager.class));
+        doCallRealMethod().when(player).teleport(any(Position.class), eq(TeleportCause.NETHER_PORTAL));
+
+        // Not written yet while merely warming up in the portal.
+        assertFalse(player.namedTag.contains("NetherReturnWorld"));
+
+        scheduleTransfer();
+        finishLookup();
+        assertEquals("survival", player.namedTag.getString("NetherReturnWorld"));
+        assertSame(netherTarget.level, player.level);
+
+        // Return trip back to overworld clears the tag after successful teleport.
+        when(player.getServer().getLevelByName("survival")).thenReturn(overworld);
+        Position overworldTarget = new Position(80, 64, 80, overworld);
+        BaseFullChunk overworldChunk = mock(BaseFullChunk.class);
+        when(overworldChunk.isGenerated()).thenReturn(true);
+        when(overworld.getChunk(anyInt(), anyInt(), eq(false))).thenReturn(overworldChunk);
+        when(overworld.getChunkIfLoaded(anyInt(), anyInt())).thenReturn(overworldChunk);
+        when(netherTarget.level.calculatePortalMirror(player, overworld)).thenReturn(overworldTarget);
+
+        player.inPortalTicks = 39;
+        player.checkBlockCollision();
+        assertSame(overworldTarget, player.portalPos);
+        scheduleTransfer();
+        finishLookup();
+
+        assertSame(overworld, player.level);
+        assertFalse(player.namedTag.contains("NetherReturnWorld"), "return world tag must be cleared after returning");
+    }
+
     private Position enterPortal() {
         Position target = new Position(10, 64, 10, mock(Level.class));
+        when(target.level.getMinBlockY()).thenReturn(0);
+        when(target.level.getMaxBlockY()).thenReturn(127);
         BaseFullChunk chunk = mock(BaseFullChunk.class);
         when(chunk.isGenerated()).thenReturn(true);
         when(target.level.getChunk(anyInt(), anyInt(), eq(false))).thenReturn(chunk);
+        when(target.level.getChunkIfLoaded(anyInt(), anyInt())).thenReturn(chunk);
+        when(chunk.getBlockId(anyInt(), anyInt(), anyInt())).thenReturn(Block.NETHER_PORTAL);
         when(player.level.calculatePortalMirror(player)).thenReturn(target);
         when(collisions.getCollisionBlocks()).thenReturn(new Block[]{Block.get(Block.NETHER_PORTAL)});
         player.inPortalTicks = 39;
