@@ -1,7 +1,6 @@
 package cn.nukkit.item;
 
 import cn.nukkit.GameVersion;
-import cn.nukkit.network.protocol.ProtocolInfo;
 
 /**
  * @author MagicDroidX
@@ -35,12 +34,9 @@ public class ItemArrow extends Item {
     @Override
     public boolean isSupportedOn(GameVersion protocolId) {
         int damage = this.getDamage();
-        if (damage <= 42) {
+        if (damage == NORMAL_ARROW) {
             return true;
         }
-        if (damage == 43) {
-            return protocolId.getProtocol() >= ProtocolInfo.v1_16_0;
-        }
-        return protocolId.getProtocol() >= ProtocolInfo.v1_21_0;
+        return ItemPotion.isPotionMetaSupported(this.getPotionId(), protocolId);
     }
 }
