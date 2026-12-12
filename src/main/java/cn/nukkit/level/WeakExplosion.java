@@ -186,12 +186,13 @@ public class WeakExplosion extends Explosion {
 
             if (block instanceof BlockTNT tnt) {
                 Entity exploder = (this.sourceObject instanceof ExplosionSource.EntitySource es) ? es.entity() : null;
-                tnt.primeAccepted(Utils.rand(10, 30), exploder);
+                if (!tnt.primeAccepted(Utils.rand(10, 30), exploder)) continue;
             } else if (block.getId() == Block.BED_BLOCK && (block.getDamage() & 0x08) == 0x08) {
-                this.level.setBlockAt(block.getFloorX(), block.getFloorY(), block.getFloorZ(), Block.AIR);
+                this.level.setBlockAtLayer(block.getFloorX(), block.getFloorY(), block.getFloorZ(),
+                        block.layer, Block.AIR, 0);
                 continue; // We don't want drops from both bed parts
             } else {
-                this.removeAndDropExplosionBlock(block, air, yield, random, allowContainerLoot, true, true);
+                if (!this.removeAndDropExplosionBlock(block, air, yield, random, allowContainerLoot, true, true)) continue;
             }
 
             Vector3 pos = new Vector3(block.x, block.y, block.z);
