@@ -55,7 +55,7 @@ class RuntimeItemMappingPaletteBatchTest {
                 assertEquals(3, mapping.encodes);
                 mappings++;
             }
-            assertEquals(47, mappings, "Cover every international and NetEase mapping");
+            assertEquals(48, mappings, "Cover 42 international mappings through 1.26.70 and 6 NetEase mappings");
         } finally {
             definitions.remove(items.get(0).getNamespaceId());
         }
