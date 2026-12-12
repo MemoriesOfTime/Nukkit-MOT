@@ -7488,7 +7488,14 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     public void sendCommandOutput(CommandOutputContainer container) {
         if (this.level.getGameRules().getBoolean(GameRule.SEND_COMMAND_FEEDBACK)) {
             var pk = new CommandOutputPacket();
-            pk.messages.addAll(container.getMessages());
+            // 客户端只替换消息键，不解析参数中的 %key，因此参数需在服务端翻译
+            // The client resolves the message id only, not %key parameters, so localize them here
+            for (var msg : container.getMessages()) {
+                String[] params = msg.getParameters();
+                String[] localized = this.server.getLanguage().translateParamKeys(params);
+                pk.messages.add(localized == params ? msg
+                        : new CommandOutputMessage(msg.isInternal(), msg.getMessageId(), localized, msg.getRawMessage()));
+            }
             pk.commandOriginData = new CommandOriginData(CommandOriginData.Origin.PLAYER, this.getUniqueId(), "", null);//Only players can effect
             pk.type = CommandOutputType.ALL_OUTPUT;//Useless
             pk.successCount = container.getSuccessCount();//Useless,maybe used for server-client interaction
@@ -7512,10 +7519,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (!this.server.isLanguageForced()) {
             pk.type = TextPacket.TYPE_TRANSLATION;
             pk.message = this.server.getLanguage().translateString(message, parameters, "nukkit.");
-            for (int i = 0; i < parameters.length; i++) {
-                parameters[i] = this.server.getLanguage().translateString(parameters[i], parameters, "nukkit.");
-            }
-            pk.parameters = parameters;
+            pk.parameters = this.server.getLanguage().translateParamKeys(parameters);
         } else {
             pk.type = TextPacket.TYPE_RAW;
             pk.message = this.server.getLanguage().translateString(message, parameters);
