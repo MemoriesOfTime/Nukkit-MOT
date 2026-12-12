@@ -37,6 +37,9 @@ public class CraftRecipeAutoProcessor implements ItemStackRequestActionProcessor
 
     @Override
     public ActionResponse handle(AutoCraftRecipeAction action, Player player, ItemStackRequestContext context) {
+        if (!CraftRecipeActionProcessor.reserveWorkstationRecipe(context)) {
+            return context.error();
+        }
         Recipe recipe = player.getServer().getCraftingManager().getRecipeByNetworkId(action.getRecipeNetworkId());
         if (recipe == null) {
             return context.error();
@@ -54,11 +57,13 @@ public class CraftRecipeAutoProcessor implements ItemStackRequestActionProcessor
         // 只读快照使 getTransaction() 与旧版路径一致
         // Read-only snapshot so getTransaction() matches the legacy path
         Item recipeResult = recipe instanceof MultiRecipe ? null : recipe.getResult();
-        CraftItemEvent craftItemEvent = new CraftItemEvent(new ItemStackRequestCraftingTransaction(
-                player, eventItems, recipeResult, recipe));
-        player.getServer().getPluginManager().callEvent(craftItemEvent);
-        if (craftItemEvent.isCancelled()) {
-            return context.error();
+        if (!(recipe instanceof MultiRecipe)) {
+            CraftItemEvent craftItemEvent = new CraftItemEvent(new ItemStackRequestCraftingTransaction(
+                    player, eventItems, recipeResult, recipe));
+            player.getServer().getPluginManager().callEvent(craftItemEvent);
+            if (craftItemEvent.isCancelled()) {
+                return context.error();
+            }
         }
 
         context.put(CraftRecipeActionProcessor.RECIPE_NET_ID_KEY, action.getRecipeNetworkId());
@@ -71,12 +76,10 @@ public class CraftRecipeAutoProcessor implements ItemStackRequestActionProcessor
                 consumeActionCountNeeded++;
             }
         }
-        List<ConsumeAction> consumeActions = findAllConsumeActions(
-                context.getItemStackRequest().getActions(),
-                context.getCurrentActionIndex() + 1);
-        if (consumeActions.size() < consumeActionCountNeeded) {
+        List<ConsumeAction> consumeActions = CraftRecipeActionProcessor.claimConsumeActions(context);
+        if (consumeActions == null || consumeActions.size() < consumeActionCountNeeded) {
             log.warn("{}: auto-craft consume action count mismatch. expected={} actual={}",
-                    player.getName(), consumeActionCountNeeded, consumeActions.size());
+                    player.getName(), consumeActionCountNeeded, consumeActions == null ? -1 : consumeActions.size());
             return context.error();
         }
 
@@ -94,18 +97,58 @@ public class CraftRecipeAutoProcessor implements ItemStackRequestActionProcessor
         }
 
         if (recipe instanceof MultiRecipe multiRecipe) {
-            context.put(CraftRecipeActionProcessor.TIMES_CRAFTED_KEY, Math.max(1, action.getTimesCrafted()));
+            if (multiRecipe instanceof cn.nukkit.inventory.special.RepairItemRecipe && times != 1) {
+                return context.error();
+            }
+            context.put(CraftRecipeActionProcessor.TIMES_CRAFTED_KEY, times);
             CraftResultsDeprecatedAction resultsAction = findCraftResultsAction(
                     context.getItemStackRequest().getActions(), context.getCurrentActionIndex() + 1);
             if (resultsAction == null || resultsAction.getResultItems() == null || resultsAction.getResultItems().length == 0) {
                 return context.error();
             }
             Item output = resultsAction.getResultItems()[0];
-            if (output == null || output.isNull()
-                    || !validateAutoCraftingRecipe(player, multiRecipe, output, 1, consumedItems)) {
+            if (output == null || output.isNull() || output.getCount() <= 0
+                    || (long) output.getCount() * times > output.getMaxStackSize()) {
                 return context.error();
             }
-            context.put(CraftResultDeprecatedActionProcessor.MULTI_RESULTS_KEY, List.of(resultsAction.getResultItems()));
+            List<Item> singleCraftInputs = new ArrayList<>(consumedItems.size());
+            for (Item consumed : consumedItems) {
+                if (consumed.getCount() < times || consumed.getCount() % times != 0) {
+                    return context.error();
+                }
+                Item single = consumed.clone();
+                single.setCount(consumed.getCount() / times);
+                singleCraftInputs.add(single);
+            }
+            if (!validateAutoCraftingRecipe(player, multiRecipe, output, 1, singleCraftInputs)) {
+                return context.error();
+            }
+            Item serverOutput = output;
+            if (multiRecipe instanceof cn.nukkit.inventory.special.FireworkRecipe) {
+                serverOutput = multiRecipe.toRecipe(output.clone(), singleCraftInputs).getResult();
+                if (serverOutput == null || serverOutput.isNull()
+                        || (long) serverOutput.getCount() * times > serverOutput.getMaxStackSize()) {
+                    return context.error();
+                }
+            }
+            ItemStackRequestCraftingTransaction snapshot = new ItemStackRequestCraftingTransaction(
+                    player, consumedItems, serverOutput, recipe);
+            CraftItemEvent multiCraftEvent = new CraftItemEvent(snapshot);
+            player.getServer().getPluginManager().callEvent(multiCraftEvent);
+            if (multiCraftEvent.isCancelled()) {
+                return context.error();
+            }
+            Item authoritativeOutput = snapshot.getPrimaryOutput();
+            if (multiRecipe instanceof cn.nukkit.inventory.special.RepairItemRecipe
+                    && !cn.nukkit.inventory.special.RepairItemRecipe.preservesInputMetadata(authoritativeOutput, consumedItems)) {
+                return context.error();
+            }
+            if (authoritativeOutput == null || authoritativeOutput.isNull()) {
+                return context.error();
+            }
+            context.put(CraftRecipeActionProcessor.VALIDATED_MULTI_INPUTS_KEY, singleCraftInputs);
+            context.put(CraftRecipeActionProcessor.VALIDATED_MULTI_TIMES_KEY, times);
+            context.put(CraftRecipeActionProcessor.EVENT_AUTHORED_MULTI_OUTPUT_KEY, authoritativeOutput.clone());
             return context.success();
         }
 
@@ -135,6 +178,7 @@ public class CraftRecipeAutoProcessor implements ItemStackRequestActionProcessor
             UserDataShapelessRecipe.applyInputNbt(output, consumedItems);
         }
         output.autoAssignStackNetworkId();
+        CreateActionProcessor.markSingleOutputCreated(context);
         player.getUIInventory().setItem(PlayerUIComponent.CREATED_ITEM_OUTPUT_UI_SLOT, output, false);
 
         ItemStackResponseSlot responseSlot = new ItemStackResponseSlot(
@@ -196,6 +240,9 @@ public class CraftRecipeAutoProcessor implements ItemStackRequestActionProcessor
                 return null;
             }
             int slot = NetworkMapping.toInternalSlot(source.getContainer(), source.getSlot());
+            if (!NetworkMapping.isValidSlot(inventory, source.getContainer(), source.getSlot(), slot)) {
+                return null;
+            }
             Item item = inventory.getItem(slot);
             if (item.isNull() || item.getCount() < consume.getCount()) {
                 return null;

@@ -57,6 +57,9 @@ public class CraftLoomActionProcessor implements ItemStackRequestActionProcessor
 
     @Override
     public ActionResponse handle(CraftLoomAction action, Player player, ItemStackRequestContext context) {
+        if (!CraftRecipeActionProcessor.reserveWorkstationRecipe(context)) {
+            return context.error();
+        }
         context.put(LOOM_PATTERN_KEY, action.getPatternId());
         context.put(LOOM_TIMES_KEY, action.getTimesCrafted());
 
@@ -137,6 +140,7 @@ public class CraftLoomActionProcessor implements ItemStackRequestActionProcessor
         }
 
         result.autoAssignStackNetworkId();
+        CreateActionProcessor.markSingleOutputCreated(context);
         player.getUIInventory().setItem(PlayerUIComponent.CREATED_ITEM_OUTPUT_UI_SLOT, result, false);
 
         ItemStackResponseSlot responseSlot = new ItemStackResponseSlot(
