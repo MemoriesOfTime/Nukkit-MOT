@@ -7,6 +7,8 @@ import cn.nukkit.level.Level;
 import cn.nukkit.level.generator.Flat;
 import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.CompoundTag;
+import cn.nukkit.nbt.tag.IntTag;
+import cn.nukkit.utils.Binary;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -17,6 +19,7 @@ import java.lang.reflect.Field;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -41,6 +44,24 @@ public class LevelDBLevelDatWriteTest {
             assertEquals(8, in.skip(8));
             CompoundTag tag = NBTIO.read(in, ByteOrder.LITTLE_ENDIAN);
             return tag.getLong("Time");
+        }
+    }
+
+    @Test
+    void generatedWorldWritesBedrock12670StorageMetadata() throws Exception {
+        LevelDBProvider.generate(this.tempDir.toString(), "bedrock-version", 3L, Flat.class);
+        try (InputStream in = Files.newInputStream(this.tempDir.resolve("level.dat"))) {
+            assertEquals(10, Binary.readLInt(in.readNBytes(Integer.BYTES)));
+            assertEquals(Files.size(this.tempDir.resolve("level.dat")) - 2 * Integer.BYTES,
+                    Binary.readLInt(in.readNBytes(Integer.BYTES)));
+            CompoundTag metadata = NBTIO.read(in, ByteOrder.LITTLE_ENDIAN);
+            assertEquals(10, metadata.getInt("StorageVersion"));
+            assertEquals(2259, metadata.getInt("NetworkVersion"));
+            assertEquals("1.26.70", metadata.getString("InventoryVersion"));
+            assertEquals(List.of(1, 26, 70, 0, 0), metadata.getList("MinimumCompatibleClientVersion", IntTag.class)
+                    .getAll().stream().map(IntTag::getData).toList());
+            assertEquals(List.of(1, 26, 70, 3, 0), metadata.getList("lastOpenedWithVersion", IntTag.class)
+                    .getAll().stream().map(IntTag::getData).toList());
         }
     }
 
