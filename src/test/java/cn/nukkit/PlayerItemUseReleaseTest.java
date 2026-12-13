@@ -1,0 +1,183 @@
+package cn.nukkit;
+
+import cn.nukkit.event.player.PlayerInteractEvent;
+import cn.nukkit.inventory.PlayerInventory;
+import cn.nukkit.inventory.transaction.data.ReleaseItemData;
+import cn.nukkit.inventory.transaction.data.UseItemData;
+import cn.nukkit.item.Item;
+import cn.nukkit.math.BlockFace;
+import cn.nukkit.math.Vector3;
+import cn.nukkit.math.Vector3f;
+import cn.nukkit.network.SourceInterface;
+import cn.nukkit.network.protocol.DataPacket;
+import cn.nukkit.network.protocol.InventoryTransactionPacket;
+import cn.nukkit.network.protocol.PlayerAuthInputPacket;
+import cn.nukkit.network.protocol.types.AuthInputAction;
+import cn.nukkit.network.protocol.types.NetworkInventoryAction;
+import cn.nukkit.network.session.NetworkPlayerSession;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.net.InetSocketAddress;
+import java.util.EnumSet;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+class PlayerItemUseReleaseTest {
+    private int tick = 100;
+    private Server server;
+    private Player player;
+
+    @BeforeEach
+    void setUp() {
+        MockServer.reset();
+        server = MockServer.get();
+        when(server.getTick()).thenAnswer(call -> tick);
+        SourceInterface source = mock(SourceInterface.class);
+        when(source.getSession(any(InetSocketAddress.class))).thenReturn(mock(NetworkPlayerSession.class));
+        player = new TestPlayer(source);
+        assertTrue(player.getInventory().setItem(0, new HoldItem()));
+    }
+
+    @AfterEach
+    void tearDown() {
+        MockServer.reset();
+    }
+
+    @Test
+    void releaseBeforeAuthStartDoesNotReplayTheClick() {
+        clickAir();
+        release();
+        authStart();
+        assertFalse(player.isUsingItem());
+        tick++;
+        authStart();
+        assertFalse(player.isUsingItem());
+        verify(server.getPluginManager(), times(1)).callEvent(any(PlayerInteractEvent.class));
+    }
+
+    @Test
+    void startBeforeReleaseCanAlsoBeEchoedOnTheNextTick() {
+        clickAir();
+        authStart();
+        release();
+        tick++;
+        authStart();
+        assertFalse(player.isUsingItem());
+    }
+
+    @Test
+    void anotherAcceptedClickCanStartImmediately() {
+        boolean previous = server.doNotLimitInteractions;
+        try {
+            server.doNotLimitInteractions = true;
+            clickAir();
+            release();
+            clickAir();
+            authStart();
+            assertTrue(player.isUsingItem());
+        } finally {
+            server.doNotLimitInteractions = previous;
+        }
+    }
+
+    @Test
+    void authOnlyStartsStayIndependent() {
+        authStart();
+        release();
+        authStart();
+        assertTrue(player.isUsingItem());
+    }
+
+    @Test
+    void changingTheHeldStackAllowsANewStart() {
+        clickAir();
+        release();
+        assertTrue(player.getInventory().setItem(1, new HoldItem()));
+        player.getInventory().setHeldItemIndex(1);
+        authStart();
+        assertTrue(player.isUsingItem());
+    }
+
+    @Test
+    void replacingTheStackInTheSameSlotAllowsANewStart() {
+        clickAir();
+        release();
+        HoldItem replacement = new HoldItem();
+        replacement.setCount(2);
+        assertTrue(player.getInventory().setItem(0, replacement));
+        authStart();
+        assertTrue(player.isUsingItem());
+    }
+
+    @Test
+    void lateStartsDoNotExtendTheWindow() {
+        clickAir();
+        release();
+        tick++;
+        authStart();
+        assertFalse(player.isUsingItem());
+        tick++;
+        authStart();
+        assertTrue(player.isUsingItem());
+    }
+
+    private void clickAir() {
+        UseItemData data = new UseItemData();
+        data.actionType = InventoryTransactionPacket.USE_ITEM_ACTION_CLICK_AIR;
+        data.itemInHand = player.getInventory().getItemInHand();
+        data.face = BlockFace.DOWN;
+        InventoryTransactionPacket packet = new InventoryTransactionPacket();
+        packet.transactionType = InventoryTransactionPacket.TYPE_USE_ITEM;
+        packet.actions = new NetworkInventoryAction[0];
+        packet.transactionData = data;
+        player.handleInventoryTransactionPacket(packet);
+        assertTrue(player.isUsingItem());
+    }
+
+    private void release() {
+        assertTrue(player.isUsingItem());
+        ReleaseItemData data = new ReleaseItemData();
+        data.actionType = InventoryTransactionPacket.RELEASE_ITEM_ACTION_RELEASE;
+        data.itemInHand = player.getInventory().getItemInHand();
+        InventoryTransactionPacket packet = new InventoryTransactionPacket();
+        packet.transactionType = InventoryTransactionPacket.TYPE_RELEASE_ITEM;
+        packet.actions = new NetworkInventoryAction[0];
+        packet.transactionData = data;
+        player.handleInventoryTransactionPacket(packet);
+        assertFalse(player.isUsingItem());
+    }
+
+    private void authStart() {
+        PlayerAuthInputPacket packet = new PlayerAuthInputPacket();
+        packet.setPosition(new Vector3f(0, 65.62f, 0));
+        packet.setInputData(EnumSet.of(AuthInputAction.START_USING_ITEM));
+        player.handleDataPacket(packet);
+    }
+
+    private static final class HoldItem extends Item {
+        HoldItem() { super(Item.APPLE, 0, 1, "hold"); }
+        @Override public boolean canRelease() { return true; }
+        @Override public boolean onClickAir(Player player, Vector3 direction) { return true; }
+        @Override public boolean onRelease(Player player, int ticksUsed) { return true; }
+    }
+
+    private static final class TestPlayer extends Player {
+        TestPlayer(SourceInterface source) {
+            super(source, 1L, new InetSocketAddress("127.0.0.1", 19132));
+            gameVersion = GameVersion.V1_26_60;
+            protocol = gameVersion.getProtocol();
+            spawned = loggedIn = loginVerified = true;
+            gamemode = SURVIVAL;
+            health = 20;
+            y = 64;
+            temporalVector = new Vector3();
+            inventory = new PlayerInventory(this);
+            adventureSettings = new AdventureSettings(this);
+        }
+
+        @Override public boolean dataPacket(DataPacket packet) { return true; }
+    }
+}
