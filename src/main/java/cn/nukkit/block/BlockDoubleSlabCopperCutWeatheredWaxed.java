@@ -47,22 +47,32 @@ public class BlockDoubleSlabCopperCutWeatheredWaxed extends BlockDoubleSlabCoppe
     }
 
     @Override
+    public boolean isWaxed() {
+        return true;
+    }
+
+    @Override
     public int getCopperAge() {
-        return 1;
+        return 2;
     }
 
     @Override
     public int getWaxedBlockId() {
-        return WAXED_WEATHERED_DOUBLE_CUT_COPPER_SLAB;
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public int getDewaxedBlockId() {
+        return WEATHERED_DOUBLE_CUT_COPPER_SLAB;
     }
 
     @Override
     public int getIncrementAgeBlockId() {
-        return OXIDIZED_DOUBLE_CUT_COPPER_SLAB;
+        return WAXED_OXIDIZED_DOUBLE_CUT_COPPER_SLAB;
     }
 
     @Override
     public int getDecrementAgeBlockId() {
-        return EXPOSED_DOUBLE_CUT_COPPER_SLAB;
+        return WAXED_EXPOSED_DOUBLE_CUT_COPPER_SLAB;
     }
 }
