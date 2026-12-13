@@ -5,6 +5,7 @@ import cn.nukkit.inventory.PlayerInventory;
 import cn.nukkit.inventory.transaction.data.ReleaseItemData;
 import cn.nukkit.inventory.transaction.data.UseItemData;
 import cn.nukkit.item.Item;
+import cn.nukkit.item.ItemDurable;
 import cn.nukkit.math.BlockFace;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.math.Vector3f;
@@ -113,13 +114,70 @@ class PlayerItemUseReleaseTest {
     }
 
     @Test
-    void lateStartsDoNotExtendTheWindow() {
+    void aDelayedFirstInputAndItsEchoAreStillPartOfTheTap() {
         clickAir();
         release();
+        tick += 3;
+        authStart();
+        assertFalse(player.isUsingItem());
         tick++;
         authStart();
         assertFalse(player.isUsingItem());
         tick++;
+        authStart();
+        assertTrue(player.isUsingItem());
+    }
+
+    @Test
+    void ordinaryMovementConsumesTheEchoWindow() {
+        clickAir();
+        release();
+        movement(false);
+        movement(false);
+        authStart();
+        assertTrue(player.isUsingItem());
+    }
+
+    @Test
+    void aLongPauseDoesNotBlockAnIndependentStart() {
+        clickAir();
+        release();
+        tick += 20;
+        authStart();
+        assertTrue(player.isUsingItem());
+    }
+
+    @Test
+    void interruptBeforeReleaseCannotReopenTheHold() {
+        clickAir();
+        player.setUsingItem(false); // An entity attack clears use before the damage event.
+        sendRelease();
+        authStart();
+        assertFalse(player.isUsingItem());
+        verify(server.getPluginManager(), times(1)).callEvent(any(PlayerInteractEvent.class));
+    }
+
+    @Test
+    void sameSlotDurabilityWritesDoNotTurnAnEchoIntoANewPress() {
+        clickAir();
+        player.setUsingItem(false);
+        Item worn = player.getInventory().getItemInHand();
+        worn.setDamage(1);
+        assertTrue(player.getInventory().setItemInHand(worn));
+        sendRelease();
+        worn.setDamage(2);
+        assertTrue(player.getInventory().setItemInHand(worn));
+        authStart();
+        assertFalse(player.isUsingItem());
+    }
+
+    @Test
+    void duplicateReleaseDoesNotRefreshTheWindow() {
+        clickAir();
+        release();
+        movement(false);
+        sendRelease();
+        movement(false);
         authStart();
         assertTrue(player.isUsingItem());
     }
@@ -139,6 +197,10 @@ class PlayerItemUseReleaseTest {
 
     private void release() {
         assertTrue(player.isUsingItem());
+        sendRelease();
+    }
+
+    private void sendRelease() {
         ReleaseItemData data = new ReleaseItemData();
         data.actionType = InventoryTransactionPacket.RELEASE_ITEM_ACTION_RELEASE;
         data.itemInHand = player.getInventory().getItemInHand();
@@ -151,13 +213,17 @@ class PlayerItemUseReleaseTest {
     }
 
     private void authStart() {
+        movement(true);
+    }
+
+    private void movement(boolean start) {
         PlayerAuthInputPacket packet = new PlayerAuthInputPacket();
         packet.setPosition(new Vector3f(0, 65.62f, 0));
-        packet.setInputData(EnumSet.of(AuthInputAction.START_USING_ITEM));
+        if (start) packet.setInputData(EnumSet.of(AuthInputAction.START_USING_ITEM));
         player.handleDataPacket(packet);
     }
 
-    private static final class HoldItem extends Item {
+    private static final class HoldItem extends Item implements ItemDurable {
         HoldItem() { super(Item.APPLE, 0, 1, "hold"); }
         @Override public boolean canRelease() { return true; }
         @Override public boolean onClickAir(Player player, Vector3 direction) { return true; }

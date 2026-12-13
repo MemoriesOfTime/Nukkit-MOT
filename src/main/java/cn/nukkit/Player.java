@@ -513,8 +513,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     public long lastSkinChange = -1;
     private double lastRightClickTime = 0.0;
     private long lastClickAirTime = 0;
-    private long clickAirUseRevision = -1;
-    private int clickAirReleaseTick = -1;
+    private ClickAirUse clickAirUse;
     private CrossbowInput crossbowInput;
     private SpearCharge spearCharge;
     private SpearPress spearPress;
@@ -1342,8 +1341,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     public void setUsingItem(boolean value) {
         if (value) {
-            this.clickAirUseRevision = -1;
-            this.clickAirReleaseTick = -1;
+            this.clickAirUse = null;
+        } else if (this.clickAirUse != null && this.isUsingItem()) {
+            // An attack or block interaction can end the hold before RELEASE_ITEM arrives.
+            this.clickAirUse.stop(this.server.getTick());
         }
         if (!value && this.crossbowInput != null) {
             this.crossbowInput.reset();
@@ -3944,13 +3945,52 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         return true;
     }
 
-    // 快速点按时，携带开始标记的移动包可能在释放后才到达，下一 tick 还可能再收到一次。
-    // A quick tap can send CLICK_AIR and RELEASE before the movement packet carrying
-    // START_USING_ITEM. The client can echo that start again on the next tick.
-    private boolean isReleasedClickAirStart() {
-        return this.clickAirReleaseTick >= 0
-                && this.server.getTick() - this.clickAirReleaseTick < 2
-                && this.inventory.getHeldItemRevision() == this.clickAirUseRevision;
+    // 按移动包顺序关联快速点击和迟到的开始标记，避免受服务端 tick 抖动影响。
+    // The next movement input may still carry the press, followed by one echo.
+    // Count inputs even when START is absent. A long pause must not reserve a future press.
+    private static final class ClickAirUse {
+        private static final int MAX_IDLE_TICKS = 10;
+        private final int slot;
+        private final Item stack;
+        private int stoppedAt = -1;
+        private int remainingInputs = 2;
+
+        ClickAirUse(PlayerInventory inventory) {
+            this.slot = inventory.getHeldItemIndex();
+            this.stack = inventory.getItemInHand();
+        }
+
+        void stop(int tick) {
+            if (this.stoppedAt < 0) {
+                this.stoppedAt = tick;
+            }
+        }
+
+        boolean matches(PlayerInventory inventory) {
+            if (this.slot != inventory.getHeldItemIndex()) {
+                return false;
+            }
+            // Hitting an entity can write the same tool back with a different durability.
+            Item held = inventory.getItemInHandFast();
+            return this.stack.getCount() == held.getCount()
+                    && this.stack.equals(held, !(this.stack instanceof ItemDurable), true);
+        }
+    }
+
+    private boolean consumeReleasedClickAirInput() {
+        ClickAirUse use = this.clickAirUse;
+        if (use == null || use.stoppedAt < 0) {
+            return false;
+        }
+        int elapsed = this.server.getTick() - use.stoppedAt;
+        if (elapsed < 0 || elapsed >= ClickAirUse.MAX_IDLE_TICKS || this.inventory == null || !use.matches(this.inventory)) {
+            this.clickAirUse = null;
+            return false;
+        }
+        if (--use.remainingInputs == 0) {
+            this.clickAirUse = null;
+        }
+        return true;
     }
 
     private boolean tickSpearCharge() {
@@ -5249,6 +5289,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                     }
                 }
 
+                boolean releasedClickAir = this.consumeReleasedClickAirInput();
                 boolean authStartUsingItem = UsingItemReceive.authInputStartsUsingItem(authPacket);
                 // The inventory is built by initEntity, which runs at login. An auth input that
                 // reaches the session before that (a client that keeps moving while its profile
@@ -5267,7 +5308,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                                 this.isUsingItem(),
                                 authHoldToUse,
                                 authStartUsingItem)
-                        && !this.isReleasedClickAirStart()) {
+                        && !releasedClickAir) {
                     this.tryStartUsingHeldItem(authHeldItem);
                 }
 
@@ -6785,7 +6826,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                                     boolean hold = item.canRelease();
                                     this.setUsingItem(hold);
                                     if (hold) {
-                                        this.clickAirUseRevision = this.inventory.getHeldItemRevision();
+                                        this.clickAirUse = new ClickAirUse(this.inventory);
                                     }
                                     break;
                                 }
@@ -6989,11 +7030,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                                 }
                                 if (this.isUsingItem()) {
                                     item = this.inventory.getItemInHand();
-                                    int releaseTick = this.server.getTick();
-                                    int ticksUsed = releaseTick - this.startAction;
-                                    if (this.clickAirUseRevision == this.inventory.getHeldItemRevision()) {
-                                        this.clickAirReleaseTick = releaseTick;
-                                    }
+                                    int ticksUsed = this.server.getTick() - this.startAction;
                                     if (!item.onRelease(this, ticksUsed)) {
                                         this.inventory.sendContents(this);
                                     }
