@@ -287,6 +287,7 @@ public enum Sound {
     DRIP_LAVA_POINTED_DRIPSTONE("drip.lava.pointed_dripstone"),
     DRIP_WATER_POINTED_DRIPSTONE("drip.water.pointed_dripstone"),
     ELYTRA_LOOP("elytra.loop"),
+    ENTITY_ICE_BALL_BREAK("entity.ice_ball.break"),
     ENTITY_ZOMBIE_CONVERTED_TO_DROWNED("entity.zombie.converted_to_drowned"),
     EXTINGUISH_CANDLE("extinguish.candle"),
     FALL_AMETHYST_BLOCK("fall.amethyst_block"),
