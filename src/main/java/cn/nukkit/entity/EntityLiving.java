@@ -431,16 +431,7 @@ public abstract class EntityLiving extends Entity implements EntityDamageable {
                 isBreathing = true;
             }
 
-            // HACK!
-            if (p.protocol <= 282) {
-                if (p.protocol <= 201) {
-                    this.setDataFlagSelfOnly(DATA_FLAGS, 33, isBreathing);
-                } else {
-                    this.setDataFlagSelfOnly(DATA_FLAGS, 34, isBreathing);
-                }
-            } else {
-                this.setDataFlagSelfOnly(DATA_FLAGS, DATA_FLAG_BREATHING, isBreathing);
-            }
+            this.setDataFlagSelfOnly(DATA_FLAGS, DATA_FLAG_BREATHING, isBreathing);
         }
 
         int previousFreezingTicks = this.freezingTicks;

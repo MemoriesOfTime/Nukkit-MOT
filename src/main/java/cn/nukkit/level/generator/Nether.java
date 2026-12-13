@@ -1,6 +1,5 @@
 package cn.nukkit.level.generator;
 
-import cn.nukkit.Server;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.level.ChunkManager;
@@ -16,7 +15,6 @@ import cn.nukkit.level.generator.populator.impl.*;
 import cn.nukkit.level.generator.populator.nether.PopulatorGlowStone;
 import cn.nukkit.level.generator.populator.nether.PopulatorNetherFortress;
 import cn.nukkit.level.generator.populator.type.Populator;
-import cn.nukkit.level.generator.task.ChunkPopulationTask;
 import cn.nukkit.math.NukkitRandom;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.utils.Utils;
@@ -99,10 +97,7 @@ public class Nether extends Generator {
 
     @Override
     public void populateStructure(final int chunkX, final int chunkZ) {
-        final BaseFullChunk chunk = level.getChunk(chunkX, chunkZ);
-        for (final Populator populator : structurePopulators) {
-            Server.getInstance().computeThreadPool.submit(new ChunkPopulationTask(level, chunk, populator));
-        }
+        this.runStructurePopulators(this.level, this.structurePopulators, chunkX, chunkZ);
     }
 
     @Override
@@ -157,6 +152,8 @@ public class Nether extends Generator {
         for (final Populator populator : populators) {
             populator.populate(level, chunkX, chunkZ, nukkitRandom, chunk);
         }
+
+        this.populateStructure(chunkX, chunkZ);
 
         biome.populateChunk(level, chunkX, chunkZ, nukkitRandom);
     }

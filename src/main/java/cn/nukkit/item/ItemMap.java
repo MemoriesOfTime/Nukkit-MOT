@@ -90,6 +90,23 @@ public class ItemMap extends Item {
     }
 
     /**
+     * Returns a copy whose {@code map_uuid} is a decimal string, as the 1.1 client expects;
+     * returns {@code null} when no conversion is needed.
+     */
+    public static CompoundTag withStringMapUuid(CompoundTag tag) {
+        if (tag == null) {
+            return null;
+        }
+        cn.nukkit.nbt.tag.Tag uuid = tag.get("map_uuid");
+        if (!(uuid instanceof cn.nukkit.nbt.tag.LongTag)) {
+            return null;
+        }
+        CompoundTag copy = tag.copy();
+        copy.putString("map_uuid", Long.toString(((cn.nukkit.nbt.tag.LongTag) uuid).getData()));
+        return copy;
+    }
+
+    /**
      * @deprecated Use {@link #trySendImage(Player)} instead
      */
     @Deprecated

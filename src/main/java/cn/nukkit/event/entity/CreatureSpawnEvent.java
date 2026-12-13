@@ -179,6 +179,10 @@ public class CreatureSpawnEvent extends Event implements Cancellable {
         /**
          * When SpawnReason is missing
          */
-        DEFAULT
+        DEFAULT,
+        /**
+         * When a creature is spawned by another entity changing state (a zombie freezing into a frostbite)
+         */
+        CONVERSION
     }
 }

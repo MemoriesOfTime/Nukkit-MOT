@@ -1,6 +1,7 @@
 package cn.nukkit.level;
 
 import cn.nukkit.Server;
+import cn.nukkit.level.generator.End;
 import cn.nukkit.level.generator.Generator;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.utils.serverconfig.category.WorldEntry;
@@ -70,7 +71,9 @@ public enum EnumLevel {
             if (server.getLevelByName("the_end") == null) {
                 server.generateLevel("the_end", System.currentTimeMillis(), Generator.getGenerator(Generator.TYPE_THE_END));
                 server.loadLevel("the_end");
-                server.getLevelByName("the_end").setSpawnLocation(new Vector3(100.5, 49, 0.5));
+                Vector3 endSpawn = End.spawnPoint();
+                server.getLevelByName("the_end").setSpawnLocation(
+                        new Vector3(endSpawn.getX() + 0.5, endSpawn.getY() - 1, endSpawn.getZ() + 0.5));
             }
             THE_END.level = server.getLevelByName("the_end");
         }
