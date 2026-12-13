@@ -569,6 +569,8 @@
     "49": "minecraft:guardian_spawn_egg",
     "50": "minecraft:elder_guardian_spawn_egg",
     "51": "minecraft:npc_spawn_egg",
+    "52": "minecraft:wither_spawn_egg",
+    "53": "minecraft:ender_dragon_spawn_egg",
     "54": "minecraft:shulker_spawn_egg",
     "55": "minecraft:endermite_spawn_egg",
     "56": "minecraft:agent_spawn_egg",
