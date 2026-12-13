@@ -3,15 +3,14 @@ package cn.nukkit.network.protocol.types;
 import cn.nukkit.GameVersion;
 import cn.nukkit.MockServer;
 import cn.nukkit.Player;
+import cn.nukkit.inventory.SmithingInventory;
 import cn.nukkit.inventory.transaction.action.CreativeInventoryAction;
 import cn.nukkit.item.Item;
 import cn.nukkit.network.protocol.InventoryTransactionPacket;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -26,69 +25,52 @@ class NetworkInventoryActionCreativeActionTest {
     }
 
     @Test
-    void createActionRetainsTypeFromNetworkAction() {
-        CreativeInventoryAction action = createCreativeAction(
+    void networkSlotDeterminesCreativeActionType() {
+        Player player = creativePlayer();
+        CreativeInventoryAction create = creativeAction(player,
                 InventoryTransactionPacket.ACTION_MAGIC_SLOT_CREATIVE_CREATE_ITEM,
                 Item.get(Item.STONE),
                 Item.AIR_ITEM);
-
-        assertEquals(CreativeInventoryAction.TYPE_CREATE_ITEM, action.getActionType());
-    }
-
-    @Test
-    void deleteActionRetainsTypeFromNetworkAction() {
-        CreativeInventoryAction action = createCreativeAction(
+        CreativeInventoryAction delete = creativeAction(player,
                 InventoryTransactionPacket.ACTION_MAGIC_SLOT_CREATIVE_DELETE_ITEM,
                 Item.AIR_ITEM,
                 Item.get(Item.STONE));
 
-        assertEquals(CreativeInventoryAction.TYPE_DELETE_ITEM, action.getActionType());
+        assertEquals(CreativeInventoryAction.TYPE_CREATE_ITEM, create.getActionType());
+        assertEquals(CreativeInventoryAction.TYPE_DELETE_ITEM, delete.getActionType());
     }
 
     @Test
-    void createActionRejectsItemMissingFromCreativeRegistry() {
+    void createActionRequiresItemFromCreativeRegistry() {
         Player player = creativePlayer();
+        Item stone = Item.get(Item.STONE);
         Item nonCreative = Item.get(Item.DIAMOND_SWORD);
         nonCreative.setCustomName("not-in-creative-registry");
         assertFalse(Item.isCreativeItem(player.getGameVersion(), nonCreative));
 
-        CreativeInventoryAction action = createCreativeAction(
-                player,
+        int createSlot = InventoryTransactionPacket.ACTION_MAGIC_SLOT_CREATIVE_CREATE_ITEM;
+        int deleteSlot = InventoryTransactionPacket.ACTION_MAGIC_SLOT_CREATIVE_DELETE_ITEM;
+        assertTrue(creativeAction(player, createSlot, stone, Item.AIR_ITEM).isValid(player));
+        assertFalse(creativeAction(player, createSlot, nonCreative, Item.AIR_ITEM).isValid(player));
+        assertTrue(creativeAction(player, deleteSlot, Item.AIR_ITEM, nonCreative).isValid(player));
+    }
+
+    @Test
+    void createActionRejectsNbtItemThatIsNotTheOpenSmithingResult() {
+        Player player = creativePlayer();
+        SmithingInventory smithingInventory = mock(SmithingInventory.class);
+        when(player.getWindowById(Player.SMITHING_WINDOW_ID)).thenReturn(smithingInventory);
+        when(smithingInventory.getResult()).thenReturn(Item.get(Item.NETHERITE_SWORD));
+
+        Item nonCreative = Item.get(Item.DIAMOND_SWORD);
+        nonCreative.setCustomName("not-the-smithing-result");
+
+        CreativeInventoryAction action = creativeAction(player,
                 InventoryTransactionPacket.ACTION_MAGIC_SLOT_CREATIVE_CREATE_ITEM,
                 nonCreative,
                 Item.AIR_ITEM);
 
         assertFalse(action.isValid(player));
-    }
-
-    @Test
-    void createActionAcceptsItemPresentInCreativeRegistry() {
-        Player player = creativePlayer();
-        Item stone = Item.get(Item.STONE);
-        assertTrue(Item.isCreativeItem(player.getGameVersion(), stone));
-
-        CreativeInventoryAction action = createCreativeAction(
-                player,
-                InventoryTransactionPacket.ACTION_MAGIC_SLOT_CREATIVE_CREATE_ITEM,
-                stone,
-                Item.AIR_ITEM);
-
-        assertTrue(action.isValid(player));
-    }
-
-    @Test
-    void deleteActionAcceptsItemMissingFromCreativeRegistry() {
-        Player player = creativePlayer();
-        Item nonCreative = Item.get(Item.DIAMOND_SWORD);
-        nonCreative.setCustomName("not-in-creative-registry");
-
-        CreativeInventoryAction action = createCreativeAction(
-                player,
-                InventoryTransactionPacket.ACTION_MAGIC_SLOT_CREATIVE_DELETE_ITEM,
-                Item.AIR_ITEM,
-                nonCreative);
-
-        assertTrue(action.isValid(player));
     }
 
     private static Player creativePlayer() {
@@ -98,17 +80,12 @@ class NetworkInventoryActionCreativeActionTest {
         return player;
     }
 
-    private static CreativeInventoryAction createCreativeAction(int inventorySlot, Item oldItem, Item newItem) {
-        return createCreativeAction(creativePlayer(), inventorySlot, oldItem, newItem);
-    }
-
-    private static CreativeInventoryAction createCreativeAction(Player player, int inventorySlot, Item oldItem, Item newItem) {
+    private static CreativeInventoryAction creativeAction(Player player, int slot, Item oldItem, Item newItem) {
         NetworkInventoryAction networkAction = new NetworkInventoryAction();
         networkAction.sourceType = NetworkInventoryAction.SOURCE_CREATIVE;
-        networkAction.inventorySlot = inventorySlot;
+        networkAction.inventorySlot = slot;
         networkAction.oldItem = oldItem;
         networkAction.newItem = newItem;
-
         return (CreativeInventoryAction) networkAction.createInventoryAction(player);
     }
 }

@@ -1,6 +1,7 @@
 package cn.nukkit.inventory.transaction.action;
 
 import cn.nukkit.Player;
+import cn.nukkit.inventory.SmithingInventory;
 import cn.nukkit.item.Item;
 
 /**
@@ -24,7 +25,10 @@ public class CreativeInventoryAction extends InventoryAction {
     }
 
     /**
-     * Checks the direction of the transfer and the item visible in the player's creative catalog.
+     * 校验动作方向；create 的物品必须来自创造目录或当前锻造结果。
+     * <p>
+     * Checks the action direction; a created item must come from the creative
+     * catalog or the current smithing result.
      *
      * @param source player
      * @return valid
@@ -39,21 +43,37 @@ public class CreativeInventoryAction extends InventoryAction {
                     && this.sourceItem.getCount() > 0
                     && this.sourceItem.getCount() <= this.sourceItem.getMaxStackSize()
                     && this.targetItem.getId() == Item.AIR
-                    && isCatalogItem(source);
+                    && isAllowedCreativeSource(source);
             case TYPE_DELETE_ITEM -> this.sourceItem.getId() == Item.AIR
                     && (this.targetItem.getId() == Item.AIR || this.targetItem.getCount() > 0);
             default -> false;
         };
     }
 
-    private boolean isCatalogItem(Player source) {
+    private boolean isAllowedCreativeSource(Player source) {
         var version = source.getGameVersion();
         if (version == null) {
             return false;
         }
-        // A smithing result may retain the input tool's durability. Its exact result
-        // is checked by SmithingTransaction against the live smithing inventory.
-        return Item.isCreativeItem(version, this.sourceItem);
+        if (Item.isCreativeItem(version, this.sourceItem)) {
+            return true;
+        }
+        return isCurrentSmithingResult(source);
+    }
+
+    /**
+     * 锻造产物由服务端计算，可能带附魔/纹饰 NBT，静态创造目录无法匹配。
+     * <p>
+     * Smithing results are server-computed and may carry enchantment/trim NBT,
+     * so the static creative catalog cannot match them. {@code SmithingTransaction}
+     * verifies the result against the live smithing inventory.
+     */
+    private boolean isCurrentSmithingResult(Player source) {
+        if (!(source.getWindowById(Player.SMITHING_WINDOW_ID) instanceof SmithingInventory smithingInventory)) {
+            return false;
+        }
+        Item result = smithingInventory.getResult();
+        return result != null && !result.isNull() && this.sourceItem.equals(result, true, true);
     }
 
     @Override
