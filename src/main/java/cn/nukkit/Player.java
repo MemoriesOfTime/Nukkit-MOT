@@ -4096,6 +4096,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             }
         }
         this.setUsingItem(true);
+        if (press != null) {
+            this.clickAirUse = new ClickAirUse(this.inventory);
+        }
         return true;
     }
 
@@ -5170,7 +5173,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 this.handleAuthInputItemStackRequest(authPacket);
 
                 if (!this.isMovementServerAuthoritative()) {
-                    this.handleAuthInputHoldToUse(authPacket);
+                    this.handleAuthInputHoldToUse(authPacket, false);
                     return;
                 }
 
@@ -5564,7 +5567,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
                 double distSqrt = clientPosition.distanceSquared(this);
                 if (this.forceMovement == null && distSqrt == 0.0 && authPacket.getYaw() % 360 == this.yaw && authPacket.getPitch() % 360 == this.pitch) {
-                    this.handleAuthInputHoldToUse(authPacket);
+                    this.handleAuthInputHoldToUse(authPacket, releasedClickAir);
                     break;
                 }
 
@@ -5599,7 +5602,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                         this.newPosition = clientPosition;
                     }
                     this.forceMovement = null;
-                    this.handleAuthInputHoldToUse(authPacket);
+                    this.handleAuthInputHoldToUse(authPacket, releasedClickAir);
                 }
 
                 break;
@@ -6221,23 +6224,37 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         }
     }
 
-    private void handleAuthInputHoldToUse(PlayerAuthInputPacket authPacket) {
+    private void handleAuthInputHoldToUse(PlayerAuthInputPacket authPacket, boolean releasedClickAir) {
         InventoryTransactionPacket authUse = authPacket.getItemUseTransaction();
         boolean start = UsingItemReceive.authInputStartsUsingItem(authPacket);
         if (this.inventory == null || (!start && authUse == null)) {
             return;
         }
-        Item held = this.inventory.getItemInHandFast();
-        if (start && (held instanceof ItemCrossbow || held instanceof ItemSpear)) {
-            this.tryStartUsingHeldItem(this.inventory.getItemInHand());
-        }
+        UseItemData authClick = null;
         if (authUse != null && authUse.transactionData instanceof UseItemData use
                 && use.actionType == InventoryTransactionPacket.USE_ITEM_ACTION_CLICK_AIR) {
+            authClick = use;
+        }
+        Item held = this.inventory.getItemInHandFast();
+        if (start && (held instanceof ItemCrossbow || held instanceof ItemSpear)) {
+            boolean freshSpearClick = authClick != null
+                    && (!authClick.hasTriggerType || authClick.triggerType == UseItemData.TRIGGER_PLAYER_INPUT
+                    || authClick.triggerType == UseItemData.TRIGGER_UNKNOWN);
+            boolean echoedSpearStart = held instanceof ItemSpear && releasedClickAir
+                    && this.spearPress == null && !freshSpearClick;
+            if (!echoedSpearStart) {
+                boolean started = this.tryStartUsingHeldItem(this.inventory.getItemInHand());
+                if (started && freshSpearClick && held instanceof ItemSpear && this.clickAirUse == null) {
+                    this.clickAirUse = new ClickAirUse(this.inventory);
+                }
+            }
+        }
+        if (authClick != null) {
             held = this.inventory.getItemInHandFast();
             if (held instanceof ItemCrossbow) {
-                this.crossbowInput().click(use, CrossbowInput.Source.AUTH_INPUT);
+                this.crossbowInput().click(authClick, CrossbowInput.Source.AUTH_INPUT);
             } else if (held instanceof ItemSpear) {
-                this.handleSpearClick(use);
+                this.handleSpearClick(authClick);
             }
         }
     }

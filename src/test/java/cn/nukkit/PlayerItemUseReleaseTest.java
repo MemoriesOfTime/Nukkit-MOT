@@ -6,6 +6,8 @@ import cn.nukkit.inventory.transaction.data.ReleaseItemData;
 import cn.nukkit.inventory.transaction.data.UseItemData;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemDurable;
+import cn.nukkit.item.ItemSpearIron;
+import cn.nukkit.level.Level;
 import cn.nukkit.math.BlockFace;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.math.Vector3f;
@@ -23,7 +25,8 @@ import org.junit.jupiter.api.Test;
 import java.net.InetSocketAddress;
 import java.util.EnumSet;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
 
 class PlayerItemUseReleaseTest {
@@ -182,7 +185,95 @@ class PlayerItemUseReleaseTest {
         assertTrue(player.isUsingItem());
     }
 
+    @Test
+    void aLateSpearStartAfterReleaseDoesNotRestartTheCharge() {
+        player.level = mock(Level.class);
+        assertTrue(player.getInventory().setItem(0, new ItemSpearIron()));
+
+        sendClickAir();
+        assertFalse(player.isUsingItem(), "The click only registers the spear press");
+        authStart();
+        assertTrue(player.isUsingItem());
+
+        release();
+        authStart();
+
+        assertFalse(player.isUsingItem());
+        verify(server.getPluginManager(), times(1)).callEvent(any(PlayerInteractEvent.class));
+    }
+
+    @Test
+    void aFreshSpearPressWithinTheEchoWindowStillCharges() {
+        boolean previous = server.doNotLimitInteractions;
+        try {
+            server.doNotLimitInteractions = true;
+            player.level = mock(Level.class);
+            assertTrue(player.getInventory().setItem(0, new ItemSpearIron()));
+
+            sendClickAir();
+            authStart();
+            assertTrue(player.isUsingItem());
+            release();
+
+            sendClickAir();
+            assertFalse(player.isUsingItem());
+            authStart();
+
+            assertTrue(player.isUsingItem());
+        } finally {
+            server.doNotLimitInteractions = previous;
+        }
+    }
+
+    @Test
+    void aSpearClickCarriedByTheStartPacketStillCharges() {
+        player.level = mock(Level.class);
+        assertTrue(player.getInventory().setItem(0, new ItemSpearIron()));
+        sendClickAir();
+        authStart();
+        assertTrue(player.isUsingItem());
+        release();
+
+        sendSpearPressWithStart();
+
+        assertTrue(player.isUsingItem());
+    }
+
+    @Test
+    void aSamePacketSpearPressEchoDoesNotRestartTheCharge() {
+        player.level = mock(Level.class);
+        assertTrue(player.getInventory().setItem(0, new ItemSpearIron()));
+        sendClickAir();
+        authStart();
+        assertTrue(player.isUsingItem());
+        release();
+
+        sendSpearPressWithStart();
+        assertTrue(player.isUsingItem());
+        release();
+        authStart();
+
+        assertFalse(player.isUsingItem());
+    }
+
+    private void sendSpearPressWithStart() {
+        PlayerAuthInputPacket packet = new PlayerAuthInputPacket();
+        packet.setPosition(new Vector3f(0, 65.62f, 0));
+        packet.setInputData(EnumSet.of(AuthInputAction.START_USING_ITEM));
+        packet.setItemUseTransaction(clickAirPacket());
+        player.handleDataPacket(packet);
+    }
+
     private void clickAir() {
+        sendClickAir();
+        assertTrue(player.isUsingItem());
+    }
+
+    private void sendClickAir() {
+        player.handleInventoryTransactionPacket(clickAirPacket());
+    }
+
+    private InventoryTransactionPacket clickAirPacket() {
         UseItemData data = new UseItemData();
         data.actionType = InventoryTransactionPacket.USE_ITEM_ACTION_CLICK_AIR;
         data.itemInHand = player.getInventory().getItemInHand();
@@ -191,8 +282,7 @@ class PlayerItemUseReleaseTest {
         packet.transactionType = InventoryTransactionPacket.TYPE_USE_ITEM;
         packet.actions = new NetworkInventoryAction[0];
         packet.transactionData = data;
-        player.handleInventoryTransactionPacket(packet);
-        assertTrue(player.isUsingItem());
+        return packet;
     }
 
     private void release() {
