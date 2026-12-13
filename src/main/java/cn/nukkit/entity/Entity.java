@@ -3517,10 +3517,15 @@ public abstract class Entity extends Location implements Metadatable {
         if (this.chunk != null && !(this instanceof Player)) {
             this.chunk.setChanged();
         }
+        if (data.getId() == DATA_ALWAYS_SHOW_NAMETAG) {
+            Object value = data.getData();
+            this.setDataFlag(DATA_FLAGS, DATA_FLAG_ALWAYS_SHOW_NAMETAG,
+                    value instanceof Number number && number.intValue() != 0, false);
+        }
         if (send) {
             EntityMetadata metadata = new EntityMetadata();
             metadata.put(this.dataProperties.get(data.getId()));
-            if (data.getId() == DATA_FLAGS2) {
+            if (data.getId() == DATA_FLAGS2 || data.getId() == DATA_ALWAYS_SHOW_NAMETAG) {
                 metadata.put(this.dataProperties.get(DATA_FLAGS));
             }
             this.sendData(this.hasSpawned.values().toArray(Player.EMPTY_ARRAY), metadata);
