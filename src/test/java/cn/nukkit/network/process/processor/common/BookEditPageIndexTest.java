@@ -176,6 +176,8 @@ class BookEditPageIndexTest {
 
         Fixture() {
             Server server = mock(Server.class);
+            player.spawned = true;
+            when(player.isAlive()).thenReturn(true);
             when(player.getInventory()).thenReturn(inventory);
             when(player.getServer()).thenReturn(server);
             when(server.getPluginManager()).thenReturn(manager);
