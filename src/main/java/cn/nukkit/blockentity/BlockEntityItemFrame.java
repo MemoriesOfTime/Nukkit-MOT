@@ -110,11 +110,9 @@ public class BlockEntityItemFrame extends BlockEntitySpawnable {
 
     @Override
     public CompoundTag getSpawnCompound(int protocol) {
-        if (!this.namedTag.contains("Item")) {
-            this.setItem(new ItemBlock(Block.get(BlockID.AIR)), false);
-        }
-
-        CompoundTag itemOriginal = namedTag.getCompound("Item");
+        // Serialization may run under a chunk read lock: never call a world-mutating setter.
+        CompoundTag itemOriginal = this.namedTag.contains("Item") ? this.namedTag.getCompound("Item")
+                : NBTIO.putItemHelper(new ItemBlock(Block.get(BlockID.AIR)));
 
         CompoundTag tag = new CompoundTag()
                 .putString("id", this instanceof BlockEntityItemFrameGlow
@@ -158,6 +156,14 @@ public class BlockEntityItemFrame extends BlockEntitySpawnable {
                 item.getCompound("tag").remove("Colors");
             } else {
                 item.getCompound("tag").remove("Items");
+            }
+
+            if (protocol < ProtocolInfo.v1_2_0) {
+                CompoundTag itemTag = item.getCompound("tag");
+                cn.nukkit.nbt.tag.Tag uuid = itemTag.get("map_uuid");
+                if (uuid instanceof cn.nukkit.nbt.tag.LongTag) {
+                    itemTag.putString("map_uuid", Long.toString(((cn.nukkit.nbt.tag.LongTag) uuid).getData()));
+                }
             }
 
             tag.putCompound("Item", item)

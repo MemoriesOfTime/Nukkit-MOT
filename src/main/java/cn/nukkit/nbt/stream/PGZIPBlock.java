@@ -1,15 +1,24 @@
 package cn.nukkit.nbt.stream;
 
+import java.io.ByteArrayOutputStream;
 import java.util.concurrent.Callable;
+import java.util.zip.Deflater;
+import java.util.zip.DeflaterOutputStream;
 
 public class PGZIPBlock implements Callable<byte[]> {
 
+    private static final ThreadLocal<PGZIPState> SHARED_STATE = ThreadLocal.withInitial(PGZIPState::new);
+
+    private final PGZIPOutputStream parent;
+
     public PGZIPBlock(final PGZIPOutputStream parent) {
-        STATE = new PGZIPThreadLocal(parent);
+        this.parent = parent;
+        this.STATE = SHARED_STATE;
     }
 
     /**
-     * This ThreadLocal avoids the recycling of a lot of memory, causing lumpy performance.
+     * Shared static ThreadLocal so per-block instances never leak entries or native Deflaters
+     * into worker thread-local maps.
      */
     protected final ThreadLocal<PGZIPState> STATE;
     public static final int SIZE = 65536; // 64 * 1024
@@ -18,14 +27,23 @@ public class PGZIPBlock implements Callable<byte[]> {
 
     @Override
     public byte[] call() throws Exception {
-
-        PGZIPState state = STATE.get();
-        state.def.reset();
-        state.buf.reset();
-        state.str.write(in, 0, in_length);
-        state.str.flush();
-
-        return state.buf.toByteArray();
+        if (parent.usesDefaultDeflater()) {
+            PGZIPState state = STATE.get();
+            state.prepare(parent.getLevel(), parent.getStrategy());
+            state.str.write(in, 0, in_length);
+            state.str.flush();
+            return state.buf.toByteArray();
+        }
+        Deflater def = parent.newDeflater();
+        try {
+            ByteArrayOutputStream buf = new ByteArrayOutputStream(Math.max(1024, in_length));
+            DeflaterOutputStream str = PGZIPOutputStream.newDeflaterOutputStream(buf, def);
+            str.write(in, 0, in_length);
+            str.flush();
+            return buf.toByteArray();
+        } finally {
+            def.end();
+        }
     }
 
     @Override

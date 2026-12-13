@@ -1,10 +1,6 @@
 package cn.nukkit.level;
 
-import cn.nukkit.GameVersion;
-import cn.nukkit.MockServer;
-import cn.nukkit.Player;
-import cn.nukkit.PlayerHandle;
-import cn.nukkit.Server;
+import cn.nukkit.*;
 import cn.nukkit.block.Block;
 import cn.nukkit.blockentity.BlockEntitySpawnable;
 import cn.nukkit.level.format.LevelProvider;
@@ -16,11 +12,7 @@ import cn.nukkit.level.format.leveldb.LevelDBProvider;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.network.process.processor.common.ClientCacheBlobStatusProcessor;
-import cn.nukkit.network.protocol.ClientCacheBlobStatusPacket;
-import cn.nukkit.network.protocol.ClientCacheMissResponsePacket;
-import cn.nukkit.network.protocol.DataPacket;
-import cn.nukkit.network.protocol.LevelChunkPacket;
-import cn.nukkit.network.protocol.ProtocolInfo;
+import cn.nukkit.network.protocol.*;
 import cn.nukkit.utils.BinaryStream;
 import cn.nukkit.utils.ThreadCache;
 import cn.nukkit.utils.XXHash64;
@@ -33,11 +25,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.lang.reflect.Field;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -109,9 +97,9 @@ class ChunkTerrainBlobCaptureBytesTest {
         Serialized saved = captured.copy();
         Serialized plain = serialize(fixture.source, version, false, false);
         assertNull(plain.blobs);
+        assertNull(plain.biomes);
         assertEquals(captured.count, plain.count);
         assertArrayEquals(captured.payload, plain.payload);
-        assertArrayEquals(captured.biomes, plain.biomes);
         assertArrayEquals(captured.entities, plain.entities);
         assertTrue(captured.biomes.length > 0);
         assertTrue(captured.entities.length > 0, "fixture must include real serialized block-entity NBT");
@@ -210,7 +198,8 @@ class ChunkTerrainBlobCaptureBytesTest {
         versions.add(version);
         List<Serialized> output = new ArrayList<>();
         NetworkChunkSerializer.serialize(versions, chunk, value -> output.add(new Serialized(value.getSubchunks(),
-                value.getStream().getBuffer(), value.getSubChunkBlobs(), value.getBiomes(), value.getBlockEntities())),
+                value.getStream().getBuffer(), value.getSubChunkBlobs(), value.getBiomes(), value.getBorderBlocks(),
+                value.getBlockEntities())),
                 antiXray, DIMENSION, capture);
         assertEquals(1, output.size());
         return output.get(0);
@@ -222,11 +211,23 @@ class ChunkTerrainBlobCaptureBytesTest {
         BinaryStream expected = new BinaryStream();
         for (byte[] blob : captured.blobs) expected.put(blob);
         expected.put(captured.biomes);
-        // Preserve both existing border writes (version-specific body, then common suffix).
-        expected.putByte((byte) 0);
-        expected.putByte((byte) 0);
+        expected.put(captured.border);
         expected.put(captured.entities);
         assertArrayEquals(captured.payload, expected.getBuffer(), "captured blobs must cover the full terrain prefix exactly once");
+    }
+
+    @ParameterizedTest
+    @MethodSource("wireVersions")
+    void borderColumnListIsSerializedAndCaptured(ProviderKind kind, GameVersion version) throws Exception {
+        Fixture fixture = new Fixture(kind);
+        fixture.source.setBlock(5, 2, 5, Block.BORDER_BLOCK);
+
+        Serialized serialized = serialize(fixture.source, version, true, false);
+
+        assertNotNull(serialized.border);
+        assertArrayEquals(new byte[]{1, (byte) ((5 << 4) | 5)}, serialized.border,
+                "border list = u8 count + (z << 4) | x per column");
+        assertSamePassColumn(serialized);
     }
 
     private static byte[] concatenate(List<byte[]> values) {
@@ -235,10 +236,10 @@ class ChunkTerrainBlobCaptureBytesTest {
         return result.getBuffer();
     }
 
-    private record Serialized(int count, byte[] payload, List<byte[]> blobs, byte[] biomes, byte[] entities) {
+    private record Serialized(int count, byte[] payload, List<byte[]> blobs, byte[] biomes, byte[] border, byte[] entities) {
         Serialized copy() {
             return new Serialized(count, payload.clone(), blobs.stream().map(byte[]::clone).toList(),
-                    biomes.clone(), entities.clone());
+                    biomes.clone(), border.clone(), entities.clone());
         }
     }
 

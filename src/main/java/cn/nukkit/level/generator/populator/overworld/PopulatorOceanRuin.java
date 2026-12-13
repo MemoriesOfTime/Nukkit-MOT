@@ -93,16 +93,16 @@ public class PopulatorOceanRuin extends Populator {
         new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/big_ruin8_brick.nbt"))
     };
     protected static final ReadableStructureTemplate[] BIG_RUINS_MOSSY = {
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/big_ruin1_cracked.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/big_ruin2_cracked.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/big_ruin3_cracked.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/big_ruin8_cracked.nbt"))
-    };
-    protected static final ReadableStructureTemplate[] BIG_RUINS_CRACKED = {
         new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/big_ruin1_mossy.nbt")),
         new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/big_ruin2_mossy.nbt")),
         new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/big_ruin3_mossy.nbt")),
         new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/big_ruin8_mossy.nbt"))
+    };
+    protected static final ReadableStructureTemplate[] BIG_RUINS_CRACKED = {
+        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/big_ruin1_cracked.nbt")),
+        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/big_ruin2_cracked.nbt")),
+        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/big_ruin3_cracked.nbt")),
+        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/big_ruin8_cracked.nbt"))
     };
 
     protected static Consumer<CompoundTag> getSmallRuinProcessor(final FullChunk chunk, final NukkitRandom random) {
@@ -185,7 +185,7 @@ public class PopulatorOceanRuin extends Populator {
             index = -1;
         } else {
             index = random.nextBoundedInt(RUINS_BRICK.length);
-            template = RUINS_BRICK[random.nextBoundedInt(RUINS_BRICK.length)];
+            template = RUINS_BRICK[index];
         }
 
         final int seed = random.nextInt();
