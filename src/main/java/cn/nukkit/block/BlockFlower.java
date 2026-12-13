@@ -9,6 +9,7 @@ import cn.nukkit.math.BlockFace;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.utils.BlockColor;
+import cn.nukkit.utils.BlockRefusalDiagnostics;
 import cn.nukkit.utils.Utils;
 import org.jetbrains.annotations.NotNull;
 
@@ -86,6 +87,7 @@ public class BlockFlower extends BlockFlowable {
 
             return true;
         }
+        BlockRefusalDiagnostics.refused(player, this, BlockRefusalDiagnostics.Reason.FLOWER_SUPPORT);
         return false;
     }
 
