@@ -448,7 +448,13 @@ public class RuntimeItemMapping {
             damage = flattenedEntry[1];
         }
 
-        if (legacyId == BlockID.RED_MUSHROOM_BLOCK || legacyId == BlockID.BROWN_MUSHROOM_BLOCK) {
+        // 蘑菇方块共用一个物品 id，创造栏条目靠 block_state 提供状态；早期协议解析不出状态时
+        // 退回 all_outside，但已解析出的状态（如菌柄的 all_stem=15）不得被覆盖。
+        //
+        // Huge mushroom blocks share one item id and the creative entry carries the state in
+        // block_state; fall back to all_outside only when nothing was resolved, never clobber a
+        // resolved state (e.g. the stem's all_stem=15).
+        if (damage == 0 && (legacyId == BlockID.RED_MUSHROOM_BLOCK || legacyId == BlockID.BROWN_MUSHROOM_BLOCK)) {
             damage = 14;
         }
 

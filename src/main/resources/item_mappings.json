@@ -462,6 +462,9 @@
     "14": "minecraft:red_wool",
     "15": "minecraft:black_wool"
   },
+  "minecraft:brown_mushroom_block": {
+    "15": "minecraft:mushroom_stem"
+  },
   "minecraft:banner_pattern": {
     "0": "minecraft:creeper_banner_pattern",
     "1": "minecraft:skull_banner_pattern",
