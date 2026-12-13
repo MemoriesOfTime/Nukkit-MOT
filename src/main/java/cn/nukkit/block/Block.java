@@ -76,6 +76,9 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
     private static Int2ObjectOpenHashMap<Block>[] statePrototypes = null;
     private static Object[] statePrototypeLocks = null;
     private static Block[][] fastStatePrototypes = null;
+    // Legacy data values stay below 505 outside the cobblestone wall family, so 512 covers every
+    // directly indexable state without reserving a DATA_SIZE-entry row per id.
+    private static final int FAST_META_LIMIT = 512;
     private static final VarHandle STATE_PROTOTYPE_ROWS = MethodHandles.arrayElementVarHandle(Block[][].class);
     private static final VarHandle STATE_PROTOTYPE_ELEMENTS = MethodHandles.arrayElementVarHandle(Block[].class);
     private static final Block UNSUPPORTED_STATE_PROTOTYPE = new BlockUnknown(-1);
@@ -357,7 +360,7 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
             return defaultBlock;
         }
 
-        if (meta >= 0 && meta < DATA_SIZE) {
+        if (meta >= 0 && meta < FAST_META_LIMIT) {
             Block[] fastPrototypes = (Block[]) STATE_PROTOTYPE_ROWS.getAcquire(fastStatePrototypes, id);
             if (fastPrototypes != null) {
                 Block cached = (Block) STATE_PROTOTYPE_ELEMENTS.getAcquire(fastPrototypes, meta);
@@ -369,7 +372,7 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
             synchronized (statePrototypeLocks[id]) {
                 fastPrototypes = (Block[]) STATE_PROTOTYPE_ROWS.getAcquire(fastStatePrototypes, id);
                 if (fastPrototypes == null) {
-                    fastPrototypes = new Block[DATA_SIZE];
+                    fastPrototypes = new Block[FAST_META_LIMIT];
                     STATE_PROTOTYPE_ROWS.setRelease(fastStatePrototypes, id, fastPrototypes);
                 }
                 Block cached = (Block) STATE_PROTOTYPE_ELEMENTS.getAcquire(fastPrototypes, meta);

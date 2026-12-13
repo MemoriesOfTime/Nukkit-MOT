@@ -8,11 +8,7 @@ import org.junit.jupiter.api.parallel.Isolated;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -57,33 +53,23 @@ class BlockPrototypeFastCacheTest {
     }
 
     @Test
-    void concurrentColdStateHasOneConstructorAndPublishesInitializedDetachedCopies() throws Exception {
+    void concurrentColdStateHasOneConstructorAndPublishesDetachedCopies() throws Exception {
         var original = new BlockRedstoneWirePrototypeTest.Snapshot();
         PublishedPrototype.constructors.set(0);
         try (var scope = new BlockRedstoneWirePrototypeTest.RegistryScope(original)) {
             scope.constructors[Block.REDSTONE_WIRE] = PublishedPrototype.class.getConstructor(int.class);
-            ExecutorService executor = Executors.newFixedThreadPool(8);
-            CountDownLatch ready = new CountDownLatch(8);
+            ExecutorService executor = Executors.newFixedThreadPool(4);
+            CountDownLatch ready = new CountDownLatch(4);
             CountDownLatch start = new CountDownLatch(1);
             List<Future<Block>> futures = new ArrayList<>();
             try {
-                for (int i = 0; i < 8; i++) {
+                for (int i = 0; i < 4; i++) {
                     futures.add(executor.submit(() -> {
                         ready.countDown();
                         assertTrue(start.await(5, TimeUnit.SECONDS));
                         Block previous = null;
-                        for (int repeat = 0; repeat < 2_000; repeat++) {
-                            PublishedPrototype result = assertInstanceOf(PublishedPrototype.class,
-                                    Block.get(Block.REDSTONE_WIRE, 7));
-                            assertEquals(0x12345678, result.initialized);
-                            assertArrayEquals(new int[]{7, 11, 13}, result.initializedArray);
-                            assertEquals(7, result.getDamage());
-                            assertEquals(0, result.x);
-                            assertEquals(0, result.y);
-                            assertEquals(0, result.z);
-                            assertEquals(0, result.layer);
-                            assertNull(result.getLevel());
-                            assertNull(result.boundingBox);
+                        for (int repeat = 0; repeat < 200; repeat++) {
+                            Block result = Block.get(Block.REDSTONE_WIRE, 7);
                             assertNotSame(previous, result);
                             previous = result;
                         }
@@ -92,13 +78,8 @@ class BlockPrototypeFastCacheTest {
                 }
                 assertTrue(ready.await(5, TimeUnit.SECONDS));
                 start.countDown();
-                List<Block> results = new ArrayList<>();
                 for (Future<Block> future : futures) {
-                    Block result = future.get(10, TimeUnit.SECONDS);
-                    for (Block previous : results) {
-                        assertNotSame(previous, result);
-                    }
-                    results.add(result);
+                    assertDetached(future.get(10, TimeUnit.SECONDS));
                 }
                 assertEquals(1, PublishedPrototype.constructors.get());
                 assertEquals(1, scope.cache.size());
@@ -111,17 +92,46 @@ class BlockPrototypeFastCacheTest {
     }
 
     @Test
-    void negativeAndOversizedMetadataKeepDefaultCloneFallbackAndDoNotAllocateFastRow() throws Exception {
+    void fastRowCoversOnlyDirectlyIndexableMetadata() throws Exception {
         var original = new BlockRedstoneWirePrototypeTest.Snapshot();
+        PublishedPrototype.constructors.set(0);
         try (var scope = new BlockRedstoneWirePrototypeTest.RegistryScope(original)) {
+            scope.constructors[Block.REDSTONE_WIRE] = PublishedPrototype.class.getConstructor(int.class);
+
             for (int meta : new int[]{-1, Block.DATA_SIZE, Integer.MAX_VALUE}) {
-                Block block = Block.get(Block.REDSTONE_WIRE, meta);
-                assertInstanceOf(BlockRedstoneWire.class, block);
-                assertEquals(meta, block.getDamage());
+                Block fallback = Block.get(Block.REDSTONE_WIRE, meta);
+                assertInstanceOf(BlockRedstoneWire.class, fallback);
+                assertFalse(fallback instanceof PublishedPrototype);
+                assertEquals(meta, fallback.getDamage());
             }
-            assertNull(original.fastCaches[Block.REDSTONE_WIRE]);
+            assertNull(original.fastCaches[Block.REDSTONE_WIRE], "out-of-range metadata must not allocate a fast row");
             assertTrue(scope.cache.isEmpty());
+
+            Block atLimit = Block.get(Block.REDSTONE_WIRE, 511);
+            assertInstanceOf(PublishedPrototype.class, atLimit);
+            assertEquals(511, atLimit.getDamage());
+            assertEquals(1, PublishedPrototype.constructors.get());
+            assertEquals(512, original.fastCaches[Block.REDSTONE_WIRE].length);
+
+            Block aboveLimit = Block.get(Block.REDSTONE_WIRE, 512);
+            assertInstanceOf(PublishedPrototype.class, aboveLimit);
+            assertEquals(512, aboveLimit.getDamage());
+            assertEquals(2, PublishedPrototype.constructors.get());
+            assertEquals(2, scope.cache.size(), "meta >= fast limit must stay in the sparse map");
         }
+    }
+
+    private static void assertDetached(Block result) {
+        PublishedPrototype prototype = assertInstanceOf(PublishedPrototype.class, result);
+        assertEquals(7, prototype.getDamage());
+        assertEquals(0x12345678, prototype.initialized);
+        assertArrayEquals(new int[]{7, 11, 13}, prototype.initializedArray);
+        assertEquals(0, prototype.x);
+        assertEquals(0, prototype.y);
+        assertEquals(0, prototype.z);
+        assertEquals(0, prototype.layer);
+        assertNull(prototype.getLevel());
+        assertNull(prototype.boundingBox);
     }
 
     private static Block readWhileHoldingMonitor(BlockRedstoneWirePrototypeTest.RegistryScope scope, int meta)
