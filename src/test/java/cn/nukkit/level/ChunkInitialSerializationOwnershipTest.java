@@ -174,19 +174,18 @@ class ChunkInitialSerializationOwnershipTest {
             assertEquals(1, f.work.size());
             f.work.remove().run();
             f.level.doTick(1);
-            // Native upstream compresses on MAIN, so the first protocol has already completed.
-            // Unlike the private deferred-compression pipeline, there is no second worker/generation.
-            assertTrue(f.work.isEmpty());
+            // Native upstream compresses on MAIN, so the first protocol has already completed,
+            // while the failed second protocol is autonomously resubmitted from retained pending demand.
+            LongSet otherTasks = (LongSet) f.bucket("getChunkSendTasks", GameVersion.V1_20_0);
+            assertEquals(1, f.work.size());
             assertEquals(1, f.sent.size());
             f.assertPacket(f.sent.get(0), false);
             assertFalse(f.tasks().contains(INDEX));
-            LongSet otherTasks = (LongSet) f.bucket("getChunkSendTasks", GameVersion.V1_20_0);
-            assertFalse(otherTasks.contains(INDEX));
-            assertFalse(hasAnyStartTick(f.level, INDEX));
+            assertTrue(otherTasks.contains(INDEX));
             assertTrue(((Queue<?>) field(f.level, "asyncChunkRequestCallbackQueue")).isEmpty());
             assertTrue(((Queue<?>) field(f.level, "asyncChunkRequestFailedQueue")).isEmpty());
 
-            // A new request for the failed protocol receives its own cohort and remains pending.
+            // A new tick with the failed protocol still in flight does not replay settled callbacks.
             f.requestAt(2, other);
             assertEquals(1, f.work.size());
             assertTrue(otherTasks.contains(INDEX));
@@ -217,9 +216,11 @@ class ChunkInitialSerializationOwnershipTest {
                     same(DimensionData.LEGACY_DIMENSION), eq(true)));
             assertEquals(1, custom.failures, "the pre-existing custom override must actually execute");
             verify(custom).onAsyncChunkRequestFailed(VERSION, X, Z);
+            f.level.drainFailedChunkRequests();
+            assertFalse(f.tasks().contains(INDEX), "delegating the legacy hook must still retire its failed task");
             f.level.doTick(2);
             assertTrue(f.sent.isEmpty());
-            assertFalse(f.tasks().contains(INDEX), "delegating the legacy hook must still retire its failed task");
+            assertTrue(f.tasks().contains(INDEX), "retained pending demand retries autonomously on the next tick");
         }
     }
 
@@ -245,18 +246,23 @@ class ChunkInitialSerializationOwnershipTest {
             f.work.remove().run();
             assertEquals(1, f.serialized.size());
             assertSame(f.oldCopy, f.serialized.get(0));
-            f.level.doTick(100);
+            f.level.drainFailedChunkRequests();
             assertFalse(f.tasks().contains(INDEX));
+            assertTrue(otherTasks.contains(INDEX));
+            f.level.doTick(100);
+            assertTrue(f.tasks().contains(INDEX), "failed first protocol autonomously retries at tick 100");
             assertTrue(otherTasks.contains(INDEX));
             assertTrue(f.sent.isEmpty());
 
             // Its original tick100 deadline must survive cleanup of the other protocol.
             f.requestAt(300, other);
-            verify(f.provider, times(2)).requestChunkTask(any(ObjectSet.class), eq(X), eq(Z), anyLong());
-            f.requestAt(301, other);
             verify(f.provider, times(3)).requestChunkTask(any(ObjectSet.class), eq(X), eq(Z), anyLong());
-            assertEquals(2, f.work.size(), "the queued second serializer and its timeout retry remain");
+            f.requestAt(301, other);
+            verify(f.provider, times(1)).requestChunkTask(
+                    argThat(protocols -> protocols.contains(otherVersion) && protocols.contains(VERSION)),
+                    eq(X), eq(Z), anyLong());
             assertTrue(otherTasks.contains(INDEX));
+            assertEquals(301L, startTick(f.level, otherVersion, INDEX));
         }
     }
 
@@ -269,18 +275,19 @@ class ChunkInitialSerializationOwnershipTest {
         try (MockedStatic<NetworkChunkSerializer> serializer = mockStatic(NetworkChunkSerializer.class);
              MockedStatic<Player> compression = mockStatic(Player.class)) {
             f.stubOutputs(serializer, compression, false);
-            f.requestAt(1);
-            f.requestAt(100, other);
-            // The other protocol retries at tick301, advancing the coordinate-wide sequence.
-            f.requestAt(301, other);
+            f.requestAt(1, other);
+            f.requestAt(150);
+            // The other protocol retries at tick202 (202 - 1 > 200), advancing the sequence while VERSION stays current.
+            f.requestAt(202, other);
             assertEquals(3, f.work.size());
-            f.work.remove().run();
-            f.level.doTick(301);
-            assertEquals(1, f.sent.size(), "the first protocol still owns its unchanged cohort");
-            f.assertPacket(f.sent.get(0), false);
+            f.work.remove(); // discard timed-out sibling worker from tick 1
+            f.work.remove().run(); // run still-current VERSION worker from tick 150
+            f.level.doTick(202);
+            assertEquals(1, f.sent.size(), "the still-current protocol owns its unchanged cohort");
+            f.assertPacket(f.sent.get(0), true);
             assertFalse(f.tasks().contains(INDEX));
             assertTrue(((LongSet) f.bucket("getChunkSendTasks", GameVersion.V1_20_0)).contains(INDEX));
-            assertEquals(301L, startTick(f.level, GameVersion.V1_20_0, INDEX), "the retried sibling keeps its own timer");
+            assertEquals(202L, startTick(f.level, GameVersion.V1_20_0, INDEX), "the retried sibling keeps its own timer");
             assertEquals(0L, startTick(f.level, VERSION, INDEX), "the completed protocol retires only its own timer");
         }
     }

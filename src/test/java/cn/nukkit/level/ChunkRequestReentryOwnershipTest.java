@@ -126,9 +126,11 @@ class ChunkRequestReentryOwnershipTest {
             assertFalse(f.tasks(VERSION).contains(INDEX));
             assertFalse(f.owners().containsKey(INDEX));
             if (boundary == Boundary.LEVEL_LOOKUP) {
-                // One parked sibling plus the nested replacement; the retired outer
-                // lookup must not enter the provider with the replacement's context.
-                verify(f.provider, times(2)).requestChunkTask(any(ObjectSet.class), eq(X), eq(Z), anyLong());
+                // The retired outer lookup must not enter the provider with the
+                // replacement's context: VERSION is submitted once (the parked sibling
+                // may independently time out and retry during doTick(203)).
+                verify(f.provider, times(1)).requestChunkTask(
+                        argThat(protocols -> protocols.contains(VERSION)), eq(X), eq(Z), anyLong());
             }
         }
     }
