@@ -513,7 +513,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     public long lastSkinChange = -1;
     private double lastRightClickTime = 0.0;
     private long lastClickAirTime = 0;
-    private ClickAirUse clickAirUse;
+    private long itemUseGeneration;
+    private int usingItemSlot = -1;
     private CrossbowInput crossbowInput;
     private SpearCharge spearCharge;
     private SpearPress spearPress;
@@ -1336,16 +1337,12 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
      * @return whether the player is currently using an item
      */
     public boolean isUsingItem() {
-        return this.getDataFlag(DATA_FLAGS, DATA_FLAG_ACTION) && this.startAction > -1;
+        return this.startAction >= 0 && this.getDataFlag(DATA_FLAGS, DATA_FLAG_ACTION)
+                && (this.usingItemSlot < 0 || (this.inventory != null && this.inventory.getHeldItemIndex() == this.usingItemSlot));
     }
 
     public void setUsingItem(boolean value) {
-        if (value) {
-            this.clickAirUse = null;
-        } else if (this.clickAirUse != null && this.isUsingItem()) {
-            // An attack or block interaction can end the hold before RELEASE_ITEM arrives.
-            this.clickAirUse.stop(this.server.getTick());
-        }
+        this.itemUseGeneration++;
         if (!value && this.crossbowInput != null) {
             this.crossbowInput.reset();
         }
@@ -1354,6 +1351,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 && this.inventory.getItemInHandFast() instanceof ItemSpear spear && spear.isSupportedOn(this.gameVersion)
                 ? new SpearCharge(this.inventory.getHeldItemRevision(), this.level, this.gamemode) : null;
         this.startAction = value ? this.server.getTick() : -1;
+        this.usingItemSlot = value && this.inventory != null ? this.inventory.getHeldItemIndex() : -1;
         this.setDataFlag(DATA_FLAGS, DATA_FLAG_ACTION, value);
     }
 
@@ -3660,6 +3658,11 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
         this.lastUpdate = currentTick;
 
+        // Bedrock checks the selected slot after processing the tick's equipment changes.
+        if (this.usingItemSlot >= 0 && this.inventory != null && this.inventory.getHeldItemIndex() != this.usingItemSlot) {
+            this.setUsingItem(false);
+        }
+
         this.failedTransactions = 0;
 
         if (this.riptideTicks > 0) {
@@ -3945,54 +3948,6 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         return true;
     }
 
-    // 按移动包顺序关联快速点击和迟到的开始标记，避免受服务端 tick 抖动影响。
-    // The next movement input may still carry the press, followed by one echo.
-    // Count inputs even when START is absent. A long pause must not reserve a future press.
-    private static final class ClickAirUse {
-        private static final int MAX_IDLE_TICKS = 10;
-        private final int slot;
-        private final Item stack;
-        private int stoppedAt = -1;
-        private int remainingInputs = 2;
-
-        ClickAirUse(PlayerInventory inventory) {
-            this.slot = inventory.getHeldItemIndex();
-            this.stack = inventory.getItemInHand();
-        }
-
-        void stop(int tick) {
-            if (this.stoppedAt < 0) {
-                this.stoppedAt = tick;
-            }
-        }
-
-        boolean matches(PlayerInventory inventory) {
-            if (this.slot != inventory.getHeldItemIndex()) {
-                return false;
-            }
-            // Hitting an entity can write the same tool back with a different durability.
-            Item held = inventory.getItemInHandFast();
-            return this.stack.getCount() == held.getCount()
-                    && this.stack.equals(held, !(this.stack instanceof ItemDurable), true);
-        }
-    }
-
-    private boolean consumeReleasedClickAirInput() {
-        ClickAirUse use = this.clickAirUse;
-        if (use == null || use.stoppedAt < 0) {
-            return false;
-        }
-        int elapsed = this.server.getTick() - use.stoppedAt;
-        if (elapsed < 0 || elapsed >= ClickAirUse.MAX_IDLE_TICKS || this.inventory == null || !use.matches(this.inventory)) {
-            this.clickAirUse = null;
-            return false;
-        }
-        if (--use.remainingInputs == 0) {
-            this.clickAirUse = null;
-        }
-        return true;
-    }
-
     private boolean tickSpearCharge() {
         SpearCharge charge = this.spearCharge;
         long revision = this.inventory.getHeldItemRevision();
@@ -4037,29 +3992,81 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     private record SpearPress(long heldItemRevision, boolean allowed) {
     }
 
-    /**
-     * Start hold-to-use from AuthInput START_USING_ITEM / PlayerAction START_USING_ITEM
-     * using the <em>server</em> held stack. Java chew/drink is local, so the client
-     * animates even when MOT never entered using; other players only see
-     * {@code DATA_FLAG_ACTION} after this path succeeds.
-     */
-    boolean tryStartUsingHeldItem(Item item) {
-        return this.tryStartUsingHeldItem(item, this.getDirection());
+    // Only items implementing the two-click callback can finish without a use duration.
+    private static final ClassValue<Boolean> HAS_USE_CALLBACK = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> type) {
+            try {
+                return type.getMethod("onUse", Player.class, int.class).getDeclaringClass() != Item.class;
+            } catch (ReflectiveOperationException | SecurityException | LinkageError failure) {
+                return false;
+            }
+        }
+    };
+
+    private void handleUseItemPress(Item held, UseItemData use, long revision) {
+        if (!this.spawned || !this.isAlive() || this.isSpectator() || use.hand != 0) {
+            return;
+        }
+        if (revision != this.inventory.getHeldItemRevision() || use.hotbarSlot != this.inventory.getHeldItemIndex()
+                || use.itemInHand == null || !held.equalsFast(use.itemInHand)) {
+            this.needSendHeldItem = true;
+            return;
+        }
+        if (use.hasTriggerType && (use.triggerType < UseItemData.TRIGGER_UNKNOWN
+                || use.triggerType > UseItemData.TRIGGER_SIMULATION_TICK)) {
+            return;
+        }
+        boolean continuation = use.hasTriggerType && use.triggerType == UseItemData.TRIGGER_SIMULATION_TICK;
+        if (held instanceof ItemSpear spear) {
+            if (continuation) {
+                if (this.spearPress != null && this.spearPress.heldItemRevision() == revision && this.spearPress.allowed()) {
+                    this.tryStartUsingHeldItem(spear, use.face, revision);
+                }
+            } else if (!this.isUsingItem()) {
+                this.acceptSpearPress(spear, use.face, revision);
+            }
+        } else if (this.isUsingItem()) {
+            // Both triggers dispatch an interaction without restarting the hold timer.
+            if (this.clickHeldItem(held, use.face, revision, null)) {
+                this.completeItemUse(held, !continuation);
+            }
+        } else {
+            this.tryStartUsingHeldItem(held, use.face, revision);
+        }
     }
 
-    private boolean tryStartUsingHeldItem(Item item, BlockFace face) {
+    private void sendIdleItemUse(long frame) {
+        // setUsingItem(false) sends nothing when the server is already idle. Correct only the owner.
+        SetEntityDataPacket packet = new SetEntityDataPacket();
+        packet.eid = this.getId();
+        packet.frame = frame;
+        packet.metadata = new EntityMetadata().put(this.getDataProperty(DATA_FLAGS));
+        packet.syncedProperties = this.propertySyncData();
+        this.dataPacket(packet);
+    }
+
+    // ViaProxy may send only the start flag. On Bedrock a flag can confirm a pending
+    // spear press, but cannot create a new press after release or a hotbar change.
+    boolean tryStartUsingHeldItem(Item item) {
+        if (!this.isJavaClient() && (!(item instanceof ItemSpear) || this.spearPress == null
+                || !this.spearPress.allowed() || this.spearPress.heldItemRevision() != this.inventory.getHeldItemRevision())) {
+            return false;
+        }
+        return this.tryStartUsingHeldItem(item, this.getDirection(), this.inventory.getHeldItemRevision());
+    }
+
+    private boolean tryStartUsingHeldItem(Item item, BlockFace face, long heldRevision) {
         if (item instanceof ItemCrossbow crossbow) {
             return this.crossbowInput().start(crossbow);
         }
-        long spearRevision = -1;
         SpearPress press = null;
         if (item instanceof ItemSpear spear) {
             if (this.isSpectator() || !spear.isSupportedOn(this.gameVersion)
                     || spear.getDamage() >= spear.getMaxDurability()) {
                 return false;
             }
-            spearRevision = this.inventory.getHeldItemRevision();
-            if (this.spearPress != null && this.spearPress.heldItemRevision() == spearRevision) {
+            if (this.spearPress != null && this.spearPress.heldItemRevision() == heldRevision) {
                 press = this.spearPress;
             }
         }
@@ -4070,36 +4077,40 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 UsingItemReceive.isHoldToUseItem(item))) {
             return false;
         }
+        if (!this.clickHeldItem(item, face, heldRevision, press)) {
+            return false;
+        }
+        this.setUsingItem(true);
+        return true;
+    }
+
+    private boolean clickHeldItem(Item item, BlockFace face, long heldRevision, SpearPress press) {
+        long generation = this.itemUseGeneration;
         Vector3 direction = this.getDirectionVector();
         boolean allowed = press != null ? press.allowed() : this.allowRightClickAir(item, direction, face);
-        if (!allowed || (spearRevision >= 0 && spearRevision != this.inventory.getHeldItemRevision())) {
+        if (!allowed || generation != this.itemUseGeneration || heldRevision != this.inventory.getHeldItemRevision()) {
             this.needSendHeldItem = true;
             return false;
         }
         if (press != null) {
             this.spearPress = null;
         }
-        if (!item.onClickAir(this, direction) || !item.canRelease()) {
+        if (!item.onClickAir(this, direction) || !item.canRelease()
+                || generation != this.itemUseGeneration || heldRevision != this.inventory.getHeldItemRevision()) {
             return false;
         }
-        if (spearRevision >= 0) {
-            if (spearRevision != this.inventory.getHeldItemRevision() || this.isUsingItem()) {
+        if ((this.isSurvival() || this.isAdventure()) && !item.equalsExact(this.inventory.getItemInHandFast())) {
+            // Inventory listeners can replace the requested stack or interrupt the press.
+            if (!this.inventory.setItemInHandIfUnchanged(item, heldRevision)
+                    || generation != this.itemUseGeneration || this.inventory.getHeldItemRevision() != heldRevision + 1) {
                 return false;
             }
-            if ((this.isSurvival() || this.isAdventure()) && !item.equalsExact(this.inventory.getItemInHandFast())
-                    && !this.inventory.setItemInHandIfUnchanged(item, spearRevision)) {
+            Item stored = this.inventory.getItemInHand();
+            if (!item.equalsExact(stored) || !UsingItemReceive.isHoldToUseItem(stored)) {
                 return false;
             }
-        } else if (this.isSurvival() || this.isAdventure()) {
-            if (item.getId() == 0 || this.inventory.getItemInHandFast().getId() == item.getId()) {
-                this.inventory.setItemInHand(item);
-            }
         }
-        this.setUsingItem(true);
-        if (press != null) {
-            this.clickAirUse = new ClickAirUse(this.inventory);
-        }
-        return true;
+        return generation == this.itemUseGeneration && this.isConnected() && this.spawned && this.isAlive();
     }
 
     private boolean allowRightClickAir(Item item, Vector3 direction, BlockFace face) {
@@ -4111,33 +4122,18 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         return !event.isCancelled();
     }
 
-    private void handleSpearClick(UseItemData use) {
-        if (!this.spawned || !this.isAlive() || this.isSpectator() || this.isUsingItem() || use.hand != 0) {
+    private void acceptSpearPress(ItemSpear spear, BlockFace face, long revision) {
+        if (!spear.isSupportedOn(this.gameVersion) || (this.spearPress != null
+                && this.spearPress.heldItemRevision() == revision && this.spearPress.allowed())) {
             return;
         }
-        if (!(this.inventory.getItemInHandFast() instanceof ItemSpear spear) || !spear.isSupportedOn(this.gameVersion)
-                || use.hotbarSlot != this.inventory.getHeldItemIndex()
-                || use.itemInHand == null || !spear.equalsFast(use.itemInHand)) {
+        long generation = this.itemUseGeneration;
+        boolean allowed = this.allowRightClickAir(spear, this.getDirectionVector(), face);
+        if (!allowed) {
             this.needSendHeldItem = true;
-            return;
         }
-
-        long revision = this.inventory.getHeldItemRevision();
-        if (use.hasTriggerType && use.triggerType == UseItemData.TRIGGER_SIMULATION_TICK) {
-            if (this.spearPress != null && this.spearPress.heldItemRevision() == revision && this.spearPress.allowed()) {
-                this.tryStartUsingHeldItem(this.inventory.getItemInHand(), use.face);
-            }
-        } else if ((!use.hasTriggerType || use.triggerType == UseItemData.TRIGGER_PLAYER_INPUT
-                || use.triggerType == UseItemData.TRIGGER_UNKNOWN) && this.tryAcceptClickAir()) {
-            // 先触发点击事件，等到持续输入再开始使用。
-            // Fire the interaction event on the press and wait for a continuation before using.
-            boolean allowed = this.allowRightClickAir(this.inventory.getItemInHand(), this.getDirectionVector(), use.face);
-            if (!allowed) {
-                this.needSendHeldItem = true;
-            }
-            if (!this.isUsingItem() && this.inventory.getHeldItemRevision() == revision) {
-                this.spearPress = new SpearPress(revision, allowed);
-            }
+        if (generation == this.itemUseGeneration && this.inventory.getHeldItemRevision() == revision) {
+            this.spearPress = new SpearPress(revision, allowed);
         }
     }
 
@@ -4162,9 +4158,11 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     private void resetTransientItemUse() {
-        if (this.spearCharge != null || this.spearPress != null) {
+        if ((this.inventory != null && this.startAction >= 0) || this.spearPress != null || this.spearCharge != null) {
             this.setUsingItem(false);
         } else {
+            // A world switch can interrupt a callback before the use flag has been set.
+            this.itemUseGeneration++;
             this.resetCrossbowInputState();
         }
     }
@@ -4175,24 +4173,36 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
      * @return true if auto-completion was triggered
      */
     boolean processAutoCompletion() {
-        Item heldItem = this.inventory.getItemInHand();
-        int useDuration = heldItem.getUseDuration();
-        if (useDuration > 0 && heldItem.canRelease()) {
-            int ticksUsed = this.server.getTick() - this.startAction;
-            if (ticksUsed >= useDuration) {
-                if (this.isSurvival() || this.isAdventure()) {
-                    if (heldItem.getId() == 0 || this.inventory.getItemInHandFast().getId() == heldItem.getId()) {
-                        this.inventory.setItemInHand(heldItem);
-                    }
-                }
-                this.setUsingItem(false);
-                if (!heldItem.onUse(this, ticksUsed)) {
-                    this.inventory.sendContents(this);
-                }
-                return true;
+        return this.completeItemUse(this.inventory.getItemInHand(), false);
+    }
+
+    private boolean completeItemUse(Item heldItem, boolean clicked) {
+        int duration = heldItem.getUseDuration();
+        if (duration < 0 || (duration == 0 && !clicked) || !heldItem.canRelease()) {
+            return false;
+        }
+        int ticksUsed = this.server.getTick() - this.startAction;
+        if (duration == 0) {
+            // Preserve MOT's two-click finish only for items that implement it.
+            if (UsingItemReceive.shouldIgnoreDuplicateClickAirStart(true, true, ticksUsed)
+                    || !HAS_USE_CALLBACK.get(heldItem.getClass())) {
+                return false;
+            }
+        } else {
+            // Match the two-tick finish tolerance in these items' onUse, never on passive ticks.
+            if (clicked && (heldItem instanceof ItemPotion || heldItem instanceof ItemOminousBottle
+                    || heldItem instanceof ItemBucket)) {
+                duration -= 2;
+            }
+            if (ticksUsed < duration) {
+                return false;
             }
         }
-        return false;
+        this.setUsingItem(false);
+        if (!heldItem.onUse(this, ticksUsed)) {
+            this.inventory.sendContents(this);
+        }
+        return true;
     }
 
     public void checkInteractNearby() {
@@ -5173,7 +5183,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 this.handleAuthInputItemStackRequest(authPacket);
 
                 if (!this.isMovementServerAuthoritative()) {
-                    this.handleAuthInputHoldToUse(authPacket, false);
+                    this.handleAuthInputHoldToUse(authPacket);
                     return;
                 }
 
@@ -5292,26 +5302,18 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                     }
                 }
 
-                boolean releasedClickAir = this.consumeReleasedClickAirInput();
-                boolean authStartUsingItem = UsingItemReceive.authInputStartsUsingItem(authPacket);
-                // The inventory is built by initEntity, which runs at login. An auth input that
-                // reaches the session before that (a client that keeps moving while its profile
-                // is still loading) used to throw here and drop the connection.
-                // A held-stack snapshot is needed only for START_USING_ITEM. Both consumers of
-                // authHoldToUse require that flag; keep cloning before custom item code/events.
+                // Native Bedrock presses are processed after movement validation below.
+                boolean authStartUsingItem = UsingItemReceive.authInputStartsUsingItem(authPacket) && this.isJavaClient();
                 Item authHeldItem = !authStartUsingItem || this.inventory == null
                         ? null : this.inventory.getItemInHand();
                 boolean authHoldToUse = UsingItemReceive.isHoldToUseItem(authHeldItem);
-                // 弩与长矛在移动被接受后开始使用。
-                // Defer crossbow and spear starts until movement has been accepted.
                 if (!(authHeldItem instanceof ItemCrossbow) && !(authHeldItem instanceof ItemSpear)
                         && UsingItemReceive.shouldStartUsingFromAuthInput(
-                                this.spawned && this.isAlive(),
-                                this.isSpectator() && this.server.useClientSpectator,
-                                this.isUsingItem(),
-                                authHoldToUse,
-                                authStartUsingItem)
-                        && !releasedClickAir) {
+                        this.spawned && this.isAlive(),
+                        this.isSpectator() && this.server.useClientSpectator,
+                        this.isUsingItem(),
+                        authHoldToUse,
+                        authStartUsingItem)) {
                     this.tryStartUsingHeldItem(authHeldItem);
                 }
 
@@ -5567,7 +5569,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
                 double distSqrt = clientPosition.distanceSquared(this);
                 if (this.forceMovement == null && distSqrt == 0.0 && authPacket.getYaw() % 360 == this.yaw && authPacket.getPitch() % 360 == this.pitch) {
-                    this.handleAuthInputHoldToUse(authPacket, releasedClickAir);
+                    this.handleAuthInputHoldToUse(authPacket);
                     break;
                 }
 
@@ -5602,7 +5604,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                         this.newPosition = clientPosition;
                     }
                     this.forceMovement = null;
-                    this.handleAuthInputHoldToUse(authPacket, releasedClickAir);
+                    this.handleAuthInputHoldToUse(authPacket);
                 }
 
                 break;
@@ -5767,7 +5769,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                         }
                         return;
                     case PlayerActionPacket.ACTION_MISSED_SWING:
-                        if (this.isMovementServerAuthoritative() || this.isLockMovementInput() || this.protocol < ProtocolInfo.v1_20_10_21) break;
+                        // AuthInput already handles server-authoritative swings. Ignoring a swing must not end item use.
+                        if (this.isMovementServerAuthoritative() || this.isLockMovementInput() || this.protocol < ProtocolInfo.v1_20_10_21) break packetswitch;
                         PlayerMissedSwingEvent pmse = new PlayerMissedSwingEvent(this);
                         this.server.getPluginManager().callEvent(pmse);
                         if (!pmse.isCancelled()) {
@@ -5827,7 +5830,13 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                         }
                         break packetswitch;
                     case PlayerActionPacket.ACTION_START_USING_ITEM:
-                        this.tryStartUsingHeldItem(this.inventory.getItemInHand());
+                        if (this.inventory != null && this.startAction < 0) {
+                            Item actionHeld = this.inventory.getItemInHand();
+                            if (!this.tryStartUsingHeldItem(actionHeld) && !this.isJavaClient()
+                                    && UsingItemReceive.isHoldToUseItem(actionHeld)) {
+                                this.needSendData = true;
+                            }
+                        }
                         break packetswitch;
                     case PlayerActionPacket.ACTION_START_ITEM_USE_ON:
                     case PlayerActionPacket.ACTION_STOP_ITEM_USE_ON:
@@ -6224,39 +6233,47 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         }
     }
 
-    private void handleAuthInputHoldToUse(PlayerAuthInputPacket authPacket, boolean releasedClickAir) {
+    private void handleAuthInputHoldToUse(PlayerAuthInputPacket authPacket) {
         InventoryTransactionPacket authUse = authPacket.getItemUseTransaction();
         boolean start = UsingItemReceive.authInputStartsUsingItem(authPacket);
         if (this.inventory == null || (!start && authUse == null)) {
             return;
         }
-        UseItemData authClick = null;
-        if (authUse != null && authUse.transactionData instanceof UseItemData use
-                && use.actionType == InventoryTransactionPacket.USE_ITEM_ACTION_CLICK_AIR) {
-            authClick = use;
-        }
         Item held = this.inventory.getItemInHandFast();
-        if (start && (held instanceof ItemCrossbow || held instanceof ItemSpear)) {
-            boolean freshSpearClick = authClick != null
-                    && (!authClick.hasTriggerType || authClick.triggerType == UseItemData.TRIGGER_PLAYER_INPUT
-                    || authClick.triggerType == UseItemData.TRIGGER_UNKNOWN);
-            boolean echoedSpearStart = held instanceof ItemSpear && releasedClickAir
-                    && this.spearPress == null && !freshSpearClick;
-            if (!echoedSpearStart) {
-                boolean started = this.tryStartUsingHeldItem(this.inventory.getItemInHand());
-                if (started && freshSpearClick && held instanceof ItemSpear && this.clickAirUse == null) {
-                    this.clickAirUse = new ClickAirUse(this.inventory);
-                }
+        if (this.isJavaClient() && start && (held instanceof ItemCrossbow || held instanceof ItemSpear)) {
+            this.tryStartUsingHeldItem(this.inventory.getItemInHand());
+        }
+        if (authUse != null && authUse.transactionType == InventoryTransactionPacket.TYPE_USE_ITEM
+                && authUse.transactionData instanceof UseItemData use
+                && use.actionType == InventoryTransactionPacket.USE_ITEM_ACTION_CLICK_AIR) {
+            this.handleHoldToUseClick(use, CrossbowInput.Source.AUTH_INPUT);
+        }
+        if (start && !this.isJavaClient() && this.spawned && this.isAlive() && this.startAction < 0) {
+            Item current = this.inventory.getItemInHand();
+            if (current instanceof ItemSpear && this.tryStartUsingHeldItem(current)) {
+                return;
+            }
+            if (UsingItemReceive.isHoldToUseItem(current)) {
+                this.sendIdleItemUse(authPacket.getTick());
             }
         }
-        if (authClick != null) {
-            held = this.inventory.getItemInHandFast();
-            if (held instanceof ItemCrossbow) {
-                this.crossbowInput().click(authClick, CrossbowInput.Source.AUTH_INPUT);
-            } else if (held instanceof ItemSpear) {
-                this.handleSpearClick(authClick);
-            }
+    }
+
+    private boolean handleHoldToUseClick(UseItemData use, CrossbowInput.Source source) {
+        long revision = this.inventory.getHeldItemRevision();
+        Item held = this.inventory.getItemInHand();
+        if (held instanceof ItemCrossbow || use.itemInHand instanceof ItemCrossbow) {
+            this.crossbowInput().click(use, source);
+        } else if (held instanceof ItemSpear || (!this.isJavaClient() && UsingItemReceive.isHoldToUseItem(held))) {
+            this.handleUseItemPress(held, use, revision);
+        } else if (use.itemInHand instanceof ItemSpear || (!this.isJavaClient()
+                && use.hotbarSlot != this.inventory.getHeldItemIndex() && UsingItemReceive.isHoldToUseItem(use.itemInHand))) {
+            // A delayed click must not select a previously held item.
+            this.needSendHeldItem = true;
+        } else {
+            return false;
         }
+        return true;
     }
 
     public void handleInventoryTransactionPacket(InventoryTransactionPacket transactionPacket) {
@@ -6646,16 +6663,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                         break;
                     }
 
-                    if (useItemData.actionType == InventoryTransactionPacket.USE_ITEM_ACTION_CLICK_AIR) {
-                        Item held = inventory.getItemInHandFast();
-                        if (held instanceof ItemCrossbow || useItemData.itemInHand instanceof ItemCrossbow) {
-                            this.crossbowInput().click(useItemData);
-                            break;
-                        }
-                        if (held instanceof ItemSpear || useItemData.itemInHand instanceof ItemSpear) {
-                            this.handleSpearClick(useItemData);
-                            break;
-                        }
+                    if (useItemData.actionType == InventoryTransactionPacket.USE_ITEM_ACTION_CLICK_AIR
+                            && this.handleHoldToUseClick(useItemData, CrossbowInput.Source.INVENTORY_TRANSACTION)) {
+                        break;
                     }
 
                     boolean heldSlotChanged = inventory.getHeldItemIndex() != useItemData.hotbarSlot;
@@ -6840,11 +6850,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                                 }
 
                                 if (!this.isUsingItem()) {
-                                    boolean hold = item.canRelease();
-                                    this.setUsingItem(hold);
-                                    if (hold) {
-                                        this.clickAirUse = new ClickAirUse(this.inventory);
-                                    }
+                                    this.setUsingItem(item.canRelease());
                                     break;
                                 }
 
@@ -7034,7 +7040,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
                     ReleaseItemData releaseItemData = (ReleaseItemData) transactionPacket.transactionData;
                     boolean releasingSpear = this.inventory.getItemInHandFast() instanceof ItemSpear;
-                    if (releasingSpear && (releaseItemData.hand != 0
+                    if ((releasingSpear || !this.isJavaClient()) && (releaseItemData.hand != 0
                             || releaseItemData.hotbarSlot != this.inventory.getHeldItemIndex())) {
                         break;
                     }
@@ -7051,9 +7057,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                                     if (!item.onRelease(this, ticksUsed)) {
                                         this.inventory.sendContents(this);
                                     }
-                                    // 早释放同样必须结束使用：ViaProxy Java 的 RELEASE_USE_ITEM 会翻译到这里，不能因 ticksUsed 小而保留
-                                    // An early release must still end the use: ViaProxy Java RELEASE_USE_ITEM maps here
-                                    this.setUsingItem(false);
+                                    // The finally block clears even an early or rejected release.
                                 } else if (!releasingSpear) {
                                     this.inventory.sendContents(this);
                                 }
