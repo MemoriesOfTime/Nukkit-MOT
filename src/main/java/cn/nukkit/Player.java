@@ -513,6 +513,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     public long lastSkinChange = -1;
     private double lastRightClickTime = 0.0;
     private long lastClickAirTime = 0;
+    private long clickAirUseRevision = -1;
+    private int clickAirReleaseTick = -1;
     private CrossbowInput crossbowInput;
     private SpearCharge spearCharge;
     private SpearPress spearPress;
@@ -1339,6 +1341,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     public void setUsingItem(boolean value) {
+        if (value) {
+            this.clickAirUseRevision = -1;
+            this.clickAirReleaseTick = -1;
+        }
         if (!value && this.crossbowInput != null) {
             this.crossbowInput.reset();
         }
@@ -3938,6 +3944,15 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         return true;
     }
 
+    // 快速点按时，携带开始标记的移动包可能在释放后才到达，下一 tick 还可能再收到一次。
+    // A quick tap can send CLICK_AIR and RELEASE before the movement packet carrying
+    // START_USING_ITEM. The client can echo that start again on the next tick.
+    private boolean isReleasedClickAirStart() {
+        return this.clickAirReleaseTick >= 0
+                && this.server.getTick() - this.clickAirReleaseTick < 2
+                && this.inventory.getHeldItemRevision() == this.clickAirUseRevision;
+    }
+
     private boolean tickSpearCharge() {
         SpearCharge charge = this.spearCharge;
         long revision = this.inventory.getHeldItemRevision();
@@ -5247,11 +5262,12 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 // Defer crossbow and spear starts until movement has been accepted.
                 if (!(authHeldItem instanceof ItemCrossbow) && !(authHeldItem instanceof ItemSpear)
                         && UsingItemReceive.shouldStartUsingFromAuthInput(
-                        this.spawned && this.isAlive(),
-                        this.isSpectator() && this.server.useClientSpectator,
-                        this.isUsingItem(),
-                        authHoldToUse,
-                        authStartUsingItem)) {
+                                this.spawned && this.isAlive(),
+                                this.isSpectator() && this.server.useClientSpectator,
+                                this.isUsingItem(),
+                                authHoldToUse,
+                                authStartUsingItem)
+                        && !this.isReleasedClickAirStart()) {
                     this.tryStartUsingHeldItem(authHeldItem);
                 }
 
@@ -6766,7 +6782,11 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                                 }
 
                                 if (!this.isUsingItem()) {
-                                    this.setUsingItem(item.canRelease());
+                                    boolean hold = item.canRelease();
+                                    this.setUsingItem(hold);
+                                    if (hold) {
+                                        this.clickAirUseRevision = this.inventory.getHeldItemRevision();
+                                    }
                                     break;
                                 }
 
@@ -6969,7 +6989,11 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                                 }
                                 if (this.isUsingItem()) {
                                     item = this.inventory.getItemInHand();
-                                    int ticksUsed = this.server.getTick() - this.startAction;
+                                    int releaseTick = this.server.getTick();
+                                    int ticksUsed = releaseTick - this.startAction;
+                                    if (this.clickAirUseRevision == this.inventory.getHeldItemRevision()) {
+                                        this.clickAirReleaseTick = releaseTick;
+                                    }
                                     if (!item.onRelease(this, ticksUsed)) {
                                         this.inventory.sendContents(this);
                                     }
