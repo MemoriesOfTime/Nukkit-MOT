@@ -1,6 +1,7 @@
 package cn.nukkit.item;
 
 import cn.nukkit.GameVersion;
+import cn.nukkit.Player;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.level.Level;
 import cn.nukkit.math.NukkitMath;
@@ -95,6 +96,12 @@ public class ItemMace extends StringItemToolBase {
     public void onPostAttack(Entity attacker, Entity victim, float fallDistance, float damage) {
         if (fallDistance <= SMASH_TRIGGER_FALL_DISTANCE) {
             return;
+        }
+
+        // 猛击免除冲击点以上的落距，风爆后回到冲击点时不再受伤
+        // The smash ignores the drop above the impact height, so landing back there after Wind Burst is harmless
+        if (attacker instanceof Player player) {
+            player.setIgnoreFallDamageFromCurrentMaceSmash(attacker.y);
         }
 
         Level level = victim.getLevel();

@@ -270,6 +270,16 @@ public class PlayerInventory extends BaseInventory {
         return this.setItem(this.itemInHandIndex, item);
     }
 
+    /**
+     * 仅在事件回调未更换手持物时提交更新。
+     * <p>
+     * Commits an update only if event listeners left the held item in place.
+     */
+    @ApiStatus.Internal
+    public boolean setItemInHandIfUnchanged(Item item, long revision) {
+        return this.heldItemRevision == revision && this.setItem(this.itemInHandIndex, item, true, revision);
+    }
+
     public int getHeldItemSlot() {
         return this.itemInHandIndex;
     }
@@ -417,10 +427,14 @@ public class PlayerInventory extends BaseInventory {
 
     @Override
     public boolean setItem(int index, Item item, boolean send) {
+        return this.setItem(index, item, send, -1);
+    }
+
+    private boolean setItem(int index, Item item, boolean send, long expectedHeldRevision) {
         if (index < 0 || index >= this.size) {
             return false;
         } else if (item.getId() == 0 || item.getCount() <= 0) {
-            return this.clear(index, send);
+            return expectedHeldRevision < 0 ? this.clear(index, send) : this.clear(index, send, expectedHeldRevision);
         }
 
         if (index >= this.getSize()) { // Armor change
@@ -441,6 +455,9 @@ public class PlayerInventory extends BaseInventory {
             item = ev.getNewItem();
         }
 
+        if (expectedHeldRevision >= 0 && this.heldItemRevision != expectedHeldRevision) {
+            return false;
+        }
         if (item instanceof cn.nukkit.item.ItemBundle bundle) {
             ensureUniqueBundleId(index, bundle);
         }
@@ -457,6 +474,10 @@ public class PlayerInventory extends BaseInventory {
 
     @Override
     public boolean clear(int index, boolean send) {
+        return this.clear(index, send, -1);
+    }
+
+    private boolean clear(int index, boolean send, long expectedHeldRevision) {
         Item old = this.slots.get(index);
         if (old != null) {
             Item item = new ItemBlock(Block.get(BlockID.AIR), null, 0);
@@ -486,6 +507,9 @@ public class PlayerInventory extends BaseInventory {
                 item = ev.getNewItem();
             }
 
+            if (expectedHeldRevision >= 0 && this.heldItemRevision != expectedHeldRevision) {
+                return false;
+            }
             if (item.getId() != Item.AIR) {
                 this.slots.put(index, item.clone());
             } else {

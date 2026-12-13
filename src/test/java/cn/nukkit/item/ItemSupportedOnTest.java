@@ -121,6 +121,8 @@ public class ItemSupportedOnTest {
         assertEquals(44, Potion.WEAVING);
         assertEquals(45, Potion.OOZING);
         assertEquals(46, Potion.INFESTED);
+        assertEquals(47, Potion.FREEZING);
+        assertEquals(48, Potion.FREEZING_LONG);
 
         assertTrue(new ItemPotion(Potion.SLOWNESS_IV).isSupportedOn(GameVersion.V1_20_80));
         assertTrue(new ItemPotionSplash(Potion.SLOWNESS_IV).isSupportedOn(GameVersion.V1_20_80));
@@ -135,6 +137,13 @@ public class ItemSupportedOnTest {
         assertTrue(new ItemPotionLingering(Potion.INFESTED).isSupportedOn(GameVersion.V1_21_0));
 
         assertFalse(new ItemPotion(Potion.INFESTED + 1).isSupportedOn(GameVersion.V1_21_0));
+
+        assertFalse(new ItemPotion(Potion.FREEZING).isSupportedOn(GameVersion.V1_26_60));
+        assertFalse(new ItemPotionSplash(Potion.FREEZING_LONG).isSupportedOn(GameVersion.V1_26_60));
+        assertFalse(new ItemArrow(Potion.FREEZING + ItemArrow.TIPPED_ARROW).isSupportedOn(GameVersion.V1_26_60));
+        assertTrue(new ItemPotion(Potion.FREEZING).isSupportedOn(GameVersion.V1_26_70));
+        assertTrue(new ItemPotionSplash(Potion.FREEZING_LONG).isSupportedOn(GameVersion.V1_26_70));
+        assertTrue(new ItemArrow(Potion.FREEZING + ItemArrow.TIPPED_ARROW).isSupportedOn(GameVersion.V1_26_70));
     }
 
     @Test
