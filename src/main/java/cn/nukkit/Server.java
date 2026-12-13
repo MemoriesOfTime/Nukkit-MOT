@@ -240,28 +240,7 @@ public class Server {
 
     private static final Pattern uuidPattern = Pattern.compile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}.dat$");
 
-    private final Map<Integer, Level> levels = new ConcurrentHashMap<>() {
-        @Override
-        public Level put(@NotNull Integer key, @NotNull Level value) {
-            Level result = super.put(key, value);
-            levelArray = levels.values().toArray(new Level[0]);
-            return result;
-        }
-
-        @Override
-        public boolean remove(Object key, Object value) {
-            boolean result = super.remove(key, value);
-            levelArray = levels.values().toArray(new Level[0]);
-            return result;
-        }
-
-        @Override
-        public Level remove(@NotNull Object key) {
-            Level result = super.remove(key);
-            levelArray = levels.values().toArray(new Level[0]);
-            return result;
-        }
-    };
+    private final LevelRegistry levels = new LevelRegistry(this);
 
     private Level[] levelArray = new Level[0];
     private final ServiceManager serviceManager = new NKServiceManager();
@@ -2990,6 +2969,15 @@ public class Server {
     }
 
     /**
+     * 重建世界数组快照，由 {@link LevelRegistry} 在增删后调用。
+     * <p>
+     * Rebuilds the level snapshot after every registry mutation.
+     */
+    void onLevelsChanged() {
+        this.levelArray = this.levels.values().toArray(new Level[0]);
+    }
+
+    /**
      * Get default level
      *
      * @return default level
@@ -4427,6 +4415,63 @@ public class Server {
             put("server-authoritative-movement", "server-auth");
             put("server-authoritative-block-breaking", true);
             put("server-authoritative-inventory", true);
+        }
+    }
+
+    /**
+     * 世界注册表：put/remove 后刷新世界数组并同步 {@link EnumLevel} 维度槽位。
+     * <p>
+     * Level registry: refreshes the level array and the {@link EnumLevel} slots on mutation.
+     * <p>
+     * 只拦截 put/remove；{@link #values()}、{@link #entrySet()}、{@link #clear()} 不触发同步，勿用其增删世界。
+     * <p>
+     * Only put/remove are intercepted; bulk views and {@link #clear()} bypass the sync.
+     */
+    static final class LevelRegistry extends ConcurrentHashMap<Integer, Level> {
+
+        private final Server server;
+
+        LevelRegistry(Server server) {
+            this.server = server;
+        }
+
+        @Override
+        public Level put(@NotNull Integer key, @NotNull Level value) {
+            Level previous = super.put(key, value);
+            server.onLevelsChanged();
+            EnumLevel.onLevelRegistered(server, value);
+            return previous;
+        }
+
+        @Override
+        public boolean remove(Object key, Object value) {
+            boolean removed = super.remove(key, value);
+            server.onLevelsChanged();
+            if (removed && value instanceof Level level) {
+                EnumLevel.onLevelClosed(level);
+                clearDefaultLevel(level);
+            }
+            return removed;
+        }
+
+        @Override
+        public Level remove(@NotNull Object key) {
+            Level removed = super.remove(key);
+            server.onLevelsChanged();
+            EnumLevel.onLevelClosed(removed);
+            clearDefaultLevel(removed);
+            return removed;
+        }
+
+        /**
+         * 不经 {@code Level.unload()} 直接 close() 的世界也要清掉默认世界指针。
+         * <p>
+         * A level closed via {@code close()} alone must not stay as the default level.
+         */
+        private void clearDefaultLevel(Level removed) {
+            if (removed != null && removed == server.getDefaultLevel()) {
+                server.setDefaultLevel(null);
+            }
         }
     }
 
