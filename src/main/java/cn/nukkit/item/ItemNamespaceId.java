@@ -67,6 +67,8 @@ public interface ItemNamespaceId {
     String NETHERITE_HORSE_ARMOR = "minecraft:netherite_horse_armor";
     String MUSIC_DISC_TEARS = "minecraft:music_disc_tears";
     String MUSIC_DISC_LAVA_CHICKEN = "minecraft:music_disc_lava_chicken";
+    String MUSIC_DISC_BOUNCE = "minecraft:music_disc_bounce";
+    String MUSIC_DISC_FLURRY = "minecraft:music_disc_flurry";
 
     String WOODEN_SPEAR = "minecraft:wooden_spear";
     String STONE_SPEAR = "minecraft:stone_spear";

@@ -529,6 +529,8 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
             registerNamespacedIdItem(ItemHorseArmorNetherite.class);
             registerNamespacedIdItem(ItemRecordTears.class);
             registerNamespacedIdItem(ItemRecordLavaChicken.class);
+            registerNamespacedIdItem(ItemRecordBounce.class);
+            registerNamespacedIdItem(ItemRecordFlurry.class);
             registerNamespacedIdItem(ItemSpearWood.class);
             registerNamespacedIdItem(ItemSpearStone.class);
             registerNamespacedIdItem(ItemSpearIron.class);
