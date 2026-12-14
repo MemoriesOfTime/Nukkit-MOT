@@ -13,11 +13,14 @@ import cn.nukkit.network.protocol.types.SubChunkRequestResult;
 import cn.nukkit.utils.Config;
 import cn.nukkit.utils.XXHash64;
 import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
+import it.unimi.dsi.fastutil.longs.LongSet;
+import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.reflect.Field;
@@ -38,6 +41,122 @@ class SubChunkReloadAndReentryTest {
     private static final long HASH = Level.chunkHash(0, 0);
     @TempDir Path directory;
     @BeforeAll static void initialize() { MockServer.init(); }
+
+    @ParameterizedTest
+    @CsvSource({"V1_19_10,false", "V1_20_0,true", "V1_26_60,false", "V1_26_60,true", "V1_21_130_NETEASE,false"})
+    void overlappingWorldSwitchReplacesTerrainWithoutAClientRequest(GameVersion version, boolean cache) throws Exception {
+        Fixture f = new Fixture(directory, cache);
+        f.player.gameVersion = version;
+        f.player.protocol = version.getProtocol();
+        f.player.setClientCacheSupported(cache);
+        assertTrue(f.player.isSubChunkPullMode());
+        assertEquals(cache, f.player.isClientBlobCacheActive());
+        f.switchToDestination(true);
+
+        byte[] terrain = f.deliverColumn();
+
+        LevelChunkPacket replacement = assertInstanceOf(LevelChunkPacket.class, f.sent.get(0));
+        assertFalse(replacement.requestSubChunks, "the old column can stay visible until a client request");
+        assertFalse(replacement.cacheEnabled);
+        assertArrayEquals(terrain, replacement.data);
+        assertTrue(replacement.subChunkCount > 0);
+        assertTrue(f.player.checkTeleportPosition(), "the full column is ready without a timeout");
+    }
+
+    @Test
+    void unsentOldColumnStillUsesPullMode() throws Exception {
+        Fixture f = new Fixture(directory, false);
+        f.switchToDestination(false);
+        f.deliverColumn();
+
+        assertTrue(assertInstanceOf(LevelChunkPacket.class, f.sent.get(0)).requestSubChunks);
+        assertFalse(f.player.checkTeleportPosition());
+    }
+
+    @Test
+    void leavingTheOverlapBeforeDeliveryDropsTheReplacement() throws Exception {
+        Fixture f = new Fixture(directory, false);
+        f.switchToDestination(true);
+        f.player.x = (f.player.chunkRadius + 2) << 4;
+        f.player.orderChunks();
+        assertFalse(f.player.loadQueue.contains(HASH));
+        f.player.x = 0;
+        f.player.orderChunks();
+        f.sent.clear();
+        f.deliverColumn();
+
+        assertTrue(assertInstanceOf(LevelChunkPacket.class, f.sent.get(0)).requestSubChunks);
+    }
+
+    @Test
+    void dimensionChangeClearsTheOldColumnBeforeDelivery() throws Exception {
+        Fixture f = new Fixture(directory, false);
+        f.switchToDestination(true);
+        f.player.setDimension(Level.DIMENSION_NETHER);
+        f.sent.clear();
+        f.deliverColumn();
+
+        assertTrue(assertInstanceOf(LevelChunkPacket.class, f.sent.get(0)).requestSubChunks);
+    }
+
+    @Test
+    void cancelledReplacementRetriesInFullAndOnlyOnce() throws Exception {
+        Fixture f = new Fixture(directory, false);
+        f.switchToDestination(true);
+        doReturn(true).when(f.server).isPrimaryThread();
+        var cancelled = new java.util.concurrent.atomic.AtomicBoolean();
+        f.useNativePacketEvents(event -> {
+            if (event.getPacket() instanceof LevelChunkPacket && !cancelled.getAndSet(true)) event.setCancelled();
+        });
+
+        f.deliverColumn();
+        assertTrue(f.sent.isEmpty());
+        assertFalse(f.player.checkTeleportPosition());
+        assertTrue(f.player.loadQueue.contains(HASH));
+
+        f.player.orderChunks();
+        f.sent.clear();
+        f.deliverColumn();
+        assertFalse(assertInstanceOf(LevelChunkPacket.class, f.sent.get(0)).requestSubChunks);
+        assertTrue(f.player.checkTeleportPosition());
+
+        f.player.onChunkChanged(f.terrain);
+        f.deliverColumn();
+        assertTrue(assertInstanceOf(LevelChunkPacket.class, f.sent.get(1)).requestSubChunks);
+    }
+
+    @Test
+    void onlyTheSwitchingRecipientNeedsFullTerrainFromASharedCallback() throws Exception {
+        Fixture f = new Fixture(directory, false);
+        f.switchToDestination(true);
+        Player other = mock(Player.class);
+        field(other, "usedChunks", new HashMap<>(java.util.Map.of(HASH, false)));
+        when(other.getLoaderId()).thenReturn(2);
+        when(other.getLevel()).thenReturn(f.level);
+        when(other.isConnected()).thenReturn(true);
+        when(other.getGameVersion()).thenReturn(VERSION);
+        when(other.isSubChunkPullMode()).thenReturn(true);
+        f.level.requestChunk(0, 0, other);
+
+        f.deliverColumn();
+
+        assertFalse(assertInstanceOf(LevelChunkPacket.class, f.sent.get(0)).requestSubChunks);
+        verify(other).sendChunk(eq(0), eq(0), argThat(packet ->
+                packet instanceof LevelChunkPacket column && column.requestSubChunks));
+    }
+
+    @Test
+    void switchingAgainBeforeTheFirstSendStillReplacesTheOriginalTerrain() throws Exception {
+        Fixture f = new Fixture(directory, false);
+        f.player.spawned = true;
+        f.player.level = mock(Level.class);
+        f.player.usedChunks.put(HASH, true);
+        f.player.preSwitchLevel();
+        f.switchToDestination(false);
+        f.deliverColumn();
+
+        assertFalse(assertInstanceOf(LevelChunkPacket.class, f.sent.get(0)).requestSubChunks);
+    }
 
     @ParameterizedTest @ValueSource(booleans = {false, true})
     void acceptedPullShellMustRemainServiceableWhenReloadDisablesNewPullChunks(boolean disable) throws Exception {
@@ -695,6 +814,8 @@ class SubChunkReloadAndReentryTest {
         final List<DataPacket> sent = new ArrayList<>();
         final Path file;
         final LevelDBChunk terrain;
+        final Object2ObjectOpenHashMap<GameVersion, LongSet> pending = new Object2ObjectOpenHashMap<>();
+        final Object2ObjectOpenHashMap<GameVersion, LongSet> inFlight = new Object2ObjectOpenHashMap<>();
 
         Fixture(Path directory, boolean cache) throws Exception {
             file = directory.resolve("nukkit-mot.yml");
@@ -724,8 +845,8 @@ class SubChunkReloadAndReentryTest {
             field(player, "protocol", VERSION.getProtocol());
             doAnswer(call -> {
                 DataPacket packet = call.getArgument(0);
-                packet.gameVersion = VERSION;
-                packet.protocol = VERSION.getProtocol();
+                packet.gameVersion = player.getGameVersion();
+                packet.protocol = player.protocol;
                 packet.tryEncode();
                 sent.add(packet);
                 return true;
@@ -760,6 +881,47 @@ class SubChunkReloadAndReentryTest {
             assertNotNull(server.getServerConfig(), "Native config hook must load actual file");
             assertEquals(pull, server.getServerConfig().chunkSettings().subChunkRequests());
             assertEquals(cache, server.getServerConfig().chunkSettings().clientCache());
+        }
+
+        void switchToDestination(boolean sentBeforeSwitch) throws Exception {
+            field(level, "pendingChunkRequests", pending);
+            field(level, "chunkSendTasks", inFlight);
+            for (String name : List.of("chunkSendQueues", "chunkSendTaskStartTick", "chunkRequestEpochs")) {
+                field(level, name, new Object2ObjectOpenHashMap<>());
+            }
+            doReturn(java.util.Map.of()).when(level).getChunkEntities(anyInt(), anyInt());
+            doReturn(1).when(player).getLoaderId();
+            player.spawned = true;
+            player.chunkRadius = 8;
+            player.level = mock(Level.class);
+            player.usedChunks.put(HASH, sentBeforeSwitch);
+            player.preSwitchLevel();
+            player.level = level;
+            player.orderChunks();
+            player.teleportPosition = player.getLocation();
+            for (int x = -1; x <= 1; x++) {
+                for (int z = -1; z <= 1; z++) {
+                    if (x != 0 || z != 0) player.usedChunks.put(Level.chunkHash(x, z), true);
+                }
+            }
+            sent.clear();
+        }
+
+        byte[] deliverColumn() {
+            player.loadQueue.remove(HASH);
+            player.usedChunks.put(HASH, false);
+            level.requestChunk(0, 0, player);
+            inFlight.putAll(pending);
+            pending.clear();
+            AtomicReference<byte[]> payload = new AtomicReference<>();
+            GameVersion version = player.getGameVersion();
+            NetworkChunkSerializer.serialize(new ObjectOpenHashSet<>(List.of(version)), terrain.cloneForChunkSending(),
+                    result -> {
+                        payload.set(result.getStream().getBuffer());
+                        level.chunkRequestCallback(version, 0, 0, 0, result.getSubchunks(), payload.get(),
+                                result.getSubChunkBlobs(), result.getBiomes(), result.getBlockEntities(), 0L);
+                    }, false, level.getDimensionData(), true);
+            return payload.get();
         }
 
         void sendShell() throws Exception {

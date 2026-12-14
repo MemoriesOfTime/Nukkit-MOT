@@ -328,6 +328,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     // 异步回调会读取这两代次，写入方恒为主线程 / async callbacks read both epochs; the main thread is the only writer
     private volatile long chunkDeliveryEpoch;
     private volatile long chunkOrderEpoch;
+    // 同维度换世界时客户端可能保留旧列，直到完整地形覆盖它们。
+    // A same-dimension world change can leave old columns visible until replaced in full.
+    private LongOpenHashSet pendingChunkReplacements;
     private boolean chunkPublisherUpdatePending;
     private ChunkSubmissionGuard chunkSubmissionGuard;
     private PublisherSubmissionGuard publisherSubmissionGuard;
@@ -1403,7 +1406,18 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         this.pendingChunkRetries.clear();
         // 切世界后旧事务引用的 blob 全部作废 / old transaction blob refs are void after a world switch
         this.clearBlobCacheState();
-        for (long index : this.usedChunks.keySet()) {
+        boolean rememberColumns = online && this.spawned && this.protocol >= ProtocolInfo.v1_19_10;
+        if (!rememberColumns) {
+            this.pendingChunkReplacements = null;
+        }
+        for (Map.Entry<Long, Boolean> entry : this.usedChunks.entrySet()) {
+            long index = entry.getKey();
+            if (rememberColumns && entry.getValue() == Boolean.TRUE) {
+                if (this.pendingChunkReplacements == null) {
+                    this.pendingChunkReplacements = new LongOpenHashSet(this.usedChunks.size());
+                }
+                this.pendingChunkReplacements.add(index);
+            }
             int chunkX = Level.getHashX(index);
             int chunkZ = Level.getHashZ(index);
             this.level.unregisterChunkLoader(this, chunkX, chunkZ);
@@ -1495,9 +1509,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             }
         }
 
-        // 拉取模式下方块实体由子区块条目携带，跳过全量推送的 workaround
-        // In pull mode block entities ride the sub-chunk entries; skip the full-push workaround
-        if (this.protocol >= ProtocolInfo.v1_19_10 && !this.isSubChunkPullMode()) {
+        // 只有按需拉取的列才随子区块发送方块实体，同一玩家也可能收到完整列。
+        // Only requested sections carry their own block entities. The same player can also receive full columns.
+        if (this.protocol >= ProtocolInfo.v1_19_10 && !pullShell) {
             for (BlockEntity blockEntity : this.level.getChunkBlockEntities(x, z).values()) {
                 if (!(blockEntity instanceof BlockEntityItemFrame) && !(blockEntity instanceof BlockEntityCampfire))
                     continue;
@@ -1592,6 +1606,16 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     public boolean isSubChunkPullMode() {
         return this.server.getServerConfig().chunkSettings().subChunkRequests()
                 && this.gameVersion.getProtocol() >= ProtocolInfo.v1_19_10;
+    }
+
+    /**
+     * 查询旧世界中仍待覆盖的列。完整包被接受后才清除标记，取消的发送仍可重试。
+     * <p>
+     * A cancelled send still needs a full replacement. Only an accepted full column consumes the marker.
+     */
+    @ApiStatus.Internal
+    public boolean needsFullChunkReplacement(long index) {
+        return this.pendingChunkReplacements != null && this.pendingChunkReplacements.contains(index);
     }
 
     public void setClientCacheSupported(boolean supported) {
@@ -1987,6 +2011,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
         for (int i = 0; i < inFov.size(); i++) this.loadQueue.add(inFov.getLong(i));
         for (int i = 0; i < outFov.size(); i++) this.loadQueue.add(outFov.getLong(i));
+        if (this.pendingChunkReplacements != null) {
+            this.pendingChunkReplacements.retainAll(this.loadQueue);
+            if (this.pendingChunkReplacements.isEmpty()) this.pendingChunkReplacements = null;
+        }
         inFov.clear();
         outFov.clear();
         if (inFov.elements().length <= 1024) this.inFovScratch = inFov;
@@ -2000,7 +2028,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                     || this.chunkOrderEpoch != sourceOrderEpoch) return true;
         }
 
-        if (this.protocol >= 313) {
+        if (this.protocol >= ProtocolInfo.v1_8_0) {
             if (this.chunkPublisherUpdatePending || !loadQueue.isEmpty() || !lastChunk.isEmpty()) {
                 NetworkChunkPublisherUpdatePacket packet = new NetworkChunkPublisherUpdatePacket();
                 packet.position = this.asBlockVector3();
@@ -8978,6 +9006,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     private void trackColumnSent(long index, boolean pullShell) {
+        if (!pullShell && this.pendingChunkReplacements != null) {
+            this.pendingChunkReplacements.remove(index);
+            if (this.pendingChunkReplacements.isEmpty()) this.pendingChunkReplacements = null;
+        }
         PlayerSubChunkRequestState state = this.subChunkRequestState;
         if (state == null) {
             return;
@@ -9697,6 +9729,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
      * @param dimension dimension id
      */
     public void setDimension(int dimension) {
+        this.pendingChunkReplacements = null;
         this.dimensionChangeInProgress = true;
 
         ChangeDimensionPacket changeDimensionPacket = new ChangeDimensionPacket();

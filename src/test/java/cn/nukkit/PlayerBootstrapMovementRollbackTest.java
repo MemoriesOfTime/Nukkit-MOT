@@ -15,23 +15,24 @@ import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.network.SourceInterface;
-import cn.nukkit.network.protocol.DataPacket;
-import cn.nukkit.network.protocol.ProtocolInfo;
-import cn.nukkit.network.protocol.MovePlayerPacket;
+import cn.nukkit.network.protocol.*;
 import cn.nukkit.network.session.NetworkPlayerSession;
 import cn.nukkit.plugin.Plugin;
 import cn.nukkit.plugin.PluginManager;
 import cn.nukkit.utils.MainLogger;
 import cn.nukkit.utils.serverconfig.ServerConfig;
-import java.net.InetSocketAddress;
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.net.InetSocketAddress;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -177,6 +178,31 @@ class PlayerBootstrapMovementRollbackTest {
         }
     }
 
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void sameDimensionWorldTransferPublishesOnlyTheGrantedRadius(boolean immediate) throws Exception {
+        try (Fixture f = new Fixture(1)) {
+            Level destination = mock(Level.class);
+            Fixture.prepareLevel(destination);
+            when(destination.getSpawnLocation()).thenReturn(Position.fromObject(f.start, destination));
+            Location target = new Location(f.start.x, f.start.y, f.start.z, destination);
+            f.player.setViewDistance(8);
+            f.player.packets.clear();
+
+            if (immediate) {
+                f.player.teleportImmediate(target, null);
+            } else {
+                assertTrue(f.player.teleport(target, null));
+                assertTrue(f.player.orderChunks());
+            }
+
+            assertSame(destination, f.player.getLevel());
+            assertTrue(f.player.packets.stream().noneMatch(ChunkRadiusUpdatedPacket.class::isInstance));
+            assertEquals(List.of(8 << 4), f.player.packets.stream()
+                    .filter(NetworkChunkPublisherUpdatePacket.class::isInstance)
+                    .map(NetworkChunkPublisherUpdatePacket.class::cast).map(packet -> packet.radius).toList());
+        }
+    }
+
     @Test void realTeleportBeforeCancellationSeedsRollbackPosition() throws Exception {
         try (Fixture f = new Fixture(1)) {
             Location destination = new Location(f.start.x, 76.25, f.start.z, 0, 0, f.level);
@@ -235,14 +261,10 @@ class PlayerBootstrapMovementRollbackTest {
             when(level.getName()).thenReturn("bootstrap-fixture");
             when(level.getMinBlockY()).thenReturn(-64);
             when(level.getMaxBlockY()).thenReturn(319);
-            when(level.getGameRules()).thenReturn(GameRules.getDefault());
+            prepareLevel(level);
             when(level.getSafeSpawn(any(Vector3.class))).thenAnswer(c ->
                     Position.fromObject(start, level));
             when(level.getSafeSpawn()).thenReturn(Position.fromObject(start, level));
-            when(level.getVibrationManager()).thenReturn(mock(cn.nukkit.level.vibration.VibrationManager.class));
-            var updates = Level.class.getDeclaredField("updateEntities");
-            updates.setAccessible(true);
-            updates.set(level, new cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap<Entity>());
             LevelProvider provider = mock(LevelProvider.class);
             when(provider.getLevel()).thenReturn(level);
             when(level.getProvider()).thenReturn(provider);
@@ -291,6 +313,14 @@ class PlayerBootstrapMovementRollbackTest {
             player.spawnNative();
             assertPoint(start, player);
             player.retireReadyTeleport();
+        }
+
+        private static void prepareLevel(Level level) throws Exception {
+            when(level.getGameRules()).thenReturn(GameRules.getDefault());
+            when(level.getVibrationManager()).thenReturn(mock(cn.nukkit.level.vibration.VibrationManager.class));
+            var updates = Level.class.getDeclaredField("updateEntities");
+            updates.setAccessible(true);
+            updates.set(level, new cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap<Entity>());
         }
 
         private Block block(Vector3 p) {

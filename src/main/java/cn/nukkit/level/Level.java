@@ -5297,7 +5297,10 @@ public class Level implements ChunkManager, Metadatable {
                         continue;
                     }
                     if (player.isSubChunkPullMode()) {
-                        if (player.isClientBlobCacheActive() && biomes != null) {
+                        // 热重载可能缺少生物群系快照，跨世界重叠列则需要直接覆盖旧地形。
+                        // Reloads can lack captured biomes. Overlapping worlds need an inline terrain replacement.
+                        boolean useShell = biomes != null && !player.needsFullChunkReplacement(index);
+                        if (useShell && player.isClientBlobCacheActive()) {
                             if (!biomeBlobPrepared) {
                                 biomeBlobHash = XXHash64.hash(biomes);
                                 this.server.getClientCacheBlobStore().put(biomeBlobHash, biomes);
@@ -5313,16 +5316,13 @@ public class Level implements ChunkManager, Metadatable {
                             }
                             // pending 超限降级为 raw shell / pending over cap: degrade to a raw shell
                         }
-                        if (biomes != null) {
+                        if (useShell) {
                             if (pullRawPacket == null) {
                                 pullRawPacket = this.buildPullLevelChunkPacket(protocol, x, z, subChunkCount, false, 0, biomes, borderBlocks);
                             }
                             if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
                             player.sendChunk(x, z, pullRawPacket);
                         } else {
-                            // 序列化时捕获未开启（/reload 翻转窗口）：退全量，避免发出无 biomes 的空壳
-                            // / Capture was off when this column was serialized (a /reload
-                            // flip window): fall back to a full send instead of a biome-less shell
                             if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
                             player.sendChunk(x, z, subChunkCount, payload, this.getDimension());
                         }
