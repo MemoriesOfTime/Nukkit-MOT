@@ -7,10 +7,7 @@ import cn.nukkit.Server;
 import cn.nukkit.network.CompressionProvider;
 import cn.nukkit.network.Network;
 import cn.nukkit.network.RakNetInterface;
-import cn.nukkit.network.protocol.BatchPacket;
-import cn.nukkit.network.protocol.DataPacket;
-import cn.nukkit.network.protocol.DisconnectPacket;
-import cn.nukkit.network.protocol.ProtocolInfo;
+import cn.nukkit.network.protocol.*;
 import cn.nukkit.network.session.login.NetworkSessionState;
 import cn.nukkit.network.session.login.SessionLoginContext;
 import cn.nukkit.network.session.login.SessionLoginPhase;
@@ -114,6 +111,7 @@ public class RakNetPlayerSession extends SimpleChannelInboundHandler<RakMessage>
     private long lastInboundThrottleLogNanos;
     private long throttledInboundBatches;
     private volatile boolean inboundThrottled;
+    private volatile boolean legacyLoginPending;
     private double ingressBatchTokens = MAX_INGRESS_BATCH_TOKENS;
     private double ingressCompressedBytes = MAX_INGRESS_COMPRESSED_BYTES;
     private double ingressDecodeBytes = MAX_INGRESS_DECODE_BYTES;
@@ -429,6 +427,10 @@ public class RakNetPlayerSession extends SimpleChannelInboundHandler<RakMessage>
             } catch (Throwable e) {
                 log.error(new FormattedMessage("An error occurred whilst handling {} for {}",
                         new Object[]{packet.getClass().getSimpleName(), this.player.getName()}, e));
+            } finally {
+                if (packet instanceof LoginPacket) {
+                    this.legacyLoginPending = false;
+                }
             }
         }
         if (this.inboundThrottled
@@ -879,8 +881,13 @@ public class RakNetPlayerSession extends SimpleChannelInboundHandler<RakMessage>
             return true;
         }
         long batchBytes = 0L;
+        boolean legacyLogin = false;
         for (DataPacket packet : packets) {
             batchBytes += packetBytes(packet);
+            if (packet instanceof LoginPacket login && login.getProtocol() <= ProtocolInfo.v1_5_0
+                    && this.state.getProtocol().getRaknetProtocol() == 8) {
+                legacyLogin = true;
+            }
         }
         int queuedPackets = this.queuedInboundPackets.get();
         long queuedBytes = this.queuedInboundBytes.get();
@@ -893,6 +900,11 @@ public class RakNetPlayerSession extends SimpleChannelInboundHandler<RakMessage>
 
         this.queuedInboundPackets.addAndGet(packets.size());
         this.queuedInboundBytes.addAndGet(batchBytes);
+        // 入队前暂停后续批次解码，直到主线程确定旧版包头和协议。
+        // Pause decoding before publishing Login until the main thread selects the legacy header and protocol.
+        if (legacyLogin) {
+            this.legacyLoginPending = true;
+        }
         this.inbound.addAll(packets);
         if (queuedPackets + packets.size() >= MAX_QUEUED_INBOUND_PACKETS
                 || queuedBytes + batchBytes >= MAX_QUEUED_INBOUND_BYTES) {
@@ -994,7 +1006,7 @@ public class RakNetPlayerSession extends SimpleChannelInboundHandler<RakMessage>
                 if (!this.enqueueDecodedBatch(pending)) return;
                 this.inboundBacklog.clearDecoded();
             }
-            if (this.inboundThrottled || this.inboundBacklog.isEmpty()) return;
+            if (this.inboundThrottled || this.inboundBacklog.isEmpty() || this.legacyLoginPending) return;
             long nowNanos = System.nanoTime();
             if (!this.reserveDecodeIngressBudget(nowNanos)) return;
             InboundBatchBacklog.EncodedBatch batch = this.inboundBacklog.poll();

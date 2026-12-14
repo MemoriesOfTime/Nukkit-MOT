@@ -7,10 +7,8 @@ import cn.nukkit.network.CompressionProvider;
 import cn.nukkit.network.Network;
 import cn.nukkit.network.RakNetInterface;
 import cn.nukkit.network.encryption.EncryptionUtils;
-import cn.nukkit.network.protocol.ClientToServerHandshakePacket;
-import cn.nukkit.network.protocol.DataPacket;
-import cn.nukkit.network.protocol.RequestNetworkSettingsPacket;
-import cn.nukkit.network.protocol.ResourcePackChunkRequestPacket;
+import cn.nukkit.network.protocol.*;
+import cn.nukkit.network.protocol.regression.encode.MiscPacketRegressionTest;
 import cn.nukkit.network.proxy.ProxyProtocolHandler;
 import cn.nukkit.network.session.login.SessionLoginPhase;
 import cn.nukkit.plugin.InternalPlugin;
@@ -26,6 +24,8 @@ import org.cloudburstmc.netty.channel.raknet.packet.RakMessage;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import javax.crypto.Cipher;
@@ -161,6 +161,42 @@ class RakNetPlayerSessionTest {
         assertEquals(GameVersion.V1_21_130, packet.gameVersion);
         assertEquals(GameVersion.V1_21_130.getProtocol(), packet.protocolVersion);
         assertEquals(GameVersion.V1_21_130, player.getGameVersion());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void legacyBatchArrivingBeforeLoginDispatchUsesNegotiatedHeader(boolean netEaseMode) throws Exception {
+        MockServer.get().netEaseMode = netEaseMode;
+        try {
+            RakNetInterface server = mock(RakNetInterface.class, RETURNS_DEEP_STUBS);
+            when(server.getNetwork()).thenReturn(network);
+            SessionFixture fixture = createSession(server, false, true, false, 8);
+            byte[] login = MiscPacketRegressionTest.buildLoginBatchSince137(GameVersion.V1_2_0.getProtocol(), UUID.randomUUID(), new byte[64 * 32 * 4]);
+            byte[] hotbar = {6, PlayerHotbarPacket.NETWORK_ID, 0, 0, 5, 0, 1};
+            receiveBatch(fixture.session, CompressionProvider.ZLIB.compress(new BinaryStream(login), 7));
+            receiveBatch(fixture.session, CompressionProvider.ZLIB.compress(new BinaryStream(hotbar), 7));
+            assertEquals(1, fixture.session.queuedInboundPacketCount());
+
+            Player player = mock(Player.class);
+            player.protocol = Integer.MAX_VALUE;
+            when(player.getGameVersion()).thenAnswer(invocation -> player.protocol == Integer.MAX_VALUE
+                    ? GameVersion.getLastVersion() : GameVersion.byProtocol(player.protocol, false));
+            doAnswer(invocation -> {
+                player.protocol = invocation.getArgument(0, LoginPacket.class).getProtocol();
+                return null;
+            }).when(player).handleDataPacket(isA(LoginPacket.class));
+            fixture.session.setPlayer(player);
+            drainServerTick(fixture.session);
+            invokeNetworkTick(fixture.session);
+            drainServerTick(fixture.session);
+            ArgumentCaptor<PlayerHotbarPacket> packet = ArgumentCaptor.forClass(PlayerHotbarPacket.class);
+            verify(player).handleDataPacket(packet.capture());
+            assertEquals(5, packet.getValue().selectedHotbarSlot);
+            assertSame(GameVersion.V1_2_0, packet.getValue().gameVersion);
+            assertEquals(0, fixture.session.queuedInboundPacketCount());
+        } finally {
+            MockServer.get().netEaseMode = false;
+        }
     }
 
     @Test
@@ -841,6 +877,10 @@ class RakNetPlayerSessionTest {
     }
 
     private static SessionFixture createSession(RakNetInterface server, boolean executeImmediately, boolean channelActive, boolean bindPlayer) {
+        return createSession(server, executeImmediately, channelActive, bindPlayer, RAKNET_PROTOCOL);
+    }
+
+    private static SessionFixture createSession(RakNetInterface server, boolean executeImmediately, boolean channelActive, boolean bindPlayer, int raknetProtocol) {
         EventLoop eventLoop = mock(EventLoop.class);
         ScheduledFuture<?> scheduledFuture = mock(ScheduledFuture.class);
         doReturn(scheduledFuture).when(eventLoop)
@@ -858,7 +898,7 @@ class RakNetPlayerSessionTest {
         when(channelFuture.addListener(any())).thenReturn(channelFuture);
         RakChildChannel channel = mock(RakChildChannel.class, RETURNS_DEEP_STUBS);
         when(channel.eventLoop()).thenReturn(eventLoop);
-        when(channel.config().getProtocolVersion()).thenReturn(RAKNET_PROTOCOL);
+        when(channel.config().getProtocolVersion()).thenReturn(raknetProtocol);
         when(channel.isActive()).thenReturn(channelActive);
         when(channel.isOpen()).thenReturn(true);
         when(channel.remoteAddress()).thenReturn(new InetSocketAddress("127.0.0.1", 19132));
