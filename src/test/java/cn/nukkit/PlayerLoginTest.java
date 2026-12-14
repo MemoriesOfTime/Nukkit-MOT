@@ -15,6 +15,8 @@ import cn.nukkit.utils.BinaryStream;
 import cn.nukkit.utils.ClientChainData;
 import cn.nukkit.utils.MainLogger;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -31,6 +33,35 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class PlayerLoginTest {
+    @ParameterizedTest
+    @ValueSource(ints = {ProtocolInfo.v1_1_0 - 1, 138, 260})
+    void unsupportedLoginIsRejectedBeforeCheckingUsernameSpaces(int protocol) throws Exception {
+        Server server = MockServer.get();
+        Probe player = player();
+        player.getNetworkSession().getState().getLogin().setPhase(SessionLoginPhase.CONNECTED);
+        player.protocol = Integer.MAX_VALUE;
+        player.gameVersion = GameVersion.getLastVersion();
+        LoginPacket login = new LoginPacket();
+        login.gameVersion = player.gameVersion;
+        login.protocol = login.gameVersion.getProtocol();
+        BinaryStream body = new BinaryStream();
+        body.putInt(protocol);
+        login.setBuffer(body.getBuffer());
+        login.decode();
+        assertNull(login.username);
+
+        int previous = server.spaceMode;
+        try {
+            server.spaceMode = 0;
+            player.handleDataPacket(login);
+            assertEquals("You are running unsupported Minecraft version", player.reason);
+            assertEquals(protocol, player.protocol);
+            assertNotNull(player.getGameVersion(), "DisconnectPacket needs a packet pool");
+        } finally {
+            server.spaceMode = previous;
+        }
+    }
+
     @Test
     void onlyLiveUnchangedLoginReceivesValidatedIdentityOnMain() throws Exception {
         MockServer.init();

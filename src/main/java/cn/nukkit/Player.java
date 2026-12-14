@@ -4920,6 +4920,23 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         }
     }
 
+    private boolean acceptLoginProtocol(LoginPacket login) {
+        // 不支持的协议会跳过用户名解码，断开连接时仍需使用原始协议号。
+        // Unsupported protocols skip username decoding but still need the wire protocol for disconnect.
+        this.protocol = login.getProtocol();
+        GameVersion version = login.getGameVersion();
+        if (version != null && this.gameVersion != version) {
+            this.gameVersion = version;
+            this.syncGameVersion(version);
+        }
+        if (version == null || !ProtocolInfo.SUPPORTED_PROTOCOLS.contains(this.protocol)) {
+            this.close("", "You are running unsupported Minecraft version");
+            this.server.getLogger().debug("Disconnected with unsupported protocol " + this.protocol);
+            return false;
+        }
+        return true;
+    }
+
     public void handleDataPacket(DataPacket packet) {
         if (!connected) {
             return;
@@ -4992,11 +5009,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 this.syncLoginPhase(SessionLoginPhase.LOGIN_RECEIVED);
 
                 LoginPacket loginPacket = (LoginPacket) packet;
-
-                this.protocol = loginPacket.getProtocol();
-                if (this.gameVersion != loginPacket.getGameVersion()) {
-                    this.gameVersion = loginPacket.getGameVersion();
-                    this.syncGameVersion(this.gameVersion);
+                if (!this.acceptLoginProtocol(loginPacket)) {
+                    break;
                 }
 
                 switch (this.server.spaceMode) {
@@ -5029,12 +5043,6 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                         break;
                     }
                 } else if (this.gameVersion.isNetEase()) {
-                    this.close("", "You are running unsupported Minecraft version");
-                    this.server.getLogger().debug(this.unverifiedUsername + " disconnected with protocol (Reason:SupportedProtocols) " + this.gameVersion);
-                    break;
-                }
-
-                if (!ProtocolInfo.SUPPORTED_PROTOCOLS.contains(this.protocol)) {
                     this.close("", "You are running unsupported Minecraft version");
                     this.server.getLogger().debug(this.unverifiedUsername + " disconnected with protocol (Reason:SupportedProtocols) " + this.gameVersion);
                     break;

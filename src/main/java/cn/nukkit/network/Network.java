@@ -23,6 +23,7 @@ import java.io.ByteArrayInputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ProtocolException;
+import java.nio.ByteBuffer;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -328,6 +329,11 @@ public class Network {
         BinaryStream stream = new BinaryStream(data);
         int count = 0;
         try {
+            boolean awaitingLogin = raknetProtocol == 8 && (player == null || player.protocol == Integer.MAX_VALUE);
+            // 主线程处理登录前，临时版本只用于当前批次，不能写回玩家。
+            // Keep the fallback local until the main thread dispatches Login.
+            GameVersion batchVersion = awaitingLogin ? GameVersion.getLastVersion() : null;
+            int headerStyle = raknetProtocol == 7 ? HEADER_SINGLE : HEADER_VARINT;
             while (!stream.feof()) {
                 count++;
                 if (count > MAX_BATCH_PACKET_COUNT) {
@@ -335,19 +341,21 @@ public class Network {
                 }
                 byte[] buf = stream.getByteArray();
 
-                ByteArrayInputStream bais = new ByteArrayInputStream(buf);
-
-                int headerStyle;
-                if (raknetProtocol == 8) {
-                    headerStyle = player != null && player.protocol != Integer.MAX_VALUE
-                            ? postLoginHeaderStyle(player)
-                            : sniffPreLoginHeaderStyle(buf);
-                } else if (raknetProtocol == 7) {
-                    headerStyle = HEADER_SINGLE;
-                } else {
-                    headerStyle = HEADER_VARINT;
+                if (buf.length == 0) {
+                    throw new ProtocolException("Empty packet in batch");
                 }
 
+                if (raknetProtocol == 8 && batchVersion == null) {
+                    batchVersion = resolveBatchGameVersion(player, raknetProtocol);
+                    headerStyle = postLoginHeaderStyle(batchVersion);
+                }
+                boolean legacyLogin = awaitingLogin && buf[0] == ProtocolInfo.LOGIN_PACKET;
+                if (legacyLogin) {
+                    headerStyle = sniffPreLoginHeaderStyle(buf);
+                    awaitingLogin = false;
+                }
+
+                ByteArrayInputStream bais = new ByteArrayInputStream(buf);
                 int packetId;
                 switch (headerStyle) {
                     case HEADER_SINGLE:
@@ -355,7 +363,9 @@ public class Network {
                         break;
                     case HEADER_THREE:
                         packetId = bais.read();
-                        bais.skip(2L);
+                        if (bais.skip(2L) != 2L) {
+                            throw new ProtocolException("Truncated three-byte packet header");
+                        }
                         break;
                     default:
                         int header = (int) VarInt.readUnsignedVarInt(bais);
@@ -365,7 +375,7 @@ public class Network {
                         break;
                 }
 
-                GameVersion packetGameVersion = this.resolveBatchGameVersion(player, headerStyle == HEADER_VARINT && Server.getInstance().netEaseMode);
+                GameVersion packetGameVersion = batchVersion != null ? batchVersion : resolveBatchGameVersion(player, raknetProtocol);
                 DataPacket pk = this.getPacket(packetId, packetGameVersion);
 
                 if (pk != null) {
@@ -373,12 +383,6 @@ public class Network {
                     pk.gameVersion = packetGameVersion;
                     pk.setBuffer(buf, buf.length - bais.available());
                     try {
-                        int headerLength = switch (headerStyle) {
-                            case HEADER_SINGLE -> 1;
-                            case HEADER_THREE -> 3;
-                            default -> buf.length - bais.available();
-                        };
-                        pk.setBuffer(buf, headerLength);
                         pk.decode();
                     } catch (Exception e) {
                         if (log.isTraceEnabled()) {
@@ -387,6 +391,9 @@ public class Network {
                         throw new IllegalStateException("Unable to decode " + pk.getClass().getSimpleName(), e);
                     }
 
+                    if (legacyLogin && pk instanceof LoginPacket login && ProtocolInfo.SUPPORTED_PROTOCOLS.contains(login.getProtocol())) {
+                        batchVersion = login.getGameVersion();
+                    }
                     packets.add(pk);
                 } else {
                     log.debug("Received unknown packet with ID: {}", Integer.toHexString(packetId));
@@ -424,40 +431,32 @@ public class Network {
     private static final int HEADER_THREE = 3;
     private static final int HEADER_VARINT = -1;
 
-    private static int postLoginHeaderStyle(Player player) {
-        GameVersion gameVersion = player.getGameVersion();
-        if (gameVersion != null && gameVersion.isNetEase()) {
+    private static int postLoginHeaderStyle(GameVersion gameVersion) {
+        if (gameVersion.isNetEase() || gameVersion.getProtocol() > ProtocolInfo.v1_5_0) {
             return HEADER_VARINT;
         }
-        return player.protocol < ProtocolInfo.v1_2_0 ? HEADER_SINGLE : HEADER_THREE;
+        return gameVersion.getProtocol() < ProtocolInfo.v1_2_0 ? HEADER_SINGLE : HEADER_THREE;
     }
 
     private static int sniffPreLoginHeaderStyle(byte[] buf) {
-        if (buf.length >= 7 && buf[1] == 0 && buf[2] == 0) {
-            if (isSupportedProtocolAt(buf, 3)) {
-                return HEADER_THREE;
-            }
-            if (isSupportedProtocolAt(buf, 1)) {
-                return HEADER_SINGLE;
-            }
+        if (buf.length < HEADER_SINGLE + Integer.BYTES) {
             return HEADER_VARINT;
         }
-        if (isSupportedProtocolAt(buf, 1)) {
-            return HEADER_SINGLE;
+
+        ByteBuffer login = ByteBuffer.wrap(buf);
+        int protocol = login.getInt(HEADER_SINGLE);
+        // 两个零子客户端 ID 加协议号高位读作零。拒绝未支持的版本时也需要正确的包头。
+        // Zero sub-client IDs and the high protocol bytes read as zero. Even rejected versions need the right header.
+        if (protocol == 0 && buf.length >= HEADER_THREE + Integer.BYTES) {
+            int legacyProtocol = login.getInt(HEADER_THREE);
+            if (legacyProtocol >= ProtocolInfo.v1_2_0 && legacyProtocol <= ProtocolInfo.v1_5_0) {
+                return HEADER_THREE;
+            }
         }
-        return HEADER_VARINT;
+        return protocol > 0 && protocol < ProtocolInfo.v1_2_0 ? HEADER_SINGLE : HEADER_VARINT;
     }
 
-    private static boolean isSupportedProtocolAt(byte[] buf, int offset) {
-        if (buf.length < offset + 4) {
-            return false;
-        }
-        int candidate = (buf[offset] & 0xFF) << 24 | (buf[offset + 1] & 0xFF) << 16
-                | (buf[offset + 2] & 0xFF) << 8 | (buf[offset + 3] & 0xFF);
-        return ProtocolInfo.SUPPORTED_PROTOCOLS.contains(candidate);
-    }
-
-    private GameVersion resolveBatchGameVersion(Player player, boolean netEase) {
+    private GameVersion resolveBatchGameVersion(Player player, int raknetProtocol) {
         if (player == null) {
             return GameVersion.getLastVersion();
         }
@@ -470,6 +469,8 @@ public class Network {
         if (player.protocol == Integer.MAX_VALUE) {
             gameVersion = GameVersion.getLastVersion();
         } else {
+            boolean netEase = raknetProtocol == 8 && Server.getInstance().netEaseMode
+                    && player.protocol >= GameVersion.V1_20_50_NETEASE.getProtocol();
             gameVersion = GameVersion.byProtocol(player.protocol, netEase);
             if (gameVersion == null) {
                 gameVersion = GameVersion.getLastVersion();
