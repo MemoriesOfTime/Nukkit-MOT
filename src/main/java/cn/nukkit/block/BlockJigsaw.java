@@ -111,8 +111,8 @@ public class BlockJigsaw extends BlockSolidMeta implements Faceable, BlockEntity
         if (player == null) {
             return BlockEntityHolder.setBlockAndCreateEntity(this, true, true) != null;
         }
-        // 与允许/拒绝方块一致：生存玩家不能放置无法破坏的方块。
-        // Same as allow/deny: survival players must not place unbreakable blocks.
+        // 拼图方块不可破坏，仅创造模式管理员能放置。
+        // Jigsaw blocks are unbreakable, so only creative operators may place them.
         if (!player.isCreative() || !player.isOp()) {
             return false;
         }
