@@ -35,6 +35,7 @@ import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.LevelProviderManager;
 import cn.nukkit.level.format.anvil.Anvil;
 import cn.nukkit.level.format.leveldb.LevelDBProvider;
+import cn.nukkit.level.format.modernanvil.ModernAnvil;
 import cn.nukkit.level.generator.*;
 import cn.nukkit.level.generator.Void;
 import cn.nukkit.level.generator.populator.overworld.PopulatorStronghold;
@@ -979,6 +980,7 @@ public class Server {
         }
 
         LevelProviderManager.addProvider(this, Anvil.class);
+        LevelProviderManager.addProvider(this, ModernAnvil.class);
         LevelProviderManager.addProvider(this, LevelDBProvider.class);
 
         Generator.addGenerator(Flat.class, "flat", Generator.TYPE_FLAT);

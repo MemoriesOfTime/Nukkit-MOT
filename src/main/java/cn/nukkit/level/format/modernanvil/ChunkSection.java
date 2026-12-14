@@ -1,0 +1,1143 @@
+package cn.nukkit.level.format.modernanvil;
+
+import cn.nukkit.GameVersion;
+import cn.nukkit.block.Block;
+import cn.nukkit.block.BlockID;
+import cn.nukkit.level.biome.Biome;
+import cn.nukkit.level.format.generic.EmptyChunkSection;
+import cn.nukkit.level.format.leveldb.structure.StateBlockStorage;
+import cn.nukkit.level.format.modernanvil.mapping.*;
+import cn.nukkit.level.format.modernanvil.util.BitStorage;
+import cn.nukkit.nbt.tag.CompoundTag;
+import cn.nukkit.nbt.tag.ListTag;
+import cn.nukkit.nbt.tag.StringTag;
+import cn.nukkit.nbt.tag.Tag;
+import cn.nukkit.network.protocol.ProtocolInfo;
+import cn.nukkit.utils.BinaryStream;
+import it.unimi.dsi.fastutil.ints.IntSet;
+import lombok.extern.log4j.Log4j2;
+
+import javax.annotation.Nullable;
+import java.nio.ByteBuffer;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
+
+/**
+ * An {@code anvil} sub-chunk: Bedrock block states in memory (shared with the LevelDB path), Java
+ * Edition palette in the chunk NBT.
+ * <p>
+ * Bedrock keeps waterlogging water in a second block layer while Java Edition folds it into a
+ * {@code waterlogged} property, so the codec converts in both directions. Second-layer content with
+ * no Java Edition equivalent is left out of the palette and handed to the chunk sidecar by
+ * {@link #collectUnmappedSecondLayer}.
+ * <p>
+ * 新 anvil 的子区块：内存中沿用 Bedrock 方块状态存储（与 LevelDB 路径共用 {@link StateBlockStorage}），
+ * 落盘时再转换成 Java 版调色板。Bedrock 用第二层存含水方块的水，Java 版则用 {@code waterlogged}
+ * 属性，编解码时双向转换；Java 版无法表达的第二层内容不进调色板，由
+ * {@link #collectUnmappedSecondLayer} 交给区块侧车保存。
+ */
+@Log4j2
+public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
+
+    /** Number of biomes in a Java Edition section (4x4x4). */
+    public static final int BIOME_CELLS = 64;
+    /** Number of biomes in a 26.4 Java Edition section (16x16x16). */
+    private static final int DENSE_BIOME_CELLS = 4096;
+    private static final int BLOCK_CELLS = 4096;
+
+    /**
+     * Bedrock still-water full id, used for the second layer of waterlogged blocks. Java Edition
+     * folds that water into a {@code waterlogged} property of the block itself.
+     * <p>
+     * Bedrock 静态水（{@code minecraft:water}，id 9）的 full id，用于可含水方块的第二层；Java 版把
+     * 它折成方块的 {@code waterlogged} 属性。
+     */
+    private static final int WATER_FULL_ID = BlockID.STILL_WATER << Block.DATA_BITS;
+
+    private final int y;
+    private volatile StateBlockStorage[] storages;
+
+    protected byte[] blockLight;
+    protected byte[] skyLight;
+    protected boolean hasBlockLight;
+    protected boolean hasSkyLight;
+
+    private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
+    private final Lock readLock = this.lock.readLock();
+    private final Lock writeLock = this.lock.writeLock();
+    private final ReentrantLock skyLightLock = new ReentrantLock();
+
+    public ChunkSection(int y, boolean hasSkyLight) {
+        this.y = y;
+        this.hasSkyLight = hasSkyLight;
+        this.storages = new StateBlockStorage[]{new StateBlockStorage(), new StateBlockStorage()};
+    }
+
+    private ChunkSection(int y, StateBlockStorage[] storages, byte[] blockLight, byte[] skyLight,
+                         boolean hasBlockLight, boolean hasSkyLight) {
+        this.y = y;
+        this.storages = storages;
+        this.blockLight = blockLight;
+        this.skyLight = skyLight;
+        this.hasBlockLight = hasBlockLight;
+        this.hasSkyLight = hasSkyLight;
+    }
+
+    // ------------------------------------------------------------------
+    // disk codec
+    // ------------------------------------------------------------------
+
+    /**
+     * Serializes one {@code sections[]} entry.
+     *
+     * @param biomes 64 biome ids for this section, indexed {@code (y << 4) | (z << 2) | x}
+     */
+    public CompoundTag toNbt(JeBlockMapper mapper, int[] biomes) {
+        return this.toNbt(mapper, biomes, BlockNeighborhood.NONE, Chunk.DATA_VERSION);
+    }
+
+    /**
+     * Serializes one {@code sections[]} entry, resolving the Java Edition shapes that depend on the
+     * neighbours (stair {@code shape}, fence and pane connections).
+     *
+     * @param neighborhood neighbour view; {@link BlockNeighborhood#NONE} leaves shapes at their
+     *                     Java Edition defaults
+     */
+    public CompoundTag toNbt(JeBlockMapper mapper, int[] biomes, BlockNeighborhood neighborhood) {
+        return this.toNbt(mapper, biomes, neighborhood, Chunk.DATA_VERSION);
+    }
+
+    /**
+     * Serializes one section for a specific target data version.
+     * 26.3 renamed the palette fields, 26.4 moved the dense biomes into {@code biomes}.
+     */
+    public CompoundTag toNbt(JeBlockMapper mapper, int[] biomes, BlockNeighborhood neighborhood, int dataVersion) {
+        CompoundTag tag = new CompoundTag();
+        tag.putByte("Y", this.y);
+        boolean renamedFields = dataVersion >= 5023; // 26.3
+        tag.putCompound("block_states", this.writeBlockStates(mapper, neighborhood, renamedFields));
+        if (dataVersion >= 5128) { // 26.4
+            tag.putCompound("noise_biomes", writeBiomes(biomes));
+            tag.putCompound("biomes", writeDenseBiomes(biomes));
+        } else {
+            tag.putCompound("biomes", writeBiomes(biomes));
+        }
+
+        // Absent arrays mean "default" in Java Edition (block light 0 / sky light 15), so only
+        // arrays that actually exist are written.
+        this.skyLightLock.lock();
+        try {
+            if (this.blockLight != null) {
+                tag.putByteArray("BlockLight", this.blockLight.clone());
+                this.hasBlockLight = true;
+            }
+            if (this.skyLight != null) {
+                tag.putByteArray("SkyLight", this.skyLight.clone());
+                this.hasSkyLight = true;
+            }
+        } finally {
+            this.skyLightLock.unlock();
+        }
+        return tag;
+    }
+
+    private CompoundTag writeBlockStates(JeBlockMapper mapper, BlockNeighborhood neighborhood,
+                                         boolean renamedFields) {
+        this.readLock.lock();
+        try {
+            StateBlockStorage blocks = this.storages.length > 0 ? this.storages[0] : null;
+            // The second layer only ever holds waterlogging water in Bedrock; skip it when empty.
+            StateBlockStorage second = this.storages.length > 1 && !this.storages[1].isEmpty()
+                    ? this.storages[1] : null;
+            Map<JeBlockState, Integer> paletteIndex = new LinkedHashMap<>();
+            int[] indices = new int[BLOCK_CELLS];
+            int sidecarWater = 0;
+            for (int y = 0; y < 16; y++) {
+                for (int z = 0; z < 16; z++) {
+                    for (int x = 0; x < 16; x++) {
+                        int index = (x << 8) | (z << 4) | y;
+                        int fullId = blocks == null ? 0 : blocks.get(index);
+                        int secondId = second == null ? 0 : second.get(index);
+                        JeBlockState state;
+                        if (fullId == 0 && isWater(secondId)) {
+                            // Only water is left in the second layer (the block above it is gone):
+                            // Java Edition stores that as plain water in the cell itself.
+                            state = mapper.toJava(secondId);
+                        } else {
+                            state = mapper.toJava(fullId);
+                            if (fullId != 0 && isWater(secondId)) {
+                                // Java Edition has no separate water layer: fold the water into the
+                                // block's own waterlogged property when that block supports it.
+                                JeBlockState waterlogged = JePropertyMapping.withWaterlogged(state);
+                                if (waterlogged == state) {
+                                    // Not expressible as a property: the chunk keeps this cell in
+                                    // its sidecar, see collectUnmappedSecondLayer.
+                                    sidecarWater++;
+                                }
+                                state = waterlogged;
+                            }
+                        }
+                        if (JeShapeMapping.needsNeighbors(state)) {
+                            // Stair shape and fence/pane connections are stored in Java Edition but
+                            // derived by the Bedrock client, so they have to be computed here.
+                            state = JeShapeMapping.apply(state, x, (this.y << 4) + y, z,
+                                    mapper, neighborhood);
+                        }
+                        Integer paletteSlot = paletteIndex.get(state);
+                        if (paletteSlot == null) {
+                            paletteSlot = paletteIndex.size();
+                            paletteIndex.put(state, paletteSlot);
+                        }
+                        indices[(y << 8) | (z << 4) | x] = paletteSlot;
+                    }
+                }
+            }
+            if (sidecarWater > 0) {
+                log.debug("Section y={}: {} second-layer water cells have no waterlogged state and stay in"
+                        + " the chunk sidecar", this.y, sidecarWater);
+            }
+            return packPalette(paletteIndex.keySet().toArray(new JeBlockState[0]), indices, 4, renamedFields);
+        } finally {
+            this.readLock.unlock();
+        }
+    }
+
+    /** Whether a Bedrock full id is still or flowing water. */
+    private static boolean isWater(int fullId) {
+        int id = fullId >> Block.DATA_BITS;
+        return id == BlockID.WATER || id == BlockID.STILL_WATER;
+    }
+
+    /**
+     * Whether a second-layer cell survives the palette: water under a waterloggable block becomes
+     * the block's {@code waterlogged} property, water over air becomes a water block, and
+     * everything else has no Java Edition equivalent.
+     */
+    private static boolean isRepresentable(int baseId, int secondId, JeBlockMapper mapper) {
+        if (secondId == 0) {
+            return true;
+        }
+        if (!isWater(secondId)) {
+            return false;
+        }
+        return baseId == 0 || JePropertyMapping.isWaterloggable(mapper.toJava(baseId).getName());
+    }
+
+    /**
+     * Second-layer cells that Java Edition cannot hold, as {@code index, fullId} pairs. The chunk
+     * parks them in its sidecar so a Nukkit round trip does not silently drop them.
+     * <p>
+     * Java 版无法表达的第二层方块，返回 {@code 索引, fullId} 成对数组；区块会把它存进侧车，
+     * 避免 Nukkit 往返时静默丢失。
+     */
+    public int[] collectUnmappedSecondLayer(JeBlockMapper mapper) {
+        this.readLock.lock();
+        try {
+            StateBlockStorage second = this.storages.length > 1 ? this.storages[1] : null;
+            if (second == null || second.isEmpty()) {
+                return EMPTY_LAYER;
+            }
+            StateBlockStorage blocks = this.storages.length > 0 ? this.storages[0] : null;
+            it.unimi.dsi.fastutil.ints.IntArrayList cells = new it.unimi.dsi.fastutil.ints.IntArrayList();
+            for (int y = 0; y < 16; y++) {
+                for (int z = 0; z < 16; z++) {
+                    for (int x = 0; x < 16; x++) {
+                        int index = (x << 8) | (z << 4) | y;
+                        int secondId = second.get(index);
+                        if (secondId == 0) {
+                            continue;
+                        }
+                        int baseId = blocks == null ? 0 : blocks.get(index);
+                        if (!isRepresentable(baseId, secondId, mapper)) {
+                            cells.add(index);
+                            cells.add(secondId);
+                        }
+                    }
+                }
+            }
+            return cells.toIntArray();
+        } finally {
+            this.readLock.unlock();
+        }
+    }
+
+    private static final int[] EMPTY_LAYER = new int[0];
+
+    /** Restores one sidecar second-layer cell; {@code index} is {@code (x << 8) | (z << 4) | y}. */
+    public void restoreSecondLayer(int index, int fullId) {
+        if (fullId == 0 || index < 0 || index >= BLOCK_CELLS) {
+            return;
+        }
+        this.writeLock.lock();
+        try {
+            if (this.storages.length < 2) {
+                this.createLayer(1);
+            }
+            int x = (index >> 8) & 0x0f;
+            int z = (index >> 4) & 0x0f;
+            int y = index & 0x0f;
+            this.storages[1].set(x, y, z, fullId);
+        } finally {
+            this.writeLock.unlock();
+        }
+    }
+
+    private static CompoundTag packPalette(JeBlockState[] palette, int[] indices, int minBits,
+                                           boolean renamedFields) {
+        CompoundTag tag = new CompoundTag();
+        tag.putList(JeBlockState.writePalette(palette, renamedFields));
+        if (palette.length > 1) {
+            int bits = BitStorage.bitsFor(palette.length, minBits);
+            BitStorage storage = new BitStorage(bits, indices.length);
+            for (int i = 0; i < indices.length; i++) {
+                storage.set(i, indices[i]);
+            }
+            tag.putLongArray("data", storage.getData());
+        }
+        return tag;
+    }
+
+    private static CompoundTag writeBiomes(int[] biomes) {
+        String[] names = new String[BIOME_CELLS];
+        for (int i = 0; i < BIOME_CELLS; i++) {
+            names[i] = biomeName(biomes, i);
+        }
+        return packBiomePalette(names, BIOME_CELLS);
+    }
+
+    /** 26.4 stores one biome per block: expand each Nukkit 4×4×4 cell to its 64 blocks. */
+    private static CompoundTag writeDenseBiomes(int[] biomes) {
+        String[] names = new String[DENSE_BIOME_CELLS];
+        for (int cell = 0; cell < BIOME_CELLS; cell++) {
+            String name = biomeName(biomes, cell);
+            int cellX = cell & 0x3;
+            int cellZ = (cell >> 2) & 0x3;
+            int cellY = cell >> 4;
+            for (int dy = 0; dy < 4; dy++) {
+                for (int dz = 0; dz < 4; dz++) {
+                    for (int dx = 0; dx < 4; dx++) {
+                        int x = (cellX << 2) | dx;
+                        int y = (cellY << 2) | dy;
+                        int z = (cellZ << 2) | dz;
+                        names[(y << 8) | (z << 4) | x] = name;
+                    }
+                }
+            }
+        }
+        return packBiomePalette(names, DENSE_BIOME_CELLS);
+    }
+
+    private static String biomeName(int[] biomes, int cell) {
+        int id = (biomes != null && cell < biomes.length) ? biomes[cell] : 1;
+        String bedrockName = Biome.getBiomeNameFromId(ProtocolInfo.CURRENT_PROTOCOL, id);
+        // Bedrock ids without a name, and Bedrock-only biomes, fall back to plains.
+        String javaName = bedrockName == null ? null : JeBiomeMapping.toJava(bedrockName);
+        return "minecraft:" + (javaName == null ? "plains" : javaName);
+    }
+
+    private static CompoundTag packBiomePalette(String[] names, int cells) {
+        Map<String, Integer> paletteIndex = new LinkedHashMap<>();
+        int[] indices = new int[cells];
+        for (int i = 0; i < cells; i++) {
+            Integer index = paletteIndex.get(names[i]);
+            if (index == null) {
+                index = paletteIndex.size();
+                paletteIndex.put(names[i], index);
+            }
+            indices[i] = index;
+        }
+
+        CompoundTag tag = new CompoundTag();
+        ListTag<StringTag> palette = new ListTag<>("palette");
+        for (String name : paletteIndex.keySet()) {
+            palette.add(new StringTag("", name));
+        }
+        tag.putList(palette);
+        if (palette.size() > 1) {
+            int bits = BitStorage.bitsFor(palette.size(), 1);
+            BitStorage storage = new BitStorage(bits, cells);
+            for (int i = 0; i < cells; i++) {
+                storage.set(i, indices[i]);
+            }
+            tag.putLongArray("data", storage.getData());
+        }
+        return tag;
+    }
+
+    /**
+     * Reads one {@code sections[]} entry. {@code biomesOut} receives the 64 section biome ids.
+     */
+    public static ChunkSection fromNbt(CompoundTag tag, JeBlockMapper mapper, boolean hasSkyLight, int[] biomesOut) {
+        int y = tag.getByte("Y");
+        StateBlockStorage blocks = new StateBlockStorage();
+        StateBlockStorage water = new StateBlockStorage();
+        CompoundTag blockStates = tag.getCompound("block_states");
+        if (!blockStates.getTags().isEmpty()) {
+            JeBlockState[] palette = readBlockPalette(blockStates);
+            if (palette.length > 0) {
+                PaletteEntry[] entries = resolvePalette(palette, mapper);
+                int bits = BitStorage.bitsFor(palette.length, 4);
+                long[] data = blockStates.getLongArray("data");
+                BitStorage storage = data.length == BitStorage.length(bits, BLOCK_CELLS)
+                        ? new BitStorage(bits, BLOCK_CELLS, data) : null;
+                for (int y0 = 0; y0 < 16; y0++) {
+                    for (int z = 0; z < 16; z++) {
+                        for (int x = 0; x < 16; x++) {
+                            int jeIndex = (y0 << 8) | (z << 4) | x;
+                            int paletteEntry = storage == null ? 0 : storage.get(jeIndex);
+                            if (paletteEntry < 0 || paletteEntry >= entries.length) {
+                                paletteEntry = 0;
+                            }
+                            place(blocks, water, x, y0, z, entries[paletteEntry]);
+                        }
+                    }
+                }
+            }
+        }
+
+        readBiomes(tag, biomesOut);
+
+        byte[] blockLight = tag.getByteArray("BlockLight");
+        byte[] skyLight = tag.getByteArray("SkyLight");
+        ChunkSection section = new ChunkSection(y,
+                new StateBlockStorage[]{blocks, water},
+                blockLight.length == 2048 ? blockLight : null,
+                skyLight.length == 2048 ? skyLight : null,
+                blockLight.length == 2048,
+                hasSkyLight);
+        return section;
+    }
+
+    /**
+     * Reads a 1.13–1.17 section: {@code Palette} + {@code BlockStates} (spanning up to 1.15,
+     * no-spanning from 1.16). The long-array length decides which packing was used.
+     * <p>
+     * 读取 1.13–1.17 的 section：{@code Palette} + {@code BlockStates}（1.15 及以前跨 long，
+     * 1.16 起不跨），用 long 数组长度自动判断打包方式。
+     */
+    public static ChunkSection fromLegacyNbt(CompoundTag tag, JeBlockMapper mapper, boolean hasSkyLight, int[] biomesOut) {
+        int y = tag.getByte("Y");
+        StateBlockStorage blocks = new StateBlockStorage();
+        StateBlockStorage water = new StateBlockStorage();
+
+        ListTag<CompoundTag> paletteTag = tag.getList("Palette", CompoundTag.class);
+        if (paletteTag == null || paletteTag.size() == 0) {
+            paletteTag = tag.getList("palette", CompoundTag.class);
+        }
+        long[] data = tag.getLongArray("BlockStates");
+        if (data.length == 0) {
+            data = tag.getLongArray("data");
+        }
+
+        if (paletteTag != null && paletteTag.size() > 0) {
+            JeBlockState[] palette = new JeBlockState[paletteTag.size()];
+            for (int i = 0; i < palette.length; i++) {
+                palette[i] = JeBlockState.fromNbt(paletteTag.get(i));
+            }
+            PaletteEntry[] entries = resolvePalette(palette, mapper);
+
+            if (palette.length == 1 || data.length == 0) {
+                PaletteEntry single = entries[0];
+                if (single.fullId != 0) {
+                    for (int y0 = 0; y0 < 16; y0++) {
+                        for (int z = 0; z < 16; z++) {
+                            for (int x = 0; x < 16; x++) {
+                                place(blocks, water, x, y0, z, single);
+                            }
+                        }
+                    }
+                }
+            } else {
+                int paletteBits = BitStorage.bitsFor(palette.length, 4);
+                int bits = BitStorage.legacyBits(paletteBits, data.length);
+                boolean spanned = BitStorage.isSpanned(bits, data.length);
+                BitStorage storage = spanned ? null
+                        : (data.length == BitStorage.length(bits, BLOCK_CELLS)
+                        ? new BitStorage(bits, BLOCK_CELLS, data) : null);
+                for (int y0 = 0; y0 < 16; y0++) {
+                    for (int z = 0; z < 16; z++) {
+                        for (int x = 0; x < 16; x++) {
+                            int jeIndex = (y0 << 8) | (z << 4) | x;
+                            int entry = spanned
+                                    ? BitStorage.unpackSpanned(data, bits, jeIndex)
+                                    : (storage == null ? 0 : storage.get(jeIndex));
+                            if (entry < 0 || entry >= entries.length) {
+                                entry = 0;
+                            }
+                            place(blocks, water, x, y0, z, entries[entry]);
+                        }
+                    }
+                }
+            }
+        }
+
+        byte[] blockLight = tag.getByteArray("BlockLight");
+        byte[] skyLight = tag.getByteArray("SkyLight");
+        return new ChunkSection(y,
+                new StateBlockStorage[]{blocks, water},
+                blockLight.length == 2048 ? blockLight : null,
+                skyLight.length == 2048 ? skyLight : null,
+                blockLight.length == 2048,
+                hasSkyLight);
+    }
+
+    /** A palette entry resolved to Bedrock: base block plus the waterlogging flag. */
+    private static final class PaletteEntry {
+        final int fullId;
+        final boolean waterlogged;
+
+        PaletteEntry(int fullId, boolean waterlogged) {
+            this.fullId = fullId;
+            this.waterlogged = waterlogged;
+        }
+    }
+
+    /**
+     * Resolves Java palette entries to Bedrock full ids, splitting off the {@code waterlogged}
+     * property: Bedrock keeps that water in the section's second block layer.
+     */
+    private static PaletteEntry[] resolvePalette(JeBlockState[] palette, JeBlockMapper mapper) {
+        PaletteEntry[] resolved = new PaletteEntry[palette.length];
+        for (int i = 0; i < palette.length; i++) {
+            JeBlockState state = palette[i];
+            if (state.getProperties().isEmpty()) {
+                // 26.3+ default palettes omit properties; the waterlogged default still has to
+                // create the Bedrock second layer.
+                Map<String, String> defaults = JePropertyMapping.defaultProperties(state.getName());
+                if (!defaults.isEmpty()) {
+                    Map<String, String> merged = new LinkedHashMap<>(defaults);
+                    state = new JeBlockState(state.getName(), merged);
+                }
+            }
+            boolean waterlogged = JePropertyMapping.isWaterlogged(state);
+            int fullId = mapper.toFullId(waterlogged
+                    ? state.without(JePropertyMapping.WATERLOGGED) : state);
+            resolved[i] = new PaletteEntry(fullId, waterlogged && fullId != 0);
+        }
+        return resolved;
+    }
+
+    private static void place(StateBlockStorage blocks, StateBlockStorage water,
+                              int x, int y, int z, PaletteEntry entry) {
+        if (entry.fullId == 0) {
+            return;
+        }
+        blocks.set(x, y, z, entry.fullId);
+        if (entry.waterlogged) {
+            water.set(x, y, z, WATER_FULL_ID);
+        }
+    }
+
+    private static JeBlockState[] readBlockPalette(CompoundTag blockStates) {
+        // 26.3+ may store a default state as a bare string, so the list entries are not always compounds.
+        ListTag<? extends Tag> paletteTag = blockStates.getList("palette");
+        if (paletteTag == null || paletteTag.size() == 0) {
+            return new JeBlockState[0];
+        }
+        JeBlockState[] palette = new JeBlockState[paletteTag.size()];
+        for (int i = 0; i < palette.length; i++) {
+            palette[i] = JeBlockState.fromNbt(paletteTag.get(i));
+        }
+        return palette;
+    }
+
+    /**
+     * Reads the section biomes. Java Edition 26.4 stores 4096 (16³) cells under {@code biomes},
+     * older chunks and the {@code noise_biomes} fallback use 64 (4³) cells; the long array length
+     * tells the two layouts apart.
+     * <p>
+     * 读取子区块群系：26.4 的 {@code biomes} 是 16³（4096 格），旧区块与 {@code noise_biomes} 回退
+     * 是 4³（64 格），用 long 数组长度区分两种布局。
+     */
+    private static void readBiomes(CompoundTag sectionTag, int[] out) {
+        if (out == null || out.length < BIOME_CELLS) {
+            return;
+        }
+        Arrays.fill(out, 1);
+        if (readBiomeContainer(sectionTag.getCompound("biomes"), out)) {
+            return;
+        }
+        // Chunks upgraded by the datafixer may only carry the noise biomes until they regenerate.
+        readBiomeContainer(sectionTag.getCompound("noise_biomes"), out);
+    }
+
+    /** @return whether {@code container} held a biome palette that could be applied to {@code out} */
+    private static boolean readBiomeContainer(CompoundTag container, int[] out) {
+        ListTag<? extends Tag> palette = container.getList("palette");
+        if (palette == null || palette.isEmpty()) {
+            return false;
+        }
+        int[] ids = new int[palette.size()];
+        for (int i = 0; i < ids.length; i++) {
+            // The vanilla codec writes names; a datapack may write a compound holder, which we
+            // cannot resolve and therefore treat as plains instead of failing the whole chunk.
+            Tag entry = palette.get(i);
+            ids[i] = entry instanceof StringTag stringTag ? biomeId(stringTag.data) : 1;
+        }
+        if (palette.size() == 1) {
+            Arrays.fill(out, ids[0]);
+            return true;
+        }
+        int bits = BitStorage.bitsFor(palette.size(), 1);
+        long[] data = container.getLongArray("data");
+        boolean dense = data.length == BitStorage.length(bits, DENSE_BIOME_CELLS);
+        if (!dense && data.length != BitStorage.length(bits, BIOME_CELLS)) {
+            return false;
+        }
+        BitStorage storage = new BitStorage(bits, dense ? DENSE_BIOME_CELLS : BIOME_CELLS, data);
+        for (int cell = 0; cell < BIOME_CELLS; cell++) {
+            int entry = storage.get(dense ? centerCellIndex(cell) : cell);
+            out[cell] = entry >= 0 && entry < ids.length ? ids[entry] : 1;
+        }
+        return true;
+    }
+
+    /** Resolves a Java biome name to Nukkit's id, keeping plains when the name does not map. */
+    private static int biomeId(String name) {
+        if (name == null || name.isEmpty()) {
+            return 1;
+        }
+        String javaName = name.startsWith("minecraft:") ? name.substring("minecraft:".length()) : name;
+        String bedrockName = JeBiomeMapping.toBedrock(javaName);
+        // Biome.getBiome only compares display names, which differ from the Bedrock identifiers for
+        // legacy biomes ("swampland" vs "Swamp"); resolve by identifier instead.
+        int id = bedrockName == null ? -1 : JeBiomeMapping.toNukkitId(bedrockName);
+        return id < 0 ? 1 : id;
+    }
+
+    /**
+     * A 16³ palette is sampled at the centre of the 4×4×4 block group that one Nukkit cell covers.
+     * <p>
+     * 16³ 调色板取每个 Nukkit 格子（4×4×4 方块）中心处的值。
+     */
+    private static int centerCellIndex(int cell) {
+        int x = ((cell & 3) << 2) + 2;
+        int z = (((cell >> 2) & 3) << 2) + 2;
+        int y = ((cell >> 4) << 2) + 2;
+        return (y << 8) | (z << 4) | x;
+    }
+
+    // ------------------------------------------------------------------
+    // ChunkSection
+    // ------------------------------------------------------------------
+
+    @Override
+    public int getY() {
+        return this.y;
+    }
+
+    @Override
+    public int getBlockId(int x, int y, int z) {
+        return getBlockId(x, y, z, 0);
+    }
+
+    @Override
+    public int getBlockId(int x, int y, int z, int layer) {
+        StateBlockStorage storage = this.storageForLayer(layer);
+        return storage == null ? 0 : storage.getBlockState((x << 8) | (z << 4) | y).getLegacyId();
+    }
+
+    @Override
+    public void setBlockId(int x, int y, int z, int id) {
+        setBlockId(x, y, z, 0, id);
+    }
+
+    @Override
+    public void setBlockId(int x, int y, int z, int layer, int id) {
+        this.readLock.lock();
+        int previous;
+        try {
+            StateBlockStorage storage = this.storageForLayer(layer);
+            previous = storage == null ? 0 : storage.get((x << 8) | (z << 4) | y);
+        } finally {
+            this.readLock.unlock();
+        }
+        int fullId = (id << Block.DATA_BITS) | (previous & Block.DATA_MASK);
+        this.setFullBlockId(x, y, z, layer, fullId);
+    }
+
+    @Override
+    public boolean setFullBlockId(int x, int y, int z, int fullId) {
+        return setFullBlockId(x, y, z, 0, fullId);
+    }
+
+    @Override
+    public boolean setFullBlockId(int x, int y, int z, int layer, int fullId) {
+        this.writeLock.lock();
+        try {
+            StateBlockStorage storage = this.storageForLayer(layer);
+            if (storage == null) {
+                if (fullId == 0) {
+                    return false;
+                }
+                this.createLayer(layer);
+                storage = this.storages[layer];
+            }
+            int index = (x << 8) | (z << 4) | y;
+            if (storage.get(index) == fullId) {
+                return false;
+            }
+            storage.set(x, y, z, fullId);
+            return true;
+        } finally {
+            this.writeLock.unlock();
+        }
+    }
+
+    @Override
+    public int getBlockData(int x, int y, int z) {
+        return getBlockData(x, y, z, 0);
+    }
+
+    @Override
+    public int getBlockData(int x, int y, int z, int layer) {
+        StateBlockStorage storage = this.storageForLayer(layer);
+        return storage == null ? 0 : storage.getBlockState((x << 8) | (z << 4) | y).getLegacyData();
+    }
+
+    @Override
+    public void setBlockData(int x, int y, int z, int data) {
+        setBlockData(x, y, z, 0, data);
+    }
+
+    @Override
+    public void setBlockData(int x, int y, int z, int layer, int data) {
+        this.writeLock.lock();
+        try {
+            StateBlockStorage storage = this.storageForLayer(layer);
+            if (storage == null) {
+                return;
+            }
+            int index = (x << 8) | (z << 4) | y;
+            int previous = storage.get(index);
+            int fullId = (previous & ~Block.DATA_MASK) | (data & Block.DATA_MASK);
+            if (previous != fullId) {
+                storage.set(x, y, z, fullId);
+            }
+        } finally {
+            this.writeLock.unlock();
+        }
+    }
+
+    @Override
+    public int getFullBlock(int x, int y, int z) {
+        return getFullBlock(x, y, z, 0);
+    }
+
+    @Override
+    public int getFullBlock(int x, int y, int z, int layer) {
+        StateBlockStorage storage = this.storageForLayer(layer);
+        return storage == null ? 0 : storage.get((x << 8) | (z << 4) | y);
+    }
+
+    @Override
+    public boolean setBlock(int x, int y, int z, int blockId) {
+        return setBlockAtLayer(x, y, z, 0, blockId, 0);
+    }
+
+    @Override
+    public boolean setBlock(int x, int y, int z, int blockId, int meta) {
+        return setBlockAtLayer(x, y, z, 0, blockId, meta);
+    }
+
+    @Override
+    public boolean setBlockAtLayer(int x, int y, int z, int layer, int blockId) {
+        return setBlockAtLayer(x, y, z, layer, blockId, 0);
+    }
+
+    @Override
+    public boolean setBlockAtLayer(int x, int y, int z, int layer, int blockId, int meta) {
+        return setFullBlockId(x, y, z, layer, (blockId << Block.DATA_BITS) | (meta & Block.DATA_MASK));
+    }
+
+    @Override
+    public Block getAndSetBlock(int x, int y, int z, Block block) {
+        return getAndSetBlock(x, y, z, 0, block);
+    }
+
+    @Override
+    public Block getAndSetBlock(int x, int y, int z, int layer, Block block) {
+        this.writeLock.lock();
+        try {
+            StateBlockStorage storage = this.storageForLayer(layer);
+            if (storage == null) {
+                if (block.getId() == 0) {
+                    return Block.get(0);
+                }
+                this.createLayer(layer);
+                storage = this.storages[layer];
+            }
+            int index = (x << 8) | (z << 4) | y;
+            int previous = storage.get(index);
+            storage.set(x, y, z, block.getFullId());
+            return Block.fromFullId(previous);
+        } finally {
+            this.writeLock.unlock();
+        }
+    }
+
+    @Override
+    public int[] getBlockState(int x, int y, int z, int layer) {
+        StateBlockStorage storage = this.storageForLayer(layer);
+        if (storage == null) {
+            return new int[]{0, 0};
+        }
+        var state = storage.getBlockState((x << 8) | (z << 4) | y);
+        return new int[]{state.getLegacyId(), state.getLegacyData()};
+    }
+
+    @Override
+    public int getBlockSkyLight(int x, int y, int z) {
+        this.skyLightLock.lock();
+        try {
+            if (this.skyLight == null) {
+                if (!this.hasSkyLight) {
+                    return 0;
+                }
+                this.skyLight = this.getSkyLightArray();
+            }
+            int sl = this.skyLight[(y << 7) | (z << 3) | (x >> 1)] & 0xff;
+            return (x & 1) == 0 ? sl & 0x0f : sl >> 4;
+        } finally {
+            this.skyLightLock.unlock();
+        }
+    }
+
+    @Override
+    public void setBlockSkyLight(int x, int y, int z, int level) {
+        this.skyLightLock.lock();
+        try {
+            if (this.skyLight == null) {
+                if (this.hasSkyLight && level == 15) {
+                    return;
+                }
+                this.skyLight = this.hasSkyLight ? filled(15) : new byte[2048];
+            }
+            int i = (y << 7) | (z << 3) | (x >> 1);
+            int old = this.skyLight[i] & 0xff;
+            this.skyLight[i] = (byte) ((x & 1) == 0 ? (old & 0xf0) | (level & 0x0f) : ((level & 0x0f) << 4) | (old & 0x0f));
+            this.hasSkyLight = true;
+        } finally {
+            this.skyLightLock.unlock();
+        }
+    }
+
+    @Override
+    public int getBlockLight(int x, int y, int z) {
+        if (this.blockLight == null && !this.hasBlockLight) {
+            return 0;
+        }
+        this.blockLight = this.getLightArray();
+        int l = this.blockLight[(y << 7) | (z << 3) | (x >> 1)] & 0xff;
+        return (x & 1) == 0 ? l & 0x0f : l >> 4;
+    }
+
+    @Override
+    public void setBlockLight(int x, int y, int z, int level) {
+        if (this.blockLight == null) {
+            if (this.hasBlockLight) {
+                this.blockLight = this.getLightArray();
+            } else if (level == 0) {
+                return;
+            } else {
+                this.blockLight = new byte[2048];
+            }
+        }
+        int i = (y << 7) | (z << 3) | (x >> 1);
+        int old = this.blockLight[i] & 0xff;
+        this.blockLight[i] = (byte) ((x & 1) == 0 ? (old & 0xf0) | (level & 0x0f) : ((level & 0x0f) << 4) | (old & 0x0f));
+        this.hasBlockLight = true;
+    }
+
+    private static byte[] filled(int level) {
+        byte[] data = new byte[2048];
+        Arrays.fill(data, (byte) ((level << 4) | level));
+        return data;
+    }
+
+    @Override
+    public byte[] getSkyLightArray() {
+        if (this.skyLight != null) {
+            return this.skyLight.clone();
+        }
+        return this.hasSkyLight ? EmptyChunkSection.EMPTY_SKY_LIGHT_ARR.clone() : new byte[2048];
+    }
+
+    @Override
+    public byte[] getLightArray() {
+        if (this.blockLight != null) {
+            return this.blockLight;
+        }
+        return this.hasBlockLight ? new byte[2048] : EmptyChunkSection.EMPTY_LIGHT_ARR;
+    }
+
+    @Override
+    public byte[] getIdExtraArray(int layer) {
+        return new byte[4096];
+    }
+
+    @Override
+    public byte[] getIdArray(int layer) {
+        this.readLock.lock();
+        try {
+            byte[] ids = new byte[4096];
+            StateBlockStorage storage = this.storageForLayer(layer);
+            if (storage == null) {
+                return ids;
+            }
+            for (int y = 0; y < 16; y++) {
+                for (int z = 0; z < 16; z++) {
+                    for (int x = 0; x < 16; x++) {
+                        ids[(y << 8) | (z << 4) | x] =
+                                (byte) storage.getBlockState((x << 8) | (z << 4) | y).getLegacyId();
+                    }
+                }
+            }
+            return ids;
+        } finally {
+            this.readLock.unlock();
+        }
+    }
+
+    @Override
+    public byte[] getIdArray() {
+        return getIdArray(0);
+    }
+
+    @Override
+    public byte[] getDataArray() {
+        return getDataArray(0);
+    }
+
+    @Override
+    public byte[] getDataArray(int layer) {
+        this.readLock.lock();
+        try {
+            byte[] data = new byte[2048];
+            StateBlockStorage storage = this.storageForLayer(layer);
+            if (storage == null) {
+                return data;
+            }
+            for (int y = 0; y < 16; y++) {
+                for (int z = 0; z < 16; z++) {
+                    for (int x = 0; x < 16; x++) {
+                        int meta = storage.getBlockState((x << 8) | (z << 4) | y).getLegacyData() & 0x0f;
+                        int index = (y << 8) | (z << 4) | x;
+                        int byteIndex = index >> 1;
+                        if ((index & 1) == 0) {
+                            data[byteIndex] = (byte) ((data[byteIndex] & 0xf0) | meta);
+                        } else {
+                            data[byteIndex] = (byte) ((data[byteIndex] & 0x0f) | (meta << 4));
+                        }
+                    }
+                }
+            }
+            return data;
+        } finally {
+            this.readLock.unlock();
+        }
+    }
+
+    @Override
+    public byte[] getDataExtraArray(int layer) {
+        return new byte[2048];
+    }
+
+    @Override
+    public boolean isEmpty() {
+        this.readLock.lock();
+        try {
+            for (StateBlockStorage storage : this.storages) {
+                if (storage != null && !storage.isEmpty()) {
+                    return false;
+                }
+            }
+            return true;
+        } finally {
+            this.readLock.unlock();
+        }
+    }
+
+    @Override
+    public boolean hasLayer(int layer) {
+        StateBlockStorage storage = this.storageForLayer(layer);
+        return storage != null && (layer == 0 || !storage.isEmpty());
+    }
+
+    @Override
+    public byte[] getBytes(GameVersion gameVersion) {
+        this.readLock.lock();
+        try {
+            byte[] ids = this.storages[0].getBlockIds();
+            byte[] data = this.storages[0].getBlockData();
+            byte[] merged = new byte[ids.length + data.length];
+            System.arraycopy(ids, 0, merged, 0, ids.length);
+            System.arraycopy(data, 0, merged, ids.length, data.length);
+            if (gameVersion.getProtocol() < ProtocolInfo.v1_2_0) {
+                ByteBuffer buffer = ByteBuffer.allocate(10240);
+                byte[] sky = new byte[2048];
+                byte[] block = new byte[2048];
+                for (int x = 0; x < 16; x++) {
+                    for (int z = 0; z < 16; z++) {
+                        int i = (x << 7) | (z << 3);
+                        for (int y = 0; y < 16; y += 2) {
+                            int b1 = this.getBlockSkyLight(x, y, z);
+                            int b2 = this.getBlockSkyLight(x, y + 1, z);
+                            sky[i | (y >> 1)] = (byte) ((b2 << 4) | b1);
+                            b1 = this.getBlockLight(x, y, z);
+                            b2 = this.getBlockLight(x, y + 1, z);
+                            block[i | (y >> 1)] = (byte) ((b2 << 4) | b1);
+                        }
+                    }
+                }
+                return buffer.put(merged).put(sky).put(block).array();
+            }
+            return merged;
+        } finally {
+            this.readLock.unlock();
+        }
+    }
+
+    @Override
+    public void writeTo(GameVersion gameVersion, BinaryStream stream, boolean antiXray) {
+        this.readLock.lock();
+        try {
+            int layers = this.hasLayer(1) ? 2 : 1;
+            if (gameVersion.getProtocol() >= ProtocolInfo.v1_19_80) {
+                stream.putByte((byte) 9);
+                stream.putByte((byte) layers);
+                stream.putByte((byte) this.y);
+            } else {
+                stream.putByte((byte) 8);
+                stream.putByte((byte) layers);
+            }
+            for (int i = 0; i < layers; i++) {
+                this.storages[i].writeTo(gameVersion, stream, antiXray);
+            }
+        } finally {
+            this.readLock.unlock();
+        }
+    }
+
+    @Override
+    public CompoundTag toNBT() {
+        return this.toNbt(JeBlockMapper.get(), null);
+    }
+
+    @Override
+    public int getMaximumLayer() {
+        return 1;
+    }
+
+    @Override
+    public boolean compress() {
+        this.writeLock.lock();
+        try {
+            int keep = this.storages.length;
+            for (int i = this.storages.length - 1; i > 0; i--) {
+                StateBlockStorage storage = this.storages[i];
+                if (storage == null || storage.isEmpty()) {
+                    keep = i;
+                } else {
+                    break;
+                }
+            }
+            if (keep < this.storages.length) {
+                this.storages = Arrays.copyOf(this.storages, keep);
+            }
+            for (StateBlockStorage storage : this.storages) {
+                if (storage != null) {
+                    storage.compress();
+                }
+            }
+            return true;
+        } finally {
+            this.writeLock.unlock();
+        }
+    }
+
+    @Override
+    public ChunkSection copy() {
+        this.readLock.lock();
+        try {
+            StateBlockStorage[] copy = new StateBlockStorage[this.storages.length];
+            for (int i = 0; i < copy.length; i++) {
+                copy[i] = this.storages[i] == null ? null : this.storages[i].copy();
+            }
+            this.skyLightLock.lock();
+            try {
+                return new ChunkSection(this.y, copy,
+                        this.blockLight == null ? null : this.blockLight.clone(),
+                        this.skyLight == null ? null : this.skyLight.clone(),
+                        this.hasBlockLight, this.hasSkyLight);
+            } finally {
+                this.skyLightLock.unlock();
+            }
+        } finally {
+            this.readLock.unlock();
+        }
+    }
+
+    @Override
+    public boolean maybeHasLightSource() {
+        this.readLock.lock();
+        try {
+            for (StateBlockStorage storage : this.storages) {
+                if (storage != null && storage.maybeHasLightSource()) {
+                    return true;
+                }
+            }
+            return false;
+        } finally {
+            this.readLock.unlock();
+        }
+    }
+
+    @Override
+    public boolean mayContainBlockIds(IntSet blockIds) {
+        this.readLock.lock();
+        try {
+            StateBlockStorage storage = this.storageForLayer(0);
+            return storage != null && storage.mayContainBlockIds(blockIds);
+        } finally {
+            this.readLock.unlock();
+        }
+    }
+
+    @Nullable
+    private StateBlockStorage storageForLayer(int layer) {
+        StateBlockStorage[] current = this.storages;
+        return layer >= 0 && layer < current.length ? current[layer] : null;
+    }
+
+    private void createLayer(int layer) {
+        StateBlockStorage[] current = this.storages;
+        StateBlockStorage[] expanded = Arrays.copyOf(current, Math.max(current.length, layer + 1));
+        for (int i = 0; i < expanded.length; i++) {
+            if (expanded[i] == null) {
+                expanded[i] = new StateBlockStorage();
+            }
+        }
+        this.storages = expanded;
+    }
+
+    /** Light data helpers used by the chunk when it needs a uniform sky/block light value. */
+    void fillSkyLight(int level) {
+        this.skyLightLock.lock();
+        try {
+            this.skyLight = filled(level);
+            this.hasSkyLight = level > 0;
+        } finally {
+            this.skyLightLock.unlock();
+        }
+    }
+
+    void fillBlockLight(int level) {
+        this.blockLight = filled(level);
+        this.hasBlockLight = level > 0;
+    }
+}
