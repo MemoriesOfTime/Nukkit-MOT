@@ -56,8 +56,12 @@ public class Anvil extends BaseLevelProvider {
             }
         }
         // 1.18+ 世界由 modernanvil provider 接管：两者都认 .mca 目录，用 level.dat 的 DataVersion 区分。
+        // 26.1+ 原版世界即使残留根 region/ 也只属于 modernanvil。
         // 1.18+ worlds belong to the modernanvil provider; both accept .mca folders, so use DataVersion.
-        return isValid && readDataVersion(path) < FLATTENED_DATA_VERSION;
+        // A 26.1+ vanilla world with a stale root region/ still belongs to modernanvil.
+        return isValid
+                && !new File(path, "dimensions/minecraft/overworld/region").isDirectory()
+                && readDataVersion(path) < FLATTENED_DATA_VERSION;
     }
 
     /** First Java Edition data version with the flattened (1.13) block state model. */

@@ -50,6 +50,8 @@ public interface ItemNamespaceId {
 
     String FLOW_BANNER_PATTERN = "minecraft:flow_banner_pattern";
     String GUSTER_BANNER_PATTERN = "minecraft:guster_banner_pattern";
+    String GLOBE_BANNER_PATTERN = "minecraft:globe_banner_pattern";
+    String PIGLIN_BANNER_PATTERN = "minecraft:piglin_banner_pattern";
 
     String OMINOUS_BOTTLE = "minecraft:ominous_bottle";
 

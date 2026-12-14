@@ -20,8 +20,12 @@ import lombok.extern.log4j.Log4j2;
 import javax.annotation.Nullable;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -58,8 +62,57 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
      */
     private static final int WATER_FULL_ID = BlockID.STILL_WATER << Block.DATA_BITS;
 
+    /**
+     * Java Edition models a filled pot as its own {@code potted_*} block, while Bedrock keeps one
+     * {@code flower_pot} whose meta 1 flag says the pot holds something.
+     * <p>
+     * Java 版给盆内植物单独一个 {@code potted_*} 方块；Bedrock 仍是一个 {@code flower_pot}，
+     * meta 1 表示盆内有东西。
+     */
+    private static final int FLOWER_POT_FULL_ID = BlockID.FLOWER_POT_BLOCK << Block.DATA_BITS;
+    private static final int FLOWER_POT_WITH_PLANT = FLOWER_POT_FULL_ID | 1;
+
+    private static final Set<String> WARNED_POTTED = ConcurrentHashMap.newKeySet();
+
+    /** The sixteen colored bed names; {@code straw_bed} is a separate block and is not colored. */
+    private static final Set<String> BED_COLORS = Set.of(
+            "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray",
+            "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black");
+
     private final int y;
     private volatile StateBlockStorage[] storages;
+
+    /**
+     * Pot contents read from a Java palette, keyed by {@link #cellIndex(int, int, int)}: the Bedrock
+     * item name, or {@link PottedPlantMapping#EMPTY} for an empty pot; {@code null} when the section
+     * held no potted blocks. Decode-time only, never persisted here. {@link #copy()} deliberately
+     * leaves it out: clones only serve chunk sending and never read it.
+     * <p>
+     * 从 Java 调色板读到的盆内植物，键为 {@link #cellIndex(int, int, int)}，值为 Bedrock 物品名，
+     * 空盆记 {@link PottedPlantMapping#EMPTY}；没有花盆时为 {@code null}。仅解码期使用，不在此落盘。
+     * {@link #copy()} 有意不复制它：副本只用于区块发送，不会读这份表。
+     */
+    private Map<Integer, String> pottedPlants;
+
+    /**
+     * Bed color read from a Java block name, keyed by {@link #cellIndex(int, int, int)}; decode-time
+     * only. Like {@link #pottedPlants}, {@link #copy()} leaves it out because clones only serve
+     * chunk sending.
+     * <p>
+     * 从 Java 方块名读到的床颜色，键为 {@link #cellIndex(int, int, int)}；仅解码期使用。与
+     * {@link #pottedPlants} 一样，{@link #copy()} 不复制它，因为副本只用于区块发送。
+     */
+    private Map<Integer, String> bedColors;
+
+    /**
+     * Banner color read from a Java block name, keyed by {@link #cellIndex(int, int, int)};
+     * decode-time only. Like {@link #pottedPlants}, {@link #copy()} leaves it out because clones
+     * only serve chunk sending.
+     * <p>
+     * 从 Java 方块名读到的旗帜颜色，键为 {@link #cellIndex(int, int, int)}；仅解码期使用。与
+     * {@link #pottedPlants} 一样，{@link #copy()} 不复制它，因为副本只用于区块发送。
+     */
+    private Map<Integer, String> bannerColors;
 
     protected byte[] blockLight;
     protected byte[] skyLight;
@@ -85,6 +138,45 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
         this.skyLight = skyLight;
         this.hasBlockLight = hasBlockLight;
         this.hasSkyLight = hasSkyLight;
+    }
+
+    /**
+     * Pot contents read from a Java palette; empty when the section held no potted blocks.
+     * <p>
+     * 从 Java 调色板读到的盆内植物；没有花盆时为空表。
+     */
+    Map<Integer, String> getPottedPlants() {
+        Map<Integer, String> plants = this.pottedPlants;
+        return plants == null ? Collections.emptyMap() : plants;
+    }
+
+    /**
+     * Bed colors read from Java block names; empty when the section held no colored beds.
+     * <p>
+     * 从 Java 方块名读到的床颜色；没有彩色床时为空表。
+     */
+    Map<Integer, String> getBedColors() {
+        Map<Integer, String> colors = this.bedColors;
+        return colors == null ? Collections.emptyMap() : colors;
+    }
+
+    /**
+     * Banner colors read from Java block names; empty when the section held no colored banners.
+     * <p>
+     * 从 Java 方块名读到的旗帜颜色；没有彩色旗帜时为空表。
+     */
+    Map<Integer, String> getBannerColors() {
+        Map<Integer, String> colors = this.bannerColors;
+        return colors == null ? Collections.emptyMap() : colors;
+    }
+
+    /**
+     * Packed cell index, the layout {@link StateBlockStorage} and {@code writeBlockStates} use.
+     * <p>
+     * 打包后的格子索引，与 {@link StateBlockStorage} 和 {@code writeBlockStates} 的布局一致。
+     */
+    static int cellIndex(int x, int y, int z) {
+        return (x << 8) | (z << 4) | y;
     }
 
     // ------------------------------------------------------------------
@@ -116,10 +208,23 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
      * 26.3 renamed the palette fields, 26.4 moved the dense biomes into {@code biomes}.
      */
     public CompoundTag toNbt(JeBlockMapper mapper, int[] biomes, BlockNeighborhood neighborhood, int dataVersion) {
+        return this.toNbt(mapper, biomes, neighborhood, dataVersion, Collections.emptyMap());
+    }
+
+    /**
+     * Serializes one section, letting the chunk override cells whose Java form is a
+     * {@code potted_*} block (Bedrock keeps only a flower pot there).
+     * <p>
+     * 序列化时允许区块覆盖那些 Java 形态是 {@code potted_*} 的格子（Bedrock 侧只有一个花盆方块）。
+     *
+     * @param pottedPlants Java potted state by {@link #cellIndex(int, int, int)}
+     */
+    CompoundTag toNbt(JeBlockMapper mapper, int[] biomes, BlockNeighborhood neighborhood, int dataVersion,
+                      Map<Integer, JeBlockState> pottedPlants) {
         CompoundTag tag = new CompoundTag();
         tag.putByte("Y", this.y);
         boolean renamedFields = dataVersion >= 5023; // 26.3
-        tag.putCompound("block_states", this.writeBlockStates(mapper, neighborhood, renamedFields));
+        tag.putCompound("block_states", this.writeBlockStates(mapper, neighborhood, renamedFields, pottedPlants));
         if (dataVersion >= 5128) { // 26.4
             tag.putCompound("noise_biomes", writeBiomes(biomes));
             tag.putCompound("biomes", writeDenseBiomes(biomes));
@@ -146,7 +251,7 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
     }
 
     private CompoundTag writeBlockStates(JeBlockMapper mapper, BlockNeighborhood neighborhood,
-                                         boolean renamedFields) {
+                                         boolean renamedFields, Map<Integer, JeBlockState> pottedPlants) {
         this.readLock.lock();
         try {
             StateBlockStorage blocks = this.storages.length > 0 ? this.storages[0] : null;
@@ -160,6 +265,17 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
                 for (int z = 0; z < 16; z++) {
                     for (int x = 0; x < 16; x++) {
                         int index = (x << 8) | (z << 4) | y;
+                        JeBlockState overridden = pottedPlants.get(index);
+                        if (overridden != null) {
+                            // The live block is a flower pot; only this map knows which plant it holds.
+                            Integer paletteSlot = paletteIndex.get(overridden);
+                            if (paletteSlot == null) {
+                                paletteSlot = paletteIndex.size();
+                                paletteIndex.put(overridden, paletteSlot);
+                            }
+                            indices[(y << 8) | (z << 4) | x] = paletteSlot;
+                            continue;
+                        }
                         int fullId = blocks == null ? 0 : blocks.get(index);
                         int secondId = second == null ? 0 : second.get(index);
                         JeBlockState state;
@@ -372,14 +488,24 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
      * Reads one {@code sections[]} entry. {@code biomesOut} receives the 64 section biome ids.
      */
     public static ChunkSection fromNbt(CompoundTag tag, JeBlockMapper mapper, boolean hasSkyLight, int[] biomesOut) {
+        return fromNbt(tag, mapper, hasSkyLight, biomesOut, Chunk.DATA_VERSION);
+    }
+
+    /** Reads one section, applying the Java 1.13-only name fixes implied by {@code dataVersion}. */
+    public static ChunkSection fromNbt(CompoundTag tag, JeBlockMapper mapper, boolean hasSkyLight,
+                                       int[] biomesOut, int dataVersion) {
         int y = tag.getByte("Y");
         StateBlockStorage blocks = new StateBlockStorage();
         StateBlockStorage water = new StateBlockStorage();
+        Map<Integer, String> pottedPlants = null;
+        Map<Integer, String> bedColors = null;
+        Map<Integer, String> bannerColors = null;
         CompoundTag blockStates = tag.getCompound("block_states");
         if (!blockStates.getTags().isEmpty()) {
             JeBlockState[] palette = readBlockPalette(blockStates);
             if (palette.length > 0) {
-                PaletteEntry[] entries = resolvePalette(palette, mapper);
+                PaletteEntry[] entries = resolvePalette(palette, mapper, dataVersion);
+                String[] paletteBanners = bannerColors(palette);
                 int bits = BitStorage.bitsFor(palette.length, 4);
                 long[] data = blockStates.getLongArray("data");
                 BitStorage storage = data.length == BitStorage.length(bits, BLOCK_CELLS)
@@ -392,7 +518,18 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
                             if (paletteEntry < 0 || paletteEntry >= entries.length) {
                                 paletteEntry = 0;
                             }
-                            place(blocks, water, x, y0, z, entries[paletteEntry]);
+                            PaletteEntry entry = entries[paletteEntry];
+                            place(blocks, water, x, y0, z, entry);
+                            int cell = cellIndex(x, y0, z);
+                            if (entry.pottedItem != null) {
+                                pottedPlants = putCell(pottedPlants, cell, entry.pottedItem);
+                            }
+                            if (entry.bedColor != null) {
+                                bedColors = putCell(bedColors, cell, entry.bedColor);
+                            }
+                            if (paletteBanners != null && paletteBanners[paletteEntry] != null) {
+                                bannerColors = putCell(bannerColors, cell, paletteBanners[paletteEntry]);
+                            }
                         }
                     }
                 }
@@ -409,6 +546,9 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
                 skyLight.length == 2048 ? skyLight : null,
                 blockLight.length == 2048,
                 hasSkyLight);
+        section.pottedPlants = pottedPlants;
+        section.bedColors = bedColors;
+        section.bannerColors = bannerColors;
         return section;
     }
 
@@ -420,9 +560,18 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
      * 1.16 起不跨），用 long 数组长度自动判断打包方式。
      */
     public static ChunkSection fromLegacyNbt(CompoundTag tag, JeBlockMapper mapper, boolean hasSkyLight, int[] biomesOut) {
+        return fromLegacyNbt(tag, mapper, hasSkyLight, biomesOut, Chunk.DATA_VERSION);
+    }
+
+    /** Reads a 1.13–1.17 section, applying the Java 1.13-only name fixes implied by {@code dataVersion}. */
+    public static ChunkSection fromLegacyNbt(CompoundTag tag, JeBlockMapper mapper, boolean hasSkyLight,
+                                             int[] biomesOut, int dataVersion) {
         int y = tag.getByte("Y");
         StateBlockStorage blocks = new StateBlockStorage();
         StateBlockStorage water = new StateBlockStorage();
+        Map<Integer, String> pottedPlants = null;
+        Map<Integer, String> bedColors = null;
+        Map<Integer, String> bannerColors = null;
 
         ListTag<CompoundTag> paletteTag = tag.getList("Palette", CompoundTag.class);
         if (paletteTag == null || paletteTag.size() == 0) {
@@ -438,7 +587,8 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
             for (int i = 0; i < palette.length; i++) {
                 palette[i] = JeBlockState.fromNbt(paletteTag.get(i));
             }
-            PaletteEntry[] entries = resolvePalette(palette, mapper);
+            PaletteEntry[] entries = resolvePalette(palette, mapper, dataVersion);
+            String[] paletteBanners = bannerColors(palette);
 
             if (palette.length == 1 || data.length == 0) {
                 PaletteEntry single = entries[0];
@@ -447,6 +597,16 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
                         for (int z = 0; z < 16; z++) {
                             for (int x = 0; x < 16; x++) {
                                 place(blocks, water, x, y0, z, single);
+                                int cell = cellIndex(x, y0, z);
+                                if (single.pottedItem != null) {
+                                    pottedPlants = putCell(pottedPlants, cell, single.pottedItem);
+                                }
+                                if (single.bedColor != null) {
+                                    bedColors = putCell(bedColors, cell, single.bedColor);
+                                }
+                                if (paletteBanners != null && paletteBanners[0] != null) {
+                                    bannerColors = putCell(bannerColors, cell, paletteBanners[0]);
+                                }
                             }
                         }
                     }
@@ -468,7 +628,18 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
                             if (entry < 0 || entry >= entries.length) {
                                 entry = 0;
                             }
-                            place(blocks, water, x, y0, z, entries[entry]);
+                            PaletteEntry resolved = entries[entry];
+                            place(blocks, water, x, y0, z, resolved);
+                            int cell = cellIndex(x, y0, z);
+                            if (resolved.pottedItem != null) {
+                                pottedPlants = putCell(pottedPlants, cell, resolved.pottedItem);
+                            }
+                            if (resolved.bedColor != null) {
+                                bedColors = putCell(bedColors, cell, resolved.bedColor);
+                            }
+                            if (paletteBanners != null && paletteBanners[entry] != null) {
+                                bannerColors = putCell(bannerColors, cell, paletteBanners[entry]);
+                            }
                         }
                     }
                 }
@@ -477,30 +648,100 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
 
         byte[] blockLight = tag.getByteArray("BlockLight");
         byte[] skyLight = tag.getByteArray("SkyLight");
-        return new ChunkSection(y,
+        ChunkSection section = new ChunkSection(y,
                 new StateBlockStorage[]{blocks, water},
                 blockLight.length == 2048 ? blockLight : null,
                 skyLight.length == 2048 ? skyLight : null,
                 blockLight.length == 2048,
                 hasSkyLight);
+        section.pottedPlants = pottedPlants;
+        section.bedColors = bedColors;
+        section.bannerColors = bannerColors;
+        return section;
     }
 
     /** A palette entry resolved to Bedrock: base block plus the waterlogging flag. */
     private static final class PaletteEntry {
         final int fullId;
         final boolean waterlogged;
+        /** Bedrock item inside the pot, {@link PottedPlantMapping#EMPTY} for an empty pot, else null. */
+        final String pottedItem;
+        /** Dye color of a colored bed block, else null. */
+        final String bedColor;
 
-        PaletteEntry(int fullId, boolean waterlogged) {
+        PaletteEntry(int fullId, boolean waterlogged, String pottedItem) {
+            this(fullId, waterlogged, pottedItem, null);
+        }
+
+        PaletteEntry(int fullId, boolean waterlogged, String pottedItem, String bedColor) {
             this.fullId = fullId;
             this.waterlogged = waterlogged;
+            this.pottedItem = pottedItem;
+            this.bedColor = bedColor;
         }
+    }
+
+    /** Dye color id of a colored bed block, or null for other blocks (including straw beds). */
+    private static String bedColor(String javaName) {
+        if (!javaName.startsWith("minecraft:") || !javaName.endsWith("_bed")) {
+            return null;
+        }
+        String color = javaName.substring("minecraft:".length(), javaName.length() - "_bed".length());
+        return BED_COLORS.contains(color) ? color : null;
+    }
+
+    /** Dye color per palette entry for Java banners, or null when the section has none. */
+    private static String[] bannerColors(JeBlockState[] palette) {
+        String[] colors = null;
+        for (int i = 0; i < palette.length; i++) {
+            String color = BannerMapping.colorOf(palette[i].getName());
+            if (color != null) {
+                if (colors == null) {
+                    colors = new String[palette.length];
+                }
+                colors[i] = color;
+            }
+        }
+        return colors;
+    }
+
+    /** Adds one decode-time cell value, creating the map on first use. */
+    private static Map<Integer, String> putCell(Map<Integer, String> cells, int cell, String value) {
+        Map<Integer, String> target = cells == null ? new HashMap<>() : cells;
+        target.put(cell, value);
+        return target;
+    }
+
+    /**
+     * Renames blocks whose meaning changed before {@code dataVersion}. 1.13's {@code stone_slab} was
+     * the smooth stone slab; the 1.14 datafixer renames it, and a modern chunk keeps the name.
+     * <p>
+     * 按数据版本重命名语义发生过变化的方块。1.13 的 {@code stone_slab} 是平滑石台阶，1.14 datafixer
+     * 会改名；现代区块保留原名。
+     */
+    private static JeBlockState[] normalizeLegacyNames(JeBlockState[] palette, int dataVersion) {
+        if (dataVersion <= 0 || dataVersion >= Chunk.SMOOTH_STONE_SLAB_RENAME_VERSION) {
+            return palette;
+        }
+        JeBlockState[] normalized = null;
+        for (int i = 0; i < palette.length; i++) {
+            if (!"minecraft:stone_slab".equals(palette[i].getName())) {
+                continue;
+            }
+            if (normalized == null) {
+                normalized = palette.clone();
+            }
+            normalized[i] = new JeBlockState("minecraft:smooth_stone_slab", palette[i].getProperties());
+        }
+        return normalized == null ? palette : normalized;
     }
 
     /**
      * Resolves Java palette entries to Bedrock full ids, splitting off the {@code waterlogged}
      * property: Bedrock keeps that water in the section's second block layer.
      */
-    private static PaletteEntry[] resolvePalette(JeBlockState[] palette, JeBlockMapper mapper) {
+    private static PaletteEntry[] resolvePalette(JeBlockState[] palette, JeBlockMapper mapper, int dataVersion) {
+        palette = normalizeLegacyNames(palette, dataVersion);
         PaletteEntry[] resolved = new PaletteEntry[palette.length];
         for (int i = 0; i < palette.length; i++) {
             JeBlockState state = palette[i];
@@ -513,10 +754,30 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
                     state = new JeBlockState(state.getName(), merged);
                 }
             }
+            String name = state.getName();
+            if (PottedPlantMapping.isPotted(name)) {
+                // Java's potted_* carries the plant in the block name; Bedrock has one flower pot
+                // and keeps the plant in its block entity.
+                String item = PottedPlantMapping.toBedrockItem(name);
+                if (item == null) {
+                    if (WARNED_POTTED.add(name)) {
+                        log.warn("[anvil] no Bedrock item for {}, writing an empty pot", name);
+                    }
+                    resolved[i] = new PaletteEntry(FLOWER_POT_FULL_ID, false, PottedPlantMapping.EMPTY);
+                } else {
+                    resolved[i] = new PaletteEntry(FLOWER_POT_WITH_PLANT, false, item);
+                }
+                continue;
+            }
+            if ("minecraft:flower_pot".equals(name)) {
+                resolved[i] = new PaletteEntry(FLOWER_POT_FULL_ID, JePropertyMapping.isWaterlogged(state),
+                        PottedPlantMapping.EMPTY);
+                continue;
+            }
             boolean waterlogged = JePropertyMapping.isWaterlogged(state);
             int fullId = mapper.toFullId(waterlogged
                     ? state.without(JePropertyMapping.WATERLOGGED) : state);
-            resolved[i] = new PaletteEntry(fullId, waterlogged && fullId != 0);
+            resolved[i] = new PaletteEntry(fullId, waterlogged && fullId != 0, null, bedColor(name));
         }
         return resolved;
     }

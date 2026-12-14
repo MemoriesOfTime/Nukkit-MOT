@@ -3,7 +3,11 @@ package cn.nukkit.level.format.modernanvil;
 import cn.nukkit.Player;
 import cn.nukkit.Server;
 import cn.nukkit.block.Block;
+import cn.nukkit.block.BlockID;
 import cn.nukkit.blockentity.BlockEntity;
+import cn.nukkit.blockentity.BlockEntityBanner;
+import cn.nukkit.blockentity.BlockEntityBed;
+import cn.nukkit.blockentity.BlockEntityFlowerPot;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.level.DimensionData;
 import cn.nukkit.level.Level;
@@ -14,12 +18,15 @@ import cn.nukkit.level.format.generic.EmptyChunkSection;
 import cn.nukkit.level.format.modernanvil.mapping.BlockNeighborhood;
 import cn.nukkit.level.format.modernanvil.mapping.JeBiomeMapping;
 import cn.nukkit.level.format.modernanvil.mapping.JeBlockMapper;
+import cn.nukkit.level.format.modernanvil.mapping.JeBlockState;
 import cn.nukkit.level.format.modernanvil.util.BitStorage;
 import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.ListTag;
 import cn.nukkit.utils.BinaryStream;
+import cn.nukkit.utils.DyeColor;
 import cn.nukkit.utils.Zlib;
+import lombok.extern.log4j.Log4j2;
 
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
@@ -39,13 +46,78 @@ import java.util.*;
  * Java Edition ignores unknown root tags, so the world stays loadable there, and Nukkit round-trips
  * its own data losslessly. This is a deliberate bootstrap: it is removed once native translations
  * exist for those subsystems.
+ * <p>
+ * Java Edition holds each potted plant in its own block, so a section decode remembers the pot
+ * contents and the chunk synthesizes FlowerPot block entities (capped at
+ * {@link #MAX_SYNTHESIZED_FLOWER_POTS}); on save the live block entities, or the decode map for an
+ * uninitialized chunk, become {@code minecraft:potted_*} palette entries again. Plants outside
+ * {@code BlockFlowerPot}'s placement whitelist can be taken out but not put back by a player.
+ * <p>
+ * Java 版把盆内植物做成独立方块：解码时记录盆内物品并由区块合成 FlowerPot 方块实体（上限
+ * {@link #MAX_SYNTHESIZED_FLOWER_POTS}）；保存时活动方块实体（未初始化区块用解码表）还原成
+ * {@code minecraft:potted_*} 调色板条目。白名单以外的植物能被取出，但玩家无法再放回。
  *
  * @author Nukkit-MOT
  */
+@Log4j2
 public class Chunk extends BaseChunk {
 
     public static final int DATA_VERSION = 5136; // Minecraft 26.4
     public static final String SIDECAR = "NukkitData";
+
+    /**
+     * Upper bound on flower pot block entities synthesized from one chunk's Java palette. Each one
+     * becomes a live block entity on the next main-thread init, so a corrupted or hostile palette
+     * must not be able to create unbounded tiles; beyond the cap the pot block is kept and the
+     * plant name is dropped.
+     * <p>
+     * 每区块从 Java 调色板合成花盆方块实体的上限。实体在主线程初始化时创建，损坏或恶意的调色板
+     * 不能无限产生实体；超过上限只保留花盆方块，丢弃盆内植物名。
+     */
+    static final int MAX_SYNTHESIZED_FLOWER_POTS = 1024;
+
+    /**
+     * Upper bound on bed block entities synthesized from Java bed names. A hostile palette could
+     * name every cell a colored bed; beyond the cap the bed block is kept without its Bedrock color.
+     * <p>
+     * 从 Java 床名合成的床方块实体上限；损坏或恶意的调色板不能无限产生实体，超过上限只保留床方块。
+     */
+    static final int MAX_SYNTHESIZED_BEDS = 1024;
+
+    /**
+     * Upper bound on banner block entities synthesized from Java banner names. A hostile palette
+     * could name every cell a colored banner; beyond the cap the banner block is kept without its
+     * Bedrock color and patterns.
+     * <p>
+     * 从 Java 旗帜名合成的旗帜方块实体上限；损坏或恶意的调色板不能无限产生实体，超过上限只保留
+     * 旗帜方块。
+     */
+    static final int MAX_SYNTHESIZED_BANNERS = 1024;
+
+    /**
+     * Upper bound on live containers imported from one chunk's raw Java block entities.
+     * <p>
+     * 单个区块从 Java 原始方块实体导入的活动容器上限。
+     */
+    static final int MAX_SYNTHESIZED_CONTAINERS = 1024;
+
+    /** Bedrock wool color id by Java dye id, e.g. {@code light_blue → 3}. */
+    private static final Map<String, Integer> BED_COLOR_DATA = new HashMap<>();
+
+    static {
+        for (DyeColor color : DyeColor.values()) {
+            BED_COLOR_DATA.put(color.getName().toLowerCase(Locale.ROOT).replace(' ', '_'), color.getWoolData());
+        }
+    }
+
+    /**
+     * First data version with the 1.14 {@code stone_slab} semantics: the datafixer schema 1802
+     * renames older slabs to {@code smooth_stone_slab}, so chunks at or above it keep the name.
+     * <p>
+     * 1.14 {@code stone_slab} 语义的首个数据版本：datafixer schema 1802 会把更早的台阶改名为
+     * {@code smooth_stone_slab}，因此大于等于该版本的区块保留原名。
+     */
+    static final int SMOOTH_STONE_SLAB_RENAME_VERSION = 1802;
 
     private static final int HEIGHTMAP_BITS = 9;
     private static final int HEIGHTMAP_CELLS = 256;
@@ -85,6 +157,8 @@ public class Chunk extends BaseChunk {
     private List<CompoundTag> jeBlockTicks;
     private List<CompoundTag> jeFluidTicks;
     private List<CompoundTag> jeEntities;
+    /** Whether this chunk already consumed its Java entity region (or the sidecar marked it done). */
+    private boolean javaEntitiesHandled;
     private CompoundTag jeStructures;
 
     @Override
@@ -151,9 +225,36 @@ public class Chunk extends BaseChunk {
         return dimensionOf(this.provider).getSectionOffset();
     }
 
+    /** Whether the NukkitData sidecar already supplied entities for {@link #initChunk()}. */
+    public boolean hasEntityNbtToLoad() {
+        return this.NBTentities != null && !this.NBTentities.isEmpty();
+    }
+
+    /** Whether the Java entity region was already imported, so a later load must not duplicate it.
+     * <p>
+     * Java 实体区域是否已导入；后续加载不得重复生成。 */
+    public boolean hasHandledJavaEntities() {
+        return this.javaEntitiesHandled;
+    }
+
+    /**
+     * Attaches converted Java Edition entities before {@link #initChunk()} creates them. Nukkit's own
+     * sidecar is authoritative when present, so a previously saved Nukkit entity is never duplicated.
+     * <p>
+     * 在 {@link #initChunk()} 创建实体前挂载转换后的 Java 版实体；已有 Nukkit 侧车数据时以侧车为准，
+     * 避免重复生成实体。
+     */
+    public void importJavaEntities(List<CompoundTag> entities) {
+        if (this.NBTentities == null || this.NBTentities.isEmpty()) {
+            this.NBTentities = new ArrayList<>(entities);
+        }
+        this.javaEntitiesHandled = true;
+    }
+
     private void readNbt(CompoundTag nbt, int sectionOffset) {
+        int dataVersion = nbt.getInt("DataVersion");
         if (nbt.get("Level") instanceof CompoundTag legacyLevel) {
-            this.readLegacyNbt(legacyLevel, sectionOffset);
+            this.readLegacyNbt(legacyLevel, sectionOffset, dataVersion);
             return;
         }
         this.setPosition(nbt.getInt("xPos"), nbt.getInt("zPos"));
@@ -168,7 +269,8 @@ public class Chunk extends BaseChunk {
             if (index < 0 || index >= this.sections.length) {
                 continue;
             }
-            ChunkSection section = ChunkSection.fromNbt(sectionTag, mapper, this.hasSkyLight, biomeCells);
+            ChunkSection section = ChunkSection.fromNbt(sectionTag, mapper, this.hasSkyLight, biomeCells,
+                    dataVersion);
             this.sections[index] = section;
             sectionBiomes[index] = biomeCells.clone();
         }
@@ -200,6 +302,10 @@ public class Chunk extends BaseChunk {
             this.lightPopulated = this.lightOn;
         }
         this.inhabitedTime = nbt.getLong("InhabitedTime");
+        this.addFlowerPotTiles();
+        this.addSynthesizedBedTiles();
+        this.addSynthesizedBannerTiles();
+        this.addJeContainerTiles();
     }
 
     /** Whether a Java Edition chunk status already contains terrain blocks. */
@@ -222,7 +328,7 @@ public class Chunk extends BaseChunk {
      * 读取 1.18 之前的区块结构：数据都在 {@code Level} 下，section 用 {@code Palette}/{@code BlockStates}，
      * 生物群系是 1024 项的三维数组；下次保存时升级为根级结构。
      */
-    private void readLegacyNbt(CompoundTag level, int sectionOffset) {
+    private void readLegacyNbt(CompoundTag level, int sectionOffset, int dataVersion) {
         this.setPosition(level.getInt("xPos"), level.getInt("zPos"));
         int minY = -sectionOffset << 4;
         JeBlockMapper mapper = JeBlockMapper.get();
@@ -236,7 +342,8 @@ public class Chunk extends BaseChunk {
             if (index < 0 || index >= this.sections.length) {
                 continue;
             }
-            this.sections[index] = ChunkSection.fromLegacyNbt(sectionTag, mapper, this.hasSkyLight, biomeCells);
+            this.sections[index] = ChunkSection.fromLegacyNbt(sectionTag, mapper, this.hasSkyLight, biomeCells,
+                    dataVersion);
             anySection = true;
         }
 
@@ -265,6 +372,10 @@ public class Chunk extends BaseChunk {
                 || level.getBoolean("TerrainPopulated");
         this.lightPopulated = level.getBoolean("LightPopulated");
         this.inhabitedTime = level.getLong("InhabitedTime");
+        this.addFlowerPotTiles();
+        this.addSynthesizedBedTiles();
+        this.addSynthesizedBannerTiles();
+        this.addJeContainerTiles();
     }
 
     private static int[] intArray(cn.nukkit.nbt.tag.Tag tag) {
@@ -295,44 +406,93 @@ public class Chunk extends BaseChunk {
      * because Java Edition discards them on load as well; the originals stay in the sidecar.
      * <p>
      * 位置解析为空气的 Java 版方块实体不写回根级（Java 版加载时同样会丢弃），原始数据仍留在侧车。
+     * <p>
+     * Only beds and banners are re-exported from live Nukkit state. Other live block entities are
+     * persisted in the {@code NukkitData} sidecar instead of the Java root list, so the original
+     * Java entry is kept: dropping it would permanently lose the Java-side contents of a container
+     * as soon as a player opens it.
+     * <p>
+     * 只有床和旗帜会用 Nukkit 的实时状态重写；其他实时方块实体保存在 {@code NukkitData} 侧车，而不是
+     * Java 根级列表。因此原 Java 条目会保留：若删除，玩家一打开容器就会永久丢失 Java 侧内容。
      */
     private ListTag<CompoundTag> collectBlockEntities(List<CompoundTag> source) {
         ListTag<CompoundTag> list = new ListTag<>("block_entities");
-        if (source == null) {
-            return list;
-        }
         DimensionData dimension = dimensionOf(this.provider);
         int minY = dimension.getMinHeight();
         int maxY = dimension.getMaxHeight();
-        // A live Nukkit block entity owns its position; writing the stored Java entry as well would
-        // resurrect old contents or duplicate the block entity after the player replaced the block.
         Set<Long> livePositions = new HashSet<>();
         for (BlockEntity blockEntity : this.getBlockEntities().values()) {
-            livePositions.add(Level.blockHash(blockEntity.getFloorX(), blockEntity.getFloorY(), blockEntity.getFloorZ()));
+            if (exportsToJava(blockEntity)) {
+                livePositions.add(Level.blockHash(blockEntity.getFloorX(), blockEntity.getFloorY(), blockEntity.getFloorZ()));
+            }
         }
-        List<CompoundTag> kept = new ArrayList<>(source.size());
-        for (CompoundTag tag : source) {
-            if (!tag.containsInt("x") || !tag.containsInt("y") || !tag.containsInt("z")) {
-                continue;
+        List<CompoundTag> kept = new ArrayList<>(source == null ? 0 : source.size());
+        if (source != null) {
+            for (CompoundTag tag : source) {
+                if (!tag.containsInt("x") || !tag.containsInt("y") || !tag.containsInt("z")) {
+                    continue;
+                }
+                int x = tag.getInt("x");
+                int y = tag.getInt("y");
+                int z = tag.getInt("z");
+                // BaseChunk.getBlockId indexes sections directly, so negative y would throw instead of
+                // clamping; block entities from another dimension must be dropped before the lookup.
+                if (y < minY || y > maxY) {
+                    continue;
+                }
+                if (livePositions.contains(Level.blockHash(x, y, z))) {
+                    continue;
+                }
+                if (this.getBlockId(x & 15, y, z & 15) == 0) {
+                    continue;
+                }
+                kept.add(tag);
             }
-            int x = tag.getInt("x");
-            int y = tag.getInt("y");
-            int z = tag.getInt("z");
-            // BaseChunk.getBlockId indexes sections directly, so negative y would throw instead of
-            // clamping; block entities from another dimension must be dropped before the lookup.
-            if (y < minY || y > maxY) {
-                continue;
-            }
-            if (livePositions.contains(Level.blockHash(x, y, z))) {
-                continue;
-            }
-            if (this.getBlockId(x & 15, y, z & 15) == 0) {
-                continue;
-            }
-            kept.add(tag);
         }
+        this.appendBannerEntities(kept, minY, maxY);
         list.setAll(kept);
         return list;
+    }
+
+    /**
+     * Writes the live banners back as Java block entities, carrying the pattern layers that only
+     * exist in Nukkit's block entity. Stored Java entries at these positions were filtered out
+     * above, so this replaces them instead of duplicating them.
+     * <p>
+     * 把活动旗帜写回 Java 方块实体，并带上只存在于 Nukkit 方块实体里的图案层。上面已过滤掉这些
+     * 位置上的原 Java 条目，所以这里是替换而不是重复。
+     */
+    private static boolean exportsToJava(BlockEntity blockEntity) {
+        return blockEntity instanceof BlockEntityBanner || blockEntity instanceof BlockEntityBed;
+    }
+
+    private void appendBannerEntities(List<CompoundTag> kept, int minY, int maxY) {
+        for (BlockEntity blockEntity : this.getBlockEntities().values()) {
+            if (!(blockEntity instanceof BlockEntityBanner banner) || banner.closed) {
+                continue;
+            }
+            int x = banner.getFloorX();
+            int y = banner.getFloorY();
+            int z = banner.getFloorZ();
+            int blockId = y < minY || y > maxY ? 0 : this.getBlockId(x & 0x0f, y, z & 0x0f);
+            if (blockId != BlockID.STANDING_BANNER && blockId != BlockID.WALL_BANNER) {
+                continue;
+            }
+            CompoundTag entry = new CompoundTag()
+                    .putString("id", "minecraft:banner")
+                    .putInt("x", x)
+                    .putInt("y", y)
+                    .putInt("z", z);
+            ListTag<CompoundTag> patterns = BannerMapping.toJavaPatterns(
+                    banner.namedTag.getList("Patterns", CompoundTag.class));
+            if (patterns.size() > 0) {
+                entry.putList(patterns);
+            }
+            if (banner.namedTag.contains("CustomName")) {
+                entry.put("CustomName", banner.namedTag.get("CustomName"));
+            }
+            kept.add(entry);
+        }
     }
 
     /**
@@ -471,6 +631,7 @@ public class Chunk extends BaseChunk {
         }
         ListTag<CompoundTag> entities = sidecar.getList("Entities", CompoundTag.class);
         this.NBTentities = entities.size() == 0 ? null : new ArrayList<>(entities.getAll());
+        this.javaEntitiesHandled = sidecar.getBoolean("JeEntitiesHandled");
         ListTag<CompoundTag> tiles = sidecar.getList("TileEntities", CompoundTag.class);
         this.NBTtiles = tiles.size() == 0 ? null : new ArrayList<>(tiles.getAll());
         ListTag<CompoundTag> ticks = sidecar.getList("TileTicks", CompoundTag.class);
@@ -705,8 +866,18 @@ public class Chunk extends BaseChunk {
             if (!(section instanceof ChunkSection anvilSection)) {
                 continue;
             }
-            this.collectSectionBiomes(i - sectionOffset, biomeCells);
-            sectionsTag.add(anvilSection.toNbt(mapper, biomeCells, neighborhood, DATA_VERSION));
+            int sectionY = i - sectionOffset;
+            this.collectSectionBiomes(sectionY, biomeCells);
+            Map<Integer, JeBlockState> overrides = this.pottedPlantsOfSection(sectionY);
+            Map<Integer, JeBlockState> beds = this.bedStatesOfSection(sectionY);
+            Map<Integer, JeBlockState> banners = this.bannerStatesOfSection(sectionY);
+            if (!beds.isEmpty() || !banners.isEmpty()) {
+                Map<Integer, JeBlockState> merged = new HashMap<>(overrides);
+                merged.putAll(beds);
+                merged.putAll(banners);
+                overrides = merged;
+            }
+            sectionsTag.add(anvilSection.toNbt(mapper, biomeCells, neighborhood, DATA_VERSION, overrides));
         }
         root.putList(sectionsTag);
 
@@ -728,6 +899,544 @@ public class Chunk extends BaseChunk {
 
         root.putCompound(SIDECAR, this.buildSidecar());
         return root;
+    }
+
+    /**
+     * Turns the pot contents read from Java palettes into FlowerPot block entity NBT. Only NBT is
+     * built here, so this can stay on the chunk decode thread; the block entities themselves are
+     * created by {@link BaseFullChunk#initChunk()} on the main thread.
+     * <p>
+     * 把从 Java 调色板读到的盆内植物转成 FlowerPot 方块实体 NBT。这里只构造 NBT，可以留在区块解码
+     * 线程；方块实体本身由主线程的 {@link BaseFullChunk#initChunk()} 创建。
+     */
+    private void addFlowerPotTiles() {
+        DimensionData dimension = dimensionOf(this.provider);
+        List<CompoundTag> synthesized = this.synthesizeFlowerPotTiles(dimension, this.occupiedTileHashes(dimension));
+        if (synthesized.isEmpty()) {
+            return;
+        }
+        if (this.NBTtiles == null) {
+            this.NBTtiles = new ArrayList<>();
+        }
+        this.NBTtiles.addAll(synthesized);
+    }
+
+    /**
+     * Turns raw Java container entries into Nukkit block entity NBT. Only container types whose
+     * items survive conversion are instantiated; loot-table-only containers and unsupported types
+     * stay in the raw list and keep their Java data.
+     * <p>
+     * 把 Java 容器条目转成 Nukkit 方块实体 NBT。只有物品能转换的容器类型会实例化；仅有战利品表或
+     * 不支持的类型继续留在原始列表，Java 数据不丢。
+     */
+    private void addJeContainerTiles() {
+        if (this.jeBlockEntities == null || this.jeBlockEntities.isEmpty()) {
+            return;
+        }
+        DimensionData dimension = dimensionOf(this.provider);
+        Set<Long> occupied = this.occupiedTileHashes(dimension);
+        int added = 0;
+        for (CompoundTag raw : this.jeBlockEntities) {
+            if (added >= MAX_SYNTHESIZED_CONTAINERS) {
+                log.warn("[anvil] chunk {},{}: more than {} Java containers, keeping the rest raw",
+                        this.getX(), this.getZ(), MAX_SYNTHESIZED_CONTAINERS);
+                break;
+            }
+            CompoundTag tile = JeBlockEntityMapping.toNukkitContainer(raw);
+            if (tile == null) {
+                continue;
+            }
+            int x = tile.getInt("x");
+            int y = tile.getInt("y");
+            int z = tile.getInt("z");
+            if ((x >> 4) != this.getX() || (z >> 4) != this.getZ()
+                    || y < dimension.getMinHeight() || y > dimension.getMaxHeight()
+                    || this.getBlockId(x & 0x0f, y, z & 0x0f) == 0
+                    || !occupied.add(Level.blockHash(x, y, z, dimension))) {
+                continue;
+            }
+            if (this.NBTtiles == null) {
+                this.NBTtiles = new ArrayList<>();
+            }
+            this.NBTtiles.add(tile);
+            added++;
+        }
+    }
+
+    /** Positions already owned by a Nukkit tile, so a sidecar FlowerPot is never duplicated. */
+    private Set<Long> occupiedTileHashes(DimensionData dimension) {
+        Set<Long> occupied = new HashSet<>();
+        if (this.NBTtiles == null) {
+            return occupied;
+        }
+        for (CompoundTag tile : this.NBTtiles) {
+            if (tile.containsInt("x") && tile.containsInt("y") && tile.containsInt("z")) {
+                occupied.add(Level.blockHash(tile.getInt("x"), tile.getInt("y"), tile.getInt("z"), dimension));
+            }
+        }
+        return occupied;
+    }
+
+    /** One FlowerPot tile per potted cell; empty or unknown plants keep item 0. */
+    private List<CompoundTag> synthesizeFlowerPotTiles(DimensionData dimension, Set<Long> occupied) {
+        List<CompoundTag> synthesized = new ArrayList<>();
+        boolean warned = false;
+        int sectionOffset = this.getSectionOffset();
+        for (int i = 0; i < this.sections.length; i++) {
+            if (!(this.sections[i] instanceof ChunkSection section)) {
+                continue;
+            }
+            int sectionY = i - sectionOffset;
+            for (Map.Entry<Integer, String> plant : section.getPottedPlants().entrySet()) {
+                int cell = plant.getKey();
+                int x = (this.getX() << 4) | ((cell >> 8) & 0x0f);
+                int y = (sectionY << 4) | (cell & 0x0f);
+                int z = (this.getZ() << 4) | ((cell >> 4) & 0x0f);
+                // Four-argument hash: the deprecated three-argument overload rejects this dimension's y range.
+                if (!occupied.add(Level.blockHash(x, y, z, dimension))) {
+                    continue;
+                }
+                if (synthesized.size() >= MAX_SYNTHESIZED_FLOWER_POTS) {
+                    warned = this.warnFlowerPotCap(warned);
+                    continue;
+                }
+                synthesized.add(flowerPotTile(x, y, z, plant.getValue()));
+            }
+        }
+        return synthesized;
+    }
+
+    private boolean warnFlowerPotCap(boolean warned) {
+        if (!warned) {
+            log.warn("[anvil] chunk {},{}: more than {} potted plants, keeping the pots only",
+                    this.getX(), this.getZ(), MAX_SYNTHESIZED_FLOWER_POTS);
+        }
+        return true;
+    }
+
+    private static CompoundTag flowerPotTile(int x, int y, int z, String plant) {
+        int[] legacy = PottedPlantMapping.EMPTY.equals(plant) ? null : PottedPlantMapping.toLegacyItem(plant);
+        return new CompoundTag()
+                .putString("id", BlockEntity.FLOWER_POT)
+                .putInt("x", x)
+                .putInt("y", y)
+                .putInt("z", z)
+                .putShort("item", legacy == null ? 0 : legacy[0])
+                .putInt("data", legacy == null ? 0 : legacy[1]);
+    }
+
+    /**
+     * Java potted states for one section. An initialized chunk reads its live FlowerPot block
+     * entities; a chunk that was decoded but never initialized (the save path can reach one
+     * through {@code RegionLoader.writeChunk}) still has only the decode map, which cannot be stale
+     * because nothing has touched the chunk's blocks yet.
+     * <p>
+     * 某 section 的 Java 花盆状态。已初始化的区块读活动的 FlowerPot 方块实体；已解码但未初始化的
+     * 区块（保存路径可能经 {@code RegionLoader.writeChunk} 到达）只有解码表，而它在区块尚未挂到
+     * Level 前不可能过期。
+     */
+    private Map<Integer, JeBlockState> pottedPlantsOfSection(int sectionY) {
+        if (!this.isInitialized()) {
+            return this.decodedPottedPlants(sectionY);
+        }
+        Map<Integer, JeBlockState> plants = null;
+        for (BlockEntity blockEntity : this.getBlockEntitiesOfSection(sectionY)) {
+            if (!(blockEntity instanceof BlockEntityFlowerPot flowerPot)) {
+                continue;
+            }
+            int x = flowerPot.getFloorX();
+            int y = flowerPot.getFloorY();
+            int z = flowerPot.getFloorZ();
+            if (this.getBlockId(x & 0x0f, y, z & 0x0f) != BlockID.FLOWER_POT_BLOCK) {
+                continue;
+            }
+            JeBlockState state = PottedPlantMapping.toJavaState(flowerPot.namedTag.getShort("item"),
+                    flowerPot.namedTag.getInt("data"));
+            if (state == null) {
+                continue;
+            }
+            if (plants == null) {
+                plants = new HashMap<>();
+            }
+            plants.put(ChunkSection.cellIndex(x & 0x0f, y & 0x0f, z & 0x0f), state);
+        }
+        return plants == null ? Collections.emptyMap() : plants;
+    }
+
+    /**
+     * Potted states read at decode time; empty pots are written from the block itself.
+     * <p>
+     * 解码期读到的盆内植物状态；空盆由方块本身写出。
+     */
+    private Map<Integer, JeBlockState> decodedPottedPlants(int sectionY) {
+        int index = sectionY + this.getSectionOffset();
+        if (index < 0 || index >= this.sections.length
+                || !(this.sections[index] instanceof ChunkSection section)) {
+            return Collections.emptyMap();
+        }
+        Map<Integer, String> decoded = section.getPottedPlants();
+        if (decoded.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<Integer, JeBlockState> plants = new HashMap<>();
+        for (Map.Entry<Integer, String> plant : decoded.entrySet()) {
+            if (PottedPlantMapping.EMPTY.equals(plant.getValue())) {
+                continue;
+            }
+            // The decode map holds Bedrock item names; the palette needs the Java potted_* block.
+            int[] legacy = PottedPlantMapping.toLegacyItem(plant.getValue());
+            JeBlockState state = legacy == null ? null
+                    : PottedPlantMapping.toJavaState(legacy[0], legacy[1]);
+            if (state != null) {
+                plants.put(plant.getKey(), state);
+            }
+        }
+        return plants.isEmpty() ? Collections.emptyMap() : plants;
+    }
+
+    /**
+     * Turns colored bed names read from Java palettes into Bed block entity NBT, so the Bedrock
+     * client renders the same color. The block itself is the shared {@code bed} block.
+     * <p>
+     * 把从 Java 调色板读到的彩色床名转成 Bed 方块实体 NBT，让 Bedrock 客户端渲染相同颜色。
+     * 方块本身是共享的 {@code bed}。
+     */
+    private void addSynthesizedBedTiles() {
+        DimensionData dimension = dimensionOf(this.provider);
+        Set<Long> occupied = this.occupiedTileHashes(dimension);
+        List<CompoundTag> synthesized = new ArrayList<>();
+        boolean warned = false;
+        int sectionOffset = this.getSectionOffset();
+        for (int i = 0; i < this.sections.length; i++) {
+            if (!(this.sections[i] instanceof ChunkSection section)) {
+                continue;
+            }
+            int sectionY = i - sectionOffset;
+            for (Map.Entry<Integer, String> entry : section.getBedColors().entrySet()) {
+                int cell = entry.getKey();
+                int x = (this.getX() << 4) | ((cell >> 8) & 0x0f);
+                int y = (sectionY << 4) | (cell & 0x0f);
+                int z = (this.getZ() << 4) | ((cell >> 4) & 0x0f);
+                if (!occupied.add(Level.blockHash(x, y, z, dimension))) {
+                    continue;
+                }
+                if (synthesized.size() >= MAX_SYNTHESIZED_BEDS) {
+                    warned = this.warnBedCap(warned);
+                    continue;
+                }
+                CompoundTag tile = bedTile(x, y, z, entry.getValue());
+                if (tile != null) {
+                    synthesized.add(tile);
+                }
+            }
+        }
+        if (synthesized.isEmpty()) {
+            return;
+        }
+        if (this.NBTtiles == null) {
+            this.NBTtiles = new ArrayList<>();
+        }
+        this.NBTtiles.addAll(synthesized);
+    }
+
+    private boolean warnBedCap(boolean warned) {
+        if (!warned) {
+            log.warn("[anvil] chunk {},{}: more than {} colored beds, keeping the blocks only",
+                    this.getX(), this.getZ(), MAX_SYNTHESIZED_BEDS);
+        }
+        return true;
+    }
+
+    private static CompoundTag bedTile(int x, int y, int z, String color) {
+        int data = bedColorData(color);
+        if (data < 0) {
+            return null;
+        }
+        return new CompoundTag()
+                .putString("id", BlockEntity.BED)
+                .putInt("x", x)
+                .putInt("y", y)
+                .putInt("z", z)
+                .putByte("color", data);
+    }
+
+    /** Java bed states for one section, read from live Bed block entities or the decode map. */
+    private Map<Integer, JeBlockState> bedStatesOfSection(int sectionY) {
+        if (!this.isInitialized()) {
+            return this.decodedBedStates(sectionY);
+        }
+        JeBlockMapper mapper = JeBlockMapper.get();
+        Map<Integer, JeBlockState> beds = null;
+        for (BlockEntity blockEntity : this.getBlockEntitiesOfSection(sectionY)) {
+            if (!(blockEntity instanceof BlockEntityBed bed)) {
+                continue;
+            }
+            int x = bed.getFloorX();
+            int y = bed.getFloorY();
+            int z = bed.getFloorZ();
+            if (this.getBlockId(x & 0x0f, y, z & 0x0f) != BlockID.BED_BLOCK) {
+                continue;
+            }
+            JeBlockState state = bedJavaState(x, y, z, bedColorName(bed.color), mapper);
+            if (state == null) {
+                continue;
+            }
+            if (beds == null) {
+                beds = new HashMap<>();
+            }
+            beds.put(ChunkSection.cellIndex(x & 0x0f, y & 0x0f, z & 0x0f), state);
+        }
+        return beds == null ? Collections.emptyMap() : beds;
+    }
+
+    private Map<Integer, JeBlockState> decodedBedStates(int sectionY) {
+        int index = sectionY + this.getSectionOffset();
+        if (index < 0 || index >= this.sections.length
+                || !(this.sections[index] instanceof ChunkSection section)) {
+            return Collections.emptyMap();
+        }
+        Map<Integer, String> decoded = section.getBedColors();
+        if (decoded.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        JeBlockMapper mapper = JeBlockMapper.get();
+        Map<Integer, JeBlockState> beds = new HashMap<>();
+        for (Map.Entry<Integer, String> entry : decoded.entrySet()) {
+            int cell = entry.getKey();
+            int x = (this.getX() << 4) | ((cell >> 8) & 0x0f);
+            int y = (sectionY << 4) | (cell & 0x0f);
+            int z = (this.getZ() << 4) | ((cell >> 4) & 0x0f);
+            JeBlockState state = bedJavaState(x, y, z, entry.getValue(), mapper);
+            if (state != null) {
+                beds.put(cell, state);
+            }
+        }
+        return beds.isEmpty() ? Collections.emptyMap() : beds;
+    }
+
+    private JeBlockState bedJavaState(int x, int y, int z, String color, JeBlockMapper mapper) {
+        if (color == null) {
+            return null;
+        }
+        JeBlockState state = mapper.toJava(this.getFullBlock(x & 0x0f, y, z & 0x0f));
+        // straw_bed is its own Bedrock block and must keep its name.
+        // straw_bed 有自己的 Bedrock 方块，必须保留原名。
+        if (!state.getName().endsWith("_bed") || "minecraft:straw_bed".equals(state.getName())) {
+            return null;
+        }
+        return new JeBlockState("minecraft:" + color + "_bed", state.getProperties());
+    }
+
+    private static int bedColorData(String color) {
+        return BED_COLOR_DATA.getOrDefault(color, -1);
+    }
+
+    private static String bedColorName(int woolData) {
+        return DyeColor.getByWoolData(woolData).getName().toLowerCase(Locale.ROOT).replace(' ', '_');
+    }
+
+    /**
+     * Turns colored banner names read from Java palettes into Banner block entity NBT, so the
+     * Bedrock client renders the same color and keeps the Java pattern layers. The block itself is
+     * the shared {@code standing_banner}/{@code wall_banner}.
+     * <p>
+     * 把从 Java 调色板读到的彩色旗帜名转成 Banner 方块实体 NBT，让 Bedrock 客户端渲染相同颜色并
+     * 保留 Java 图案层。方块本身是共享的 {@code standing_banner}/{@code wall_banner}。
+     */
+    private void addSynthesizedBannerTiles() {
+        DimensionData dimension = dimensionOf(this.provider);
+        Set<Long> occupied = this.occupiedTileHashes(dimension);
+        List<CompoundTag> synthesized = new ArrayList<>();
+        boolean warned = false;
+        int sectionOffset = this.getSectionOffset();
+        for (int i = 0; i < this.sections.length; i++) {
+            if (!(this.sections[i] instanceof ChunkSection section)) {
+                continue;
+            }
+            int sectionY = i - sectionOffset;
+            for (Map.Entry<Integer, String> entry : section.getBannerColors().entrySet()) {
+                int cell = entry.getKey();
+                int x = (this.getX() << 4) | ((cell >> 8) & 0x0f);
+                int y = (sectionY << 4) | (cell & 0x0f);
+                int z = (this.getZ() << 4) | ((cell >> 4) & 0x0f);
+                if (!occupied.add(Level.blockHash(x, y, z, dimension))) {
+                    continue;
+                }
+                if (synthesized.size() >= MAX_SYNTHESIZED_BANNERS) {
+                    warned = this.warnBannerCap(warned);
+                    continue;
+                }
+                CompoundTag tile = new BannerCell(x, y, z, entry.getValue(),
+                        this.storedBannerAt(x, y, z)).toTile();
+                if (tile != null) {
+                    synthesized.add(tile);
+                }
+            }
+        }
+        if (synthesized.isEmpty()) {
+            return;
+        }
+        if (this.NBTtiles == null) {
+            this.NBTtiles = new ArrayList<>();
+        }
+        this.NBTtiles.addAll(synthesized);
+    }
+
+    private boolean warnBannerCap(boolean warned) {
+        if (!warned) {
+            log.warn("[anvil] chunk {},{}: more than {} colored banners, keeping the blocks only",
+                    this.getX(), this.getZ(), MAX_SYNTHESIZED_BANNERS);
+        }
+        return true;
+    }
+
+    /** One banner cell to synthesize: world position, dye color and stored Nukkit-shaped banner NBT. */
+    private record BannerCell(int x, int y, int z, String color, CompoundTag stored) {
+
+        CompoundTag toTile() {
+            DyeColor dye = BannerMapping.dyeColor(this.color);
+            if (dye == null) {
+                return null;
+            }
+            CompoundTag tile = new CompoundTag()
+                    .putString("id", BlockEntity.BANNER)
+                    .putInt("x", this.x)
+                    .putInt("y", this.y)
+                    .putInt("z", this.z)
+                    .putInt("Base", dye.getDyeData() & 0x0f)
+                    .putByte("color", dye.getWoolData())
+                    .putList(this.stored == null ? new ListTag<>("Patterns")
+                            : this.stored.getList("Patterns", CompoundTag.class));
+            // Nukkit does not model the banner name, but the tag survives in the block entity and is
+            // copied back on save instead of being dropped.
+            // Nukkit 不建模旗帜自定义名，但标签留在方块实体里，保存时原样写回而不是丢弃。
+            if (this.stored != null && this.stored.contains("CustomName")) {
+                tile.put("CustomName", this.stored.get("CustomName"));
+            }
+            return tile;
+        }
+    }
+
+    /**
+     * Stored banner data at this position in Nukkit's own shape, or null. Root-level Java entities
+     * use the 1.20.5+ {@code patterns} schema, while pre-1.18 tiles already store Nukkit's
+     * {@code Patterns} codes.
+     * <p>
+     * 该位置已存的旗帜数据，统一成 Nukkit 自己的格式；根级 Java 实体用 1.20.5+ 的
+     * {@code patterns} 结构，1.18 以前的方块实体已经就是 Nukkit 的 {@code Patterns} 代码。
+     */
+    private CompoundTag storedBannerAt(int x, int y, int z) {
+        DimensionData dimension = dimensionOf(this.provider);
+        long position = Level.blockHash(x, y, z, dimension);
+        CompoundTag modern = findStoredBanner(this.jeBlockEntities, position, dimension);
+        if (modern != null) {
+            CompoundTag stored = new CompoundTag();
+            // 1.20.5 renamed Patterns/Pattern to patterns/pattern and switched to namespaced ids;
+            // older root-level chunks still carry Nukkit's short codes.
+            ListTag<CompoundTag> modernPatterns = modern.getList("patterns", CompoundTag.class);
+            ListTag<CompoundTag> patterns = modernPatterns.size() > 0
+                    ? BannerMapping.toBedrockPatterns(modernPatterns)
+                    : modern.getList("Patterns", CompoundTag.class);
+            if (patterns.size() > 0) {
+                stored.putList(patterns);
+            }
+            if (modern.contains("CustomName")) {
+                stored.put("CustomName", modern.get("CustomName"));
+            }
+            return stored;
+        }
+        return findStoredBanner(this.legacyTiles, position, dimension);
+    }
+
+    private static CompoundTag findStoredBanner(List<CompoundTag> source, long position, DimensionData dimension) {
+        if (source == null) {
+            return null;
+        }
+        for (CompoundTag tag : source) {
+            if ("minecraft:banner".equals(tag.getString("id"))
+                    && Level.blockHash(tag.getInt("x"), tag.getInt("y"), tag.getInt("z"), dimension) == position) {
+                return tag;
+            }
+        }
+        return null;
+    }
+
+    /** Java banner states for one section, read from live Banner block entities or the decode map. */
+    private Map<Integer, JeBlockState> bannerStatesOfSection(int sectionY) {
+        if (!this.isInitialized()) {
+            return this.decodedBannerStates(sectionY);
+        }
+        JeBlockMapper mapper = JeBlockMapper.get();
+        Map<Integer, JeBlockState> banners = null;
+        for (BlockEntity blockEntity : this.getBlockEntitiesOfSection(sectionY)) {
+            if (!(blockEntity instanceof BlockEntityBanner banner)) {
+                continue;
+            }
+            int x = banner.getFloorX();
+            int y = banner.getFloorY();
+            int z = banner.getFloorZ();
+            int blockId = this.getBlockId(x & 0x0f, y, z & 0x0f);
+            if (blockId != BlockID.STANDING_BANNER && blockId != BlockID.WALL_BANNER) {
+                continue;
+            }
+            JeBlockState state = bannerJavaState(x, y, z, bannerColorName(banner), mapper);
+            if (state == null) {
+                continue;
+            }
+            if (banners == null) {
+                banners = new HashMap<>();
+            }
+            banners.put(ChunkSection.cellIndex(x & 0x0f, y & 0x0f, z & 0x0f), state);
+        }
+        return banners == null ? Collections.emptyMap() : banners;
+    }
+
+    private Map<Integer, JeBlockState> decodedBannerStates(int sectionY) {
+        int index = sectionY + this.getSectionOffset();
+        if (index < 0 || index >= this.sections.length
+                || !(this.sections[index] instanceof ChunkSection section)) {
+            return Collections.emptyMap();
+        }
+        Map<Integer, String> decoded = section.getBannerColors();
+        if (decoded.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        JeBlockMapper mapper = JeBlockMapper.get();
+        Map<Integer, JeBlockState> banners = new HashMap<>();
+        for (Map.Entry<Integer, String> entry : decoded.entrySet()) {
+            int cell = entry.getKey();
+            int x = (this.getX() << 4) | ((cell >> 8) & 0x0f);
+            int y = (sectionY << 4) | (cell & 0x0f);
+            int z = (this.getZ() << 4) | ((cell >> 4) & 0x0f);
+            JeBlockState state = bannerJavaState(x, y, z, entry.getValue(), mapper);
+            if (state != null) {
+                banners.put(cell, state);
+            }
+        }
+        return banners.isEmpty() ? Collections.emptyMap() : banners;
+    }
+
+    private JeBlockState bannerJavaState(int x, int y, int z, String color, JeBlockMapper mapper) {
+        if (color == null) {
+            return null;
+        }
+        JeBlockState state = mapper.toJava(this.getFullBlock(x & 0x0f, y, z & 0x0f));
+        String name = state.getName();
+        if (name.endsWith("_wall_banner")) {
+            return new JeBlockState("minecraft:" + color + "_wall_banner", state.getProperties());
+        }
+        if (!name.endsWith("_banner")) {
+            return null;
+        }
+        return new JeBlockState("minecraft:" + color + "_banner", state.getProperties());
+    }
+
+    /** Banner color from {@code Base} (dye data), falling back to the legacy {@code color} byte. */
+    private static String bannerColorName(BlockEntityBanner banner) {
+        DyeColor color = banner.namedTag.contains("Base")
+                ? DyeColor.getByDyeData(banner.namedTag.getInt("Base") & 0x0f)
+                : DyeColor.getByWoolData(banner.color);
+        return color == null ? null : BannerMapping.colorName(color);
     }
 
     /**
@@ -834,6 +1543,11 @@ public class Chunk extends BaseChunk {
             entities.add(preserved);
         }
         sidecar.putList(entities);
+        if (this.javaEntitiesHandled) {
+            // Marks an empty live list too: without it, a dead last mob would re-import the Java
+            // entity on the next load and respawn.
+            sidecar.putBoolean("JeEntitiesHandled", true);
+        }
 
         ListTag<CompoundTag> tiles = new ListTag<>("TileEntities");
         for (BlockEntity blockEntity : this.getBlockEntities().values()) {

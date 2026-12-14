@@ -61,7 +61,7 @@ public class RegionLoader extends BaseRegionLoader {
 
     public RegionLoader(LevelProvider level, int regionX, int regionZ) throws IOException {
         super(level, regionX, regionZ, "mca");
-        String key = new File(level.getPath() + "region/r." + regionX + "." + regionZ + ".mca")
+        String key = new File(level.getRegionPath() + "region/r." + regionX + "." + regionZ + ".mca")
                 .getAbsolutePath();
         this.unreadableChunks = UNREADABLE_REGIONS.computeIfAbsent(key, ignored -> ConcurrentHashMap.newKeySet());
     }
@@ -167,7 +167,7 @@ public class RegionLoader extends BaseRegionLoader {
         }
     }
 
-    private static byte[] decompress(byte version, byte[] data) throws IOException {
+    static byte[] decompress(byte version, byte[] data) throws IOException {
         return switch (version) {
             case COMPRESSION_GZIP -> inflateGzip(data);
             case COMPRESSION_ZLIB -> Zlib.inflate(data);
@@ -301,7 +301,7 @@ public class RegionLoader extends BaseRegionLoader {
     private File getExternalChunkFile(int x, int z) {
         int chunkX = (this.x << 5) | (x & 0x1f);
         int chunkZ = (this.z << 5) | (z & 0x1f);
-        return new File(this.levelProvider.getPath() + "region/", "c." + chunkX + "." + chunkZ + ".mcc");
+        return new File(this.levelProvider.getRegionPath() + "region/", "c." + chunkX + "." + chunkZ + ".mcc");
     }
 
     private byte[] readExternalChunk(int x, int z) {

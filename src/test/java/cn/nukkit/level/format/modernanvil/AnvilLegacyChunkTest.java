@@ -187,6 +187,54 @@ class AnvilLegacyChunkTest {
                 .getCompound("minecraft:stronghold").getString("id"));
     }
 
+    @Test
+    void one13StoneSlabIsRenamedToSmoothBeforeMapping() {
+        // 1.13's stone_slab is the smooth stone slab; 1.14 changed the name's meaning.
+        // 1.13 的 stone_slab 是平滑石台阶；1.14 改变了这个名字的含义。
+        JeBlockState slab = new JeBlockState("minecraft:stone_slab",
+                java.util.Map.of("type", "bottom", "waterlogged", "false"));
+        JeBlockState[] palette = {JeBlockState.AIR, slab};
+        int[] entries = new int[CELLS];
+        Arrays.fill(entries, 1);
+
+        ChunkSection section = ChunkSection.fromLegacyNbt(sectionNbt(0, palette, encodeSpanned(entries, 4)),
+                JeBlockMapper.get(), true, new int[ChunkSection.BIOME_CELLS], 1631);
+
+        int expected = JeBlockMapper.get().toFullId(new JeBlockState("minecraft:smooth_stone_slab",
+                java.util.Map.of("type", "bottom", "waterlogged", "false")));
+        assertEquals(expected, section.getFullBlock(0, 0, 0));
+    }
+
+    @Test
+    void modernStoneSlabKeepsItsName() {
+        JeBlockState slab = new JeBlockState("minecraft:stone_slab",
+                java.util.Map.of("type", "bottom", "waterlogged", "false"));
+        JeBlockState[] palette = {JeBlockState.AIR, slab};
+        int[] entries = new int[CELLS];
+        Arrays.fill(entries, 1);
+
+        ChunkSection section = ChunkSection.fromLegacyNbt(sectionNbt(0, palette, encodeSpanned(entries, 4)),
+                JeBlockMapper.get(), true, new int[ChunkSection.BIOME_CELLS], 5136);
+
+        assertEquals(JeBlockMapper.get().toFullId(slab), section.getFullBlock(0, 0, 0));
+    }
+
+    @Test
+    void one14SnapshotStoneSlabAlreadyUsesTheNewName() {
+        // Datafixer schema 1802 is where the rename happens; later snapshot chunks need no change.
+        // datafixer schema 1802 才开始改名；之后的快照区块不需要再改。
+        JeBlockState slab = new JeBlockState("minecraft:stone_slab",
+                java.util.Map.of("type", "bottom", "waterlogged", "false"));
+        JeBlockState[] palette = {JeBlockState.AIR, slab};
+        int[] entries = new int[CELLS];
+        Arrays.fill(entries, 1);
+
+        ChunkSection section = ChunkSection.fromLegacyNbt(sectionNbt(0, palette, encodeSpanned(entries, 4)),
+                JeBlockMapper.get(), true, new int[ChunkSection.BIOME_CELLS], 1900);
+
+        assertEquals(JeBlockMapper.get().toFullId(slab), section.getFullBlock(0, 0, 0));
+    }
+
     private static CompoundTag sectionNbt(int y, JeBlockState[] palette, long[] data) {
         CompoundTag section = new CompoundTag().putByte("Y", y);
         ListTag<CompoundTag> paletteTag = new ListTag<>("Palette");

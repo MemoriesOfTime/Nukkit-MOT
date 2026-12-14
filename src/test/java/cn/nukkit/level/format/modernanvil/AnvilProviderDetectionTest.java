@@ -2,6 +2,7 @@ package cn.nukkit.level.format.modernanvil;
 
 import cn.nukkit.level.format.LevelProviderManager;
 import cn.nukkit.level.format.anvil.Anvil;
+import cn.nukkit.level.format.leveldb.LevelDBProvider;
 import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.CompoundTag;
 import org.junit.jupiter.api.Test;
@@ -117,5 +118,54 @@ class AnvilProviderDetectionTest {
         String path = world(-1);
         assertFalse(ModernAnvil.isValid(path));
         assertTrue(Anvil.isValid(path));
+    }
+
+    @Test
+    void twentySixOneDimensionsLayoutBelongsToTheModernProvider() throws Exception {
+        String path = dimensionsWorld("minecraft/overworld", 5136);
+        assertTrue(ModernAnvil.isValid(path));
+        assertFalse(Anvil.isValid(path));
+        LevelProviderManager.addProvider(null, Anvil.class);
+        LevelProviderManager.addProvider(null, ModernAnvil.class);
+        assertEquals(ModernAnvil.class, LevelProviderManager.getProvider(path));
+
+        ModernAnvil provider = new ModernAnvil(null, path);
+        assertEquals(path + "dimensions/minecraft/overworld/", provider.getRegionPath());
+    }
+
+    @Test
+    void nonVanillaDimensionDirectoriesAreNotAccepted() throws Exception {
+        String path = dimensionsWorld("custom/overworld", 5136);
+        assertFalse(ModernAnvil.isValid(path));
+    }
+
+    @Test
+    void staleRootRegionOrDbDoesNotStealTheModernDimensionsWorld() throws Exception {
+        String path = dimensionsWorld("minecraft/overworld", 5136);
+        Files.createDirectories(Path.of(path, "region"));
+        Files.createDirectories(Path.of(path, "db"));
+
+        assertFalse(Anvil.isValid(path));
+        assertFalse(LevelDBProvider.isValid(path));
+        assertTrue(ModernAnvil.isValid(path));
+    }
+
+    @Test
+    void externalChunkSidecarsDoNotInvalidateTheWorld() throws Exception {
+        String path = world(5136);
+        Files.write(Path.of(path, "region/c.0.0.mcc"), new byte[]{1, 2, 3});
+        assertTrue(ModernAnvil.isValid(path));
+    }
+
+    private String dimensionsWorld(String dimension, int dataVersion) throws Exception {
+        Path world = this.tempDir.resolve("dimensions" + dataVersion + dimension.hashCode());
+        Files.createDirectories(world.resolve("dimensions").resolve(dimension).resolve("region"));
+        CompoundTag data = new CompoundTag("Data")
+                .putString("LevelName", "test")
+                .putInt("DataVersion", dataVersion);
+        try (FileOutputStream out = new FileOutputStream(world.resolve("level.dat").toFile())) {
+            NBTIO.writeGZIPCompressed(new CompoundTag().putCompound("Data", data), out, ByteOrder.BIG_ENDIAN);
+        }
+        return world.toString() + "/";
     }
 }

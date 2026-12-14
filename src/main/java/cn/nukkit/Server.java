@@ -3257,7 +3257,8 @@ public class Server {
             return "leveldb folder present but provider rejected it";
         }
         File region = new File(dir, "region");
-        if (!region.isDirectory()) {
+        File dimensions = new File(dir, "dimensions/minecraft/overworld/region");
+        if (!region.isDirectory() && !dimensions.isDirectory()) {
             return "missing db/ or region/ data folder";
         }
         return "region folder present but no valid .mca files";
@@ -3340,6 +3341,13 @@ public class Server {
         File resolved = this.resolveLevelFile(name);
         String path = resolved.getPath() + '/';
         String folderName = resolved.getName();
+
+        // A Java Edition 26.1+ world is not a Nukkit world, but it shares level.dat. Never write a
+        // fresh LevelDB world over it when provider detection failed for any reason.
+        if (new File(resolved, "dimensions/minecraft/overworld/region").isDirectory()) {
+            log.error("Refusing to generate a new world over Java Edition world data at {}", path);
+            return false;
+        }
 
         Level level;
         try {

@@ -40,7 +40,11 @@ public final class JePropertyMapping {
         /** Bedrock string ↔ Java string, value preserved. */
         STRING,
         /** Bedrock string ↔ Java string through a value table (alternating be, je pairs). */
-        STRING_MAP
+        STRING_MAP,
+        /** Like {@link #SAME}, but the Bedrock side is an int tag (palette hashes include the type). */
+        INT_SAME,
+        /** Like {@link #ORDINAL}, but the Bedrock side is an int tag. */
+        INT_ORDINAL
     }
 
     private record Rule(String bedrockKey, String javaKey, Kind kind, String[] values, boolean reverse) {
@@ -168,6 +172,8 @@ public final class JePropertyMapping {
         // Bedrock spells these differently or keeps one block where Java splits by color.
         rename("minecraft:glow_frame", "minecraft:glow_item_frame");
         rename("minecraft:frog_spawn", "minecraft:frogspawn");
+        // Bedrock 1.26.70 keeps one TNT block under the underwater_tnt name; Java still writes tnt.
+        rename("minecraft:underwater_tnt", "minecraft:tnt");
         // Bedrock 26.x already spells the chain as iron_chain; Java 26.4 renamed chain -> iron_chain.
         rename("minecraft:moving_block", "minecraft:moving_piston");
         rename("minecraft:bed", "minecraft:white_bed");
@@ -217,6 +223,7 @@ public final class JePropertyMapping {
         rule("lit", "lit", Kind.FLAG);
         rule("output_lit_bit", "lit", Kind.FLAG, false);
         rule("extinguished", "extinguished", Kind.FLAG);
+        rule("explode_bit", "unstable", Kind.FLAG);
         rule("persistent_bit", "persistent", Kind.FLAG);
         rule("occupied_bit", "occupied", Kind.FLAG);
         rule("disarmed_bit", "disarmed", Kind.FLAG);
@@ -238,19 +245,19 @@ public final class JePropertyMapping {
         rule("rail_direction", "shape", Kind.ORDINAL, false, RAIL_SHAPES);
 
         // --- counters ---
-        rule("redstone_signal", "power", Kind.SAME);
-        rule("repeater_delay", "delay", Kind.SAME);
-        rule("age", "age", Kind.SAME);
+        rule("redstone_signal", "power", Kind.INT_SAME);
+        rule("repeater_delay", "delay", Kind.INT_SAME);
+        rule("age", "age", Kind.INT_SAME);
         rule("growth", "age", Kind.SAME, false);
         rule("age_bit", "stage", Kind.SAME);
-        rule("honey_level", "honey_level", Kind.SAME);
+        rule("honey_level", "honey_level", Kind.INT_SAME);
         rule("composter_fill_level", "level", Kind.SAME);
         rule("fill_level", "level", Kind.SAME, false);
         rule("liquid_depth", "level", Kind.SAME, false);
         rule("candles", "candles", Kind.SAME);
-        rule("bite_counter", "bites", Kind.SAME);
+        rule("bite_counter", "bites", Kind.INT_SAME);
         rule("turtle_egg_count", "eggs", Kind.SAME);
-        rule("moisturized_amount", "moisture", Kind.SAME);
+        rule("moisturized_amount", "moisture", Kind.INT_SAME);
         // sculk_sensor_phase is an int in Bedrock but an enum string in Java; see the block-aware
         // key handlers below.
         rule("respawn_anchor_charge", "charges", Kind.SAME);
@@ -290,6 +297,25 @@ public final class JePropertyMapping {
         rule("minecraft:connection_up", "up", Kind.FLAG, false);
         rule("minecraft:connection_down", "down", Kind.FLAG, false);
         rule("in_wall_bit", "in_wall", Kind.FLAG);
+        // 1.26.x states that Java stores under a different key or value set. Int-key states must be
+        // written back as int tags because the palette hash includes the tag type.
+        // 1.26.x 中 Java 用不同键/取值保存的状态；int 键必须写回 int tag，因为调色板哈希计入 tag 类型。
+        rule("stability", "distance", Kind.INT_SAME);
+        rule("brushed_progress", "dusted", Kind.INT_SAME);
+        rule("bottom", "bottom", Kind.FLAG);
+        rule("drag_down", "drag", Kind.FLAG);
+        rule("tip", "tip", Kind.FLAG);
+        rule("ominous", "ominous", Kind.FLAG);
+        ruleString("vault_state", "vault_state", true);
+        ruleString("orientation", "orientation", true);
+        rule("trial_spawner_state", "trial_spawner_state", Kind.INT_ORDINAL,
+                "inactive", "waiting_for_players", "active", "waiting_for_reward_ejection",
+                "ejecting_reward", "cooldown");
+        rule("powered_shelf_type", "side_chain", Kind.INT_ORDINAL,
+                "unconnected", "right", "center", "left");
+        ruleStringMap("structure_block_type", "mode",
+                "save", "save", "load", "load", "corner", "corner", "data", "data",
+                "invalid", "data", "export", "data");
     }
 
     /**
@@ -317,6 +343,37 @@ public final class JePropertyMapping {
         JAVA_LEGACY_NAMES.put("minecraft:sign", "minecraft:oak_sign");
         JAVA_LEGACY_NAMES.put("minecraft:wall_sign", "minecraft:oak_wall_sign");
         JAVA_LEGACY_NAMES.put("minecraft:wooden_door", "minecraft:oak_door");
+        // Snapshot-only spellings that the 1.15–1.17 datafixers renamed; none of them is a valid
+        // modern block name, so normalising them unconditionally is safe. Copper snapshot names are
+        // deliberately absent: weathered_copper_block existed with two different meanings.
+        // 仅快照使用的旧名，由 1.15–1.17 datafixer 改名；它们都不是现代方块名，可以无条件归一化。
+        // 铜的快照名故意不处理：weathered_copper_block 曾有两种含义。
+        JAVA_LEGACY_NAMES.put("minecraft:bee_hive", "minecraft:beehive");
+        JAVA_LEGACY_NAMES.put("minecraft:soul_fire_torch", "minecraft:soul_torch");
+        JAVA_LEGACY_NAMES.put("minecraft:soul_fire_wall_torch", "minecraft:soul_wall_torch");
+        JAVA_LEGACY_NAMES.put("minecraft:soul_fire_lantern", "minecraft:soul_lantern");
+        JAVA_LEGACY_NAMES.put("minecraft:warped_fungi", "minecraft:warped_fungus");
+        JAVA_LEGACY_NAMES.put("minecraft:crimson_fungi", "minecraft:crimson_fungus");
+        JAVA_LEGACY_NAMES.put("minecraft:cave_vines_head", "minecraft:cave_vines");
+        JAVA_LEGACY_NAMES.put("minecraft:cave_vines_body", "minecraft:cave_vines_plant");
+        JAVA_LEGACY_NAMES.put("minecraft:azalea_leaves_flowers", "minecraft:flowering_azalea_leaves");
+        JAVA_LEGACY_NAMES.put("minecraft:grimstone", "minecraft:deepslate");
+        JAVA_LEGACY_NAMES.put("minecraft:grimstone_slab", "minecraft:cobbled_deepslate_slab");
+        JAVA_LEGACY_NAMES.put("minecraft:grimstone_stairs", "minecraft:cobbled_deepslate_stairs");
+        JAVA_LEGACY_NAMES.put("minecraft:grimstone_wall", "minecraft:cobbled_deepslate_wall");
+        JAVA_LEGACY_NAMES.put("minecraft:polished_grimstone", "minecraft:polished_deepslate");
+        JAVA_LEGACY_NAMES.put("minecraft:polished_grimstone_slab", "minecraft:polished_deepslate_slab");
+        JAVA_LEGACY_NAMES.put("minecraft:polished_grimstone_stairs", "minecraft:polished_deepslate_stairs");
+        JAVA_LEGACY_NAMES.put("minecraft:polished_grimstone_wall", "minecraft:polished_deepslate_wall");
+        JAVA_LEGACY_NAMES.put("minecraft:grimstone_tiles", "minecraft:deepslate_tiles");
+        JAVA_LEGACY_NAMES.put("minecraft:grimstone_tile_slab", "minecraft:deepslate_tile_slab");
+        JAVA_LEGACY_NAMES.put("minecraft:grimstone_tile_stairs", "minecraft:deepslate_tile_stairs");
+        JAVA_LEGACY_NAMES.put("minecraft:grimstone_tile_wall", "minecraft:deepslate_tile_wall");
+        JAVA_LEGACY_NAMES.put("minecraft:grimstone_bricks", "minecraft:deepslate_bricks");
+        JAVA_LEGACY_NAMES.put("minecraft:grimstone_brick_slab", "minecraft:deepslate_brick_slab");
+        JAVA_LEGACY_NAMES.put("minecraft:grimstone_brick_stairs", "minecraft:deepslate_brick_stairs");
+        JAVA_LEGACY_NAMES.put("minecraft:grimstone_brick_wall", "minecraft:deepslate_brick_wall");
+        JAVA_LEGACY_NAMES.put("minecraft:chiseled_grimstone", "minecraft:chiseled_deepslate");
     }
 
     /** Maps a post-1.13 renamed Java block name onto its current name. */
@@ -460,6 +517,16 @@ public final class JePropertyMapping {
         // Bedrock has one hanging-sign block per wood type; the wall variant is a state of it.
         if (name.endsWith("_wall_hanging_sign")) {
             name = name.substring(0, name.length() - "_wall_hanging_sign".length()) + "_hanging_sign";
+        }
+        // Bedrock keeps one head/skull block per type; the wall variant is only the facing_direction
+        // state, so fold Java's "_wall_head"/"_wall_skull" suffix back onto the base block.
+        // Bedrock 每种头/头颅只有一个方块，墙挂变体仅由 facing_direction 表示，因此把 Java 的
+        // "_wall_head"/"_wall_skull" 后缀折回基础方块名。
+        if (name.endsWith("_wall_head")) {
+            name = name.substring(0, name.length() - "_wall_head".length()) + "_head";
+        }
+        if (name.endsWith("_wall_skull")) {
+            name = name.substring(0, name.length() - "_wall_skull".length()) + "_skull";
         }
         if (name.endsWith("_sign") && !name.endsWith("_wall_sign") && !name.endsWith("_hanging_sign")
                 && !name.endsWith("_standing_sign")
@@ -845,6 +912,11 @@ public final class JePropertyMapping {
                     // Bedrock's hanging bit decides which Java block (ceiling vs wall) is emitted.
                     return true;
                 }
+                if ("minecraft:suspicious_sand".equals(block) || "minecraft:suspicious_gravel".equals(block)) {
+                    // Bedrock has a hanging variant; Java has one block and no such property.
+                    // Bedrock 有悬挂变体；Java 只有一个方块，没有该属性。
+                    return true;
+                }
                 if (!isSpeleothem(block)) {
                     return false;
                 }
@@ -852,7 +924,39 @@ public final class JePropertyMapping {
                 return true;
             }
             case "growth" -> {
+                if ("minecraft:leaf_litter".equals(block)) {
+                    out.put("segment_amount", Integer.toString(Math.min(value + 1, 4)));
+                    return true;
+                }
+                if ("minecraft:pink_petals".equals(block) || "minecraft:wildflowers".equals(block)) {
+                    out.put("flower_amount", Integer.toString(Math.min(value + 1, 4)));
+                    return true;
+                }
+                if ("minecraft:sweet_berry_bush".equals(block)) {
+                    // Bedrock exposes growth 0..7; Java only has four age stages.
+                    // Bedrock 的 growth 为 0..7；Java 只有四个 age 阶段。
+                    out.put("age", Integer.toString(clamp(value, 0, 3)));
+                    return true;
+                }
                 return applyCropAge(block, value, out);
+            }
+            case "propagule_stage" -> {
+                if (!"minecraft:mangrove_propagule".equals(block)) {
+                    return false;
+                }
+                out.put("age", Integer.toString(clamp(value, 0, 4)));
+                return true;
+            }
+            case "books_stored" -> {
+                if (!"minecraft:chiseled_bookshelf".equals(block)) {
+                    return false;
+                }
+                // Six slot bits, LSB = slot 0.
+                // 六个槽位位，最低位是 slot 0。
+                for (int slot = 0; slot < 6; slot++) {
+                    out.put("slot_" + slot + "_occupied", (value & (1 << slot)) != 0 ? "true" : "false");
+                }
+                return true;
             }
             case "turtle_egg_count" -> {
                 if (!"minecraft:turtle_egg".equals(block)) {
@@ -1149,6 +1253,32 @@ public final class JePropertyMapping {
             }
             return name;
         }
+        // Bedrock keeps every head/skull type in one block: facing_direction 2..5 is a wall head,
+        // while 0/1 (ceiling/floor) has no Java wall counterpart and becomes the floor head.
+        // Bedrock 每种头只有一个方块：facing_direction 2..5 是墙挂头，0/1（天花板/地板）没有对应的
+        // Java 墙挂方块，按地板头处理。
+        if (isHeadBlock(javaName)) {
+            int direction = clamp(states.getInt("facing_direction"), 0, 5);
+            out.put("powered", "false");
+            if (direction >= 2) {
+                out.put("facing", FACING_6[direction]);
+                return wallHeadName(javaName);
+            }
+            out.remove("facing");
+            out.put("rotation", "0");
+            return javaName;
+        }
+        if ("minecraft:quartz_block".equals(bedrockName) || "minecraft:purpur_block".equals(bedrockName)) {
+            // Bedrock's legacy pillar form keeps the horizontal axis on the non-pillar block.
+            // Bedrock 的旧柱形表示把水平轴存在非柱形方块上。
+            String axis = states.getString("pillar_axis");
+            if ("x".equals(axis) || "z".equals(axis)) {
+                out.put("axis", axis);
+                return "minecraft:quartz_block".equals(bedrockName)
+                        ? "minecraft:quartz_pillar" : "minecraft:purpur_pillar";
+            }
+            out.remove("axis");
+        }
         // Bedrock keeps ceiling and wall hanging signs in one block; the hanging bit splits them.
         if (bedrockName.endsWith("_hanging_sign")) {
             if (states.getByte("hanging") != 0) {
@@ -1315,8 +1445,8 @@ public final class JePropertyMapping {
         int value = number(tag);
         switch (rule.kind) {
             case FLAG -> out.put(rule.javaKey, value != 0 ? "true" : "false");
-            case SAME -> out.put(rule.javaKey, Integer.toString(value));
-            case ORDINAL -> {
+            case SAME, INT_SAME -> out.put(rule.javaKey, Integer.toString(value));
+            case ORDINAL, INT_ORDINAL -> {
                 if (tag instanceof StringTag stringTag) {
                     // 1.21+ moved these states to string values; only spellings Java also uses pass through.
                     for (String candidate : rule.values) {
@@ -1357,6 +1487,26 @@ public final class JePropertyMapping {
      * @param bedrockStates target compound that receives Bedrock-typed values
      */
     static void toBedrock(String javaBlock, Map<String, String> javaProperties, CompoundTag bedrockStates) {
+        if (isHeadBlock(javaBlock)) {
+            putHeadToBedrock(javaBlock, javaProperties, bedrockStates);
+            return;
+        }
+        if ("minecraft:chiseled_bookshelf".equals(javaBlock)) {
+            // Bedrock keeps the six slots in one int bitmask and the facing in an int direction.
+            // Bedrock 用一个 int 位掩码保存六个槽位，朝向用 int direction。
+            int mask = 0;
+            for (int slot = 0; slot < 6; slot++) {
+                if (Boolean.parseBoolean(javaProperties.get("slot_" + slot + "_occupied"))) {
+                    mask |= 1 << slot;
+                }
+            }
+            bedrockStates.putInt("books_stored", mask);
+            String facing = javaProperties.get("facing");
+            if (facing != null) {
+                ordinalBackInt("direction", DOOR_FACING, facing, bedrockStates);
+            }
+            return;
+        }
         for (Map.Entry<String, String> entry : javaProperties.entrySet()) {
             String key = entry.getKey();
             String value = entry.getValue();
@@ -1393,6 +1543,12 @@ public final class JePropertyMapping {
         reverseConnections(javaBlock, javaProperties, bedrockStates);
         reversePaleMoss(javaBlock, javaProperties, bedrockStates);
         reverseFaceMask(javaBlock, javaProperties, bedrockStates);
+        if ("minecraft:scaffolding".equals(javaBlock)) {
+            // 1.26.70 added the dedicated bottom bit; stability_check is the legacy duplicate and is
+            // false in new states.
+            // 1.26.70 新增独立 bottom 位；stability_check 是旧版别名，新状态里恒为 false。
+            bedrockStates.putByte("stability_check", 0);
+        }
         if (javaBlock.endsWith("_wall_hanging_sign")) {
             bedrockStates.putByte("hanging", 0);
             bedrockStates.putByte("attached_bit", 0);
@@ -1441,6 +1597,62 @@ public final class JePropertyMapping {
         if (isWallMounted(javaBlock)) {
             putWallMountedToBedrock(javaBlock, javaProperties, bedrockStates);
         }
+    }
+
+    /**
+     * Whether the block is one of the head/skull families Bedrock keeps as a single block per type;
+     * {@code piston_head} also ends in "_head" but is a different block with its own states.
+     * <p>
+     * 是否属于 Bedrock 每种只保留一个方块的“头/头颅”家族；{@code piston_head} 同样以 "_head"
+     * 结尾，但它是另一类方块，状态也不同。
+     */
+    private static boolean isHeadBlock(String javaBlock) {
+        return (javaBlock.endsWith("_head") || javaBlock.endsWith("_skull"))
+                && !"minecraft:piston_head".equals(javaBlock);
+    }
+
+    /**
+     * Head/skull state on the Bedrock side: a wall head is the horizontal facing_direction 2..5,
+     * a floor head is 1 (up). The value must be written as an int tag because the palette stores
+     * {@code facing_direction} as TAG_Int and {@code Hash.hashBlock} includes the tag type, so a
+     * byte would miss the exact palette entry.
+     * <p>
+     * Bedrock 侧的头/头颅状态：墙挂头用水平 facing_direction 2..5，地板头用 1(up)。该值必须写成
+     * IntTag——调色板里 {@code facing_direction} 是 TAG_Int，而 {@code Hash.hashBlock} 把 tag
+     * 类型计入哈希，写成 ByteTag 会匹配不到精确条目。
+     */
+    private static void putHeadToBedrock(String javaBlock, Map<String, String> in, CompoundTag out) {
+        if (javaBlock.endsWith("_wall_head") || javaBlock.endsWith("_wall_skull")) {
+            out.putInt("facing_direction", wallFacing(in.get("facing")));
+        } else {
+            out.putInt("facing_direction", 1);
+        }
+    }
+
+    /**
+     * Bedrock's horizontal facing_direction (2..5) for a Java facing; unknown values stay north.
+     * <p>
+     * Java {@code facing} 对应的 Bedrock 水平 {@code facing_direction}（2..5）；未知值回退到北。
+     */
+    private static int wallFacing(String facing) {
+        for (int i = 2; i < FACING_6.length; i++) {
+            if (FACING_6[i].equals(facing)) {
+                return i;
+            }
+        }
+        return 2;
+    }
+
+    /**
+     * Java's wall-mounted head/skull name for a base head family block.
+     * <p>
+     * 由基础头/头颅名得到 Java 的墙挂形态名。
+     */
+    private static String wallHeadName(String javaName) {
+        if (javaName.endsWith("_head")) {
+            return javaName.substring(0, javaName.length() - "_head".length()) + "_wall_head";
+        }
+        return javaName.substring(0, javaName.length() - "_skull".length()) + "_wall_skull";
     }
 
     /**
@@ -1580,6 +1792,14 @@ public final class JePropertyMapping {
                 return true;
             }
             case "age" -> {
+                if ("minecraft:sweet_berry_bush".equals(block)) {
+                    out.putInt("growth", clamp(parseInt(value, 0), 0, 3));
+                    return true;
+                }
+                if ("minecraft:mangrove_propagule".equals(block)) {
+                    out.putInt("propagule_stage", clamp(parseInt(value, 0), 0, 4));
+                    return true;
+                }
                 if ("minecraft:bamboo".equals(block)) {
                     out.putString("bamboo_stalk_thickness", "1".equals(value) ? "thick" : "thin");
                     return true;
@@ -1613,6 +1833,32 @@ public final class JePropertyMapping {
                     return true;
                 }
                 return false;
+            }
+            case "hanging" -> {
+                if (!"minecraft:mangrove_propagule".equals(block)) {
+                    return false;
+                }
+                out.putByte("hanging", isTrue(value, false) ? 1 : 0);
+                return true;
+            }
+            case "stage" -> {
+                // Mangrove propagule has a Java-only visual stage; Bedrock stores no equivalent.
+                // 红树林胎生苗的 stage 只是 Java 的视觉阶段，Bedrock 没有对应状态。
+                return "minecraft:mangrove_propagule".equals(block);
+            }
+            case "segment_amount" -> {
+                if (!"minecraft:leaf_litter".equals(block)) {
+                    return false;
+                }
+                out.putInt("growth", clamp(parseInt(value, 1) - 1, 0, 3));
+                return true;
+            }
+            case "flower_amount" -> {
+                if (!"minecraft:pink_petals".equals(block) && !"minecraft:wildflowers".equals(block)) {
+                    return false;
+                }
+                out.putInt("growth", clamp(parseInt(value, 1) - 1, 0, 3));
+                return true;
             }
             case "half" -> {
                 if (!"minecraft:tall_seagrass".equals(block)) {
@@ -2056,7 +2302,24 @@ public final class JePropertyMapping {
                 } catch (NumberFormatException ignored) {
                 }
             }
+            case INT_SAME -> {
+                try {
+                    out.putInt(rule.bedrockKey, Integer.parseInt(javaValue));
+                } catch (NumberFormatException ignored) {
+                }
+            }
             case ORDINAL -> ordinalBack(rule.bedrockKey, rule.values, javaValue, out);
+            case INT_ORDINAL -> ordinalBackInt(rule.bedrockKey, rule.values, javaValue, out);
+            case STRING -> out.putString(rule.bedrockKey, javaValue);
+            case STRING_MAP -> {
+                for (int i = 0; i + 1 < rule.values.length; i += 2) {
+                    if (rule.values[i + 1].equals(javaValue)) {
+                        out.putString(rule.bedrockKey, rule.values[i]);
+                        return;
+                    }
+                }
+                out.putString(rule.bedrockKey, javaValue);
+            }
         }
     }
 

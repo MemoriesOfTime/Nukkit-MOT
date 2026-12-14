@@ -1,5 +1,7 @@
 package cn.nukkit.level.format.modernanvil.mapping;
 
+import cn.nukkit.block.Block;
+import cn.nukkit.block.BlockID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -167,6 +169,115 @@ class JeBlockMapperPaletteRoundTripTest {
 
         // A 1.21 chunk still spells it "chain"; reading normalises to the 26.4 name.
         assertEquals(fullId, this.mapper.toFullId(new JeBlockState("minecraft:chain", Map.of("axis", "y"))));
+    }
+
+    @Test
+    void wallHeadsShareOneBedrockBlockAndEncodeFacingInMeta() {
+        String[] walls = {
+                "minecraft:player_wall_head", "minecraft:skeleton_wall_skull",
+                "minecraft:wither_skeleton_wall_skull", "minecraft:zombie_wall_head",
+                "minecraft:creeper_wall_head", "minecraft:dragon_wall_head",
+                "minecraft:piglin_wall_head",
+        };
+        int[] ids = {
+                BlockID.PLAYER_HEAD, BlockID.SKULL_BLOCK, BlockID.WITHER_SKELETON_SKULL,
+                BlockID.ZOMBIE_HEAD, BlockID.CREEPER_HEAD, BlockID.DRAGON_HEAD, BlockID.PIGLIN_HEAD,
+        };
+        String[] facings = {"north", "south", "west", "east"};
+        for (int i = 0; i < walls.length; i++) {
+            for (int fd = 2; fd <= 5; fd++) {
+                JeBlockState wall = new JeBlockState(walls[i],
+                        Map.of("facing", facings[fd - 2], "powered", "false"));
+                int fullId = this.mapper.toFullId(wall);
+                assertNotEquals(0, fullId, "no Bedrock state for " + wall);
+                assertEquals(ids[i], fullId >> Block.DATA_BITS, wall.toString());
+                assertEquals(fd, fullId & Block.DATA_MASK, wall.toString());
+
+                JeBlockState back = this.mapper.toJava(fullId);
+                assertEquals(walls[i], back.getName(), wall.toString());
+                assertEquals(facings[fd - 2], back.getProperty("facing"), wall.toString());
+                assertEquals("false", back.getProperty("powered"), wall.toString());
+            }
+
+            // 26.3+ writes the bare name for a default state; the wall default is north, fd 2.
+            int defaultId = this.mapper.toFullId(new JeBlockState(walls[i], Map.of()));
+            assertNotEquals(0, defaultId, "no default Bedrock state for " + walls[i]);
+            assertEquals(ids[i], defaultId >> Block.DATA_BITS);
+            assertEquals(2, defaultId & Block.DATA_MASK);
+            assertEquals(walls[i], this.mapper.toJava(defaultId).getName());
+        }
+    }
+
+    @Test
+    void floorHeadsUseTheSameBedrockBlockWithUpFacing() {
+        String[] bases = {
+                "minecraft:player_head", "minecraft:skeleton_skull",
+                "minecraft:wither_skeleton_skull", "minecraft:zombie_head",
+                "minecraft:creeper_head", "minecraft:dragon_head",
+                "minecraft:piglin_head",
+        };
+        int[] ids = {
+                BlockID.PLAYER_HEAD, BlockID.SKULL_BLOCK, BlockID.WITHER_SKELETON_SKULL,
+                BlockID.ZOMBIE_HEAD, BlockID.CREEPER_HEAD, BlockID.DRAGON_HEAD, BlockID.PIGLIN_HEAD,
+        };
+        for (int i = 0; i < bases.length; i++) {
+            // Java's rotation does not survive: every floor head folds onto facing_direction 1 (up).
+            JeBlockState floor = new JeBlockState(bases[i], Map.of("rotation", "3", "powered", "false"));
+            int fullId = this.mapper.toFullId(floor);
+            assertNotEquals(0, fullId, "no Bedrock state for " + floor);
+            assertEquals(ids[i], fullId >> Block.DATA_BITS, floor.toString());
+            assertEquals(1, fullId & Block.DATA_MASK, floor.toString());
+
+            JeBlockState back = this.mapper.toJava(fullId);
+            assertEquals(bases[i], back.getName(), floor.toString());
+            assertEquals("0", back.getProperty("rotation"), floor.toString());
+            assertEquals("false", back.getProperty("powered"), floor.toString());
+            assertNull(back.getProperty("facing"), floor.toString());
+
+            int defaultId = this.mapper.toFullId(new JeBlockState(bases[i], Map.of()));
+            assertEquals(1, defaultId & Block.DATA_MASK, bases[i]);
+        }
+    }
+
+    @Test
+    void modernStateKeysRoundTripThroughThePalette() {
+        assertRoundTrip(new JeBlockState("minecraft:scaffolding", Map.of(
+                "distance", "3", "bottom", "true")));
+        assertRoundTrip(new JeBlockState("minecraft:suspicious_sand", Map.of("dusted", "2")));
+        assertRoundTrip(new JeBlockState("minecraft:suspicious_gravel", Map.of("dusted", "3")));
+        assertRoundTrip(new JeBlockState("minecraft:mangrove_propagule", Map.of(
+                "age", "3", "hanging", "true")));
+        assertRoundTrip(new JeBlockState("minecraft:bubble_column", Map.of("drag", "true")));
+        assertRoundTrip(new JeBlockState("minecraft:pale_hanging_moss", Map.of("tip", "false")));
+        assertRoundTrip(new JeBlockState("minecraft:structure_block", Map.of("mode", "corner")));
+        assertRoundTrip(new JeBlockState("minecraft:trial_spawner", Map.of(
+                "trial_spawner_state", "cooldown", "ominous", "true")));
+        assertRoundTrip(new JeBlockState("minecraft:vault", Map.of(
+                "vault_state", "unlocking", "facing", "east", "ominous", "true")));
+        assertRoundTrip(new JeBlockState("minecraft:crafter", Map.of(
+                "orientation", "north_up", "crafting", "false", "triggered", "false")));
+        assertRoundTrip(new JeBlockState("minecraft:oak_shelf", Map.of(
+                "side_chain", "center", "powered", "true", "facing", "east")));
+        assertRoundTrip(new JeBlockState("minecraft:chiseled_bookshelf", Map.of(
+                "facing", "north",
+                "slot_0_occupied", "true", "slot_1_occupied", "false",
+                "slot_2_occupied", "true", "slot_3_occupied", "false",
+                "slot_4_occupied", "false", "slot_5_occupied", "true")));
+        assertRoundTrip(new JeBlockState("minecraft:quartz_pillar", Map.of("axis", "x")));
+        assertRoundTrip(new JeBlockState("minecraft:purpur_pillar", Map.of("axis", "z")));
+        assertRoundTrip(new JeBlockState("minecraft:leaf_litter", Map.of(
+                "facing", "north", "segment_amount", "4")));
+        assertRoundTrip(new JeBlockState("minecraft:pink_petals", Map.of(
+                "facing", "east", "flower_amount", "3")));
+        assertRoundTrip(new JeBlockState("minecraft:wildflowers", Map.of(
+                "facing", "west", "flower_amount", "4")));
+        assertRoundTrip(new JeBlockState("minecraft:sweet_berry_bush", Map.of("age", "3")));
+    }
+
+    @Test
+    void tntUnstableSurvivesThePalette() {
+        assertRoundTrip(new JeBlockState("minecraft:tnt", Map.of("unstable", "false")));
+        assertRoundTrip(new JeBlockState("minecraft:tnt", Map.of("unstable", "true")));
     }
 
     private void assertDefault(String name, String property, String expected) {

@@ -12,6 +12,7 @@ import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.utils.ChunkException;
 import it.unimi.dsi.fastutil.objects.ObjectSet;
+import lombok.extern.log4j.Log4j2;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -20,10 +21,10 @@ import java.io.IOException;
 import java.nio.ByteOrder;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.regex.Pattern;
 
 /**
  * Modern Java Edition anvil level provider (root-level chunk layout, 1.18+ palette sections,
@@ -36,6 +37,7 @@ import java.util.regex.Pattern;
  * plugins that reference those classes keep compiling. The two are told apart by {@code level.dat}'s
  * {@code DataVersion}, so existing worlds keep loading with the format they were written in.
  */
+@Log4j2
 public class ModernAnvil extends BaseLevelProvider {
 
     /** First Java Edition data version with the flattened (1.13) block state model. */
@@ -44,8 +46,38 @@ public class ModernAnvil extends BaseLevelProvider {
     /** First Java Edition data version using the root-level (1.18) chunk layout. */
     public static final int ROOT_LAYOUT_DATA_VERSION = 2844;
 
+    /**
+     * Directory holding this level's storage. Legacy worlds keep it at the world root; 26.1+ vanilla
+     * worlds store the overworld under {@code dimensions/minecraft/overworld/}.
+     * <p>
+     * 该等级数据的存储目录。旧世界位于世界根目录；26.1+ 原版世界把主世界放在
+     * {@code dimensions/minecraft/overworld/}。
+     */
+    private final String regionPath;
+
     public ModernAnvil(Level level, String path) throws IOException {
         super(level, path);
+        String storage = regionRoot(path);
+        this.regionPath = storage != null ? storage : withTrailingSlash(path);
+    }
+
+    @Override
+    public String getRegionPath() {
+        return this.regionPath;
+    }
+
+    private static String withTrailingSlash(String path) {
+        return path.endsWith("/") || path.endsWith("\\") ? path : path + "/";
+    }
+
+    /** Resolves the directory that owns {@code region/}, accepting only the vanilla overworld layout. */
+    private static String regionRoot(String path) {
+        String root = withTrailingSlash(path);
+        String overworld = root + "dimensions/minecraft/overworld/";
+        if (new File(overworld, "region").isDirectory()) {
+            return overworld;
+        }
+        return new File(root, "region").isDirectory() ? root : null;
     }
 
     public static String getProviderName() {
@@ -61,15 +93,21 @@ public class ModernAnvil extends BaseLevelProvider {
     }
 
     public static boolean isValid(String path) {
-        if (!new File(path + "/level.dat").exists() || !new File(path + "/region/").isDirectory()) {
+        if (!new File(path, "level.dat").isFile()) {
             return false;
         }
-        File[] regionFiles = new File(path + "/region/").listFiles((dir, name) -> Pattern.matches("^.+\\.mc[r|a]$", name));
+        String storage = regionRoot(path);
+        if (storage == null) {
+            return false;
+        }
+        File regionDir = new File(storage, "region");
+        File[] regionFiles = regionDir.listFiles();
         if (regionFiles == null) {
             return false;
         }
         for (File file : regionFiles) {
-            if (!file.getName().endsWith(".mca")) {
+            // .mcc is a legal external-chunk sidecar; .mcr belongs to the pre-1.13 legacy provider.
+            if (file.isFile() && file.getName().endsWith(".mcr")) {
                 return false;
             }
         }
@@ -246,6 +284,9 @@ public class ModernAnvil extends BaseLevelProvider {
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
+        if (chunk instanceof Chunk anvilChunk) {
+            this.importJavaEntities(anvilChunk, chunkX, chunkZ);
+        }
         if (chunk == null) {
             if (create) {
                 chunk = this.getEmptyChunk(chunkX, chunkZ);
@@ -269,9 +310,34 @@ public class ModernAnvil extends BaseLevelProvider {
         int regionZ = getRegionIndexZ(chunkZ);
         BaseRegionLoader region = this.loadRegion(regionX, regionZ);
         try {
-            return region.readChunk(chunkX - (regionX << 5), chunkZ - (regionZ << 5));
+            BaseFullChunk chunk = region.readChunk(chunkX - (regionX << 5), chunkZ - (regionZ << 5));
+            if (chunk instanceof Chunk anvilChunk) {
+                this.importJavaEntities(anvilChunk, chunkX, chunkZ);
+            }
+            return chunk;
         } catch (IOException e) {
             throw new RuntimeException(e);
+        }
+    }
+
+    /**
+     * Reads 1.18+ {@code entities/r.x.z.mca} for this chunk. Failures never prevent the chunk from
+     * loading; the Java file remains untouched and authoritative.
+     * <p>
+     * 读取该区块的 1.18+ {@code entities/r.x.z.mca}；读取失败不阻止区块加载，Java 文件保持不变。
+     */
+    private void importJavaEntities(Chunk chunk, int chunkX, int chunkZ) {
+        if (chunk.hasHandledJavaEntities() || chunk.hasEntityNbtToLoad()) {
+            return;
+        }
+        try {
+            List<CompoundTag> source = EntityRegionReader.read(this.regionPath, chunkX, chunkZ);
+            if (source.isEmpty()) {
+                return;
+            }
+            chunk.importJavaEntities(JeEntityMapping.toNukkit(source));
+        } catch (IOException e) {
+            log.warn("Unable to read Java Edition entities for chunk ({}, {})", chunkX, chunkZ, e);
         }
     }
 

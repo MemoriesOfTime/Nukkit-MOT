@@ -45,6 +45,7 @@ class AnvilRegionLoaderExternalChunkTest {
         this.regionFile = this.regionDir.resolve("r.0.0.mca");
         this.provider = Mockito.mock(LevelProvider.class);
         Mockito.when(this.provider.getPath()).thenReturn(this.tempDir + File.separator);
+        Mockito.when(this.provider.getRegionPath()).thenReturn(this.tempDir + File.separator);
     }
 
     @Test
