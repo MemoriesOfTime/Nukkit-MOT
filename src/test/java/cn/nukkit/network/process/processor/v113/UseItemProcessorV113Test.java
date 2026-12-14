@@ -9,6 +9,7 @@ import cn.nukkit.level.Level;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.network.SourceInterface;
 import cn.nukkit.network.protocol.DataPacket;
+import cn.nukkit.network.protocol.PlayerActionPacket;
 import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.network.protocol.v113.UseItemPacket_v113;
 import cn.nukkit.network.session.NetworkPlayerSession;
@@ -57,6 +58,7 @@ class UseItemProcessorV113Test {
         UseItemProcessor_v113.INSTANCE.handle(new PlayerHandle(player), airUse());
 
         assertEquals(ItemID.IRON_HELMET, player.getInventory().getHelmetFast().getId());
+        assertFalse(player.isUsingItem());
     }
 
     @Test
@@ -80,6 +82,19 @@ class UseItemProcessorV113Test {
         UseItemProcessor_v113.INSTANCE.handle(new PlayerHandle(player), airUse());
 
         assertTrue(player.getInventory().getItemInHandFast().isNull(), "the decremented stack must reach the inventory");
+        assertFalse(player.isUsingItem());
+    }
+
+    @Test
+    void releaseWithoutAnArrowCannotLeaveTheBowInUse() {
+        player.getInventory().setItem(0, Item.get(Item.BOW));
+        UseItemProcessor_v113.INSTANCE.handle(new PlayerHandle(player), airUse());
+        assertTrue(player.isUsingItem());
+        PlayerActionPacket release = new PlayerActionPacket();
+        release.action = 5;
+        PlayerActionProcessor_v113.INSTANCE.handle(new PlayerHandle(player), release);
+        assertFalse(player.isUsingItem());
+        assertEquals(-1, player.getStartActionTick());
     }
 
     @Test

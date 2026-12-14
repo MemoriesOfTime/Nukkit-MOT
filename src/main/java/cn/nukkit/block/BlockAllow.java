@@ -1,9 +1,10 @@
 package cn.nukkit.block;
 
 /**
- * 允许方块：结构生成用的标记方块，任何工具都能破坏并掉落自身。
+ * 允许方块：只有管理员能放置或破坏；与拒绝方块同列时，位置更高的标记生效。
  * <p>
- * Allow block, a structure-generation marker; any tool breaks it and it drops itself.
+ * Allow block: only operators may place or destroy it; when it shares a column with deny
+ * blocks, the higher marker wins.
  */
 public class BlockAllow extends BlockSolid {
 

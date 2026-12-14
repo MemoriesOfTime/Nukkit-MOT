@@ -3254,6 +3254,8 @@ public class Level implements ChunkManager, Metadatable {
                 ev.setCancelled();
             } else if (!player.isOp() && isInSpawnRadius(target)) {
                 ev.setCancelled();
+            } else if (this.isAllowDenyRestricted(target.getId(), target, player)) {
+                ev.setCancelled();
             } else if (!ev.getInstaBreak() && ev.isFastBreak()) {
                 ev.setCancelled();
             }
@@ -3401,6 +3403,10 @@ public class Level implements ChunkManager, Metadatable {
                     }
                 }
 
+                if (item.canBeActivated() && item.placesBlockOnActivate() && this.isDenyProtected(block, player)) {
+                    return null;
+                }
+
                 if (item.canBeActivated() && item.onActivate(this, player, block, target, face, fx, fy, fz)) {
                     if (item.getCount() <= 0) {
                         item = new ItemBlock(Block.get(BlockID.AIR), 0, 0);
@@ -3499,6 +3505,10 @@ public class Level implements ChunkManager, Metadatable {
             }
 
             if (!player.isOp() && isInSpawnRadius(target)) {
+                event.setCancelled();
+            }
+
+            if (this.isAllowDenyRestricted(hand.getId(), block, player)) {
                 event.setCancelled();
             }
 
@@ -3620,6 +3630,53 @@ public class Level implements ChunkManager, Metadatable {
 
     public boolean isInSpawnRadius(Vector3 vector3) {
         return server.getSpawnRadius() > -1 && new Vector2(vector3.x, vector3.z).distance(new Vector2(this.getSpawnLocation().x, this.getSpawnLocation().z)) <= server.getSpawnRadius();
+    }
+
+    /**
+     * 允许/拒绝方块是否禁止该玩家改动此位置的方块：标记方块自身只有管理员能放置或破坏，
+     * 其余位置只看同列下方最高的标记，且标记只保护其上方区域。
+     * <p>
+     * Whether allow/deny markers forbid this player from changing the block at the given
+     * position. The markers themselves are operator-only; elsewhere the highest marker in
+     * the column below decides, and markers protect only the area above them.
+     */
+    boolean isAllowDenyRestricted(int blockId, Vector3 pos, Player player) {
+        if (player == null || player.isOp()) {
+            return false;
+        }
+        return blockId == BlockID.ALLOW || blockId == BlockID.DENY || this.isDenyProtected(pos, player);
+    }
+
+    /**
+     * 该位置是否处于拒绝方块保护范围内：同列下方最高的标记是拒绝方块时受保护，
+     * 允许方块解除该列保护，管理员不受限制。
+     * <p>
+     * Whether the position lies inside a deny block's protected area: the column is protected
+     * when the highest marker below it is a deny block, an allow marker lifts the protection,
+     * and operators are exempt.
+     */
+    public boolean isDenyProtected(Vector3 pos, Player player) {
+        if (player == null || player.isOp()) {
+            return false;
+        }
+        int x = pos.getFloorX();
+        int z = pos.getFloorZ();
+        BaseFullChunk chunk = this.getChunkIfLoaded(x >> 4, z >> 4);
+        if (chunk == null) {
+            return false;
+        }
+        int localX = x & 0xf;
+        int localZ = z & 0xf;
+        for (int y = pos.getFloorY() - 1; y >= this.getMinBlockY(); y--) {
+            int id = chunk.getBlockId(localX, y, localZ);
+            if (id == BlockID.ALLOW) {
+                return false;
+            }
+            if (id == BlockID.DENY) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public Entity getEntity(long entityId) {

@@ -32,7 +32,7 @@ import static org.mockito.Mockito.*;
 class PlayerItemUseReleaseTest {
     private int tick = 100;
     private Server server;
-    private Player player;
+    private TestPlayer player;
 
     @BeforeEach
     void setUp() {
@@ -60,16 +60,16 @@ class PlayerItemUseReleaseTest {
         authStart();
         assertFalse(player.isUsingItem());
         verify(server.getPluginManager(), times(1)).callEvent(any(PlayerInteractEvent.class));
+        clickAir();
     }
 
     @Test
-    void startBeforeReleaseCanAlsoBeEchoedOnTheNextTick() {
+    void startBeforeReleaseCannotReopenTheHoldOnTheNextTick() {
         clickAir();
         authStart();
         release();
         tick++;
-        authStart();
-        assertFalse(player.isUsingItem());
+        assertStartRequiresClick();
     }
 
     @Test
@@ -88,36 +88,37 @@ class PlayerItemUseReleaseTest {
     }
 
     @Test
-    void authOnlyStartsStayIndependent() {
+    void viaProxyCanStartAgainWithOnlyAnAuthFlag() {
+        player.javaClient = true;
         authStart();
         release();
         authStart();
         assertTrue(player.isUsingItem());
+        verify(server.getPluginManager(), times(2)).callEvent(any(PlayerInteractEvent.class));
     }
 
     @Test
-    void changingTheHeldStackAllowsANewStart() {
+    void switchingSlotsRequiresAClickInTheNewSlot() {
         clickAir();
         release();
         assertTrue(player.getInventory().setItem(1, new HoldItem()));
         player.getInventory().setHeldItemIndex(1);
-        authStart();
-        assertTrue(player.isUsingItem());
+        assertStartRequiresClick();
+        release();
     }
 
     @Test
-    void replacingTheStackInTheSameSlotAllowsANewStart() {
+    void replacingTheStackInTheSameSlotRequiresANewClick() {
         clickAir();
         release();
         HoldItem replacement = new HoldItem();
         replacement.setCount(2);
         assertTrue(player.getInventory().setItem(0, replacement));
-        authStart();
-        assertTrue(player.isUsingItem());
+        assertStartRequiresClick();
     }
 
     @Test
-    void aDelayedFirstInputAndItsEchoAreStillPartOfTheTap() {
+    void repeatedDelayedStartFlagsCannotReplaceAClick() {
         clickAir();
         release();
         tick += 3;
@@ -127,27 +128,24 @@ class PlayerItemUseReleaseTest {
         authStart();
         assertFalse(player.isUsingItem());
         tick++;
-        authStart();
-        assertTrue(player.isUsingItem());
+        assertStartRequiresClick();
     }
 
     @Test
-    void ordinaryMovementConsumesTheEchoWindow() {
+    void ordinaryMovementDoesNotTurnALateFlagIntoAClick() {
         clickAir();
         release();
         movement(false);
         movement(false);
-        authStart();
-        assertTrue(player.isUsingItem());
+        assertStartRequiresClick();
     }
 
     @Test
-    void aLongPauseDoesNotBlockAnIndependentStart() {
+    void aLongPauseStillRequiresANewClick() {
         clickAir();
         release();
         tick += 20;
-        authStart();
-        assertTrue(player.isUsingItem());
+        assertStartRequiresClick();
     }
 
     @Test
@@ -158,6 +156,7 @@ class PlayerItemUseReleaseTest {
         authStart();
         assertFalse(player.isUsingItem());
         verify(server.getPluginManager(), times(1)).callEvent(any(PlayerInteractEvent.class));
+        clickAir();
     }
 
     @Test
@@ -170,19 +169,17 @@ class PlayerItemUseReleaseTest {
         sendRelease();
         worn.setDamage(2);
         assertTrue(player.getInventory().setItemInHand(worn));
-        authStart();
-        assertFalse(player.isUsingItem());
+        assertStartRequiresClick();
     }
 
     @Test
-    void duplicateReleaseDoesNotRefreshTheWindow() {
+    void duplicateReleaseDoesNotBlockTheNextClick() {
         clickAir();
         release();
         movement(false);
         sendRelease();
         movement(false);
-        authStart();
-        assertTrue(player.isUsingItem());
+        assertStartRequiresClick();
     }
 
     @Test
@@ -203,7 +200,7 @@ class PlayerItemUseReleaseTest {
     }
 
     @Test
-    void aFreshSpearPressWithinTheEchoWindowStillCharges() {
+    void aFreshSpearPressCanChargeImmediatelyAfterRelease() {
         boolean previous = server.doNotLimitInteractions;
         try {
             server.doNotLimitInteractions = true;
@@ -269,6 +266,12 @@ class PlayerItemUseReleaseTest {
         assertTrue(player.isUsingItem());
     }
 
+    private void assertStartRequiresClick() {
+        authStart();
+        assertFalse(player.isUsingItem());
+        clickAir();
+    }
+
     private void sendClickAir() {
         player.handleInventoryTransactionPacket(clickAirPacket());
     }
@@ -276,6 +279,7 @@ class PlayerItemUseReleaseTest {
     private InventoryTransactionPacket clickAirPacket() {
         UseItemData data = new UseItemData();
         data.actionType = InventoryTransactionPacket.USE_ITEM_ACTION_CLICK_AIR;
+        data.hotbarSlot = player.getInventory().getHeldItemIndex();
         data.itemInHand = player.getInventory().getItemInHand();
         data.face = BlockFace.DOWN;
         InventoryTransactionPacket packet = new InventoryTransactionPacket();
@@ -293,6 +297,7 @@ class PlayerItemUseReleaseTest {
     private void sendRelease() {
         ReleaseItemData data = new ReleaseItemData();
         data.actionType = InventoryTransactionPacket.RELEASE_ITEM_ACTION_RELEASE;
+        data.hotbarSlot = player.getInventory().getHeldItemIndex();
         data.itemInHand = player.getInventory().getItemInHand();
         InventoryTransactionPacket packet = new InventoryTransactionPacket();
         packet.transactionType = InventoryTransactionPacket.TYPE_RELEASE_ITEM;
@@ -321,6 +326,8 @@ class PlayerItemUseReleaseTest {
     }
 
     private static final class TestPlayer extends Player {
+        private boolean javaClient;
+
         TestPlayer(SourceInterface source) {
             super(source, 1L, new InetSocketAddress("127.0.0.1", 19132));
             gameVersion = GameVersion.V1_26_60;
@@ -334,6 +341,7 @@ class PlayerItemUseReleaseTest {
             adventureSettings = new AdventureSettings(this);
         }
 
+        @Override public boolean isJavaClient() { return javaClient; }
         @Override public boolean dataPacket(DataPacket packet) { return true; }
     }
 }
