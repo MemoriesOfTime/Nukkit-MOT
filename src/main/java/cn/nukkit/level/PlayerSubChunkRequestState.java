@@ -94,7 +94,13 @@ public class PlayerSubChunkRequestState {
     private final Long2IntOpenHashMap columnOutstanding = new Long2IntOpenHashMap();
     private final LongOpenHashSet columnDelivered = new LongOpenHashSet();
     // A new accepted shell owns a fresh receipt, even when clear() did not change the player epoch.
-    private final Long2ObjectOpenHashMap<Object> columnReceipts = new Long2ObjectOpenHashMap<>();
+    private final Long2ObjectOpenHashMap<ColumnReceipt> columnReceipts = new Long2ObjectOpenHashMap<>();
+
+    private static final class ColumnReceipt {
+        long deliveredSections;
+        long replacementSections;
+    }
+
     // Failure releases active work but preserves the exact absolute-Y obligation until a retry succeeds.
     // Allocated only after a valid section fails; unload/full replacement/clear reclaim it.
     private Long2ObjectOpenHashMap<IntOpenHashSet> columnUndeliveredSections;
@@ -432,7 +438,7 @@ public class PlayerSubChunkRequestState {
     public void onColumnSent(long index, int tick, boolean pullMode) {
         clearUndeliveredSections(index);
         this.columnReceipts.remove(index);
-        if (pullMode) this.columnReceipts.put(index, new Object());
+        if (pullMode) this.columnReceipts.put(index, new ColumnReceipt());
         if (!pullMode) {
             this.columnWaitingSince.remove(index);
             this.columnOutstanding.remove(index);
@@ -478,6 +484,28 @@ public class PlayerSubChunkRequestState {
 
     public Object columnReceipt(long index) { return this.columnReceipts.get(index); }
 
+    long sectionsToReplace(long index) {
+        ColumnReceipt receipt = this.columnReceipts.get(index);
+        return receipt == null ? 0 : receipt.deliveredSections | receipt.replacementSections;
+    }
+
+    /**
+     * 再次切图会取消在途补发，旧层的覆盖责任必须跟随列保留到下次切图。
+     * <p>
+     * A second transfer cancels in-flight refreshes, so retain the old sections on this shell's receipt.
+     */
+    long prepareColumnRefresh(long index, long sections) {
+        ColumnReceipt receipt = this.columnReceipts.get(index);
+        if (receipt == null) return 0;
+        receipt.replacementSections |= sections;
+        return sections & ~receipt.deliveredSections;
+    }
+
+    /** 维度允许的绝对节坐标为 -32..31 / Absolute section Y ranges from -32 to 31. */
+    static long sectionBit(int absoluteSectionY) {
+        return 1L << (absoluteSectionY + 32);
+    }
+
     public void releaseOutstandingOffsets(long index, int count) {
         if (count <= 0 || !this.columnWaitingSince.containsKey(index)) return;
         this.columnOutstanding.put(index, Math.max(0, this.columnOutstanding.get(index) - count));
@@ -495,6 +523,7 @@ public class PlayerSubChunkRequestState {
     public void completeOutstandingOffsets(long index, int count, int absoluteSectionY) {
         if (count <= 0 || !this.columnWaitingSince.containsKey(index)) return;
         completeOutstandingOffsets(index, count);
+        this.columnReceipts.get(index).deliveredSections |= sectionBit(absoluteSectionY);
         if (this.columnUndeliveredSections != null) {
             IntOpenHashSet missing = this.columnUndeliveredSections.get(index);
             if (missing != null && missing.remove(absoluteSectionY) && missing.isEmpty()) clearUndeliveredSections(index);

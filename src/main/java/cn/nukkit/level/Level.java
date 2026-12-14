@@ -5257,7 +5257,7 @@ public class Level implements ChunkManager, Metadatable {
         boolean anyPullMode = false;
         for (Player player : recipients.values()) {
             if (this.isChunkRecipient(player, index) && matchMVChunkProtocol(protocol, player.getGameVersion())) {
-                if (player.isSubChunkPullMode()) {
+                if (player.isSubChunkPullMode() || player.needsPullChunkReplacement(index)) {
                     anyPullMode = true;
                 }
                 if (player.isClientBlobCacheActive()) {
@@ -5296,9 +5296,9 @@ public class Level implements ChunkManager, Metadatable {
                     if (!this.isChunkRecipient(player, index) || !matchMVChunkProtocol(protocol, player.getGameVersion())) {
                         continue;
                     }
-                    if (player.isSubChunkPullMode()) {
-                        // 热重载可能缺少生物群系快照，跨世界重叠列则需要直接覆盖旧地形。
-                        // Reloads can lack captured biomes. Overlapping worlds need an inline terrain replacement.
+                    if (player.isSubChunkPullMode() || player.needsPullChunkReplacement(index)) {
+                        // 热重载可能缺少生物群系快照。切图时拉取列必须继续使用拉取模式。
+                        // Reloads can lack captured biomes. Keep pull shells in pull mode across world changes.
                         boolean useShell = biomes != null && !player.needsFullChunkReplacement(index);
                         if (useShell && player.isClientBlobCacheActive()) {
                             if (!biomeBlobPrepared) {
