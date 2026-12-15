@@ -21,7 +21,10 @@ import cn.nukkit.math.NukkitRandom;
 import cn.nukkit.math.Vector3;
 import com.google.common.collect.ImmutableList;
 
-import java.util.*;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.SplittableRandom;
 
 /**
  * Nukkit's terrain generator
@@ -63,21 +66,6 @@ public class OldNormal extends Generator {
             new PopulatorCaves(),
             new PopulatorBedrock()
     );
-    private List<Populator> structurePopulators = new ArrayList<>(ImmutableList.of(
-        new PopulatorFossil(),
-        new PopulatorShipwreck(),
-        new PopulatorSwampHut(),
-        new PopulatorDesertPyramid(),
-        new PopulatorJungleTemple(),
-        new PopulatorIgloo(),
-        new PopulatorPillagerOutpost(),
-        new PopulatorOceanRuin(),
-        new PopulatorVillage(),
-        new PopulatorStronghold(),
-        new PopulatorMineshaft(),
-        new PopulatorDesertWell(),
-        new PopulatorDungeon()
-    ));
     public static final int seaHeight = 64; // should be 62
     public NoiseGeneratorOctavesF scaleNoise;
     public NoiseGeneratorOctavesF depthNoise;
@@ -100,6 +88,23 @@ public class OldNormal extends Generator {
     }
 
     public OldNormal(Map<String, Object> options) {
+        this.structurePopulators.addAll(List.of(
+                new PopulatorFossil(),
+                new PopulatorShipwreck(),
+                new PopulatorSwampHut(),
+                new PopulatorDesertPyramid(),
+                new PopulatorJungleTemple(),
+                new PopulatorIgloo(),
+                new PopulatorPillagerOutpost(),
+                new PopulatorOceanRuin(),
+                new PopulatorVillage(),
+                new PopulatorStronghold(),
+                new PopulatorMineshaft(),
+                new PopulatorDesertWell(),
+                new PopulatorBuriedTreasure(),
+                new PopulatorDungeon(),
+                new PopulatorAbandonedCamp()
+        ));
     }
 
     @Override

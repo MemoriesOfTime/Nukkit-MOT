@@ -259,6 +259,7 @@ public class Chunk extends BaseChunk {
         int dataVersion = nbt.getInt("DataVersion");
         if (nbt.get("Level") instanceof CompoundTag legacyLevel) {
             this.readLegacyNbt(legacyLevel, sectionOffset, dataVersion);
+            this.loadStructureState(legacyLevel.getCompound("NukkitStructureState"));
             return;
         }
         this.setPosition(nbt.getInt("xPos"), nbt.getInt("zPos"));
@@ -287,6 +288,7 @@ public class Chunk extends BaseChunk {
             this.lightPopulated = this.lightOn;
             this.restoreSkyLight();
         }
+        this.loadStructureState(sidecar.getCompound("NukkitStructureState"));
         this.importedBiomes = this.biomes.clone();
         this.inhabitedTime = nbt.getLong("InhabitedTime");
         this.addFlowerPotTiles();
@@ -1555,6 +1557,7 @@ public class Chunk extends BaseChunk {
         sidecar.putBoolean("TerrainPopulated", this.terrainPopulated);
         sidecar.putBoolean("TerrainGenerated", this.terrainGenerated);
         sidecar.putBoolean("LightPopulated", this.lightPopulated);
+        sidecar.putCompound("NukkitStructureState", this.saveStructureState());
 
         var extraData = this.getBlockExtraDataArray();
         if (!extraData.isEmpty()) {

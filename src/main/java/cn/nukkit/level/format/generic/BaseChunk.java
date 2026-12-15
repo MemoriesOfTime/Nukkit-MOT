@@ -171,11 +171,13 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
         try {
             setChanged();
             Block previous = this.getSection(Y).getAndSetBlock(x, y & 0x0f, z, layer, block);
+            if (previous.getFullId() != block.getFullId()) this.recordBlockEdit();
             this.updateBorderBlockBits(x, y, z, layer, block.getId());
             return previous;
         } catch (ChunkException e) {
             this.materializeSectionIfEmpty(Y);
             Block previous = this.getSection(Y).getAndSetBlock(x, y & 0x0f, z, layer, block);
+            if (previous.getFullId() != block.getFullId()) this.recordBlockEdit();
             this.updateBorderBlockBits(x, y, z, layer, block.getId());
             setChanged();
             return previous;
@@ -196,11 +198,13 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
             if (fullId == 0 && canSkipEmptyAirWrite(Y)) return false;
             setChanged();
             boolean changed = this.getSection(Y).setFullBlockId(x, y & 0x0f, z, layer, fullId);
+            if (changed) this.recordBlockEdit();
             this.updateBorderBlockBits(x, y, z, layer, fullId >> Block.DATA_BITS);
             return changed;
         } catch (ChunkException e) {
             this.materializeSectionIfEmpty(Y);
             boolean changed = this.getSection(Y).setFullBlockId(x, y & 0x0f, z, layer, fullId);
+            if (changed) this.recordBlockEdit();
             this.updateBorderBlockBits(x, y, z, layer, fullId >> Block.DATA_BITS);
             setChanged();
             return changed;
@@ -221,11 +225,13 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
             if (blockId == 0 && canSkipEmptyAirWrite(Y)) return false;
             setChanged();
             boolean changed = this.getSection(Y).setBlockAtLayer(x, y & 0x0f, z, layer, blockId, meta);
+            if (changed) this.recordBlockEdit();
             this.updateBorderBlockBits(x, y, z, layer, blockId);
             return changed;
         } catch (ChunkException e) {
             this.materializeSectionIfEmpty(Y);
             boolean changed = this.getSection(Y).setBlockAtLayer(x, y & 0x0f, z, layer, blockId, meta);
+            if (changed) this.recordBlockEdit();
             this.updateBorderBlockBits(x, y, z, layer, blockId);
             setChanged();
             return changed;
@@ -242,18 +248,18 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
     @Override
     public void setBlockId(int x, int y, int z, int layer, int id) {
         int Y = y >> 4;
+        boolean edited = this.shouldRecordBlockEdit() && this.getBlockId(x, y, z, layer) != id;
         try {
             this.getSection(Y).setBlockId(x, y & 0x0f, z, layer, id);
-            this.updateBorderBlockBits(x, y, z, layer, id);
-            setChanged();
         } catch (ChunkException e) {
             this.materializeSectionIfEmpty(Y);
             this.getSection(Y).setBlockId(x, y & 0x0f, z, layer, id);
-            this.updateBorderBlockBits(x, y, z, layer, id);
-            setChanged();
         } finally {
             removeInvalidTile(x, y, z);
         }
+        if (edited) this.recordBlockEdit();
+        this.updateBorderBlockBits(x, y, z, layer, id);
+        setChanged();
     }
 
     @Override
@@ -284,16 +290,17 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
     @Override
     public void setBlockData(int x, int y, int z, int layer, int data) {
         int Y = y >> 4;
+        boolean edited = this.shouldRecordBlockEdit() && this.getBlockData(x, y, z, layer) != (data & Block.DATA_MASK);
         try {
             this.getSection(Y).setBlockData(x, y & 0x0f, z, layer, data);
-            setChanged();
         } catch (ChunkException e) {
             this.materializeSectionIfEmpty(Y);
             this.getSection(Y).setBlockData(x, y & 0x0f, z, layer, data);
-            setChanged();
         } finally {
             removeInvalidTile(x, y, z);
         }
+        if (edited) this.recordBlockEdit();
+        setChanged();
     }
 
     @Override
@@ -362,7 +369,7 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
             if (section.maybeHasLightSource()) {
                 for (int x = 0; x < 16; x++) for (int z = 0; z < 16; z++) for (int y = 0; y < 16; y++) {
                     if (baseY + y < minY || baseY + y > maxY) continue;
-                    int light = Block.getBlockLight(section.getBlockId(x, y, z));
+                    int light = Block.getBlockLight(section.getBlockId(x, y, z), section.getBlockData(x, y, z));
                     if (light > 0) section.setBlockLight(x, y, z, light);
                 }
             }

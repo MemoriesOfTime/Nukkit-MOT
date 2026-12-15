@@ -817,6 +817,7 @@ public class LevelDBProvider implements LevelProvider {
         }
 
         LevelDBChunk chunk = chunkBuilder.build();
+        loadStructureState(db, chunk, this.level.getDimensionData().getDimensionId());
         chunk.preserveTerrainBlending();
 
         if (chunkVersion <= 2) {
@@ -1288,9 +1289,25 @@ public class LevelDBProvider implements LevelProvider {
     private record CapturedBatch(WriteBatch batch, EntitySerializer.Cleanup cleanup,
                                  List<LevelDBChunkSection.SaveToken> sections) {}
 
+    private static void loadStructureState(DB db, LevelDBChunk chunk, int dimension) {
+        byte[] data = db.get(LevelDBKey.NUKKIT_STRUCTURE_STATE.getKey(chunk.getX(), chunk.getZ(), dimension));
+        try {
+            chunk.loadStructureState(data == null ? new CompoundTag() : NBTIO.read(data, ByteOrder.LITTLE_ENDIAN));
+        } catch (IOException e) {
+            throw new UncheckedIOException("Cannot read structure state for " + chunk.getX() + ", " + chunk.getZ(), e);
+        }
+    }
+
     private CapturedBatch save0(int chunkX, int chunkZ, LevelDBChunk chunk) {
         chunk.prepareStorageSave();
+        byte[] structures;
+        try {
+            structures = NBTIO.write(chunk.saveStructureState(), ByteOrder.LITTLE_ENDIAN);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Cannot save structure state for " + chunkX + ", " + chunkZ, e);
+        }
         WriteBatch writeBatch = this.db.createWriteBatch();
+        writeBatch.put(LevelDBKey.NUKKIT_STRUCTURE_STATE.getKey(chunkX, chunkZ, this.level.getDimensionData().getDimensionId()), structures);
         List<LevelDBChunkSection.SaveToken> sections = new ArrayList<>();
 
         if (chunk.isSubChunksDirty()) {
@@ -1551,6 +1568,7 @@ public class LevelDBProvider implements LevelProvider {
         }
 
         LevelDBChunk chunk = chunkBuilder.build();
+        loadStructureState(db, chunk, levelSnapshot.getDimensionData().getDimensionId());
         chunk.preserveTerrainBlending();
 
         if (chunkVersion <= 2) {

@@ -184,9 +184,7 @@ public class PopulatorOceanMonument extends Populator {
      * {@code NukkitRandom(long)} treats -1 as "use current time", so seed via {@code setSeed} instead.
      */
     static NukkitRandom randomWithSeed(long seed) {
-        final NukkitRandom random = new NukkitRandom(0L);
-        random.setSeed(seed);
-        return random;
+        return NukkitRandom.seeded(seed);
     }
 
     static int regionSeed(long seed, int regionX, int regionZ) {

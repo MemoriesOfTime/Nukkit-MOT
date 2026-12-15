@@ -166,12 +166,6 @@ public class BlockTrialSpawner extends BlockSolidMeta implements BlockEntityHold
         return false;
     }
 
-    /**
-     * 原版按阶段发光（等待 4，激活与发奖 8）；MOT 光照按方块 id 缓存、不看 meta，状态切换不改变传播后的光照。
-     * <p>
-     * Vanilla glows by phase (4 waiting, 8 active or ejecting). MOT caches light per block id, so state
-     * flips do not change propagated light.
-     */
     @Override
     public int getLightLevel() {
         return TrialSpawnerState.byOrdinal(this.getTrialSpawnerState()).getLightLevel();

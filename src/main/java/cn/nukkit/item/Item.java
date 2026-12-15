@@ -1148,6 +1148,15 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
     }
 
     /**
+     * 方块 ID 对应的物品 ID：高于 255 的方块在物品注册表里用负的旧版别名。
+     * <p>
+     * Item id of a block: block ids above 255 use the negative legacy alias in the item registry.
+     */
+    public static int getBlockItemId(int blockId) {
+        return blockId > 255 ? 255 - blockId : blockId;
+    }
+
+    /**
      * Creates the item form of a block ID with metadata and count.
      *
      * @param blockId the block ID
@@ -1156,8 +1165,7 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
      * @return the item form of the block
      */
     public static Item getBlockItem(int blockId, Integer meta, int count) {
-        int itemId = blockId > 255 ? 255 - blockId : blockId;
-        return get(itemId, meta, count);
+        return get(getBlockItemId(blockId), meta, count);
     }
 
     public static Item get(int id, Integer meta, int count, byte[] tags) {
