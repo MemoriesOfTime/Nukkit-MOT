@@ -233,6 +233,13 @@ public class NetworkChunkSerializer {
         return biomePalettes;
     }
 
+    public static byte[] serializePullPayload(BaseChunk chunk, GameVersion version, int sections) {
+        BinaryStream stream = new BinaryStream();
+        write3DBiomes(stream, chunk, version, sections);
+        chunk.writeBorderBlocks(stream);
+        return stream.getBuffer();
+    }
+
     private static void write3DBiomes(BinaryStream stream, BaseFullChunk chunk, GameVersion protocolId, int maxDimensionSections) {
         if (chunk.has3dBiomes()) {
             for (int y = 0; y < maxDimensionSections; y++) {

@@ -160,6 +160,16 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
         return false;
     }
 
+    /**
+     * 使用该物品是否会放置方块（水桶、打火石、火焰弹），用于允许/拒绝方块保护检查。
+     * <p>
+     * Whether using this item places a block (bucket, flint and steel, fire charge); used by
+     * the allow/deny block protection check.
+     */
+    public boolean placesBlockOnActivate() {
+        return false;
+    }
+
     public static void init() {
         if (list == null) {
             list = new Class[65535];
@@ -529,6 +539,8 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
             registerNamespacedIdItem(ItemHorseArmorNetherite.class);
             registerNamespacedIdItem(ItemRecordTears.class);
             registerNamespacedIdItem(ItemRecordLavaChicken.class);
+            registerNamespacedIdItem(ItemRecordBounce.class);
+            registerNamespacedIdItem(ItemRecordFlurry.class);
             registerNamespacedIdItem(ItemSpearWood.class);
             registerNamespacedIdItem(ItemSpearStone.class);
             registerNamespacedIdItem(ItemSpearIron.class);
@@ -604,6 +616,8 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
             registerNamespacedIdItem(ItemBundlePurple.class);
             registerNamespacedIdItem(ItemBundleMagenta.class);
             registerNamespacedIdItem(ItemBundlePink.class);
+
+            registerNamespacedIdItem(ItemIceBall.class);
 
             // 添加原版物品到NAMESPACED_ID_ITEM
             // Add vanilla items to NAMESPACED_ID_ITEM

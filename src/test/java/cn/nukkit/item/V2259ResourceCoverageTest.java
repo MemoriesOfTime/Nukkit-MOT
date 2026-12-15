@@ -47,13 +47,16 @@ class V2259ResourceCoverageTest {
     }
 
     @Test
-    void entityIdentifiersContainFrostbite() {
+    void entityIdentifiersContainFrostbiteAndIceBall() {
         CompoundTag identifiers = Entity.getEntityIdentifiers(ProtocolInfo.v1_26_70);
         assertNotNull(identifiers);
         ListTag<CompoundTag> idList = identifiers.getList("idlist", CompoundTag.class);
         assertTrue(idList.getAll().stream()
                         .anyMatch(tag -> "minecraft:frostbite".equals(tag.getString("id"))),
                 "1.26.70 entity identifier list must contain minecraft:frostbite");
+        assertTrue(idList.getAll().stream()
+                        .anyMatch(tag -> "minecraft:ice_ball".equals(tag.getString("id"))),
+                "1.26.70 entity identifier list must contain minecraft:ice_ball");
     }
 
     @Test

@@ -13,9 +13,7 @@ import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.utils.ChunkException;
 import it.unimi.dsi.fastutil.objects.ObjectSet;
 
-import java.io.File;
-import java.io.FileOutputStream;
-import java.io.IOException;
+import java.io.*;
 import java.nio.ByteOrder;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -57,7 +55,27 @@ public class Anvil extends BaseLevelProvider {
                 }
             }
         }
-        return isValid;
+        // 1.18+ 世界由 modernanvil provider 接管：两者都认 .mca 目录，用 level.dat 的 DataVersion 区分。
+        // 26.1+ 原版世界即使残留根 region/ 也只属于 modernanvil。
+        // 1.18+ worlds belong to the modernanvil provider; both accept .mca folders, so use DataVersion.
+        // A 26.1+ vanilla world with a stale root region/ still belongs to modernanvil.
+        return isValid
+                && !new File(path, "dimensions/minecraft/overworld/region").isDirectory()
+                && readDataVersion(path) < FLATTENED_DATA_VERSION;
+    }
+
+    /** First Java Edition data version with the flattened (1.13) block state model. */
+    private static final int FLATTENED_DATA_VERSION = 1519;
+
+    private static int readDataVersion(String path) {
+        try (FileInputStream fos = new FileInputStream(new File(path, "level.dat"));
+             BufferedInputStream input = new BufferedInputStream(fos)) {
+            CompoundTag root = NBTIO.readCompressed(input, ByteOrder.BIG_ENDIAN);
+            CompoundTag data = root.getCompound("Data");
+            return data == null ? -1 : data.getInt("DataVersion");
+        } catch (Exception e) {
+            return -1;
+        }
     }
 
     public static void generate(String path, String name, long seed, Class<? extends Generator> generator) throws IOException {

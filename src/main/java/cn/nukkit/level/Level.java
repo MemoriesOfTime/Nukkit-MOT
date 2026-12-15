@@ -137,6 +137,7 @@ public class Level implements ChunkManager, Metadatable {
 
     // Lower values use less memory
     public static final int MAX_BLOCK_CACHE = 1024;
+    private static final double THUNDER_CHUNK_PROBABILITY = 1.0 / 100_000.0;
 
     // The blocks that can randomly tick
     private static final boolean[] randomTickBlocks = new boolean[Block.MAX_BLOCK_ID];
@@ -173,6 +174,9 @@ public class Level implements ChunkManager, Metadatable {
         randomTickBlocks[Block.STILL_WATER] = true;
         randomTickBlocks[Block.CAULDRON_BLOCK] = true;
         randomTickBlocks[Block.POINTED_DRIPSTONE] = true;
+        randomTickBlocks[Block.BRITTLE_ICE] = true;
+        randomTickBlocks[Block.ICICLE] = true;
+        randomTickBlocks[Block.SULFUR_SPIKE] = true;
 
         randomTickBlocks[Block.BAMBOO] = true;
         randomTickBlocks[Block.BAMBOO_SAPLING] = true;
@@ -1406,9 +1410,7 @@ public class Level implements ChunkManager, Metadatable {
             }
 
             if (this.isThundering()) {
-                for (Map.Entry<Long, ? extends FullChunk> entry : getChunks().entrySet()) {
-                    performThunder(entry.getKey(), entry.getValue());
-                }
+                this.performThunderForLoadedChunks();
             }
         }
 
@@ -1620,8 +1622,43 @@ public class Level implements ChunkManager, Metadatable {
         return entity.onUpdate(currentTick);
     }
 
-    private void performThunder(long index, FullChunk chunk) {
-        performThunder(index, chunk, Utils.random.nextInt(100000));
+    void performThunderForLoadedChunks() {
+        LevelProvider provider = this.requireProvider();
+        int selected;
+        long[] hashes;
+        if (provider.getClass() == cn.nukkit.level.format.leveldb.LevelDBProvider.class
+                || provider.getClass() == Anvil.class) {
+            // Native providers can reject a miss without allocating a snapshot.
+            int count = provider.getLoadedChunkCount();
+            if (count <= 0) return;
+            selected = nextThunderChunkIndex(0, count, THUNDER_CHUNK_PROBABILITY, Utils.random.nextDouble());
+            if (selected >= count) return;
+            hashes = provider.getLoadedChunkHashes();
+        } else {
+            hashes = provider.getLoadedChunkHashes();
+            if (hashes.length == 0) return;
+            selected = nextThunderChunkIndex(0, hashes.length, THUNDER_CHUNK_PROBABILITY, Utils.random.nextDouble());
+        }
+        while (selected < hashes.length) {
+            long hash = hashes[selected];
+            FullChunk chunk = provider.getLoadedChunk(hash);
+            if (chunk != null) this.performThunder(hash, chunk, 0);
+            int next = selected + 1;
+            if (next >= hashes.length) return;
+            selected = nextThunderChunkIndex(next, hashes.length, THUNDER_CHUNK_PROBABILITY, Utils.random.nextDouble());
+        }
+    }
+
+    static int nextThunderChunkIndex(int start, int endExclusive, double probability, double sample) {
+        if (!(probability > 0.0 && probability < 1.0) || !(sample >= 0.0 && sample < 1.0)
+                || start < 0 || endExclusive < start) {
+            throw new IllegalArgumentException("Invalid geometric thunder selection input");
+        }
+        if (start == endExclusive) return endExclusive;
+        long failures = (long) Math.floor(Math.log1p(-sample) / Math.log1p(-probability));
+        int remaining = endExclusive - start;
+        if (failures >= remaining) return endExclusive;
+        return start + (int) failures;
     }
 
     // Separate the roll from its effects so the rare path can be tested deterministically.
@@ -3217,6 +3254,8 @@ public class Level implements ChunkManager, Metadatable {
                 ev.setCancelled();
             } else if (!player.isOp() && isInSpawnRadius(target)) {
                 ev.setCancelled();
+            } else if (this.isAllowDenyRestricted(target.getId(), target, player)) {
+                ev.setCancelled();
             } else if (!ev.getInstaBreak() && ev.isFastBreak()) {
                 ev.setCancelled();
             }
@@ -3364,6 +3403,10 @@ public class Level implements ChunkManager, Metadatable {
                     }
                 }
 
+                if (item.canBeActivated() && item.placesBlockOnActivate() && this.isDenyProtected(block, player)) {
+                    return null;
+                }
+
                 if (item.canBeActivated() && item.onActivate(this, player, block, target, face, fx, fy, fz)) {
                     if (item.getCount() <= 0) {
                         item = new ItemBlock(Block.get(BlockID.AIR), 0, 0);
@@ -3462,6 +3505,10 @@ public class Level implements ChunkManager, Metadatable {
             }
 
             if (!player.isOp() && isInSpawnRadius(target)) {
+                event.setCancelled();
+            }
+
+            if (this.isAllowDenyRestricted(hand.getId(), block, player)) {
                 event.setCancelled();
             }
 
@@ -3583,6 +3630,53 @@ public class Level implements ChunkManager, Metadatable {
 
     public boolean isInSpawnRadius(Vector3 vector3) {
         return server.getSpawnRadius() > -1 && new Vector2(vector3.x, vector3.z).distance(new Vector2(this.getSpawnLocation().x, this.getSpawnLocation().z)) <= server.getSpawnRadius();
+    }
+
+    /**
+     * 允许/拒绝方块是否禁止该玩家改动此位置的方块：标记方块自身只有管理员能放置或破坏，
+     * 其余位置只看同列下方最高的标记，且标记只保护其上方区域。
+     * <p>
+     * Whether allow/deny markers forbid this player from changing the block at the given
+     * position. The markers themselves are operator-only; elsewhere the highest marker in
+     * the column below decides, and markers protect only the area above them.
+     */
+    boolean isAllowDenyRestricted(int blockId, Vector3 pos, Player player) {
+        if (player == null || player.isOp()) {
+            return false;
+        }
+        return blockId == BlockID.ALLOW || blockId == BlockID.DENY || this.isDenyProtected(pos, player);
+    }
+
+    /**
+     * 该位置是否处于拒绝方块保护范围内：同列下方最高的标记是拒绝方块时受保护，
+     * 允许方块解除该列保护，管理员不受限制。
+     * <p>
+     * Whether the position lies inside a deny block's protected area: the column is protected
+     * when the highest marker below it is a deny block, an allow marker lifts the protection,
+     * and operators are exempt.
+     */
+    public boolean isDenyProtected(Vector3 pos, Player player) {
+        if (player == null || player.isOp()) {
+            return false;
+        }
+        int x = pos.getFloorX();
+        int z = pos.getFloorZ();
+        BaseFullChunk chunk = this.getChunkIfLoaded(x >> 4, z >> 4);
+        if (chunk == null) {
+            return false;
+        }
+        int localX = x & 0xf;
+        int localZ = z & 0xf;
+        for (int y = pos.getFloorY() - 1; y >= this.getMinBlockY(); y--) {
+            int id = chunk.getBlockId(localX, y, localZ);
+            if (id == BlockID.ALLOW) {
+                return false;
+            }
+            if (id == BlockID.DENY) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public Entity getEntity(long entityId) {
@@ -5163,7 +5257,7 @@ public class Level implements ChunkManager, Metadatable {
         boolean anyPullMode = false;
         for (Player player : recipients.values()) {
             if (this.isChunkRecipient(player, index) && matchMVChunkProtocol(protocol, player.getGameVersion())) {
-                if (player.isSubChunkPullMode()) {
+                if (player.isSubChunkPullMode() || player.needsPullChunkReplacement(index)) {
                     anyPullMode = true;
                 }
                 if (player.isClientBlobCacheActive()) {
@@ -5202,8 +5296,11 @@ public class Level implements ChunkManager, Metadatable {
                     if (!this.isChunkRecipient(player, index) || !matchMVChunkProtocol(protocol, player.getGameVersion())) {
                         continue;
                     }
-                    if (player.isSubChunkPullMode()) {
-                        if (player.isClientBlobCacheActive() && biomes != null) {
+                    if (player.isSubChunkPullMode() || player.needsPullChunkReplacement(index)) {
+                        // 热重载可能缺少生物群系快照。切图时拉取列必须继续使用拉取模式。
+                        // Reloads can lack captured biomes. Keep pull shells in pull mode across world changes.
+                        boolean useShell = biomes != null && !player.needsFullChunkReplacement(index);
+                        if (useShell && player.isClientBlobCacheActive()) {
                             if (!biomeBlobPrepared) {
                                 biomeBlobHash = XXHash64.hash(biomes);
                                 this.server.getClientCacheBlobStore().put(biomeBlobHash, biomes);
@@ -5219,16 +5316,13 @@ public class Level implements ChunkManager, Metadatable {
                             }
                             // pending 超限降级为 raw shell / pending over cap: degrade to a raw shell
                         }
-                        if (biomes != null) {
+                        if (useShell) {
                             if (pullRawPacket == null) {
                                 pullRawPacket = this.buildPullLevelChunkPacket(protocol, x, z, subChunkCount, false, 0, biomes, borderBlocks);
                             }
                             if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
                             player.sendChunk(x, z, pullRawPacket);
                         } else {
-                            // 序列化时捕获未开启（/reload 翻转窗口）：退全量，避免发出无 biomes 的空壳
-                            // / Capture was off when this column was serialized (a /reload
-                            // flip window): fall back to a full send instead of a biome-less shell
                             if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
                             player.sendChunk(x, z, subChunkCount, payload, this.getDimension());
                         }

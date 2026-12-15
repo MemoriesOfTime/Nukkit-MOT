@@ -1,5 +1,6 @@
 package cn.nukkit.network.protocol.regression.encode;
 
+import cn.nukkit.GameVersion;
 import cn.nukkit.MockServer;
 import cn.nukkit.Player;
 import cn.nukkit.level.GameRules;
@@ -12,6 +13,7 @@ import cn.nukkit.network.protocol.regression.AbstractPacketRegressionTest;
 import cn.nukkit.network.protocol.types.MovementEffectType;
 import cn.nukkit.network.protocol.types.ServerAuthMovementMode;
 import cn.nukkit.network.protocol.v113.ContainerSetContentPacket_v113;
+import cn.nukkit.network.protocol.v113.ProtocolInfo_v113;
 import cn.nukkit.utils.Binary;
 import cn.nukkit.utils.BinaryStream;
 import org.junit.jupiter.api.BeforeAll;
@@ -19,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.util.*;
@@ -120,13 +123,139 @@ public class MiscPacketRegressionTest extends AbstractPacketRegressionTest {
     void testLegacy137LoginPacketBatchDecodesOnRakNet8BeforePlayerCreated() {
         byte[] skinBytes = new byte[64 * 32 * 4];
         java.util.UUID clientUuid = java.util.UUID.fromString("87654321-4321-8765-cba9-876543210fed");
-        byte[] batchPayload = buildLegacy137LoginBatch("TestUser137", clientUuid, 54321L, skinBytes);
+        byte[] batchPayload = buildLoginBatchSince137(ProtocolInfo.v1_2_0, clientUuid, skinBytes);
 
         var packets = new ArrayList<DataPacket>();
         assertTrue(network.processBatch(batchPayload, packets, CompressionProvider.NONE, 8, null));
         assertEquals(1, packets.size());
         assertInstanceOf(LoginPacket.class, packets.get(0));
         assertEquals(ProtocolInfo.v1_2_0, ((LoginPacket) packets.get(0)).getProtocol());
+    }
+
+    private static List<DataPacket> decodeInMixedMode(byte[] batch, int raknetProtocol, Player player) {
+        boolean previous = MockServer.get().netEaseMode;
+        MockServer.get().netEaseMode = true;
+        try {
+            var packets = new ArrayList<DataPacket>();
+            assertTrue(network.processBatch(batch, packets, CompressionProvider.NONE, raknetProtocol, player));
+            return packets;
+        } finally {
+            MockServer.get().netEaseMode = previous;
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {138, 260})
+    void unsupportedLegacyLoginPreservesProtocolForDisconnect(int protocol) {
+        assertFalse(ProtocolInfo.SUPPORTED_PROTOCOLS.contains(protocol));
+        byte[] batch = buildLoginBatchSince137(protocol, LEGACY_PLAYER_LIST_UUID, new byte[64 * 32 * 4]);
+        var packets = decodeInMixedMode(batch, 8, null);
+        var login = assertInstanceOf(LoginPacket.class, packets.get(0));
+        assertEquals(protocol, login.getProtocol());
+
+        var disconnect = new DisconnectPacket();
+        disconnect.protocol = login.getProtocol();
+        disconnect.gameVersion = login.getGameVersion();
+        disconnect.message = "old";
+        disconnect.encode();
+        assertArrayEquals(new byte[]{DisconnectPacket.NETWORK_ID, 0, 0, 0, 3, 'o', 'l', 'd'}, disconnect.getBuffer());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {ProtocolInfo.v1_1_0, ProtocolInfo.v1_2_0, ProtocolInfo.v1_5_0})
+    void legacyLoginDeterminesHeaderForFollowingFramesInMixedMode(int protocol) {
+        var batch = new BinaryStream();
+        byte[] skin = new byte[64 * 32 * 4];
+        if (protocol == ProtocolInfo.v1_1_0) {
+            batch.put(buildLegacy113LoginBatch("TestUser113", LEGACY_PLAYER_LIST_UUID, 54321L, skin));
+            batch.putByteArray(new byte[]{SetPlayerGameTypePacket.NETWORK_ID, 2});
+            batch.putByteArray(new byte[]{ProtocolInfo_v113.CONTAINER_CLOSE_PACKET, 7});
+        } else {
+            batch.put(buildLoginBatchSince137(protocol, LEGACY_PLAYER_LIST_UUID, skin));
+            batch.putByteArray(new byte[]{SetPlayerGameTypePacket.NETWORK_ID, 0, 0, 2});
+            batch.putByteArray(new byte[]{ContainerClosePacket.NETWORK_ID, 0, 0, 7});
+        }
+        var packets = decodeInMixedMode(batch.getBuffer(), 8, null);
+        assertEquals(protocol, assertInstanceOf(LoginPacket.class, packets.get(0)).getProtocol());
+        assertEquals(1, assertInstanceOf(SetPlayerGameTypePacket.class, packets.get(1)).gamemode);
+        assertEquals(7, assertInstanceOf(ContainerClosePacket.class, packets.get(2)).windowId);
+        assertEquals(protocol, packets.get(2).protocol);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {ProtocolInfo.v1_6_0_5, ProtocolInfo.v1_6_0, ProtocolInfo.v1_7_0, ProtocolInfo.v1_20_50})
+    void rakNet8KeepsVarIntHeadersAfterModernStandardLogin(int protocol) {
+        byte[] firstBatch = buildLoginBatchSince137(protocol, LEGACY_PLAYER_LIST_UUID, new byte[64 * 32 * 4]);
+        var login = assertInstanceOf(LoginPacket.class, decodeInMixedMode(firstBatch, 8, null).get(0));
+        assertEquals(protocol, login.getProtocol());
+        assertSame(GameVersion.byProtocol(protocol, false), login.getGameVersion());
+
+        Player player = org.mockito.Mockito.mock(Player.class);
+        player.protocol = login.getProtocol();
+        org.mockito.Mockito.when(player.getGameVersion()).thenReturn(login.getGameVersion());
+
+        byte[] batch = {1, ClientToServerHandshakePacket.NETWORK_ID, 4, PlayerHotbarPacket.NETWORK_ID, 5, 0, 1};
+        var packets = decodeInMixedMode(batch, 8, player);
+        assertInstanceOf(ClientToServerHandshakePacket.class, packets.get(0));
+        var hotbar = assertInstanceOf(PlayerHotbarPacket.class, packets.get(1));
+        assertSame(login.getGameVersion(), hotbar.gameVersion);
+        assertEquals(5, hotbar.selectedHotbarSlot);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {9, 10, 11})
+    void modernRakNetKeepsStandardVersionInMixedMode(int raknetProtocol) {
+        Player player = org.mockito.Mockito.mock(Player.class);
+        player.protocol = ProtocolInfo.v1_20_50;
+        var batch = new BinaryStream();
+        batch.putByteArray(new byte[]{PlayerHotbarPacket.NETWORK_ID, 5, 0, 1});
+        var packets = decodeInMixedMode(batch.getBuffer(), raknetProtocol, player);
+        assertSame(GameVersion.V1_20_50, packets.get(0).gameVersion);
+    }
+
+    @Test
+    void netEaseUsesVarIntHeadersBeforeAndAfterNegotiation() {
+        // VarInt packet ID 193 followed by big-endian protocol 860.
+        byte[] settings = {6, (byte) 0xc1, 1, 0, 0, 3, 0x5c};
+        var packets = decodeInMixedMode(settings, 8, null);
+        var request = assertInstanceOf(RequestNetworkSettingsPacket.class, packets.get(0));
+        assertEquals(GameVersion.V1_21_124_NETEASE.getProtocol(), request.protocolVersion);
+
+        Player player = org.mockito.Mockito.mock(Player.class);
+        player.protocol = request.protocolVersion;
+        org.mockito.Mockito.when(player.getGameVersion()).thenReturn(GameVersion.V1_21_124_NETEASE);
+        byte[] hotbar = {4, PlayerHotbarPacket.NETWORK_ID, 5, 0, 1};
+        var packet = decodeInMixedMode(hotbar, 8, player).get(0);
+        assertEquals(5, assertInstanceOf(PlayerHotbarPacket.class, packet).selectedHotbarSlot);
+    }
+
+    @Test
+    void rakNet8DoesNotPublishFallbackVersionBeforeLoginDispatch() {
+        Player player = org.mockito.Mockito.mock(Player.class);
+        player.protocol = Integer.MAX_VALUE;
+        byte[] batch = buildLegacy113LoginBatch("TestUser113", LEGACY_PLAYER_LIST_UUID, 54321L, new byte[64 * 32 * 4]);
+        var packets = decodeInMixedMode(batch, 8, player);
+        assertEquals(ProtocolInfo.v1_1_0, assertInstanceOf(LoginPacket.class, packets.get(0)).getProtocol());
+        assertEquals(Integer.MAX_VALUE, player.protocol);
+    }
+
+    @Test
+    void rakNet8ResolvesNetEaseVersionBeforeReadingHeaderWhenOnlyProtocolIsKnown() {
+        Player player = org.mockito.Mockito.mock(Player.class);
+        player.protocol = GameVersion.V1_21_124_NETEASE.getProtocol();
+        byte[] hotbar = {4, PlayerHotbarPacket.NETWORK_ID, 5, 0, 1};
+        var packet = decodeInMixedMode(hotbar, 8, player).get(0);
+        assertSame(GameVersion.V1_21_124_NETEASE, packet.gameVersion);
+        assertEquals(5, assertInstanceOf(PlayerHotbarPacket.class, packet).selectedHotbarSlot);
+    }
+
+    @Test
+    void rejectsTruncatedThreeByteHeader() {
+        Player player = org.mockito.Mockito.mock(Player.class);
+        player.protocol = ProtocolInfo.v1_2_0;
+        byte[] batch = {2, ClientToServerHandshakePacket.NETWORK_ID, 0};
+        var result = network.processBatchMeasured(batch, new ArrayList<>(), CompressionProvider.NONE, 8, player, false);
+        assertInstanceOf(java.net.ProtocolException.class, result.failure());
     }
 
     @Test
@@ -136,7 +265,7 @@ public class MiscPacketRegressionTest extends AbstractPacketRegressionTest {
 
         byte[] skinBytes = new byte[64 * 32 * 4];
         java.util.UUID clientUuid = java.util.UUID.fromString("87654321-4321-8765-cba9-876543210fed");
-        byte[] batchPayload = buildLegacy137LoginBatch("TestUser137", clientUuid, 54321L, skinBytes);
+        byte[] batchPayload = buildLoginBatchSince137(ProtocolInfo.v1_2_0, clientUuid, skinBytes);
 
         var packets = new ArrayList<DataPacket>();
         assertTrue(network.processBatch(batchPayload, packets, CompressionProvider.NONE, 8, player));
@@ -239,11 +368,10 @@ public class MiscPacketRegressionTest extends AbstractPacketRegressionTest {
         return batch.getBuffer();
     }
 
-    private static byte[] buildLegacy137LoginBatch(String username, java.util.UUID clientUuid, long clientId, byte[] skinBytes) {
-        String authJwt = fakeJwt("{\"extraData\":{\"displayName\":\"" + username + "\",\"identity\":\"" + clientUuid + "\"}}");
+    public static byte[] buildLoginBatchSince137(int protocol, UUID clientUuid, byte[] skinBytes) {
+        String authJwt = fakeJwt("{\"extraData\":{\"displayName\":\"TestUser137\",\"identity\":\"" + clientUuid + "\"}}");
         String authPayload = "{\"chain\":[\"" + authJwt + "\"]}";
-        String skinJwt = fakeJwt("{\"ClientRandomId\":" + clientId
-                + ",\"SkinId\":\"legacy137-skin\",\"SkinData\":\""
+        String skinJwt = fakeJwt("{\"ClientRandomId\":54321,\"SkinId\":\"legacy137-skin\",\"SkinData\":\""
                 + Base64.getEncoder().encodeToString(skinBytes) + "\"}");
 
         BinaryStream loginPayload = new BinaryStream();
@@ -255,12 +383,14 @@ public class MiscPacketRegressionTest extends AbstractPacketRegressionTest {
         loginPayload.put(skinTokenBytes);
 
         BinaryStream loginPacket = new BinaryStream();
-        loginPacket.putInt(ProtocolInfo.v1_2_0);
+        loginPacket.putInt(protocol);
         loginPacket.putByteArray(loginPayload.getBuffer());
 
         BinaryStream rawPacket = new BinaryStream();
         rawPacket.putByte(LoginPacket.NETWORK_ID);
-        rawPacket.putShort(0);
+        if (protocol <= ProtocolInfo.v1_5_0) {
+            rawPacket.putShort(0);
+        }
         rawPacket.put(loginPacket.getBuffer());
 
         BinaryStream batch = new BinaryStream();

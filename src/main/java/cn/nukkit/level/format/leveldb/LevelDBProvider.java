@@ -67,6 +67,7 @@ public class LevelDBProvider implements LevelProvider {
     private static final DBProvider JAVA_LDB_PROVIDER = (DBProvider) FeatureBuilder.create(LevelDBProvider.class).addJava("net.daporkchop.ldbjni.java.JavaDBProvider").build();
     private static final byte[] FINALIZATION_STATE_ENCODING_KEY = "NukkitMOTFinalizationStateEncoding".getBytes(StandardCharsets.UTF_8);
     private static final byte[] FINALIZATION_STATE_ENCODING_BEDROCK = new byte[]{1};
+    private static final int LAST_LEGACY_FINALIZATION_STORAGE_VERSION = 8;
     private static final byte CONNECTION_FIX_VERSION = 2;
     private static final byte[] CONN_FIX_DONE = new byte[]{CONNECTION_FIX_VERSION};
     private static final byte[] CONN_FIX_PENDING = new byte[]{0};
@@ -273,7 +274,10 @@ public class LevelDBProvider implements LevelProvider {
     }
 
     public static boolean isValid(String path) {
-        return new File(path + "/level.dat").exists() && new File(path + "/db").isDirectory();
+        // A 26.1+ Java world also has level.dat; never claim it as LevelDB even if a stale db/ exists.
+        return new File(path + "/level.dat").exists()
+                && new File(path + "/db").isDirectory()
+                && !new File(path, "dimensions/minecraft/overworld/region").isDirectory();
     }
 
     @SuppressWarnings("unused")
@@ -350,7 +354,7 @@ public class LevelDBProvider implements LevelProvider {
             return;
         }
         int storageVersion = this.levelData.getInt("StorageVersion");
-        if (storageVersion <= 0 || storageVersion >= CURRENT_STORAGE_VERSION) {
+        if (storageVersion <= 0 || storageVersion > LAST_LEGACY_FINALIZATION_STORAGE_VERSION) {
             return;
         }
 
@@ -468,7 +472,7 @@ public class LevelDBProvider implements LevelProvider {
                 .putString("InventoryVersion", Utils.getVersionByProtocol(PALETTE_VERSION))
                 .putInt("NetworkVersion", PALETTE_VERSION)
                 .putList(new ListTag<>("MinimumCompatibleClientVersion", CURRENT_LEVEL_VERSION))
-                .putList(new ListTag<>("lastOpenedWithVersion", CURRENT_LEVEL_VERSION))
+                .putList(new ListTag<>("lastOpenedWithVersion", LAST_OPENED_LEVEL_VERSION))
                 .putInt("StorageVersion", CURRENT_STORAGE_VERSION)
                 .putInt("WorldVersion", 1);
 
@@ -813,6 +817,7 @@ public class LevelDBProvider implements LevelProvider {
         }
 
         LevelDBChunk chunk = chunkBuilder.build();
+        chunk.preserveTerrainBlending();
 
         if (chunkVersion <= 2) {
             chunk.setHeightmapOrBiomesDirty();
@@ -1307,8 +1312,12 @@ public class LevelDBProvider implements LevelProvider {
         // flag and marks the chunk changed, persisting 1
         writeBatch.put(LevelDBKey.NUKKIT_CONN_FIX_DONE.getKey(chunkX, chunkZ, this.level.getDimensionData().getDimensionId()),
                 chunk.isNeedsLegacyConnectionFix() ? CONN_FIX_PENDING : CONN_FIX_DONE);
-        writeBatch.put(LevelDBKey.GENERATED_PRE_CAVES_AND_CLIFFS_BLENDING.getKey(chunkX, chunkZ, this.level.getDimension()), GENERATED_PRE_CAVES_AND_CLIFFS_BLENDING_SAVE_DATA);
-        writeBatch.put(LevelDBKey.BLENDING_DATA.getKey(chunkX, chunkZ, this.level.getDimension()), BLENDING_DATA_SAVE_DATA);
+        // 地形混合标记描述区块的生成历史，保存已有区块时保留原记录。
+        // Blending records describe terrain generation history and survive saves of existing chunks.
+        if (!chunk.shouldPreserveTerrainBlending()) {
+            writeBatch.put(LevelDBKey.GENERATED_PRE_CAVES_AND_CLIFFS_BLENDING.getKey(chunkX, chunkZ, this.level.getDimension()), GENERATED_PRE_CAVES_AND_CLIFFS_BLENDING_SAVE_DATA);
+            writeBatch.put(LevelDBKey.BLENDING_DATA.getKey(chunkX, chunkZ, this.level.getDimension()), BLENDING_DATA_SAVE_DATA);
+        }
         writeBatch.put(FINALIZATION_STATE_ENCODING_KEY, FINALIZATION_STATE_ENCODING_BEDROCK);
         writeBatch.put(STATE_FINALIZATION.getKey(chunkX, chunkZ, this.level.getDimensionData().getDimensionId()), serializeFinalizationState(chunk.getState()));
 
@@ -1542,6 +1551,7 @@ public class LevelDBProvider implements LevelProvider {
         }
 
         LevelDBChunk chunk = chunkBuilder.build();
+        chunk.preserveTerrainBlending();
 
         if (chunkVersion <= 2) {
             chunk.setHeightmapOrBiomesDirty();
@@ -1573,6 +1583,41 @@ public class LevelDBProvider implements LevelProvider {
 
     public DB getDatabase() {
         return db;
+    }
+
+    /**
+     * 读取世界级键的原始值；读锁与 DB 关闭互斥，关闭后抛 {@link DBException}。
+     * <p>
+     * Reads a world-level key under the lock that excludes DB close; throws {@link DBException} when closed.
+     */
+    @Nullable
+    public byte[] readWorldKey(byte[] key) {
+        this.dbReadCloseLock.readLock().lock();
+        try {
+            if (this.closed) {
+                throw new DBException("LevelDB is closed for: " + this.getName());
+            }
+            return this.db.get(key);
+        } finally {
+            this.dbReadCloseLock.readLock().unlock();
+        }
+    }
+
+    /**
+     * 写入世界级键；读锁与 DB 关闭互斥，关闭后抛 {@link DBException}。
+     * <p>
+     * Writes a world-level key under the lock that excludes DB close; throws {@link DBException} when closed.
+     */
+    public void writeWorldKey(byte[] key, byte[] value) {
+        this.dbReadCloseLock.readLock().lock();
+        try {
+            if (this.closed) {
+                throw new DBException("LevelDB is closed for: " + this.getName());
+            }
+            this.db.put(key, value);
+        } finally {
+            this.dbReadCloseLock.readLock().unlock();
+        }
     }
 
     @Override

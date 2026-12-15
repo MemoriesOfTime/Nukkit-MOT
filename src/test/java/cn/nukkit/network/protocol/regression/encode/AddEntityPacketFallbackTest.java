@@ -10,8 +10,10 @@ import cn.nukkit.entity.item.EntityCushion;
 import cn.nukkit.entity.item.EntityLeashKnot;
 import cn.nukkit.entity.item.EntityTripodCamera;
 import cn.nukkit.entity.mob.EntityElderGuardianGhost;
+import cn.nukkit.entity.mob.EntityFrostbite;
 import cn.nukkit.entity.mob.EntityParched;
 import cn.nukkit.entity.passive.*;
+import cn.nukkit.entity.projectile.EntityIceBall;
 import cn.nukkit.entity.projectile.EntityIceBomb;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.ListTag;
@@ -106,6 +108,10 @@ public class AddEntityPacketFallbackTest extends AbstractPacketRegressionTest {
                         ProtocolInfo.v1_26_20, "minecraft:sulfur_cube"),
                 Arguments.of(EntityCushion.NETWORK_ID, ProtocolInfo.v1_26_30, "minecraft:armor_stand",
                         ProtocolInfo.v1_26_40, "minecraft:cushion"),
+                Arguments.of(EntityFrostbite.NETWORK_ID, ProtocolInfo.v1_26_60, "minecraft:zombie",
+                        ProtocolInfo.v1_26_70, "minecraft:frostbite"),
+                Arguments.of(EntityIceBall.NETWORK_ID, ProtocolInfo.v1_26_60, "minecraft:snowball",
+                        ProtocolInfo.v1_26_70, "minecraft:ice_ball"),
                 Arguments.of(EntityElderGuardianGhost.NETWORK_ID, ProtocolInfo.v1_10_0, "minecraft:elder_guardian",
                         ProtocolInfo.v1_13_0, "minecraft:elder_guardian_ghost")
         );
@@ -128,6 +134,8 @@ public class AddEntityPacketFallbackTest extends AbstractPacketRegressionTest {
                 Arguments.of(EntityCamelHusk.NETWORK_ID, "minecraft:zombie"),
                 Arguments.of(EntitySulfurCube.NETWORK_ID, "minecraft:slime"),
                 Arguments.of(EntityCushion.NETWORK_ID, "minecraft:armor_stand"),
+                Arguments.of(EntityFrostbite.NETWORK_ID, "minecraft:zombie"),
+                Arguments.of(EntityIceBall.NETWORK_ID, "minecraft:snowball"),
                 Arguments.of(EntityElderGuardianGhost.NETWORK_ID, "minecraft:elder_guardian")
         );
     }
@@ -166,6 +174,12 @@ public class AddEntityPacketFallbackTest extends AbstractPacketRegressionTest {
                 Arguments.of(EntitySulfurCube.NETWORK_ID, ProtocolInfo.v1_26_10, "minecraft:slime"),
                 Arguments.of(EntityCushion.NETWORK_ID, ProtocolInfo.v1_8_0, "minecraft:armor_stand"),
                 Arguments.of(EntityCushion.NETWORK_ID, ProtocolInfo.v1_26_30, "minecraft:armor_stand"),
+                Arguments.of(EntityFrostbite.NETWORK_ID, ProtocolInfo.v1_8_0, "minecraft:zombie"),
+                Arguments.of(EntityFrostbite.NETWORK_ID, ProtocolInfo.v1_26_60, "minecraft:zombie"),
+                Arguments.of(EntityFrostbite.NETWORK_ID, ProtocolInfo.v1_26_70, "minecraft:frostbite"),
+                Arguments.of(EntityIceBall.NETWORK_ID, ProtocolInfo.v1_8_0, "minecraft:snowball"),
+                Arguments.of(EntityIceBall.NETWORK_ID, ProtocolInfo.v1_26_60, "minecraft:snowball"),
+                Arguments.of(EntityIceBall.NETWORK_ID, ProtocolInfo.v1_26_70, "minecraft:ice_ball"),
                 Arguments.of(EntityElderGuardianGhost.NETWORK_ID, ProtocolInfo.v1_8_0, "minecraft:elder_guardian"),
                 Arguments.of(EntityElderGuardianGhost.NETWORK_ID, ProtocolInfo.v1_10_0, "minecraft:elder_guardian"),
                 Arguments.of(EntityIceBomb.NETWORK_ID, ProtocolInfo.v1_8_0, "minecraft:ice_bomb"),

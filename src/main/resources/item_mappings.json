@@ -462,6 +462,9 @@
     "14": "minecraft:red_wool",
     "15": "minecraft:black_wool"
   },
+  "minecraft:brown_mushroom_block": {
+    "15": "minecraft:mushroom_stem"
+  },
   "minecraft:banner_pattern": {
     "0": "minecraft:creeper_banner_pattern",
     "1": "minecraft:skull_banner_pattern",
@@ -569,6 +572,8 @@
     "49": "minecraft:guardian_spawn_egg",
     "50": "minecraft:elder_guardian_spawn_egg",
     "51": "minecraft:npc_spawn_egg",
+    "52": "minecraft:wither_spawn_egg",
+    "53": "minecraft:ender_dragon_spawn_egg",
     "54": "minecraft:shulker_spawn_egg",
     "55": "minecraft:endermite_spawn_egg",
     "56": "minecraft:agent_spawn_egg",
@@ -617,6 +622,7 @@
     "151": "minecraft:parched_spawn_egg",
     "152": "minecraft:camel_husk_spawn_egg",
     "153": "minecraft:sulfur_cube_spawn_egg",
+    "155": "minecraft:frostbite_spawn_egg",
     "157": "minecraft:trader_llama_spawn_egg"
   }
 }
