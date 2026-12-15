@@ -23,6 +23,53 @@ import static org.junit.jupiter.api.Assertions.*;
 public class PlayerSubChunkRequestStateTest {
 
     @Test
+    void reloadingRetiresTheReceiptButKeepsVisibleAndUnfinishedSections() {
+        var state = new PlayerSubChunkRequestState();
+        long column = Level.chunkHash(3, -2);
+        long low = PlayerSubChunkRequestState.sectionBit(-4);
+        long high = PlayerSubChunkRequestState.sectionBit(18);
+        state.onColumnSent(column, 1, true);
+        Object original = state.columnReceipt(column);
+        state.completeOutstandingOffsets(column, 1, -4);
+        assertEquals(high, state.prepareColumnRefresh(column, low | high));
+        assertTrue(state.invalidateColumn(column));
+        assertNull(state.columnReceipt(column));
+        assertFalse(state.hasPullChunks());
+        assertTrue(state.wasPullColumn(column));
+
+        state.onColumnSent(column, 2, true);
+        assertNotSame(original, state.columnReceipt(column));
+        assertFalse(state.isColumnDataReady(column, 2, 40));
+        assertEquals(low | high, state.sectionsToReplace(column));
+        assertEquals(high, state.pendingReplacement(column));
+        state.completeOutstandingOffsets(column, 1, 18);
+        state.onColumnSent(column, 3, true);
+        assertEquals(0, state.pendingReplacement(column));
+        assertEquals(low | high, state.sectionsToReplace(column));
+    }
+
+    @Test
+    void sectionHistoryEndsOnUnloadFullReplacementOrWorldReset() {
+        var state = new PlayerSubChunkRequestState();
+        for (long column = 0; column < 4; column++) {
+            state.onColumnSent(column, 1, true);
+            state.completeOutstandingOffsets(column, 1, 7);
+            state.invalidateColumn(column);
+        }
+        state.forgetColumn(0);
+        state.onColumnSent(1, 2, false);
+        assertFalse(state.wasPullColumn(0));
+        assertFalse(state.wasPullColumn(1));
+        assertTrue(state.wasFullColumn(1));
+        assertTrue(state.invalidateColumn(1));
+        assertFalse(state.wasFullColumn(2));
+        assertTrue(state.wasPullColumn(2));
+        state.clear();
+        assertFalse(state.wasFullColumn(1));
+        assertFalse(state.wasPullColumn(2));
+    }
+
+    @Test
     void failedSectionIsNotDeliveredByItsSuccessfulNeighbor() {
         PlayerSubChunkRequestState state = new PlayerSubChunkRequestState();
         long column = Level.chunkHash(1, 2);

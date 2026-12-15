@@ -1387,15 +1387,25 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 }
             }
 
+            if (this.spawned && this.subChunkRequestState != null && PlayerChunkTransfer.clearsOverlappingColumns(this.gameVersion)) {
+                this.getOrCreateChunkTransfer().rememberUnloadedColumn(index);
+            }
             if (this.usedChunks.remove(index) != null) {
                 this.chunkOrderDirty = true;
             }
-            this.forgetColumnData(index);
         }
+        if (this.subChunkRequestState != null) this.subChunkRequestState.forgetColumn(index);
         level.unregisterChunkLoader(this, x, z);
         if (this.loadQueue.remove(index)) {
             this.chunkOrderDirty = true;
         }
+    }
+
+    private PlayerChunkTransfer getOrCreateChunkTransfer() {
+        if (this.chunkTransfer == null) {
+            this.chunkTransfer = new PlayerChunkTransfer(this, this.subChunkRequestState, this.loadQueue);
+        }
+        return this.chunkTransfer;
     }
 
     private void unloadChunks(boolean online) {
@@ -1403,10 +1413,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         this.chunkPublisherUpdatePending = false;
         this.pendingChunkRetries.clear();
         if (online && this.spawned && this.protocol >= ProtocolInfo.v1_19_10) {
-            if (this.chunkTransfer == null) {
-                this.chunkTransfer = new PlayerChunkTransfer(this, this.subChunkRequestState, this.loadQueue);
-            }
-            this.chunkTransfer.rememberColumns();
+            this.getOrCreateChunkTransfer().rememberColumns();
         } else {
             this.chunkTransfer = null;
         }
@@ -1706,6 +1713,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 }
 
                 long index = iter.nextLong();
+                if (this.chunkTransfer != null && this.chunkTransfer.awaitingClear(index)) continue;
                 int chunkX = Level.getHashX(index);
                 int chunkZ = Level.getHashZ(index);
 
@@ -9034,14 +9042,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         PlayerSubChunkRequestState state = this.subChunkRequestState;
         if (state == null) return;
         state.onColumnSent(index, this.server == null ? 0 : this.server.getTick(), shell != null);
-        if (this.chunkTransfer != null) this.chunkTransfer.onColumnSent(index, shell);
-    }
-
-    private void forgetColumnData(long index) {
-        PlayerSubChunkRequestState state = this.subChunkRequestState;
-        if (state != null) {
-            state.forgetColumn(index);
+        if (shell != null && PlayerChunkTransfer.clearsOverlappingColumns(this.getGameVersion())) {
+            state.rememberAdvertisedSections(index, this.level.getDimensionData(), shell.subChunkLimit);
         }
+        if (this.chunkTransfer != null) this.chunkTransfer.onColumnSent(index, shell);
     }
 
     protected void sendPlayStatus(int status) {
@@ -9604,10 +9608,12 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     @Override
     public void onChunkChanged(FullChunk chunk) {
         long index = Level.chunkHash(chunk.getX(), chunk.getZ());
-        if (this.usedChunks.remove(index) != null) {
+        // 已下发的列重载期间仍可被请求。Keep the column in view while the client is pulling its replacement.
+        boolean reloading = this.subChunkRequestState != null && this.subChunkRequestState.invalidateColumn(index);
+        Boolean previous = reloading ? this.usedChunks.replace(index, Boolean.FALSE) : this.usedChunks.remove(index);
+        if (previous != null) {
             this.chunkOrderDirty = true;
         }
-        this.forgetColumnData(index);
     }
 
     @Override

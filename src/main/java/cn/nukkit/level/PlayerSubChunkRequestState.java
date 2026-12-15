@@ -1,5 +1,6 @@
 package cn.nukkit.level;
 
+import cn.nukkit.api.OnlyNetEase;
 import cn.nukkit.math.BlockVector3;
 import cn.nukkit.network.protocol.SubChunkPacket;
 import cn.nukkit.network.protocol.SubChunkRequestPacket;
@@ -97,8 +98,17 @@ public class PlayerSubChunkRequestState {
     private final Long2ObjectOpenHashMap<ColumnReceipt> columnReceipts = new Long2ObjectOpenHashMap<>();
 
     private static final class ColumnReceipt {
+        long previousSections;
         long deliveredSections;
         long replacementSections;
+
+        ColumnReceipt(ColumnReceipt old) {
+            if (old == null) return;
+            // 重发列头会作废在途请求，但客户端仍可能保留旧方块。
+            // A new shell invalidates in-flight requests, not blocks already installed by the client.
+            previousSections = old.previousSections | old.deliveredSections;
+            replacementSections = old.replacementSections & ~old.deliveredSections;
+        }
     }
 
     // Failure releases active work but preserves the exact absolute-Y obligation until a retry succeeds.
@@ -437,25 +447,43 @@ public class PlayerSubChunkRequestState {
      */
     public void onColumnSent(long index, int tick, boolean pullMode) {
         clearUndeliveredSections(index);
-        this.columnReceipts.remove(index);
-        if (pullMode) this.columnReceipts.put(index, new ColumnReceipt());
         if (!pullMode) {
+            this.columnReceipts.remove(index);
             this.columnWaitingSince.remove(index);
             this.columnOutstanding.remove(index);
             this.columnDelivered.add(index);
             return;
         }
+        this.columnReceipts.put(index, new ColumnReceipt(this.columnReceipts.get(index)));
         this.columnWaitingSince.put(index, tick);
         this.columnOutstanding.put(index, 0);
         this.columnDelivered.remove(index);
     }
 
     public void forgetColumn(long index) {
-        clearUndeliveredSections(index);
         this.columnReceipts.remove(index);
+        this.columnDelivered.remove(index);
+        invalidateColumn(index);
+    }
+
+    /**
+     * 废弃在途请求，但重载期间客户端仍持有已收到的地形。
+     * <p>
+     * Retire in-flight requests and report whether the client still holds this column during reload.
+     */
+    public boolean invalidateColumn(long index) {
+        clearUndeliveredSections(index);
         this.columnWaitingSince.remove(index);
         this.columnOutstanding.remove(index);
-        this.columnDelivered.remove(index);
+        return wasPullColumn(index) || this.columnDelivered.contains(index);
+    }
+
+    boolean wasPullColumn(long index) {
+        return this.columnReceipts.containsKey(index);
+    }
+
+    boolean wasFullColumn(long index) {
+        return this.columnDelivered.contains(index) && !wasPullColumn(index);
     }
 
     /** An accepted pull shell remains serviceable even after pull mode is disabled. */
@@ -482,11 +510,33 @@ public class PlayerSubChunkRequestState {
         this.columnDelivered.add(index);
     }
 
-    public Object columnReceipt(long index) { return this.columnReceipts.get(index); }
+    public Object columnReceipt(long index) {
+        return hasPullChunk(index) ? this.columnReceipts.get(index) : null;
+    }
+
+    // 网易端未拉取的层也可能保留碰撞占位方块。NetEase placeholders can collide even in sections it never requests.
+    @OnlyNetEase
+    public void rememberAdvertisedSections(long index, DimensionData dimension, int limit) {
+        this.columnReceipts.get(index).previousSections |= advertisedSections(dimension, limit);
+    }
+
+    static long advertisedSections(DimensionData dimension, int limit) {
+        int count = dimension.getHeight() >> 4;
+        if (limit >= 0) count = Math.min(count, limit);
+        int minY = DimensionData.networkMinSectionY(dimension);
+        long sections = 0;
+        for (int i = 0; i < count; i++) sections |= sectionBit(minY + i);
+        return sections;
+    }
 
     long sectionsToReplace(long index) {
         ColumnReceipt receipt = this.columnReceipts.get(index);
-        return receipt == null ? 0 : receipt.deliveredSections | receipt.replacementSections;
+        return receipt == null ? 0 : receipt.previousSections | receipt.deliveredSections | receipt.replacementSections;
+    }
+
+    long pendingReplacement(long index) {
+        ColumnReceipt receipt = this.columnReceipts.get(index);
+        return receipt == null ? 0 : receipt.replacementSections & ~receipt.deliveredSections;
     }
 
     /**
@@ -521,7 +571,15 @@ public class PlayerSubChunkRequestState {
 
     /** A successful retry fulfills only its own absolute-section obligation. */
     public void completeOutstandingOffsets(long index, int count, int absoluteSectionY) {
-        if (count <= 0 || !this.columnWaitingSince.containsKey(index)) return;
+        if (count <= 0) return;
+        if (!hasPullChunk(index)) {
+            // 重载时应答可能先于新列头到达，不能把新列标记为就绪。
+            // An answer can precede a reloaded shell. It must not mark the new shell ready.
+            if (!wasFullColumn(index)) {
+                this.columnReceipts.computeIfAbsent(index, key -> new ColumnReceipt(null)).previousSections |= sectionBit(absoluteSectionY);
+            }
+            return;
+        }
         completeOutstandingOffsets(index, count);
         this.columnReceipts.get(index).deliveredSections |= sectionBit(absoluteSectionY);
         if (this.columnUndeliveredSections != null) {
