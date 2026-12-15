@@ -87,11 +87,11 @@ public class ItemMap extends Item {
 
     public long getMapId() {
         cn.nukkit.nbt.tag.Tag uuid = getNamedTag().get("map_uuid");
-        if (uuid instanceof LongTag) {
+        if (uuid instanceof cn.nukkit.nbt.tag.LongTag) {
             return ((cn.nukkit.nbt.tag.LongTag) uuid).getData();
         }
-        if (uuid instanceof StringTag) {
-            String data = ((StringTag) uuid).data;
+        if (uuid instanceof cn.nukkit.nbt.tag.StringTag) {
+            String data = ((cn.nukkit.nbt.tag.StringTag) uuid).data;
             if (data == null || data.isEmpty()) {
                 return 0;
             }
