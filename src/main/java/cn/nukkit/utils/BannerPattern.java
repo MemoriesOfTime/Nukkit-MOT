@@ -89,7 +89,9 @@ public class BannerPattern {
         PATTERN_FLOWER("flo"),
         PATTERN_MOJANG("moj"),
         PATTERN_FLOW("flw"),
-        PATTERN_GUSTER("gus");
+        PATTERN_GUSTER("gus"),
+        PATTERN_PIGLIN("pig"),
+        PATTERN_GLOBE("glb");
 
         private final static Map<String, Type> BY_NAME = new HashMap<>();
 

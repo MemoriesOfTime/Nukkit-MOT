@@ -274,7 +274,10 @@ public class LevelDBProvider implements LevelProvider {
     }
 
     public static boolean isValid(String path) {
-        return new File(path + "/level.dat").exists() && new File(path + "/db").isDirectory();
+        // A 26.1+ Java world also has level.dat; never claim it as LevelDB even if a stale db/ exists.
+        return new File(path + "/level.dat").exists()
+                && new File(path + "/db").isDirectory()
+                && !new File(path, "dimensions/minecraft/overworld/region").isDirectory();
     }
 
     @SuppressWarnings("unused")
