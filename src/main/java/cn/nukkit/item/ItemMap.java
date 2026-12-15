@@ -86,7 +86,30 @@ public class ItemMap extends Item {
     }
 
     public long getMapId() {
-        return getNamedTag().getLong("map_uuid");
+        cn.nukkit.nbt.tag.Tag uuid = getNamedTag().get("map_uuid");
+        if (uuid instanceof LongTag) {
+            return ((cn.nukkit.nbt.tag.LongTag) uuid).getData();
+        }
+        if (uuid instanceof StringTag) {
+            String data = ((StringTag) uuid).data;
+            if (data == null || data.isEmpty()) {
+                return 0;
+            }
+            try {
+                long id = Long.parseLong(data);
+                getNamedTag().putLong("map_uuid", id);
+                return id;
+            } catch (NumberFormatException e) {
+                try {
+                    long id = java.util.UUID.fromString(data).getMostSignificantBits();
+                    getNamedTag().putLong("map_uuid", id);
+                    return id;
+                } catch (IllegalArgumentException ignored) {
+                    return 0;
+                }
+            }
+        }
+        return 0;
     }
 
     /**
