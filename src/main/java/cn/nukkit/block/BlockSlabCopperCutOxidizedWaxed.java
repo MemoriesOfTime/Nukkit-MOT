@@ -1,5 +1,8 @@
 package cn.nukkit.block;
 
+import cn.nukkit.Player;
+import cn.nukkit.item.Item;
+import cn.nukkit.network.protocol.LevelEventPacket;
 import cn.nukkit.utils.BlockColor;
 
 public class BlockSlabCopperCutOxidizedWaxed extends BlockSlabCopperCut {
@@ -17,6 +20,27 @@ public class BlockSlabCopperCutOxidizedWaxed extends BlockSlabCopperCut {
     }
 
     @Override
+    public String getName() {
+        return hasTopBit() ? "Upper Waxed Oxidized Cut Copper Slab" : "Waxed Oxidized Cut Copper Slab";
+    }
+
+    @Override
+    public boolean onActivate(Item item, Player player) {
+        if (item.isAxe()) {
+            item.useOn(this);
+            level.addLevelEvent(this, LevelEventPacket.EVENT_PARTICLE_WAX_OFF);
+            level.setBlock(this, get(getDewaxedBlockId(), getDamage()), true);
+            return true;
+        }
+        return false;
+    }
+
+    @Override
+    public boolean isWaxed() {
+        return true;
+    }
+
+    @Override
     public int onUpdate(int type) {
         return 0;
     }
@@ -29,6 +53,11 @@ public class BlockSlabCopperCutOxidizedWaxed extends BlockSlabCopperCut {
     @Override
     public int getCopperAge() {
         return 3;
+    }
+
+    @Override
+    public int getWaxedBlockId() {
+        throw new UnsupportedOperationException();
     }
 
     @Override

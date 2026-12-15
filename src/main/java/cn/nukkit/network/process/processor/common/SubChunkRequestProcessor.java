@@ -359,7 +359,7 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
         Player player = playerHandle.player;
         DimensionData dimensionData = level.getDimensionData();
         int minSectionY = dimensionData.getMinSectionY();
-        int maxSectionIndex = (dimensionData.getHeight() >> 4) - 1;
+        int minIndex = DimensionData.networkMinSectionY(dimensionData) - minSectionY;
         GameVersion gameVersion = playerHandle.getGameVersion();
         boolean antiXray = level.antiXrayEnabled();
 
@@ -371,7 +371,7 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
             int chunkZ = pk.subChunkPosition.z + offset.z;
             int subIndex = pk.subChunkPosition.y + offset.y - minSectionY;
 
-            if (subIndex < 0 || subIndex > maxSectionIndex) {
+            if (subIndex < minIndex || subIndex >= minIndex + (dimensionData.getHeight() >> 4)) {
                 data[i] = SubChunkOffsetData.cheap(offset, subIndex, SubChunkRequestResult.INDEX_OUT_OF_BOUNDS);
                 continue;
             }
@@ -738,8 +738,8 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
         int sectionY = answer.request.subChunkPosition.y + offset.y;
         DimensionData dimension = level.getDimensionData();
         // Invalid vertical probes have no terrain obligation; only valid sections retain missing markers.
-        if (dimension != null && sectionY >= dimension.getMinSectionY()
-                && sectionY < dimension.getMinSectionY() + (dimension.getHeight() >> 4)) {
+        if (dimension != null && sectionY >= DimensionData.networkMinSectionY(dimension)
+                && sectionY < DimensionData.networkMinSectionY(dimension) + (dimension.getHeight() >> 4)) {
             state.releaseOutstandingOffsets(columnHashOf(answer.request, offset), 1, sectionY);
         } else {
             state.releaseOutstandingOffsets(columnHashOf(answer.request, offset), 1);
