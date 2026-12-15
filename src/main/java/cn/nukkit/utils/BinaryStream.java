@@ -29,6 +29,8 @@ import cn.nukkit.network.protocol.types.inventory.itemstack.request.ItemStackReq
 import cn.nukkit.network.protocol.types.inventory.itemstack.request.TextProcessingEventOrigin;
 import cn.nukkit.network.protocol.types.inventory.itemstack.request.action.*;
 import com.google.common.base.Preconditions;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParser;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.PooledByteBufAllocator;
 import io.netty.buffer.Unpooled;
@@ -63,6 +65,7 @@ public class BinaryStream {
 
     private static final int MAX_ARRAY_SIZE = 2147483639;
     private static final int MAX_ITEM_STACK_REQUEST_ACTIONS = 128;
+    private static final JsonElement STEVE_GEOMETRY_OLD_JSON = JsonParser.parseString(Skin.STEVE_GEOMETRY_OLD);
     private static final int MAX_ITEM_STACK_REQUEST_FILTER_STRINGS = 128;
     private static final int MAX_ITEM_STACK_REQUEST_CRAFT_ITEMS = 128;
 
@@ -505,6 +508,18 @@ public class BinaryStream {
 
     public void putSkin(GameVersion gameVersion, Skin skin) {
         int protocol = gameVersion.getProtocol();
+        if (protocol < ProtocolInfo.v1_2_0) {
+            boolean useSteve = skin.isPersona();
+            if (useSteve) {
+                this.putString("Standard_Steve");
+                this.putByteArray(steveSkinDecoded != null ? steveSkinDecoded : (steveSkinDecoded = Base64.getDecoder().decode(Skin.STEVE_SKIN)));
+            } else {
+                this.putString(skin.isSlim() ? "Standard_CustomSlim" : "Standard_Custom");
+                this.putByteArray(skin.getSkinData().data);
+            }
+            return;
+        }
+
         this.putString(skin.getSkinId());
 
         if (protocol < ProtocolInfo.v1_13_0) {
@@ -524,7 +539,7 @@ public class BinaryStream {
                 if (protocol >= ProtocolInfo.v1_2_13) {
                     this.putByteArray(skin.getCapeData().data);
                 }
-                this.putString(skin.isLegacySlim ? "geometry.humanoid.customSlim" : "geometry.humanoid.custom");
+                this.putString(skin.isSlim() ? "geometry.humanoid.customSlim" : "geometry.humanoid.custom");
                 this.putString(skin.getGeometryData());
             }
         } else {
@@ -556,7 +571,11 @@ public class BinaryStream {
             }
 
             this.putImage(skin.getCapeData());
-            this.putString(skin.getGeometryData());
+            String geometryData = skin.getGeometryData();
+            if (protocol >= ProtocolInfo.v1_26_30 && isLegacyGeometry(geometryData)) {
+                geometryData = Skin.STEVE_GEOMETRY;
+            }
+            this.putString(geometryData);
             if (protocol >= ProtocolInfo.v1_17_30) {
                 this.putString(skin.getGeometryDataEngineVersion());
             }
@@ -571,10 +590,10 @@ public class BinaryStream {
             if (protocol >= ProtocolInfo.v1_14_60) {
                 boolean v2168 = protocol >= ProtocolInfo.v1_26_40;
                 if (v2168) {
-                    this.putByte((byte) ("wide".equalsIgnoreCase(skin.getArmSize()) ? 1 : 0));
+                    this.putByte((byte) (skin.isSlim() ? 0 : 1));
                     this.putLInt(skinColorToInt(skin.getSkinColor()));
                 } else {
-                    this.putString(skin.getArmSize());
+                    this.putString(skin.isSlim() ? "slim" : "wide");
                     this.putString(skin.getSkinColor());
                 }
 
@@ -632,6 +651,17 @@ public class BinaryStream {
                     }
                 }
             }
+        }
+    }
+
+    private static boolean isLegacyGeometry(String geometryData) {
+        if (geometryData == null || geometryData.isEmpty()) {
+            return false;
+        }
+        try {
+            return STEVE_GEOMETRY_OLD_JSON.equals(JsonParser.parseString(geometryData));
+        } catch (Exception e) {
+            return false;
         }
     }
 
