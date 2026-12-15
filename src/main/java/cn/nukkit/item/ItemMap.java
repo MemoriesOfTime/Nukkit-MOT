@@ -5,11 +5,13 @@ import cn.nukkit.Server;
 import cn.nukkit.level.Level;
 import cn.nukkit.nbt.stream.FastByteArrayOutputStream;
 import cn.nukkit.nbt.tag.CompoundTag;
+import cn.nukkit.nbt.tag.StringTag;
 import cn.nukkit.network.protocol.ClientboundMapItemDataPacket;
 import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.plugin.InternalPlugin;
 import cn.nukkit.utils.MainLogger;
 import cn.nukkit.utils.ThreadCache;
+import com.google.common.primitives.Longs;
 import org.jetbrains.annotations.Nullable;
 
 import javax.imageio.ImageIO;
@@ -83,6 +85,33 @@ public class ItemMap extends Item {
         }
 
         return null;
+    }
+
+    @Override
+    public Item setCompoundTag(byte[] tags) {
+        super.setCompoundTag(tags);
+        CompoundTag tag = getNamedTag();
+        if (normalizeMapId(tag)) {
+            super.setNamedTag(tag);
+        }
+        return this;
+    }
+
+    @Override
+    public Item setNamedTag(CompoundTag tag) {
+        normalizeMapId(tag);
+        return super.setNamedTag(tag);
+    }
+
+    // 1.1 回传的字符串 ID 也可能已存入玩家背包。解析失败时不能占用有效的地图 0。
+    // A 1.1 string ID may also be in a saved inventory. Invalid IDs must not alias map 0.
+    private static boolean normalizeMapId(CompoundTag tag) {
+        if (tag == null || !(tag.get("map_uuid") instanceof StringTag uuid)) {
+            return false;
+        }
+        Long id = Longs.tryParse(uuid.data);
+        tag.putLong("map_uuid", id != null ? id : mapCount++);
+        return true;
     }
 
     public long getMapId() {
