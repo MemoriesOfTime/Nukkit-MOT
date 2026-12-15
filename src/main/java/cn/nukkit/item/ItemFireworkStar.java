@@ -1,6 +1,8 @@
 package cn.nukkit.item;
 
+import cn.nukkit.GameVersion;
 import cn.nukkit.nbt.tag.CompoundTag;
+import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.utils.BlockColor;
 import cn.nukkit.utils.DyeColor;
 
@@ -39,6 +41,11 @@ public class ItemFireworkStar extends Item {
         }
         tag.putInt("customColor", color);
         this.setNamedTag(tag);
+    }
+
+    @Override
+    public boolean isSupportedOn(GameVersion protocolId) {
+        return protocolId.getProtocol() >= ProtocolInfo.v1_2_0;
     }
 
     public BlockColor getColor() {

@@ -2300,15 +2300,39 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
      * @return 是否支持 whether supported
      */
     public boolean isSupportedOn(GameVersion version) {
-        int id = this.getId();
-        if (version.getProtocol() < ProtocolInfo.v1_2_0) {
-            boolean legacy113Item = id == AIR || (id > 0 && id != STRING_IDENTIFIED_ITEM
-                    && (id <= 463 || id == 466 || (id >= 500 && id <= 511)));
-            if (!legacy113Item) {
-                return false;
-            }
+        if (version.getProtocol() < ProtocolInfo.v1_2_0 && !isLegacy113ItemId(this.getId())) {
+            return false;
         }
         return this.isSupportedOnMapping(version);
+    }
+
+    /**
+     * 1.1.5 物品表的基础范围；带具体物品类的版本限制由对应类覆盖。
+     * 这里只排除没有物品类可挂载的 1.1.5 空洞 id（包括 Education/中国版物品与未使用编号）。
+     * <p>
+     * Base ID range for the 1.1.5 item table; version gates for typed items live in their
+     * own classes. Only class-less holes in the 1.1.5 table are excluded here.
+     */
+    private static boolean isLegacy113ItemId(int id) {
+        if (id == AIR) {
+            return true;
+        }
+        if (id <= 0 || id == STRING_IDENTIFIED_ITEM) {
+            return false;
+        }
+        if (id == 466) {
+            return true;
+        }
+        if (id > 463) {
+            return false;
+        }
+        if (id == 435 || id == 436 || id == 439 || id == 440 || id == 442) {
+            return false;
+        }
+        if (id >= 447 && id <= 453) {
+            return id == 450 || id == 452;
+        }
+        return true;
     }
 
     private boolean isSupportedOnMapping(GameVersion protocolId) {
