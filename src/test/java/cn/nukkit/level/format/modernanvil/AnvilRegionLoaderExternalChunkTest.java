@@ -4,6 +4,7 @@ import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseRegionLoader;
 import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.CompoundTag;
+import cn.nukkit.nbt.tag.ListTag;
 import cn.nukkit.utils.Zlib;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -210,6 +211,53 @@ class AnvilRegionLoaderExternalChunkTest {
     }
 
     @Test
+    void numericSectionsInUpgradedWorldCannotBeOverwritten() throws Exception {
+        byte[] blocks = new byte[4096];
+        blocks[0] = 1;
+        CompoundTag section = new CompoundTag().putByte("Y", 0)
+                .putByteArray("Blocks", blocks).putByteArray("Data", new byte[2048]);
+        CompoundTag level = new CompoundTag().putBoolean("TerrainPopulated", true)
+                .putList(new ListTag<CompoundTag>("Sections").add(section));
+        byte[] raw = NBTIO.write(new CompoundTag().putInt("DataVersion", 1343).putCompound("Level", level));
+        RegionLoader loader = new RegionLoader(this.provider, 0, 0);
+        try {
+            loader.saveChunk(0, 0, raw);
+            byte[] before = Files.readAllBytes(this.regionFile);
+            assertNull(loader.readChunk(0, 0));
+            assertThrows(java.io.IOException.class, () -> loader.saveChunk(0, 0, new byte[1]));
+            assertArrayEquals(before, Files.readAllBytes(this.regionFile));
+        } finally {
+            loader.close();
+        }
+    }
+
+    @Test
+    void truncatedNonZeroCountDoesNotAllowOverwritingThePayloadTail() throws Exception {
+        byte[] raw = NBTIO.write(new CompoundTag().putInt("DataVersion", Chunk.DATA_VERSION)
+                .putInt("xPos", 1).putInt("zPos", 1).putByteArray("padding", new byte[256 * SECTOR]));
+        try (RandomAccessFile raf = new RandomAccessFile(this.regionFile.toFile(), "rw")) {
+            raf.setLength(259L * SECTOR);
+            raf.seek(RegionLoader.getChunkOffset(1, 1) * 4L);
+            raf.writeInt((2 << 8) | 1);
+            raf.seek(2L * SECTOR);
+            raf.writeInt(raw.length + 1);
+            raf.writeByte(RegionLoader.COMPRESSION_NONE);
+            raf.write(raw);
+        }
+        RegionLoader loader = new RegionLoader(this.provider, 0, 0);
+        try {
+            loader.saveChunk(2, 2, Zlib.inflate(chunkPayload(2, 2)));
+            assertEquals(259, locationEntry(2, 2)[0]);
+            byte[] before = Files.readAllBytes(this.regionFile);
+            loader.doSlowCleanUp();
+            assertArrayEquals(before, Files.readAllBytes(this.regionFile));
+            assertEquals(1, loader.readChunk(1, 1).getX());
+        } finally {
+            loader.close();
+        }
+    }
+
+    @Test
     void zeroSectorCountWithAPayloadIsStillReadable() throws Exception {
         // Chunker can write a zero sector count for a chunk that needs exactly 256 sectors. The
         // 4-byte length is authoritative, so the chunk is readable and a later save repairs the
@@ -237,10 +285,13 @@ class AnvilRegionLoaderExternalChunkTest {
             assertEquals(1, chunk.getX());
             assertEquals(1, chunk.getZ());
 
-            loader.saveChunk(1, 1, NBTIO.write(new CompoundTag()
-                    .putInt("DataVersion", Chunk.DATA_VERSION)
-                    .putInt("xPos", 1).putInt("zPos", 1)
-                    .putString("status", "minecraft:full"), ByteOrder.BIG_ENDIAN));
+            loader.saveChunk(2, 2, Zlib.inflate(chunkPayload(2, 2)));
+            assertTrue(locationEntry(2, 2)[0] >= 3);
+            loader.doSlowCleanUp();
+            assertEquals(1, loader.readChunk(1, 1).getX());
+            assertEquals(2, loader.readChunk(2, 2).getX());
+
+            loader.saveChunk(1, 1, Zlib.inflate(chunkPayload(1, 1)));
             assertEquals(1, locationEntry(1, 1)[1], "saving repairs the sector count");
         } finally {
             loader.close();

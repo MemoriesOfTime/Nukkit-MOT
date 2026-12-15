@@ -2,11 +2,7 @@ package cn.nukkit.level.format.modernanvil;
 
 import cn.nukkit.level.format.leveldb.serializer.EntityNbtAdapter;
 import cn.nukkit.level.format.leveldb.serializer.EntityNbtLoadStatus;
-import cn.nukkit.nbt.tag.CompoundTag;
-import cn.nukkit.nbt.tag.IntArrayTag;
-import cn.nukkit.nbt.tag.ListTag;
-import cn.nukkit.nbt.tag.StringTag;
-import cn.nukkit.nbt.tag.Tag;
+import cn.nukkit.nbt.tag.*;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -26,6 +22,8 @@ import java.util.UUID;
  * 状态随后写入区块的 {@code NukkitData} 侧车，两边互不覆盖。
  */
 final class JeEntityMapping {
+
+    private static final List<String> ARMOR_SLOTS = List.of("head", "chest", "legs", "feet");
 
     private static final Map<String, String> IDENTIFIER_ALIASES = Map.ofEntries(
             Map.entry("minecraft:experience_orb", "minecraft:xp_orb"),
@@ -97,8 +95,12 @@ final class JeEntityMapping {
             tag.putString("variant", variant.data.substring("minecraft:".length()));
         }
         convertUuid(tag);
-        convertArmor(tag);
-        convertHandItems(tag);
+        if (tag.get("equipment") instanceof CompoundTag equipment) {
+            convertEquipment(tag, equipment);
+        } else {
+            convertArmor(tag);
+            convertHandItems(tag);
+        }
         convertMinecartItems(tag);
 
         if ("minecraft:item".equals(identifier)) {
@@ -123,40 +125,50 @@ final class JeEntityMapping {
         tag.putString("uuid", new UUID(most, least).toString());
     }
 
-    /**
-     * Java stores armour as four item compounds (feet → head); Nukkit reads an {@code Armor} list.
-     * An empty list is still written so EntityZombie does not generate random armour.
-     */
+    private static void convertEquipment(CompoundTag tag, CompoundTag equipment) {
+        ListTag<CompoundTag> armor = new ListTag<>("Armor");
+        for (int slot = 0; slot < ARMOR_SLOTS.size(); slot++) {
+            addArmor(armor, equipment.get(ARMOR_SLOTS.get(slot)), slot);
+        }
+        tag.putList(armor);
+        convertMainHand(tag, equipment.get("mainhand"));
+    }
+
     private static void convertArmor(CompoundTag tag) {
-        if (!(tag.get("ArmorItems") instanceof ListTag<?> armorItems)) {
+        if (!(tag.get("ArmorItems") instanceof ListTag<?> items)) {
             return;
         }
         ListTag<CompoundTag> armor = new ListTag<>("Armor");
-        List<? extends Tag> items = armorItems.getAll();
-        for (int slot = 0; slot < 4 && slot < items.size(); slot++) {
-            if (!(items.get(slot) instanceof CompoundTag jeItem)) {
-                continue;
-            }
-            CompoundTag bedrock = JeItemMapping.toBedrock(jeItem);
-            if (bedrock != null) {
-                bedrock.putByte("Slot", (byte) slot);
-                armor.add(bedrock);
-            }
+        // Java lists boots first. Nukkit uses slot zero for the helmet.
+        for (int i = 0; i < 4 && i < items.size(); i++) {
+            addArmor(armor, items.get(i), 3 - i);
         }
         tag.putList(armor).remove("ArmorItems");
     }
 
-    private static void convertHandItems(CompoundTag tag) {
-        if (!(tag.get("HandItems") instanceof ListTag<?> handItems) || handItems.size() < 1) {
-            return;
-        }
-        if (handItems.get(0) instanceof CompoundTag jeItem) {
-            CompoundTag bedrock = JeItemMapping.toBedrock(jeItem);
-            if (bedrock != null) {
-                tag.putCompound("Item", bedrock);
+    private static void addArmor(ListTag<CompoundTag> armor, Tag source, int slot) {
+        if (source instanceof CompoundTag item) {
+            CompoundTag converted = JeItemMapping.toBedrock(item);
+            if (converted != null) {
+                armor.add(converted.putByte("Slot", slot));
             }
         }
-        tag.remove("HandItems");
+    }
+
+    private static void convertHandItems(CompoundTag tag) {
+        if (tag.get("HandItems") instanceof ListTag<?> items && !items.isEmpty()) {
+            convertMainHand(tag, items.get(0));
+            tag.remove("HandItems");
+        }
+    }
+
+    private static void convertMainHand(CompoundTag tag, Tag source) {
+        if (source instanceof CompoundTag item) {
+            CompoundTag converted = JeItemMapping.toBedrock(item);
+            if (converted != null) {
+                tag.putCompound("Item", converted);
+            }
+        }
     }
 
     private static void convertMinecartItems(CompoundTag tag) {

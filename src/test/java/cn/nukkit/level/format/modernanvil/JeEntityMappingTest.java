@@ -97,6 +97,27 @@ class JeEntityMappingTest {
     }
 
     @Test
+    void armorSlotsRunFromHeadToFeetInBothFormats() {
+        CompoundTag boots = new CompoundTag().putString("id", "minecraft:iron_boots").putByte("Count", 1);
+        CompoundTag helmet = new CompoundTag().putString("id", "minecraft:iron_helmet").putInt("count", 1);
+        CompoundTag legacy = new CompoundTag().putString("id", "minecraft:zombie")
+                .putList(new ListTag<CompoundTag>("ArmorItems").add(boots).add(new CompoundTag())
+                        .add(new CompoundTag()).add(helmet));
+        CompoundTag equipment = new CompoundTag().putCompound("feet", boots).putCompound("head", helmet)
+                .putCompound("mainhand", new CompoundTag().putString("id", "minecraft:iron_sword").putInt("count", 1));
+        CompoundTag modern = new CompoundTag().putString("id", "minecraft:zombie").putCompound("equipment", equipment);
+        for (CompoundTag raw : List.of(legacy, modern)) {
+            CompoundTag converted = JeEntityMapping.convert(raw);
+            ListTag<CompoundTag> armor = converted.getList("Armor", CompoundTag.class);
+            assertEquals(2, armor.size());
+            for (CompoundTag item : armor.getAll()) {
+                assertEquals(item.getString("Name").endsWith("boots") ? 3 : 0, item.getByte("Slot"));
+            }
+        }
+        assertEquals("minecraft:iron_sword", JeEntityMapping.convert(modern).getCompound("Item").getString("Name"));
+    }
+
+    @Test
     void unmappableFallingBlockIsSkipped() {
         assertNull(JeEntityMapping.convert(new CompoundTag().putString("id", "minecraft:falling_block")));
     }

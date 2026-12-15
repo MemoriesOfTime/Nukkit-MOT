@@ -15,7 +15,6 @@ import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseChunk;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.format.generic.EmptyChunkSection;
-import cn.nukkit.level.format.modernanvil.mapping.BlockNeighborhood;
 import cn.nukkit.level.format.modernanvil.mapping.JeBiomeMapping;
 import cn.nukkit.level.format.modernanvil.mapping.JeBlockMapper;
 import cn.nukkit.level.format.modernanvil.mapping.JeBlockState;
@@ -127,6 +126,7 @@ public class Chunk extends BaseChunk {
     protected boolean terrainGenerated;
     /** Whether the stored light arrays are complete; Java recomputes them when this is false. */
     private boolean lightOn;
+    private byte[] importedBiomes;
 
     private final boolean hasSkyLight;
 
@@ -163,7 +163,11 @@ public class Chunk extends BaseChunk {
 
     @Override
     public Chunk clone() {
-        return (Chunk) super.clone();
+        Chunk copy = (Chunk) super.clone();
+        if (this.jeBlockEntities != null) {
+            copy.jeBlockEntities = new ArrayList<>(this.jeBlockEntities);
+        }
+        return copy;
     }
 
     @Override
@@ -259,6 +263,40 @@ public class Chunk extends BaseChunk {
         }
         this.setPosition(nbt.getInt("xPos"), nbt.getInt("zPos"));
 
+        this.readSections(nbt, sectionOffset);
+        CompoundTag sidecar = nbt.getCompound(SIDECAR);
+        // Read the Java root first: a sidecar written by an older Nukkit, or one that survived an
+        // external Java edit, must not hide newer root data. readSidecar overrides when it has data.
+        this.jeBlockEntities = copyList(nbt.getList("block_entities", CompoundTag.class));
+        this.jeBlockTicks = copyList(nbt.getList("block_ticks", CompoundTag.class));
+        this.jeFluidTicks = copyList(nbt.getList("fluid_ticks", CompoundTag.class));
+        this.jeEntities = copyList(nbt.getList("entities", CompoundTag.class));
+        CompoundTag structures = nbt.getCompound("structures");
+        this.jeStructures = structures.getTags().isEmpty() ? null : structures;
+        this.lightOn = nbt.getByte("isLightOn") != 0;
+        if (!sidecar.getTags().isEmpty()) {
+            this.readSidecar(sidecar);
+        } else {
+            String status = chunkStatus(nbt);
+            // Chunks below "terrain" have no blocks yet; Nukkit must generate them instead of
+            // treating the protochunk as a finished one.
+            this.terrainGenerated = hasTerrain(status);
+            this.terrainPopulated = "full".equals(status);
+            // Java Edition only sets isLightOn when the stored arrays are complete; trusting it
+            // avoids relighting and rewriting every imported chunk on first load.
+            this.lightPopulated = this.lightOn;
+            this.restoreSkyLight();
+        }
+        this.importedBiomes = this.biomes.clone();
+        this.inhabitedTime = nbt.getLong("InhabitedTime");
+        this.addFlowerPotTiles();
+        this.addSynthesizedBedTiles();
+        this.addSynthesizedBannerTiles();
+        this.addJeContainerTiles();
+    }
+
+    private void readSections(CompoundTag nbt, int sectionOffset) {
+        int dataVersion = nbt.getInt("DataVersion");
         ListTag<CompoundTag> sectionTags = nbt.getList("sections", CompoundTag.class);
         JeBlockMapper mapper = JeBlockMapper.get();
         int[] biomeCells = new int[ChunkSection.BIOME_CELLS];
@@ -278,44 +316,50 @@ public class Chunk extends BaseChunk {
         this.heightMap = readHeightmap(nbt.getCompound("Heightmaps"));
         Arrays.fill(this.biomes, (byte) 1);
         this.readBiomes2d(sectionBiomes, sectionOffset);
-
-        CompoundTag sidecar = nbt.getCompound(SIDECAR);
-        // Read the Java root first: a sidecar written by an older Nukkit, or one that survived an
-        // external Java edit, must not hide newer root data. readSidecar overrides when it has data.
-        this.jeBlockEntities = copyList(nbt.getList("block_entities", CompoundTag.class));
-        this.jeBlockTicks = copyList(nbt.getList("block_ticks", CompoundTag.class));
-        this.jeFluidTicks = copyList(nbt.getList("fluid_ticks", CompoundTag.class));
-        this.jeEntities = copyList(nbt.getList("entities", CompoundTag.class));
-        CompoundTag structures = nbt.getCompound("structures");
-        this.jeStructures = structures.getTags().isEmpty() ? null : structures;
-        this.lightOn = nbt.getByte("isLightOn") != 0;
-        if (!sidecar.getTags().isEmpty()) {
-            this.readSidecar(sidecar);
-        } else {
-            String status = nbt.containsString("status") ? nbt.getString("status") : nbt.getString("Status");
-            // Chunks below "terrain" have no blocks yet; Nukkit must generate them instead of
-            // treating the protochunk as a finished one.
-            this.terrainGenerated = hasTerrain(status);
-            this.terrainPopulated = "minecraft:full".equals(status) || "full".equals(status);
-            // Java Edition only sets isLightOn when the stored arrays are complete; trusting it
-            // avoids relighting and rewriting every imported chunk on first load.
-            this.lightPopulated = this.lightOn;
-        }
-        this.inhabitedTime = nbt.getLong("InhabitedTime");
-        this.addFlowerPotTiles();
-        this.addSynthesizedBedTiles();
-        this.addSynthesizedBannerTiles();
-        this.addJeContainerTiles();
     }
 
-    /** Whether a Java Edition chunk status already contains terrain blocks. */
-    private static boolean hasTerrain(String status) {
-        if (status == null || status.isEmpty()) {
-            return true; // no status field: assume the chunk is complete
+    private void restoreSkyLight() {
+        if (!this.hasSkyLight || !this.lightPopulated) {
+            return;
+        }
+        byte[] above = null;
+        int offset = this.getSectionOffset();
+        for (int i = this.sections.length - 1; i >= 0; i--) {
+            if (above == null && this.sections[i] instanceof EmptyChunkSection) {
+                continue;
+            }
+            ChunkSection section = this.sectionForImport(i, offset);
+            section.restoreSkyLight(above);
+            above = section.skyLight;
+            if (above != null && Arrays.equals(above, 0, 128, EmptyChunkSection.EMPTY_SKY_LIGHT_ARR, 0, 128)) {
+                above = null;
+            }
+        }
+    }
+
+    private ChunkSection sectionForImport(int index, int offset) {
+        if (this.sections[index] instanceof ChunkSection section) {
+            return section;
+        }
+        ChunkSection section = new ChunkSection(index - offset, this.hasSkyLight);
+        this.sections[index] = section;
+        return section;
+    }
+
+    private static String chunkStatus(CompoundTag tag) {
+        String status = tag.containsString("status") ? tag.getString("status") : tag.getString("Status");
+        if (status.startsWith("minecraft:")) {
+            status = status.substring("minecraft:".length());
         }
         return switch (status) {
-            case "minecraft:empty", "minecraft:structure_starts", "minecraft:structure_references",
-                 "minecraft:noise_biomes", "minecraft:biomes" -> false;
+            case "postprocessed", "fullchunk" -> "full";
+            default -> status;
+        };
+    }
+
+    private static boolean hasTerrain(String status) {
+        return switch (status) {
+            case "empty", "structure_starts", "structure_references", "noise_biomes", "biomes" -> false;
             default -> true;
         };
     }
@@ -331,22 +375,7 @@ public class Chunk extends BaseChunk {
     private void readLegacyNbt(CompoundTag level, int sectionOffset, int dataVersion) {
         this.setPosition(level.getInt("xPos"), level.getInt("zPos"));
         int minY = -sectionOffset << 4;
-        JeBlockMapper mapper = JeBlockMapper.get();
-
-        int[] biomeCells = new int[ChunkSection.BIOME_CELLS];
-        ListTag<CompoundTag> sectionTags = level.getList("Sections", CompoundTag.class);
-        boolean anySection = false;
-        for (CompoundTag sectionTag : sectionTags.getAll()) {
-            int sectionY = sectionTag.getByte("Y");
-            int index = sectionY + sectionOffset;
-            if (index < 0 || index >= this.sections.length) {
-                continue;
-            }
-            this.sections[index] = ChunkSection.fromLegacyNbt(sectionTag, mapper, this.hasSkyLight, biomeCells,
-                    dataVersion);
-            anySection = true;
-        }
-
+        boolean anySection = this.readLegacySections(level, sectionOffset, dataVersion);
         int[] legacyHeight = intArray(level.get("HeightMap"));
         this.heightMap = legacyHeight != null
                 ? readLegacyHeightmap(legacyHeight, minY)
@@ -366,16 +395,39 @@ public class Chunk extends BaseChunk {
         // write, and publishing it as root structures would skip all 1.13→1.18 datafixers.
         this.legacyStructures = legacyStructures.getTags().isEmpty() ? null : legacyStructures;
 
-        String status = level.getString("Status");
-        this.terrainGenerated = anySection;
-        this.terrainPopulated = "minecraft:full".equals(status) || "full".equals(status)
-                || level.getBoolean("TerrainPopulated");
+        String status = chunkStatus(level);
+        this.terrainGenerated = anySection && hasTerrain(status);
+        this.terrainPopulated = "full".equals(status) || level.getBoolean("TerrainPopulated");
         this.lightPopulated = level.getBoolean("LightPopulated");
+        this.restoreSkyLight();
         this.inhabitedTime = level.getLong("InhabitedTime");
         this.addFlowerPotTiles();
         this.addSynthesizedBedTiles();
         this.addSynthesizedBannerTiles();
         this.addJeContainerTiles();
+    }
+
+    private boolean readLegacySections(CompoundTag level, int sectionOffset, int dataVersion) {
+        JeBlockMapper mapper = JeBlockMapper.get();
+
+        int[] biomeCells = new int[ChunkSection.BIOME_CELLS];
+        ListTag<CompoundTag> sectionTags = level.getList("Sections", CompoundTag.class);
+        boolean anySection = false;
+        for (CompoundTag sectionTag : sectionTags.getAll()) {
+            if (sectionTag.contains("Blocks")) {
+                throw new IllegalArgumentException("Unsupported pre-flattening Blocks array at chunk "
+                        + this.getX() + "," + this.getZ());
+            }
+            int sectionY = sectionTag.getByte("Y");
+            int index = sectionY + sectionOffset;
+            if (index < 0 || index >= this.sections.length) {
+                continue;
+            }
+            this.sections[index] = ChunkSection.fromLegacyNbt(sectionTag, mapper, this.hasSkyLight, biomeCells,
+                    dataVersion);
+            anySection = true;
+        }
+        return anySection;
     }
 
     private static int[] intArray(cn.nukkit.nbt.tag.Tag tag) {
@@ -544,6 +596,7 @@ public class Chunk extends BaseChunk {
 
     private void readLegacyBiomes(int[] biomes3d, byte[] biomes2d, int minY) {
         if (biomes3d != null && biomes3d.length == 1024) {
+            this.retainLegacyBiomes(biomes3d);
             // 4x4x4 cells indexed (y << 4) | (z << 2) | x. Sample the cell at the column's surface
             // height instead of the world floor; the legacy biome array is y=0 based.
             for (int x = 0; x < 16; x++) {
@@ -557,6 +610,7 @@ public class Chunk extends BaseChunk {
                     this.biomes[(x << 4) | z] = (byte) legacyBiomeId(biomes3d[cell]);
                 }
             }
+            this.importedBiomes = this.biomes.clone();
             return;
         }
         if (biomes3d != null && biomes3d.length == 256) {
@@ -570,6 +624,18 @@ public class Chunk extends BaseChunk {
             for (int i = 0; i < 256; i++) {
                 this.biomes[((i & 0x0f) << 4) | ((i >> 4) & 0x0f)] = (byte) legacyBiomeId(biomes2d[i] & 0xFF);
             }
+        }
+    }
+
+    private void retainLegacyBiomes(int[] biomes) {
+        int offset = this.getSectionOffset();
+        int[] cells = new int[ChunkSection.BIOME_CELLS];
+        for (int y = 0; y < 16 && y + offset < this.sections.length; y++) {
+            ChunkSection section = this.sectionForImport(y + offset, offset);
+            for (int i = 0; i < cells.length; i++) {
+                cells[i] = legacyBiomeId(biomes[y * cells.length + i]);
+            }
+            section.setLegacyBiomes(cells);
         }
     }
 
@@ -638,6 +704,14 @@ public class Chunk extends BaseChunk {
         if (ticks.size() > 0 && ticks.size() < 10000) {
             this.pendingBlockUpdates = parseTileTicks(ticks);
         }
+        this.readPreservedJavaData(sidecar);
+        this.restoreExtraLayers(sidecar);
+        this.terrainPopulated = sidecar.getBoolean("TerrainPopulated");
+        this.terrainGenerated = sidecar.getBoolean("TerrainGenerated");
+        this.lightPopulated = sidecar.getBoolean("LightPopulated");
+    }
+
+    private void readPreservedJavaData(CompoundTag sidecar) {
         this.legacyEntities = copyList(sidecar.getList("LegacyEntities", CompoundTag.class));
         this.legacyTiles = copyList(sidecar.getList("LegacyTiles", CompoundTag.class));
         this.legacyTicks = copyList(sidecar.getList("LegacyTicks", CompoundTag.class));
@@ -668,26 +742,27 @@ public class Chunk extends BaseChunk {
         if (!sidecarStructures.getTags().isEmpty()) {
             this.jeStructures = sidecarStructures;
         }
-        ListTag<CompoundTag> extraLayers = sidecar.getList("ExtraLayers", CompoundTag.class);
-        if (extraLayers.size() > 0) {
-            int sectionOffset = this.getSectionOffset();
-            for (CompoundTag entry : extraLayers.getAll()) {
-                int index = entry.getByte("Y") + sectionOffset;
-                if (index < 0 || index >= this.sections.length) {
-                    continue;
-                }
-                if (!(this.sections[index] instanceof ChunkSection anvilSection)) {
-                    continue;
-                }
-                int[] cells = entry.getIntArray("Cells");
-                for (int i = 0; i + 1 < cells.length; i += 2) {
-                    anvilSection.restoreSecondLayer(cells[i], cells[i + 1]);
+    }
+
+    private void restoreExtraLayers(CompoundTag sidecar) {
+        int offset = this.getSectionOffset();
+        for (CompoundTag entry : sidecar.getList("ExtraLayers", CompoundTag.class).getAll()) {
+            int index = entry.getByte("Y") + offset;
+            if (index < 0 || index >= this.sections.length || !(this.sections[index] instanceof ChunkSection section)) {
+                continue;
+            }
+            int[] base = entry.getIntArray("BaseCells");
+            for (int i = 0; i + 1 < base.length; i += 2) {
+                int cell = base[i];
+                if (cell >= 0 && cell < 4096) {
+                    section.setFullBlockId(cell >> 8, cell & 15, (cell >> 4) & 15, base[i + 1]);
                 }
             }
+            int[] cells = entry.getIntArray("Cells");
+            for (int i = 0; i + 1 < cells.length; i += 2) {
+                section.restoreSecondLayer(cells[i], cells[i + 1]);
+            }
         }
-        this.terrainPopulated = sidecar.getBoolean("TerrainPopulated");
-        this.terrainGenerated = sidecar.getBoolean("TerrainGenerated");
-        this.lightPopulated = sidecar.getBoolean("LightPopulated");
     }
 
     private static List<BaseFullChunk.PendingBlockUpdate> parseTileTicks(ListTag<CompoundTag> ticks) {
@@ -818,6 +893,7 @@ public class Chunk extends BaseChunk {
             }
             return new Chunk(provider, chunk);
         } catch (Exception e) {
+            log.error("Unable to decode modern anvil chunk", e);
             return null;
         }
     }
@@ -854,32 +930,7 @@ public class Chunk extends BaseChunk {
         root.putLong("InhabitedTime", this.inhabitedTime);
         root.putByte("isLightOn", (byte) (this.lightOn ? 1 : 0));
 
-        ListTag<CompoundTag> sectionsTag = new ListTag<>("sections");
-        JeBlockMapper mapper = JeBlockMapper.get();
-        int[] biomeCells = new int[ChunkSection.BIOME_CELLS];
-        BlockNeighborhood neighborhood = this::neighborFullId;
-        for (int i = 0; i < this.sections.length; i++) {
-            cn.nukkit.level.format.ChunkSection section = this.sections[i];
-            if (section == null || section instanceof EmptyChunkSection) {
-                continue;
-            }
-            if (!(section instanceof ChunkSection anvilSection)) {
-                continue;
-            }
-            int sectionY = i - sectionOffset;
-            this.collectSectionBiomes(sectionY, biomeCells);
-            Map<Integer, JeBlockState> overrides = this.pottedPlantsOfSection(sectionY);
-            Map<Integer, JeBlockState> beds = this.bedStatesOfSection(sectionY);
-            Map<Integer, JeBlockState> banners = this.bannerStatesOfSection(sectionY);
-            if (!beds.isEmpty() || !banners.isEmpty()) {
-                Map<Integer, JeBlockState> merged = new HashMap<>(overrides);
-                merged.putAll(beds);
-                merged.putAll(banners);
-                overrides = merged;
-            }
-            sectionsTag.add(anvilSection.toNbt(mapper, biomeCells, neighborhood, DATA_VERSION, overrides));
-        }
-        root.putList(sectionsTag);
+        root.putList(this.writeSections(sectionOffset));
 
         CompoundTag heightmaps = new CompoundTag();
         long[] heightmap = writeHeightmap(this.heightMap);
@@ -951,7 +1002,7 @@ public class Chunk extends BaseChunk {
             int z = tile.getInt("z");
             if ((x >> 4) != this.getX() || (z >> 4) != this.getZ()
                     || y < dimension.getMinHeight() || y > dimension.getMaxHeight()
-                    || this.getBlockId(x & 0x0f, y, z & 0x0f) == 0
+                    || !JeBlockEntityMapping.matchesBlock(tile, this.getBlockId(x & 15, y, z & 15))
                     || !occupied.add(Level.blockHash(x, y, z, dimension))) {
                 continue;
             }
@@ -960,6 +1011,15 @@ public class Chunk extends BaseChunk {
             }
             this.NBTtiles.add(tile);
             added++;
+        }
+    }
+
+    @Override
+    public void removeBlockEntity(BlockEntity tile) {
+        super.removeBlockEntity(tile);
+        if (this.jeBlockEntities != null && this.isInitialized()) {
+            // Both the Java root and the sidecar would otherwise re-import the removed inventory.
+            this.jeBlockEntities.removeIf(raw -> JeBlockEntityMapping.matchesContainer(raw, tile));
         }
     }
 
@@ -1439,59 +1499,53 @@ public class Chunk extends BaseChunk {
         return color == null ? null : BannerMapping.colorName(color);
     }
 
-    /**
-     * Neighbour lookup for the shape properties Java Edition stores but Bedrock derives on the
-     * client. Cells inside this chunk always resolve; cells in other chunks only when that chunk is
-     * already loaded and this runs on the main thread, because save threads must not walk other
-     * chunks' live state.
-     * <p>
-     * 给 Java 版独有形状属性用的邻居查询：区块内的格子总能读到；区块外只在目标区块已加载、
-     * 且当前是主线程时读取（保存线程不去动别的区块的运行时状态）。
-     */
-    private int neighborFullId(int localX, int worldY, int localZ) {
-        int sectionOffset = this.getSectionOffset();
-        int minY = -sectionOffset << 4;
-        int maxY = minY + this.sections.length * 16 - 1;
-        if (worldY < minY || worldY > maxY) {
-            return 0;
-        }
-        if (localX >= 0 && localX < 16 && localZ >= 0 && localZ < 16) {
-            int index = (worldY >> 4) + sectionOffset;
-            if (index < 0 || index >= this.sections.length) {
-                return 0;
+    private ListTag<CompoundTag> writeSections(int sectionOffset) {
+        ListTag<CompoundTag> sectionsTag = new ListTag<>("sections");
+        String[] changes = ChunkSection.changedBiomes(this.biomes, this.importedBiomes);
+        for (int i = 0; i < this.sections.length; i++) {
+            if (!(this.sections[i] instanceof ChunkSection section)) {
+                continue;
             }
-            cn.nukkit.level.format.ChunkSection section = this.sections[index];
-            if (section instanceof ChunkSection anvilSection) {
-                return anvilSection.getFullBlock(localX, worldY & 0x0f, localZ, 0);
+            int sectionY = i - sectionOffset;
+            Map<Integer, JeBlockState> overrides = this.pottedPlantsOfSection(sectionY);
+            Map<Integer, JeBlockState> beds = this.bedStatesOfSection(sectionY);
+            Map<Integer, JeBlockState> banners = this.bannerStatesOfSection(sectionY);
+            if (!beds.isEmpty() || !banners.isEmpty()) {
+                Map<Integer, JeBlockState> merged = new HashMap<>(overrides);
+                merged.putAll(beds);
+                merged.putAll(banners);
+                overrides = merged;
             }
-            return 0;
+            CompoundTag tag = section.writeChunkSection(overrides);
+            section.writeChunkBiomes(tag, this.biomes, changes);
+            sectionsTag.add(tag);
         }
-        if (this.provider == null) {
-            return -1;
-        }
-        cn.nukkit.level.Level level = this.provider.getLevel();
-        if (level == null || level.getServer() == null || !level.getServer().isPrimaryThread()) {
-            return -1;
-        }
-        int worldX = (this.getX() << 4) + localX;
-        int worldZ = (this.getZ() << 4) + localZ;
-        cn.nukkit.level.format.FullChunk other = level.getChunkIfLoaded(worldX >> 4, worldZ >> 4);
-        if (other == null) {
-            return -1;
-        }
-        return other.getFullBlock(worldX & 0x0f, worldY, worldZ & 0x0f, 0);
+        return sectionsTag;
     }
 
-    private void collectSectionBiomes(int sectionY, int[] out) {
-        // 4x4x4 cells: each cell samples the 2D biome under its column centre.
-        for (int cellY = 0; cellY < 4; cellY++) {
-            for (int cellZ = 0; cellZ < 4; cellZ++) {
-                for (int cellX = 0; cellX < 4; cellX++) {
-                    int x = (cellX << 2) + 2;
-                    int z = (cellZ << 2) + 2;
-                    out[(cellY << 4) | (cellZ << 2) | cellX] = this.biomes[(x << 4) | z] & 0xFF;
-                }
+    private void writeExtraLayers(CompoundTag sidecar) {
+        ListTag<CompoundTag> layers = new ListTag<>("ExtraLayers");
+        JeBlockMapper mapper = JeBlockMapper.get();
+        for (var section : this.sections) {
+            if (!(section instanceof ChunkSection anvilSection)) {
+                continue;
             }
+            int[] base = anvilSection.collectUnmappedFirstLayer(mapper);
+            int[] second = anvilSection.collectUnmappedSecondLayer(mapper);
+            if (base.length == 0 && second.length == 0) {
+                continue;
+            }
+            CompoundTag entry = new CompoundTag().putByte("Y", section.getY());
+            if (base.length != 0) {
+                entry.putIntArray("BaseCells", base);
+            }
+            if (second.length != 0) {
+                entry.putIntArray("Cells", second);
+            }
+            layers.add(entry);
+        }
+        if (!layers.isEmpty()) {
+            sidecar.putList(layers);
         }
     }
 
@@ -1513,25 +1567,14 @@ public class Chunk extends BaseChunk {
             sidecar.putByteArray("ExtraData", stream.getBuffer());
         }
 
-        // Bedrock allows any block in a section's second layer; Java Edition only models water.
-        // Whatever the palette cannot express is parked here so a Nukkit round trip keeps it.
-        ListTag<CompoundTag> extraLayers = new ListTag<>("ExtraLayers");
-        JeBlockMapper layerMapper = JeBlockMapper.get();
-        int sectionOffset = this.getSectionOffset();
-        for (int i = 0; i < this.sections.length; i++) {
-            if (this.sections[i] instanceof ChunkSection anvilSection) {
-                int[] cells = anvilSection.collectUnmappedSecondLayer(layerMapper);
-                if (cells.length > 0) {
-                    extraLayers.add(new CompoundTag()
-                            .putByte("Y", (byte) (i - sectionOffset))
-                            .putIntArray("Cells", cells));
-                }
-            }
-        }
-        if (extraLayers.size() > 0) {
-            sidecar.putList(extraLayers);
-        }
+        this.writeExtraLayers(sidecar);
+        this.writeEntities(sidecar);
+        this.writeTileTicks(sidecar);
+        this.writePreservedJavaData(sidecar);
+        return sidecar;
+    }
 
+    private void writeEntities(CompoundTag sidecar) {
         ListTag<CompoundTag> entities = new ListTag<>("Entities");
         for (Entity entity : this.getEntities().values()) {
             if (!(entity instanceof Player) && !entity.closed && entity.canBeSavedWithChunk()) {
@@ -1560,7 +1603,9 @@ public class Chunk extends BaseChunk {
             tiles.add(unknown);
         }
         sidecar.putList(tiles);
+    }
 
+    private void writeTileTicks(CompoundTag sidecar) {
         ListTag<CompoundTag> tileTicks = new ListTag<>("TileTicks");
         cn.nukkit.level.Level level = this.provider == null ? null : this.provider.getLevel();
         if (level != null) {
@@ -1591,7 +1636,9 @@ public class Chunk extends BaseChunk {
             }
         }
         sidecar.putList(tileTicks);
+    }
 
+    private void writePreservedJavaData(CompoundTag sidecar) {
         // Pre-1.18 actor NBT that has no Nukkit equivalent yet: preserve verbatim across save cycles.
         if (this.legacyEntities != null) {
             sidecar.putList(new ListTag<CompoundTag>("LegacyEntities", new ArrayList<>(this.legacyEntities)));
@@ -1624,7 +1671,6 @@ public class Chunk extends BaseChunk {
         if (this.jeStructures != null) {
             sidecar.putCompound("JeStructures", this.jeStructures);
         }
-        return sidecar;
     }
 
     @Override

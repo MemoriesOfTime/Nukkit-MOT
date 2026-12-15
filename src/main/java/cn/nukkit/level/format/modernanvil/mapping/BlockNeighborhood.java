@@ -1,15 +1,9 @@
 package cn.nukkit.level.format.modernanvil.mapping;
 
 /**
- * Read-only peek at the blocks around a section while it is being serialized.
+ * 区段导出时用于重算形状的只读邻居视图。
  * <p>
- * Java Edition stores several shapes that Bedrock derives on the client (stair {@code shape}, fence
- * and pane connections, fence gate {@code in_wall}), so the writer has to look at the neighbours.
- * The chunk supplies this view: cells inside it are always readable, cells in other chunks only when
- * they are already loaded.
- * <p>
- * 序列化 section 时对周围方块的只读视图。Java 版把楼梯 {@code shape}、栅栏/铁栏杆连接、
- * 栅栏门 {@code in_wall} 这类形状落在存档里，而 Bedrock 由客户端推导，因此写出时必须看邻居。
+ * Read-only neighbour view for recomputing shapes during section export.
  */
 @FunctionalInterface
 public interface BlockNeighborhood {

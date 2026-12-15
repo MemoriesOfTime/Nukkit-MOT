@@ -1,5 +1,9 @@
 package cn.nukkit.level.format.modernanvil;
 
+import cn.nukkit.block.Block;
+import cn.nukkit.block.BlockEntityHolder;
+import cn.nukkit.block.BlockID;
+import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.ListTag;
 
@@ -29,6 +33,22 @@ final class JeBlockEntityMapping {
     );
 
     private JeBlockEntityMapping() {
+    }
+
+    static boolean matchesBlock(CompoundTag tile, int blockId) {
+        String id = tile.getString("id");
+        // Smokers inherit the furnace holder type but instantiate a Smoker tile.
+        if (blockId == BlockID.SMOKER || blockId == BlockID.LIT_SMOKER) {
+            return BlockEntity.SMOKER.equals(id);
+        }
+        return Block.get(blockId) instanceof BlockEntityHolder<?> holder && id.equals(holder.getBlockEntityType());
+    }
+
+    static boolean matchesContainer(CompoundTag raw, BlockEntity tile) {
+        String id = CONTAINER_SAVE_IDS.get(raw.getString("id"));
+        return id != null && raw.containsInt("x") && raw.containsInt("y") && raw.containsInt("z")
+                && raw.getInt("x") == tile.getFloorX() && raw.getInt("y") == tile.getFloorY()
+                && raw.getInt("z") == tile.getFloorZ() && id.equals(tile.getSaveId());
     }
 
     /**

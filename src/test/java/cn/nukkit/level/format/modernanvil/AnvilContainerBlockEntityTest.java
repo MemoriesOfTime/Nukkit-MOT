@@ -75,6 +75,27 @@ class AnvilContainerBlockEntityTest {
     }
 
     @Test
+    void removedChestDoesNotReturnWhenTheBlockIsReplaced() throws Exception {
+        Chunk chunk = decode(modernChunk(chest(0, 0, 0, true), chestSection("minecraft:chest")));
+        chunk.initChunk();
+        onlyChest(chunk).close();
+        chunk.setBlock(0, 0, 0, BlockID.STONE);
+        CompoundTag saved = read(chunk.toFastBinary());
+        assertTrue(saved.getList("block_entities").isEmpty());
+        assertTrue(saved.getCompound(Chunk.SIDECAR).getList("JeBlockEntities").isEmpty());
+        Chunk loaded = decode(saved);
+        loaded.initChunk();
+        assertTrue(loaded.getBlockEntities().isEmpty());
+    }
+
+    @Test
+    void staleChestOnAnotherBlockDoesNotCreateAnInventory() {
+        Chunk chunk = decode(modernChunk(chest(0, 0, 0, true), chestSection("minecraft:barrel")));
+        chunk.initChunk();
+        assertTrue(chunk.getBlockEntities().isEmpty());
+    }
+
+    @Test
     void lootTableOnlyChestStaysRawWithoutAnEmptyLiveChest() throws Exception {
         CompoundTag lootChest = new CompoundTag()
                 .putString("id", "minecraft:chest")

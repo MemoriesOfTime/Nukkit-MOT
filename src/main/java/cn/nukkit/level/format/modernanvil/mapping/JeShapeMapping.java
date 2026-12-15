@@ -5,16 +5,9 @@ import cn.nukkit.math.BlockFace;
 import it.unimi.dsi.fastutil.ints.Int2ByteOpenHashMap;
 
 /**
- * Fills in the Java Edition state properties that Bedrock leaves to the client: stair {@code shape},
- * fence and pane connections, and fence gate {@code in_wall}.
+ * 为显式提供邻居的区段导出计算形状。常规区块保存保留方块自身的连接和转角状态。
  * <p>
- * Bedrock 把楼梯 {@code shape}、栅栏/铁栏杆连接、栅栏门 {@code in_wall} 都交给客户端推导，
- * Java 版则把它们写进方块状态。本类按 Java 版的判定规则补齐这些属性。
- * <p>
- * The rules mirror vanilla {@code StairBlock#getStairsShape}, {@code FenceBlock#connectsTo},
- * {@code IronBarsBlock#attachsTo} and {@code FenceGateBlock#updateShape}. A neighbour that cannot be
- * read (unloaded chunk) is treated as air, which is what vanilla would see before the chunk loads;
- * Java Edition recomputes the property on the next block update anyway.
+ * Computes shapes for section exports with an explicit neighbourhood. Normal chunk saves keep stored shapes.
  */
 public final class JeShapeMapping {
 
@@ -85,16 +78,9 @@ public final class JeShapeMapping {
     }
 
     /**
-     * Adds the shape properties of one block. Returns {@code state} unchanged when the block has
-     * none, so callers can use the result directly.
+     * 邻居不可读时保留对应的形状属性。
      * <p>
-     * Nukkit keeps no connection or corner state of its own: placing a fence next to another one
-     * updates nothing, so a stored Bedrock value goes stale as soon as a player builds. The
-     * neighbours are therefore the primary source, and the stored value is only used for cells whose
-     * neighbour lies outside what we can read.
-     * <p>
-     * 补齐一个方块的形状属性；无形状的方块原样返回。Nukkit 自己并不维护这些形状（放一个栅栏不会更新邻居），
-     * 所以以邻居为准，只有邻居读不到（区块外）时才退回存档里已有的值。
+     * Keeps the stored shape where a required neighbour is unavailable.
      */
     public static JeBlockState apply(JeBlockState state, int x, int y, int z,
                               JeBlockMapper mapper, BlockNeighborhood neighborhood) {

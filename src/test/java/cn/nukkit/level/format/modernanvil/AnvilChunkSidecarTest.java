@@ -54,6 +54,56 @@ class AnvilChunkSidecarTest {
     }
 
     @Test
+    void oldStatusNamesKeepTheirGenerationStage() {
+        for (String status : new String[]{"empty", "structure_starts", "structure_references", "biomes"}) {
+            Chunk chunk = new Chunk((LevelProvider) null, minimalRoot().putString("Status", status));
+            assertFalse(chunk.isGenerated(), status);
+        }
+        for (String status : new String[]{"postprocessed", "fullchunk"}) {
+            CompoundTag level = new CompoundTag().putString("Status", status);
+            Chunk chunk = new Chunk((LevelProvider) null, new CompoundTag().putCompound("Level", level));
+            assertTrue(chunk.isPopulated(), status);
+        }
+    }
+
+    @Test
+    void missingUndergroundSkylightDoesNotBecomeSunlight() {
+        CompoundTag above = new CompoundTag().putByte("Y", 1).putByteArray("SkyLight", new byte[2048]);
+        CompoundTag root = minimalRoot().putString("status", "minecraft:full").putByte("isLightOn", 1)
+                .putList(new ListTag<CompoundTag>("sections").add(sectionWithStone()).add(above));
+        Chunk chunk = new Chunk((LevelProvider) null, root);
+        assertEquals(0, chunk.getBlockSkyLight(1, 5, 2));
+        assertEquals(15, chunk.getBlockSkyLight(1, 42, 2));
+        Chunk reloaded = Chunk.fromFastBinary(chunk.toFastBinary(), null);
+        assertNotNull(reloaded);
+        assertEquals(0, reloaded.getBlockSkyLight(1, 5, 2));
+    }
+
+    @Test
+    void emptySpaceInheritsTheSkyLightAtTheBaseOfTheSectionAbove() {
+        byte[] sky = new byte[2048];
+        sky[0] = 0x3f;
+        CompoundTag above = new CompoundTag().putByte("Y", 2).putByteArray("SkyLight", sky);
+        CompoundTag root = minimalRoot().putByte("isLightOn", 1)
+                .putList(new ListTag<CompoundTag>("sections").add(new CompoundTag().putByte("Y", 1)).add(above));
+        Chunk chunk = new Chunk((LevelProvider) null, root);
+        assertEquals(15, chunk.getBlockSkyLight(0, 31, 0));
+        assertEquals(3, chunk.getBlockSkyLight(1, 16, 0));
+        assertEquals(3, chunk.getBlockSkyLight(1, 0, 0));
+        assertEquals(0, chunk.getBlockSkyLight(2, 15, 0));
+    }
+
+    @Test
+    void nukkitDefaultSkyLightSurvivesSaving() {
+        Chunk chunk = new Chunk(ModernAnvil.class);
+        chunk.setBlock(0, 1, 2, BlockID.STONE);
+        chunk.setLightPopulated();
+        Chunk reloaded = Chunk.fromFastBinary(chunk.toFastBinary(), null);
+        assertNotNull(reloaded);
+        assertEquals(15, reloaded.getBlockSkyLight(0, 15, 2));
+    }
+
+    @Test
     void lightOnMarksTheChunkLightPopulated() {
         Chunk chunk = new Chunk((LevelProvider) null, minimalRoot()
                 .putString("status", "minecraft:full").putByte("isLightOn", 1));

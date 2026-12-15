@@ -13,7 +13,6 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
-import java.util.Arrays;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -489,77 +488,70 @@ public class RegionLoader extends BaseRegionLoader {
     @Override
     public int doSlowCleanUp() throws Exception {
         RandomAccessFile raf = this.getRandomAccessFile();
-        int unsupportedLz4 = 0;
-        for (int i = 0; i < 1024; i++) {
-            if (this.unreadableChunks.contains(i)) {
-                // doSlowCleanUp must not discard a payload the reader could not decode.
-                continue;
-            }
-            Integer[] table = this.locationTable.get(i);
-            if (table[0] == 0 || table[1] == 0) {
-                continue;
-            }
-            raf.seek((long) table[0] << 12);
-            byte[] chunk = new byte[table[1] << 12];
-            raf.readFully(chunk);
-            byte compression = chunk[4];
-            if ((compression & EXTERNAL_STREAM_FLAG) != 0) {
-                // 外部区块在 region 里只是 stub，payload 已在 .mcc 中压缩存放，无需 compact。
-                // An external chunk is only a stub here; its compressed payload already lives in the sidecar.
-                continue;
-            }
-            if (compression == COMPRESSION_LZ4) {
-                unsupportedLz4++;
-                continue;
-            }
-            int length = Binary.readInt(Arrays.copyOfRange(chunk, 0, 4));
-            if (length <= 1) {
-                this.locationTable.put(i, new Integer[]{0, 0, 0});
-                continue;
-            }
-            byte[] payload = Arrays.copyOfRange(chunk, 5, Math.min(chunk.length, length + 4));
-            byte[] raw;
-            try {
-                raw = decompress(compression, payload);
-            } catch (Exception e) {
-                this.locationTable.put(i, new Integer[]{0, 0, 0});
-                continue;
-            }
-            if (raw == null) {
-                this.locationTable.put(i, new Integer[]{0, 0, 0});
-                continue;
-            }
-            byte[] deflated = Zlib.deflate(raw, 9);
-            ByteBuffer buffer = ByteBuffer.allocate(4 + 1 + deflated.length);
-            buffer.put(Binary.writeInt(deflated.length + 1));
-            buffer.put(COMPRESSION_ZLIB);
-            buffer.put(deflated);
-            byte[] packed = buffer.array();
-            int sectors = (int) Math.ceil(packed.length / 4096d);
-            if (sectors > MAX_INTERNAL_SECTORS) {
-                continue;
-            }
-            if (sectors > table[1]) {
-                table[0] = this.lastSector + 1;
-                this.lastSector += sectors;
-            }
-            // The recompressed chunk may be smaller; the header must claim the new sector count
-            // or cleanGarbage would keep the tail allocated and the writer could overwrite it.
-            table[1] = sectors;
-            this.locationTable.put(i, table);
-            raf.seek((long) table[0] << 12);
-            byte[] bytes = new byte[sectors << 12];
-            System.arraycopy(packed, 0, bytes, 0, packed.length);
-            raf.write(bytes);
+        if (!canCompact(raf)) {
+            log.warn("Skipping cleanup of region {},{} with unreliable sector counts", this.x, this.z);
+            return 0;
         }
-        if (unsupportedLz4 > 0) {
-            log.warn("Left {} LZ4-compressed chunk(s) untouched in region {},{} during cleanup",
-                    unsupportedLz4, this.x, this.z);
+        for (int i = 0; i < 1024; i++) {
+            Integer[] table = this.locationTable.get(i);
+            if (table[0] != 0 && !this.unreadableChunks.contains(i)) {
+                recompress(raf, table);
+            }
         }
         this.writeLocationTable();
         int n = this.cleanGarbage();
         this.writeLocationTable();
         return n;
+    }
+
+    // Compaction moves whole allocations. Check every extent before writing or truncating anything.
+    private boolean canCompact(RandomAccessFile raf) throws IOException {
+        long size = raf.length();
+        for (Integer[] table : this.locationTable.values()) {
+            if (table[0] == 0) {
+                continue;
+            }
+            long offset = (long) table[0] << 12;
+            int capacity = table[1] << 12;
+            if (table[0] < 2 || capacity == 0 || offset + capacity > size) {
+                return false;
+            }
+            raf.seek(offset);
+            int length = raf.readInt();
+            if (length < 1 || length > capacity - 4) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void recompress(RandomAccessFile raf, Integer[] table) throws Exception {
+        raf.seek((long) table[0] << 12);
+        int length = raf.readInt();
+        byte compression = raf.readByte();
+        if ((compression & EXTERNAL_STREAM_FLAG) != 0 || compression == COMPRESSION_LZ4 || length == 1) {
+            return;
+        }
+        byte[] payload = new byte[length - 1];
+        raf.readFully(payload);
+        byte[] raw = decompress(compression, payload);
+        if (raw == null) {
+            return;
+        }
+        byte[] deflated = Zlib.deflate(raw, 9);
+        int sectors = (deflated.length + 5 + 4095) >>> 12;
+        if (sectors > MAX_INTERNAL_SECTORS) {
+            return;
+        }
+        if (sectors > table[1]) {
+            table[0] = this.lastSector + 1;
+            this.lastSector += sectors;
+        }
+        table[1] = sectors;
+        raf.seek((long) table[0] << 12);
+        ByteBuffer buffer = ByteBuffer.allocate(sectors << 12);
+        buffer.putInt(deflated.length + 1).put(COMPRESSION_ZLIB).put(deflated);
+        raf.write(buffer.array());
     }
 
     @Override
@@ -573,14 +565,15 @@ public class RegionLoader extends BaseRegionLoader {
             return;
         }
         raf.seek(0);
-        this.lastSector = 1;
+        // A wrapped sector count must not let an append reuse the tail of an existing payload.
+        this.lastSector = (int) ((raf.length() - 1) >>> 12);
         int[] data = new int[2048];
         for (int i = 0; i < 2048; i++) {
             data[i] = raf.readInt();
         }
         for (int i = 0; i < 1024; ++i) {
             int index = data[i];
-            this.locationTable.put(i, new Integer[]{index >> 8, index & 0xff, data[1024 + i]});
+            this.locationTable.put(i, new Integer[]{index >>> 8, index & 0xff, data[1024 + i]});
             int value = this.locationTable.get(i)[0] + this.locationTable.get(i)[1] - 1;
             if (value > this.lastSector) {
                 this.lastSector = value;

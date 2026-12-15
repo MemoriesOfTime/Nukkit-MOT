@@ -1,9 +1,15 @@
 package cn.nukkit.level.format.modernanvil;
 
+import cn.nukkit.block.BlockFence;
 import cn.nukkit.block.BlockID;
+import cn.nukkit.block.BlockStairs;
+import cn.nukkit.block.BlockThin;
+import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.ListTag;
 import org.junit.jupiter.api.Test;
+
+import java.io.ByteArrayInputStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -64,6 +70,48 @@ class AnvilChunkFormatTest {
         assertEquals(2, decoded.getBiomeId(6, 6));
         assertTrue(decoded.isGenerated());
         assertTrue(decoded.isPopulated());
+    }
+
+    @Test
+    void savingUsesStoredConnectionsAndCornersEvenWhenNeighboursSuggestOtherShapes() throws Exception {
+        Chunk chunk = new Chunk(ModernAnvil.class);
+        chunk.setBlock(1, 5, 1, BlockID.FENCE, BlockFence.FLAG_CONNECTION_EAST);
+        chunk.setBlock(3, 5, 1, BlockID.FENCE, 0);
+        chunk.setBlock(4, 5, 1, BlockID.STONE);
+        chunk.setBlock(6, 5, 1, BlockID.GLASS_PANE, BlockThin.FLAG_CONNECTION_WEST);
+        chunk.setBlock(8, 5, 1, BlockID.WOODEN_STAIRS, BlockStairs.CORNER_INNER_LEFT << BlockStairs.CORNER_SHIFT);
+        chunk.setBlock(10, 5, 1, BlockID.WOODEN_STAIRS, 0);
+        chunk.setBlock(11, 5, 1, BlockID.WOODEN_STAIRS, 3);
+
+        CompoundTag root = NBTIO.read(new ByteArrayInputStream(chunk.toFastBinary()));
+        root.remove(Chunk.SIDECAR);
+        Chunk decoded = new Chunk(ModernAnvil.class, root);
+        for (int x : new int[]{1, 3, 6, 8, 10, 11}) {
+            assertEquals(chunk.getFullBlock(x, 5, 1), decoded.getFullBlock(x, 5, 1), "x=" + x);
+        }
+        decoded.setBlock(1, 5, 1, BlockID.FENCE, BlockFence.FLAG_CONNECTION_SOUTH);
+        Chunk edited = Chunk.fromFastBinary(decoded.toFastBinary(), null);
+        assertNotNull(edited);
+        assertEquals(decoded.getFullBlock(1, 5, 1), edited.getFullBlock(1, 5, 1));
+    }
+
+    @Test
+    void bedrockOnlyBlocksKeepTheirFullIdsAcrossSaves() {
+        Chunk chunk = new Chunk(ModernAnvil.class);
+        chunk.setBlock(1, 2, 3, BlockID.ITEM_FRAME_BLOCK, 2);
+        chunk.setBlock(3, 4, 5, BlockID.GLOW_FRAME, 3);
+        chunk.setBlock(7, 8, 9, BlockID.BORDER_BLOCK);
+        chunk.setBlockAtLayer(1, 2, 3, 1, BlockID.GLASS, 0);
+        Chunk saved = Chunk.fromFastBinary(chunk.toFastBinary(), null);
+        assertNotNull(saved);
+        assertEquals(chunk.getFullBlock(1, 2, 3), saved.getFullBlock(1, 2, 3));
+        assertEquals(chunk.getFullBlock(3, 4, 5), saved.getFullBlock(3, 4, 5));
+        assertEquals(BlockID.BORDER_BLOCK, saved.getBlockId(7, 8, 9));
+        assertEquals(BlockID.GLASS, saved.getBlockId(1, 2, 3, 1));
+        saved.setBlock(1, 2, 3, BlockID.STONE);
+        Chunk edited = Chunk.fromFastBinary(saved.toFastBinary(), null);
+        assertNotNull(edited);
+        assertEquals(BlockID.STONE, edited.getBlockId(1, 2, 3));
     }
 
     @Test

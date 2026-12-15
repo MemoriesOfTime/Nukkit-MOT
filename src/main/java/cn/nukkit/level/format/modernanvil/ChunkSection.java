@@ -19,12 +19,7 @@ import lombok.extern.log4j.Log4j2;
 
 import javax.annotation.Nullable;
 import java.nio.ByteBuffer;
-import java.util.Arrays;
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
-import java.util.Map;
-import java.util.Set;
+import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
@@ -114,6 +109,9 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
      */
     private Map<Integer, String> bannerColors;
 
+    private CompoundTag denseBiomes;
+    private CompoundTag noiseBiomes;
+
     protected byte[] blockLight;
     protected byte[] skyLight;
     protected boolean hasBlockLight;
@@ -196,8 +194,7 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
      * Serializes one {@code sections[]} entry, resolving the Java Edition shapes that depend on the
      * neighbours (stair {@code shape}, fence and pane connections).
      *
-     * @param neighborhood neighbour view; {@link BlockNeighborhood#NONE} leaves shapes at their
-     *                     Java Edition defaults
+     * @param neighborhood neighbour view; {@link BlockNeighborhood#NONE} keeps stored shapes
      */
     public CompoundTag toNbt(JeBlockMapper mapper, int[] biomes, BlockNeighborhood neighborhood) {
         return this.toNbt(mapper, biomes, neighborhood, Chunk.DATA_VERSION);
@@ -221,10 +218,8 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
      */
     CompoundTag toNbt(JeBlockMapper mapper, int[] biomes, BlockNeighborhood neighborhood, int dataVersion,
                       Map<Integer, JeBlockState> pottedPlants) {
-        CompoundTag tag = new CompoundTag();
-        tag.putByte("Y", this.y);
-        boolean renamedFields = dataVersion >= 5023; // 26.3
-        tag.putCompound("block_states", this.writeBlockStates(mapper, neighborhood, renamedFields, pottedPlants));
+        CompoundTag states = this.writeBlockStates(mapper, neighborhood, dataVersion >= 5023, pottedPlants);
+        CompoundTag tag = this.sectionTag(states);
         if (dataVersion >= 5128) { // 26.4
             tag.putCompound("noise_biomes", writeBiomes(biomes));
             tag.putCompound("biomes", writeDenseBiomes(biomes));
@@ -232,8 +227,18 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
             tag.putCompound("biomes", writeBiomes(biomes));
         }
 
-        // Absent arrays mean "default" in Java Edition (block light 0 / sky light 15), so only
-        // arrays that actually exist are written.
+        return tag;
+    }
+
+    CompoundTag writeChunkSection(Map<Integer, JeBlockState> overrides) {
+        // Placement and block updates already maintain shape bits, including explicit zeroes.
+        CompoundTag states = this.writeBlockStates(JeBlockMapper.get(), BlockNeighborhood.NONE,
+                Chunk.DATA_VERSION >= 5023, overrides);
+        return this.sectionTag(states);
+    }
+
+    private CompoundTag sectionTag(CompoundTag states) {
+        CompoundTag tag = new CompoundTag().putByte("Y", this.y).putCompound("block_states", states);
         this.skyLightLock.lock();
         try {
             if (this.blockLight != null) {
@@ -248,6 +253,21 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
             this.skyLightLock.unlock();
         }
         return tag;
+    }
+
+    // Java omits all-zero layers. Empty space inherits the bottom row of the next lit section.
+    void restoreSkyLight(byte[] above) {
+        if (this.skyLight != null) {
+            return;
+        }
+        if (!this.isEmpty()) {
+            this.skyLight = new byte[2048];
+        } else if (above != null) {
+            this.skyLight = new byte[2048];
+            for (int row = 0; row < 2048; row += 128) {
+                System.arraycopy(above, 0, this.skyLight, row, 128);
+            }
+        }
     }
 
     private CompoundTag writeBlockStates(JeBlockMapper mapper, BlockNeighborhood neighborhood,
@@ -297,9 +317,7 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
                                 state = waterlogged;
                             }
                         }
-                        if (JeShapeMapping.needsNeighbors(state)) {
-                            // Stair shape and fence/pane connections are stored in Java Edition but
-                            // derived by the Bedrock client, so they have to be computed here.
+                        if (neighborhood != BlockNeighborhood.NONE && JeShapeMapping.needsNeighbors(state)) {
                             state = JeShapeMapping.apply(state, x, (this.y << 4) + y, z,
                                     mapper, neighborhood);
                         }
@@ -341,6 +359,34 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
             return false;
         }
         return baseId == 0 || JePropertyMapping.isWaterloggable(mapper.toJava(baseId).getName());
+    }
+
+    // A Java substitute (e.g. barrier for a border block) can be as lossy as air.
+    int[] collectUnmappedFirstLayer(JeBlockMapper mapper) {
+        this.readLock.lock();
+        try {
+            StateBlockStorage blocks = this.storages[0];
+            if (blocks.isEmpty()) {
+                return EMPTY_LAYER;
+            }
+            var cells = new it.unimi.dsi.fastutil.ints.IntArrayList();
+            int previous = 0;
+            boolean preserve = false;
+            for (int index = 0; index < BLOCK_CELLS; index++) {
+                int fullId = blocks.get(index);
+                if (fullId != previous) {
+                    preserve = fullId != 0 && mapper.toFullId(mapper.toJava(fullId)) != fullId;
+                    previous = fullId;
+                }
+                if (preserve) {
+                    cells.add(index);
+                    cells.add(fullId);
+                }
+            }
+            return cells.toIntArray();
+        } finally {
+            this.readLock.unlock();
+        }
     }
 
     /**
@@ -425,30 +471,31 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
         return packBiomePalette(names, BIOME_CELLS);
     }
 
-    /** 26.4 stores one biome per block: expand each Nukkit 4×4×4 cell to its 64 blocks. */
     private static CompoundTag writeDenseBiomes(int[] biomes) {
-        String[] names = new String[DENSE_BIOME_CELLS];
-        for (int cell = 0; cell < BIOME_CELLS; cell++) {
-            String name = biomeName(biomes, cell);
-            int cellX = cell & 0x3;
-            int cellZ = (cell >> 2) & 0x3;
-            int cellY = cell >> 4;
-            for (int dy = 0; dy < 4; dy++) {
-                for (int dz = 0; dz < 4; dz++) {
-                    for (int dx = 0; dx < 4; dx++) {
-                        int x = (cellX << 2) | dx;
-                        int y = (cellY << 2) | dy;
-                        int z = (cellZ << 2) | dz;
-                        names[(y << 8) | (z << 4) | x] = name;
-                    }
-                }
-            }
+        String[] cells = new String[BIOME_CELLS];
+        for (int i = 0; i < cells.length; i++) {
+            cells[i] = biomeName(biomes, i);
         }
-        return packBiomePalette(names, DENSE_BIOME_CELLS);
+        return expandBiomes(cells);
+    }
+
+    private static CompoundTag expandBiomes(String[] cells) {
+        String[] names = new String[DENSE_BIOME_CELLS];
+        for (int i = 0; i < names.length; i++) {
+            int x = (i & 15) >> 2;
+            int z = ((i >> 4) & 15) >> 2;
+            int y = i >> 10;
+            names[i] = cells[(y << 4) | (z << 2) | x];
+        }
+        return packBiomePalette(names, names.length);
     }
 
     private static String biomeName(int[] biomes, int cell) {
         int id = (biomes != null && cell < biomes.length) ? biomes[cell] : 1;
+        return biomeName(id);
+    }
+
+    private static String biomeName(int id) {
         String bedrockName = Biome.getBiomeNameFromId(ProtocolInfo.CURRENT_PROTOCOL, id);
         // Bedrock ids without a name, and Bedrock-only biomes, fall back to plains.
         String javaName = bedrockName == null ? null : JeBiomeMapping.toJava(bedrockName);
@@ -536,8 +583,6 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
             }
         }
 
-        readBiomes(tag, biomesOut);
-
         byte[] blockLight = tag.getByteArray("BlockLight");
         byte[] skyLight = tag.getByteArray("SkyLight");
         ChunkSection section = new ChunkSection(y,
@@ -546,6 +591,7 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
                 skyLight.length == 2048 ? skyLight : null,
                 blockLight.length == 2048,
                 hasSkyLight);
+        section.readBiomes(tag, biomesOut);
         section.pottedPlants = pottedPlants;
         section.bedColors = bedColors;
         section.bannerColors = bannerColors;
@@ -814,24 +860,115 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
      * 读取子区块群系：26.4 的 {@code biomes} 是 16³（4096 格），旧区块与 {@code noise_biomes} 回退
      * 是 4³（64 格），用 long 数组长度区分两种布局。
      */
-    private static void readBiomes(CompoundTag sectionTag, int[] out) {
+    private void readBiomes(CompoundTag sectionTag, int[] out) {
         if (out == null || out.length < BIOME_CELLS) {
             return;
         }
         Arrays.fill(out, 1);
-        if (readBiomeContainer(sectionTag.getCompound("biomes"), out)) {
+        CompoundTag biomes = sectionTag.getCompound("biomes");
+        CompoundTag noise = sectionTag.getCompound("noise_biomes");
+        int size = biomeSize(biomes);
+        if (biomeSize(noise) == BIOME_CELLS) {
+            this.noiseBiomes = noise;
+        }
+        if (size == 0) {
+            if (this.noiseBiomes != null) {
+                readBiomeContainer(noise, out);
+            }
             return;
         }
-        // Chunks upgraded by the datafixer may only carry the noise biomes until they regenerate.
-        readBiomeContainer(sectionTag.getCompound("noise_biomes"), out);
+        readBiomeContainer(biomes, out);
+        if (size == BIOME_CELLS && (this.noiseBiomes == null || biomes.getList("palette").size() > 1)) {
+            this.noiseBiomes = biomes.copy();
+            return;
+        }
+        this.denseBiomes = biomes;
+        if (this.noiseBiomes == null) {
+            this.noiseBiomes = writeBiomes(out);
+        }
     }
 
-    /** @return whether {@code container} held a biome palette that could be applied to {@code out} */
-    private static boolean readBiomeContainer(CompoundTag container, int[] out) {
-        ListTag<? extends Tag> palette = container.getList("palette");
-        if (palette == null || palette.isEmpty()) {
-            return false;
+    private static int biomeSize(CompoundTag container) {
+        int count = container.getList("palette").size();
+        if (count == 0) {
+            return 0;
         }
+        int bits = BitStorage.bitsFor(count, 1);
+        int length = container.getLongArray("data").length;
+        if (count == 1 || length == BitStorage.length(bits, BIOME_CELLS)) {
+            return BIOME_CELLS;
+        }
+        return length == BitStorage.length(bits, DENSE_BIOME_CELLS) ? DENSE_BIOME_CELLS : 0;
+    }
+
+    void setLegacyBiomes(int[] cells) {
+        this.noiseBiomes = writeBiomes(cells);
+    }
+
+    static String[] changedBiomes(byte[] columns, byte[] original) {
+        if (original == null || Arrays.equals(columns, original)) {
+            return null;
+        }
+        String[] changes = new String[columns.length];
+        for (int i = 0; i < columns.length; i++) {
+            if (columns[i] != original[i]) {
+                changes[i] = biomeName(columns[i] & 255);
+            }
+        }
+        return changes;
+    }
+
+    // Preserve Java's vertical variation and exact palette names outside explicitly changed columns.
+    void writeChunkBiomes(CompoundTag tag, byte[] columns, String[] changes) {
+        CompoundTag noise = this.noiseBiomes;
+        CompoundTag dense = this.denseBiomes;
+        if (noise == null) {
+            int[] cells = new int[BIOME_CELLS];
+            for (int i = 0; i < cells.length; i++) {
+                cells[i] = columns[biomeColumn(centerCellIndex(i))] & 255;
+            }
+            noise = writeBiomes(cells);
+            dense = writeDenseBiomes(cells);
+        } else if (dense == null) {
+            dense = expandBiomes(unpackBiomeNames(noise, BIOME_CELLS));
+        }
+        if (changes != null) {
+            dense = updateBiomes(dense, DENSE_BIOME_CELLS, changes);
+            noise = updateBiomes(noise, BIOME_CELLS, changes);
+        }
+        tag.putCompound("noise_biomes", noise).putCompound("biomes", dense);
+    }
+
+    private static CompoundTag updateBiomes(CompoundTag container, int count, String[] changes) {
+        String[] names = unpackBiomeNames(container, count);
+        for (int i = 0; i < count; i++) {
+            int column = biomeColumn(count == BIOME_CELLS ? centerCellIndex(i) : i);
+            if (changes[column] != null) {
+                names[i] = changes[column];
+            }
+        }
+        return packBiomePalette(names, count);
+    }
+
+    private static int biomeColumn(int index) {
+        return ((index & 15) << 4) | ((index >> 4) & 15);
+    }
+
+    private static String[] unpackBiomeNames(CompoundTag container, int count) {
+        ListTag<? extends Tag> palette = container.getList("palette");
+        String[] names = new String[count];
+        int bits = BitStorage.bitsFor(palette.size(), 1);
+        BitStorage storage = palette.size() == 1 ? null : new BitStorage(bits, count, container.getLongArray("data"));
+        for (int i = 0; i < count; i++) {
+            int entry = storage == null ? 0 : storage.get(i);
+            names[i] = entry < palette.size() && palette.get(entry) instanceof StringTag name
+                    ? name.data : "minecraft:plains";
+        }
+        return names;
+    }
+
+    private static void readBiomeContainer(CompoundTag container, int[] out) {
+        ListTag<? extends Tag> palette = container.getList("palette");
         int[] ids = new int[palette.size()];
         for (int i = 0; i < ids.length; i++) {
             // The vanilla codec writes names; a datapack may write a compound holder, which we
@@ -841,20 +978,16 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
         }
         if (palette.size() == 1) {
             Arrays.fill(out, ids[0]);
-            return true;
+            return;
         }
         int bits = BitStorage.bitsFor(palette.size(), 1);
-        long[] data = container.getLongArray("data");
-        boolean dense = data.length == BitStorage.length(bits, DENSE_BIOME_CELLS);
-        if (!dense && data.length != BitStorage.length(bits, BIOME_CELLS)) {
-            return false;
-        }
-        BitStorage storage = new BitStorage(bits, dense ? DENSE_BIOME_CELLS : BIOME_CELLS, data);
+        int size = biomeSize(container);
+        BitStorage storage = new BitStorage(bits, size, container.getLongArray("data"));
+        boolean dense = size == DENSE_BIOME_CELLS;
         for (int cell = 0; cell < BIOME_CELLS; cell++) {
             int entry = storage.get(dense ? centerCellIndex(cell) : cell);
             out[cell] = entry >= 0 && entry < ids.length ? ids[entry] : 1;
         }
-        return true;
     }
 
     /** Resolves a Java biome name to Nukkit's id, keeping plains when the name does not map. */
@@ -1331,10 +1464,13 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
             }
             this.skyLightLock.lock();
             try {
-                return new ChunkSection(this.y, copy,
+                ChunkSection result = new ChunkSection(this.y, copy,
                         this.blockLight == null ? null : this.blockLight.clone(),
                         this.skyLight == null ? null : this.skyLight.clone(),
                         this.hasBlockLight, this.hasSkyLight);
+                result.denseBiomes = this.denseBiomes;
+                result.noiseBiomes = this.noiseBiomes;
+                return result;
             } finally {
                 this.skyLightLock.unlock();
             }

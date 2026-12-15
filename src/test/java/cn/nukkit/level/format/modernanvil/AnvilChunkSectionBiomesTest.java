@@ -1,13 +1,16 @@
 package cn.nukkit.level.format.modernanvil;
 
 import cn.nukkit.level.biome.EnumBiome;
+import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.modernanvil.mapping.JeBlockMapper;
 import cn.nukkit.level.format.modernanvil.util.BitStorage;
+import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.ListTag;
 import cn.nukkit.nbt.tag.StringTag;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
 import java.util.Arrays;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -27,6 +30,64 @@ class AnvilChunkSectionBiomesTest {
     // 取值对应 EnumBiome；注册表在 readBiomes() 中延迟初始化，此时 MockServerExtension 已安装 Server.instance。
     private static final int PLAINS = 1;
     private static final int DESERT = 2;
+
+    @Test
+    void chunkSaveRetainsDenseAndNoiseBiomesBelowTheSurface() throws Exception {
+        BitStorage dense = new BitStorage(1, 4096);
+        dense.set(0, 1);
+        String[] names = {"minecraft:desert", "minecraft:plains"};
+        CompoundTag bottom = section(biomeContainer("biomes", names, dense.getData()))
+                .putCompound(biomeContainer("noise_biomes", names, new long[]{4L}));
+        CompoundTag top = section(biomeContainer("biomes", new String[]{"minecraft:plains"}, null)).putByte("Y", 1);
+        short[] heights = new short[256];
+        Arrays.fill(heights, (short) 18);
+        CompoundTag root = new CompoundTag().putInt("DataVersion", Chunk.DATA_VERSION)
+                .putList(new ListTag<CompoundTag>("sections").add(bottom).add(top))
+                .putCompound("Heightmaps", new CompoundTag().putLongArray("MOTION_BLOCKING", Chunk.writeHeightmap(heights)));
+        Chunk chunk = new Chunk((LevelProvider) null, root);
+        assertEquals(PLAINS, chunk.getBiomeId(2, 2));
+        CompoundTag saved = NBTIO.read(new ByteArrayInputStream(chunk.toFastBinary()));
+        CompoundTag first = saved.getList("sections", CompoundTag.class).get(0);
+        assertEquals(bottom.getCompound("biomes"), first.getCompound("biomes"));
+        assertEquals(bottom.getCompound("noise_biomes"), first.getCompound("noise_biomes"));
+    }
+
+    @Test
+    void upgradingAndEditingOneColumnKeepsOtherLegacyBiomeCells() throws Exception {
+        BitStorage cells = new BitStorage(1, 64);
+        cells.set(63, 1);
+        CompoundTag source = section(biomeContainer("biomes",
+                new String[]{"minecraft:plains", "minecraft:desert"}, cells.getData()));
+        Chunk chunk = new Chunk((LevelProvider) null, new CompoundTag().putInt("DataVersion", 3465)
+                .putList(new ListTag<CompoundTag>("sections").add(source)));
+        chunk.setBiomeId(6, 2, DESERT);
+        CompoundTag saved = NBTIO.read(new ByteArrayInputStream(chunk.toFastBinary()));
+        CompoundTag upgraded = saved.getList("sections", CompoundTag.class).get(0);
+        int[] dense = readBiomes(upgraded);
+        assertEquals(DESERT, dense[1]);
+        assertEquals(DESERT, dense[49]);
+        assertEquals(PLAINS, dense[4]);
+        assertEquals(PLAINS, dense[15]);
+        assertEquals(DESERT, dense[63]);
+        int[] noise = readBiomes(new CompoundTag().putCompound(upgraded.getCompound("noise_biomes")));
+        assertArrayEquals(dense, noise);
+    }
+
+    @Test
+    void numericBiomesSurviveInSectionsWithoutBlocks() throws Exception {
+        int[] biomes = new int[1024];
+        Arrays.fill(biomes, PLAINS);
+        biomes[1023] = DESERT;
+        CompoundTag level = new CompoundTag().putIntArray("Biomes", biomes).putString("Status", "full");
+        Chunk chunk = new Chunk((LevelProvider) null, new CompoundTag().putInt("DataVersion", 2586)
+                .putCompound("Level", level));
+        CompoundTag saved = NBTIO.read(new ByteArrayInputStream(chunk.toFastBinary()));
+        CompoundTag top = saved.getList("sections", CompoundTag.class).get(15);
+        assertEquals(15, top.getByte("Y"));
+        int[] cells = readBiomes(top);
+        assertEquals(PLAINS, cells[15]);
+        assertEquals(DESERT, cells[63]);
+    }
 
     @Test
     void dense16CubedPaletteIsSampledAtCellCentres() {

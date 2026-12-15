@@ -1,5 +1,6 @@
 package cn.nukkit.level.format.modernanvil;
 
+import cn.nukkit.Server;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.level.DimensionEnum;
 import cn.nukkit.level.Level;
@@ -17,8 +18,7 @@ import java.util.Arrays;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.*;
 
 /**
  * End-to-end section Y mapping with the real overworld height (-64..319), not the legacy fallback
@@ -27,6 +27,27 @@ import static org.mockito.Mockito.when;
  * 使用真实主世界高度（-64..319）端到端验证 section Y 映射，而不是无 provider 构造器的旧维度回退。
  */
 class AnvilChunkDimensionTest {
+
+    @Test
+    void savingBorderShapesDoesNotLookUpNeighbourChunks() {
+        LevelProvider provider = mock(LevelProvider.class);
+        Level level = mock(Level.class);
+        Server server = mock(Server.class);
+        when(provider.getLevel()).thenReturn(level);
+        when(level.getServer()).thenReturn(server);
+        when(server.isPrimaryThread()).thenReturn(true);
+        when(level.getDimensionData()).thenReturn(DimensionEnum.OVERWORLD.getDimensionData());
+        Chunk neighbour = mock(Chunk.class);
+        when(level.getChunkIfLoaded(1, 0)).thenReturn(neighbour);
+        Chunk chunk = new Chunk(provider);
+        chunk.setGenerated();
+        ChunkSection border = new ChunkSection(0, true);
+        border.setBlock(15, 5, 3, BlockID.FENCE);
+        chunk.setSection(0, border);
+        chunk.toFastBinary();
+        verify(level, never()).getChunkIfLoaded(1, 0);
+        verify(neighbour, never()).getFullBlock(0, 5, 3, 0);
+    }
 
     @Test
     void negativeSectionYRoundTrips() throws Exception {
