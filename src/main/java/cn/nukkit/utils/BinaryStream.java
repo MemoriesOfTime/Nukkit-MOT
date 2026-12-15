@@ -510,7 +510,7 @@ public class BinaryStream {
         if (protocol < ProtocolInfo.v1_13_0) {
             boolean useSteve = skin.isPersona();
             if (!useSteve && protocol < ProtocolInfo.v1_2_13) {
-                useSteve = skin.getSkinData().data.length != Skin.SINGLE_SKIN_SIZE;
+                useSteve = skin.getSkinData().data.length != Skin.SINGLE_SKIN_SIZE && skin.getSkinData().data.length != Skin.DOUBLE_SKIN_SIZE;
             }
             if (useSteve) {
                 this.putByteArray(steveSkinDecoded != null ? steveSkinDecoded : (steveSkinDecoded = Base64.getDecoder().decode(Skin.STEVE_SKIN)));
