@@ -611,6 +611,14 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
         return light[blockId];
     }
 
+    public static int getBlockLight(int blockId, int meta) {
+        if (meta == 0 || blockId >= CustomBlockManager.LOWEST_CUSTOM_BLOCK_ID) {
+            return getBlockLight(blockId);
+        }
+        Block state = getOrCreatePrototype(blockId, meta);
+        return state == null ? getBlockLight(blockId) : state.getLightLevel();
+    }
+
     public static int getBlockLightFilter(int blockId) {
         if (blockId >= CustomBlockManager.LOWEST_CUSTOM_BLOCK_ID) {
             return CustomBlockManager.get().getCachedLightFilter(blockId);

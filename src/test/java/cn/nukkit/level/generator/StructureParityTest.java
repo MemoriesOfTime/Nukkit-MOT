@@ -13,8 +13,10 @@ import cn.nukkit.level.generator.populator.overworld.PopulatorDesertWell;
 import cn.nukkit.level.generator.populator.overworld.PopulatorDungeon;
 import cn.nukkit.level.generator.populator.overworld.PopulatorVillage;
 import cn.nukkit.level.generator.structure.VillagePieces;
+import cn.nukkit.level.generator.structure.data.JigsawTemplates;
 import cn.nukkit.level.generator.template.ReadOnlyLegacyStructureTemplate;
 import cn.nukkit.level.generator.template.ReadableStructureTemplate;
+import cn.nukkit.level.generator.template.StructurePlaceSettings;
 import cn.nukkit.math.BlockVector3;
 import cn.nukkit.math.NukkitRandom;
 import cn.nukkit.nbt.tag.CompoundTag;
@@ -74,6 +76,23 @@ class StructureParityTest {
 
         verify(chunk).setBlock(0, 64, 0, BlockID.STONE, 0);
         verify(chunk).setBlock(3, 68, 5, BlockID.STONE, 0);
+    }
+
+    @Test
+    void aggregateTemplateRetainsBlockEntityCallbacks() {
+        Server server = MockServer.get();
+        when(server.getScheduler()).thenReturn(mock(ServerScheduler.class));
+        FullChunk chunk = chunk();
+        ReadableStructureTemplate template = new ReadOnlyLegacyStructureTemplate()
+                .load(JigsawTemplates.require("igloo/bottom"));
+        List<CompoundTag> callbacks = new ArrayList<>();
+
+        template.placeInChunk(chunk, new NukkitRandom(1), new BlockVector3(0, 64, 0),
+                new StructurePlaceSettings().setBlockActorProcessor(callbacks::add));
+
+        assertEquals(8, callbacks.size());
+        assertEquals(3, callbacks.stream().filter(nbt -> "StructureBlock".equals(nbt.getString("id"))).count());
+        verify(chunk, never()).setBlock(anyInt(), anyInt(), anyInt(), eq(BlockID.STRUCTURE_BLOCK), anyInt());
     }
 
     @Test

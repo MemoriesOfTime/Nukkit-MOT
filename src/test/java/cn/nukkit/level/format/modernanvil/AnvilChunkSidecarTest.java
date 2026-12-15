@@ -32,6 +32,19 @@ class AnvilChunkSidecarTest {
 
         assertTrue(chunk.isGenerated());
         assertTrue(chunk.isPopulated(), "lowercase status must win over the legacy Status field");
+        assertTrue(chunk.isStructureProtected(), "imported terrain has no edit history");
+    }
+
+    @Test
+    void pendingStructuresSurviveTheSidecarRoundTrip() {
+        Chunk chunk = new Chunk(ModernAnvil.class);
+        chunk.setGenerated();
+        chunk.setPopulated();
+        chunk.addPendingStructure("PopulatorTrialChambers", 42L);
+        Chunk reloaded = Chunk.fromFastBinary(chunk.toFastBinary(), null);
+        assertNotNull(reloaded);
+        assertFalse(reloaded.isStructureProtected());
+        assertEquals(chunk.getPendingStructures(), reloaded.getPendingStructures());
     }
 
     @Test

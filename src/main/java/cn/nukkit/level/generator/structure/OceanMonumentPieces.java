@@ -19,7 +19,6 @@ import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.plugin.InternalPlugin;
 import com.google.common.collect.Lists;
 
-import java.util.Collections;
 import java.util.List;
 
 /**
@@ -1759,9 +1758,7 @@ public class OceanMonumentPieces {
      * Equivalent of PNX {@code NukkitCollections.shuffle}; MOT's NukkitRandom is not a java.util.Random.
      */
     static <T> void shuffle(List<T> list, NukkitRandom random) {
-        for (int i = list.size(); i > 1; --i) {
-            Collections.swap(list, i - 1, random.nextBoundedInt(i));
-        }
+        random.shuffle(list);
     }
 
     static class RoomDefinition {

@@ -114,11 +114,6 @@ public class BlockVault extends BlockSolidMeta implements Faceable, BlockPropert
         return false;
     }
 
-    /**
-     * 原版按状态发光（6 / 12）；MOT 光照按方块 id 缓存、不看 meta，状态切换不改变传播后的光照。
-     * <p>
-     * Vanilla glows by state (6 / 12); MOT caches light per block id, so state flips do not change propagated light.
-     */
     @Override
     public int getLightLevel() {
         return this.getVaultState().getLightLevel();

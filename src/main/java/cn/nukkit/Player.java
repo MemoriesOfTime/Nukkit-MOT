@@ -59,6 +59,7 @@ import cn.nukkit.level.*;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.generator.End;
+import cn.nukkit.level.generator.populator.type.PopulatorJigsawStructure;
 import cn.nukkit.level.particle.ItemBreakParticle;
 import cn.nukkit.level.particle.PunchBlockParticle;
 import cn.nukkit.level.sound.ExperienceOrbSound;
@@ -1557,10 +1558,13 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         this.pendingChunkRetries.offer(retry);
     }
 
+    private boolean isChunkOrderCurrent(Level source, long deliveryEpoch, long orderEpoch) {
+        return this.connected && this.level == source && this.chunkDeliveryEpoch == deliveryEpoch
+                && this.chunkOrderEpoch == orderEpoch;
+    }
+
     private void applyChunkRetry(ChunkRetry retry) {
-        if (this.connected && this.level == retry.sourceLevel()
-                && this.chunkDeliveryEpoch == retry.deliveryEpoch()
-                && this.chunkOrderEpoch == retry.orderEpoch()
+        if (this.isChunkOrderCurrent(retry.sourceLevel(), retry.deliveryEpoch(), retry.orderEpoch())
                 && this.usedChunks.get(retry.index()) == Boolean.FALSE) {
             this.loadQueue.add(retry.index());
         }
@@ -1695,6 +1699,60 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
      */
     private static final int BLOB_TRANSACTION_TIMEOUT_TICKS = 1200;
 
+    @ApiStatus.Internal
+    public void requestChunkResend(int x, int z) {
+        long index = Level.chunkHash(x, z);
+        // 注册加载器早于首次请求，仍在排队的列必须走正常的发送流程。
+        // Registration precedes the first request. Leave queued columns to the normal send pass.
+        if (this.loadQueue.contains(index) || (this.chunkTransfer != null && this.chunkTransfer.awaitingClear(index))
+                || PopulatorJigsawStructure.isPending(this.level, x, z)) {
+            return;
+        }
+        this.usedChunks.put(index, Boolean.FALSE);
+        this.requestChunkIfAllowed(index, this.chunkDeliveryEpoch, this.chunkOrderEpoch);
+    }
+
+    /**
+     * 取消只跳过当前列。返回 false 表示事件使整个发送队列失效。
+     * <p>
+     * Cancellation skips one column. False means the event invalidated the entire send pass.
+     */
+    private boolean requestChunkIfAllowed(long index, long deliveryEpoch, long orderEpoch) {
+        Level source = this.level;
+        int x = Level.getHashX(index);
+        int z = Level.getHashZ(index);
+        PlayerChunkRequestEvent event = new PlayerChunkRequestEvent(this, x, z);
+        this.server.getPluginManager().callEvent(event);
+        if (!this.isChunkOrderCurrent(source, deliveryEpoch, orderEpoch)) {
+            return false;
+        }
+        if (!event.isCancelled() && this.usedChunks.get(index) == Boolean.FALSE) {
+            source.requestChunk(x, z, this);
+        }
+        return true;
+    }
+
+    private boolean hasChunkPopulationInputs(int x, int z) {
+        BaseFullChunk center = this.level.getChunkIfLoaded(x, z);
+        if (center == null) {
+            this.level.requestChunkLoadAsync(x, z);
+            return false;
+        }
+        if (center.isPopulated()) return true;
+
+        // 邻区尚未读取或队列已满时推迟填充，避免主线程同步读盘。
+        // Defer population on a cache miss or a full read queue to avoid synchronous disk reads.
+        boolean ready = true;
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                if ((dx | dz) == 0 || this.level.getChunkIfLoaded(x + dx, z + dz) != null) continue;
+                if (!this.level.requestChunkLoadAsync(x + dx, z + dz)) return false;
+                ready = false;
+            }
+        }
+        return ready;
+    }
+
     protected void sendNextChunk() {
         if (!this.connected) {
             return;
@@ -1703,87 +1761,40 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         long sourceEpoch = this.chunkDeliveryEpoch;
         long sourceOrderEpoch = this.chunkOrderEpoch;
 
-        if (!loadQueue.isEmpty()) {
-            int count = 0;
-            boolean asyncLoad = this.level.isAsyncChunkLoadEnabled();
-            LongIterator iter = loadQueue.longIterator();
-            while (iter.hasNext()) {
-                if (count >= server.chunksPerTick) {
-                    break;
-                }
+        int count = 0;
+        boolean asyncLoad = !loadQueue.isEmpty() && sourceLevel.isAsyncChunkLoadEnabled();
+        LongIterator iter = loadQueue.longIterator();
+        while (iter.hasNext() && count < server.chunksPerTick) {
+            long index = iter.nextLong();
+            if (this.chunkTransfer != null && this.chunkTransfer.awaitingClear(index)) continue;
+            int chunkX = Level.getHashX(index);
+            int chunkZ = Level.getHashZ(index);
+            ++count;
 
-                long index = iter.nextLong();
-                if (this.chunkTransfer != null && this.chunkTransfer.awaitingClear(index)) continue;
-                int chunkX = Level.getHashX(index);
-                int chunkZ = Level.getHashZ(index);
+            boolean ready;
+            try {
+                this.usedChunks.put(index, Boolean.FALSE);
+                sourceLevel.registerChunkLoader(this, chunkX, chunkZ, false);
+                if (asyncLoad && !this.hasChunkPopulationInputs(chunkX, chunkZ)) continue;
 
-                ++count;
-
-                try {
-                    this.usedChunks.put(index, Boolean.FALSE);
-                    this.level.registerChunkLoader(this, chunkX, chunkZ, false);
-
-                    // 异步区块加载:读取+解码在异步线程完成,区块由主线程 doTick 挂载后下一 tick 再发送,避免主线程同步读取磁盘
-                    // Async chunk loading: read+decode off-thread; the chunk is mounted in doTick and sent next tick, avoiding a sync disk read on the main thread
-                    if (asyncLoad) {
-                        BaseFullChunk loadedChunk = this.level.getChunkIfLoaded(chunkX, chunkZ);
-                        if (loadedChunk == null) {
-                            this.level.requestChunkLoadAsync(chunkX, chunkZ);
-                            // A full disk-reader queue is backpressure, not permission to read
-                            // synchronously. Keep the request in loadQueue and retry next tick.
-                            continue;
-                        } else if (!loadedChunk.isPopulated()) {
-                            boolean neighboursCached = true;
-                            boolean queueRejected = false;
-                            for (int dx = -1; dx <= 1; ++dx) {
-                                for (int dz = -1; dz <= 1; ++dz) {
-                                    if ((dx | dz) == 0) {
-                                        continue;
-                                    }
-                                    if (this.level.getChunkIfLoaded(chunkX + dx, chunkZ + dz) == null) {
-                                        // Population may read all eight neighbours. Defer it
-                                        // when any preload is rejected, just as for the centre.
-                                        if (!this.level.requestChunkLoadAsync(chunkX + dx, chunkZ + dz)) {
-                                            queueRejected = true;
-                                            break;
-                                        }
-                                        neighboursCached = false;
-                                    }
-                                }
-                                if (queueRejected) {
-                                    break;
-                                }
-                            }
-                            if (queueRejected || !neighboursCached) {
-                                continue;
-                            }
-                        }
-                    }
-
-                    if (!this.level.populateChunk(chunkX, chunkZ)) {
-                        if (this.spawned && this.teleportPosition == null) {
-                            continue;
-                        }
-                        // 保中心向外顺序,避免外圈幽灵区块(等价 Allay enqueueFirst+break)
-                        // Preserve center-out order, avoiding ghost chunks (cf. Allay enqueueFirst+break)
-                        break;
-                    }
-
-                    iter.remove();
-                } catch (Exception ex) {
-                    server.getLogger().logException(ex);
-                    return;
-                }
-
-                PlayerChunkRequestEvent ev = new PlayerChunkRequestEvent(this, chunkX, chunkZ);
-                this.server.getPluginManager().callEvent(ev);
-                if (!this.connected || this.level != sourceLevel || this.chunkDeliveryEpoch != sourceEpoch
-                        || this.chunkOrderEpoch != sourceOrderEpoch) {
-                    return;
-                }
-                if (!ev.isCancelled()) {
-                    sourceLevel.requestChunk(chunkX, chunkZ, this);
-                }
+                ready = sourceLevel.populateChunk(chunkX, chunkZ)
+                        && !PopulatorJigsawStructure.isPending(sourceLevel, chunkX, chunkZ);
+                // 同步加载触发的插件事件可能已重建队列。
+                // A synchronous chunk load can fire events that replace the queue.
+                if (!this.isChunkOrderCurrent(sourceLevel, sourceEpoch, sourceOrderEpoch)) return;
+                if (ready) iter.remove();
+            } catch (Exception ex) {
+                server.getLogger().logException(ex);
+                return;
+            }
+            if (!ready) {
+                if (this.spawned && this.teleportPosition == null) continue;
+                // 保中心向外顺序，避免外圈幽灵区块（等价 Allay enqueueFirst+break）。
+                // Preserve center-out order to avoid ghost chunks (cf. Allay enqueueFirst+break).
+                break;
+            }
+            if (!this.requestChunkIfAllowed(index, sourceEpoch, sourceOrderEpoch)) {
+                return;
             }
         }
 

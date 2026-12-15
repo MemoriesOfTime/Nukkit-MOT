@@ -12,6 +12,7 @@ import cn.nukkit.level.generator.noise.nukkit.OpenSimplex2S;
 import cn.nukkit.level.generator.noise.nukkit.f.SimplexF;
 import cn.nukkit.level.generator.object.ore.OreType;
 import cn.nukkit.level.generator.populator.impl.*;
+import cn.nukkit.level.generator.populator.nether.PopulatorBastion;
 import cn.nukkit.level.generator.populator.nether.PopulatorGlowStone;
 import cn.nukkit.level.generator.populator.nether.PopulatorNetherFortress;
 import cn.nukkit.level.generator.populator.type.Populator;
@@ -51,9 +52,6 @@ public class Nether extends Generator {
         new PopulatorNetherWart(),
         new PopulatorNetherFire(FIRE, NETHERRACK)
     );
-    private final List<Populator> structurePopulators = ImmutableList.of(
-        new PopulatorNetherFortress()
-    );
     private final SimplexF[] noiseGen = new SimplexF[3];
     private ChunkManager level;
     private NukkitRandom nukkitRandom;
@@ -66,6 +64,11 @@ public class Nether extends Generator {
     }
 
     public Nether(final Map<String, Object> options) {
+        this.structurePopulators.addAll(List.of(
+                new PopulatorNetherFortress(),
+                new PopulatorBastion(),
+                new PopulatorRuinedPortal()
+        ));
     }
 
     @Override

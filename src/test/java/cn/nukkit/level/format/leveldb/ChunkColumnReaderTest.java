@@ -2,6 +2,7 @@ package cn.nukkit.level.format.leveldb;
 
 import cn.nukkit.MockServer;
 import cn.nukkit.Server;
+import cn.nukkit.block.BlockID;
 import cn.nukkit.level.DimensionEnum;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.generic.BaseFullChunk;
@@ -12,11 +13,7 @@ import org.iq80.leveldb.DB;
 import org.iq80.leveldb.Options;
 import org.iq80.leveldb.ReadOptions;
 import org.iq80.leveldb.impl.Iq80DBFactory;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.Assumptions;
-import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.AdditionalAnswers;
 import org.mockito.Mockito;
@@ -130,6 +127,64 @@ public class ChunkColumnReaderTest {
             Assertions.assertNull(reader.get(version));
             Assertions.assertNull(db.get(version));
         }
+    }
+
+    @Test
+    public void pendingStructureAndEditProtectionSurviveBothChunkLoadPaths() throws Exception {
+        LevelDBProvider.generate(this.tempDir.toString(), "structure-test", 404L, Flat.class);
+        Level level = Mockito.mock(Level.class);
+        Mockito.when(level.getDimensionData()).thenReturn(DimensionEnum.OVERWORLD.getDimensionData());
+        this.provider = new LevelDBProvider(level, this.tempDir.toString());
+        LevelDBChunk chunk = this.provider.getEmptyChunk(X, Z);
+        chunk.setGenerated();
+        chunk.setPopulated();
+        chunk.addPendingStructure("PopulatorAmethystGeode", -1234L);
+        chunk.setStructureLightPending(true);
+        this.provider.setChunk(X, Z, chunk);
+        this.provider.saveChunkFuture(X, Z, chunk).get(10, TimeUnit.SECONDS);
+
+        BaseFullChunk read = this.provider.readChunkOffThread(X, Z);
+        Assertions.assertEquals(-1234L, read.getPendingStructures().get("PopulatorAmethystGeode"));
+        Assertions.assertTrue(read.isStructureLightPending());
+        Assertions.assertFalse(read.isStructureProtected());
+        chunk.removePendingStructure("PopulatorAmethystGeode");
+        chunk.setStructureLightPending(false);
+        chunk.setBlock(0, 64, 0, 1);
+        this.provider.saveChunkFuture(X, Z, chunk).get(10, TimeUnit.SECONDS);
+        BaseFullChunk completed = this.provider.readChunk(X, Z);
+        Assertions.assertTrue(completed.getPendingStructures().isEmpty());
+        Assertions.assertFalse(completed.isStructureLightPending());
+        Assertions.assertTrue(completed.isStructureProtected());
+    }
+
+    @Test
+    void structureLightSurvivesBothLoadPathsAndCanBeCleared() throws Exception {
+        LevelDBProvider.generate(this.tempDir.toString(), "light-test", 404L, Flat.class);
+        Level level = Mockito.mock(Level.class);
+        Mockito.when(level.getDimensionData()).thenReturn(DimensionEnum.OVERWORLD.getDimensionData());
+        this.provider = new LevelDBProvider(level, this.tempDir.toString());
+        LevelDBChunk chunk = this.provider.getEmptyChunk(X, Z);
+        chunk.setBlock(15, -37, 8, BlockID.WAXED_COPPER_BULB, 1);
+        chunk.setBlockLight(15, -37, 8, 15);
+        chunk.setBlockLight(0, 32, 8, 14);
+        chunk.setGenerated();
+        chunk.setPopulated();
+        chunk.setLightPopulated();
+        this.provider.setChunk(X, Z, chunk);
+        this.provider.saveChunkFuture(X, Z, chunk).get(10, TimeUnit.SECONDS);
+
+        for (BaseFullChunk loaded : List.of(this.provider.readChunkOffThread(X, Z), this.provider.readChunk(X, Z))) {
+            Assertions.assertTrue(loaded.isLightPopulated());
+            Assertions.assertEquals(15, loaded.getBlockLight(15, -37, 8));
+            Assertions.assertEquals(14, loaded.getBlockLight(0, 32, 8), "lit air has no block palette on disk");
+        }
+        chunk.setBlock(15, -37, 8, BlockID.AIR);
+        chunk.setBlockLight(15, -37, 8, 0);
+        chunk.setBlockLight(0, 32, 8, 0);
+        this.provider.saveChunkFuture(X, Z, chunk).get(10, TimeUnit.SECONDS);
+        BaseFullChunk dark = this.provider.readChunk(X, Z);
+        Assertions.assertEquals(0, dark.getBlockLight(15, -37, 8));
+        Assertions.assertEquals(0, dark.getBlockLight(0, 32, 8));
     }
 
     @Test

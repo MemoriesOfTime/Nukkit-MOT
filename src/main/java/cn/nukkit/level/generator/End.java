@@ -51,6 +51,7 @@ public class End extends Generator {
     }
 
     public End(Map<String, Object> options) {
+        this.structurePopulators.add(new PopulatorEndCity());
     }
 
     @Override
@@ -106,6 +107,7 @@ public class End extends Generator {
 
     @Override
     public void populateStructure(final int chunkX, final int chunkZ) {
+        this.runStructurePopulators(this.level, this.structurePopulators, chunkX, chunkZ);
     }
 
     @Override
@@ -212,6 +214,7 @@ public class End extends Generator {
         for (Populator populator : this.populators) {
             populator.populate(this.level, chunkX, chunkZ, this.nukkitRandom, chunk);
         }
+        this.populateStructure(chunkX, chunkZ);
         biome.populateChunk(this.level, chunkX, chunkZ, this.nukkitRandom);
     }
 

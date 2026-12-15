@@ -18,7 +18,10 @@ import cn.nukkit.math.NukkitRandom;
 import cn.nukkit.math.Vector3;
 import com.google.common.collect.ImmutableList;
 
-import java.util.*;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.SplittableRandom;
 
 /**
  * Nukkit's terrain generator
@@ -71,25 +74,14 @@ public class Normal extends Generator {
                     new OreType(Block.get(BlockID.DEEPSLATE_DIAMOND_ORE), 4, 5, -64, 8, BlockID.DEEPSLATE)
             }),
             new PopulatorCaves(BEDROCK_LAYER),
+            // 紫水晶洞跨区块写入，必须放在 population 阶段：生成阶段写入会被随后生成的邻块整列覆盖
+            // A geode writes across chunks, so it runs in the population pass; writing it during
+            // generation lets the later neighbour-generation overwrite the columns
+            new PopulatorAmethystGeode(),
             new PopulatorSpring(BlockID.WATER, BlockID.STONE, 15, 8, 255),
             new PopulatorSpring(BlockID.LAVA, BlockID.STONE, 10, 16, 255),
             new PopulatorBedrock(BEDROCK_LAYER)
     );
-    private List<Populator> structurePopulators = new ArrayList<>(ImmutableList.of(
-            new PopulatorFossil(),
-            new PopulatorShipwreck(),
-            new PopulatorSwampHut(),
-            new PopulatorDesertPyramid(),
-            new PopulatorJungleTemple(),
-            new PopulatorIgloo(),
-            new PopulatorPillagerOutpost(),
-            new PopulatorOceanRuin(),
-            new PopulatorVillage(),
-            new PopulatorStronghold(),
-            new PopulatorMineshaft(),
-            new PopulatorDesertWell(),
-            new PopulatorDungeon()
-    ));
     public static final int seaHeight = 64; // should be 62
     public NoiseGeneratorOctavesF scaleNoise;
     public NoiseGeneratorOctavesF depthNoise;
@@ -112,6 +104,28 @@ public class Normal extends Generator {
     }
 
     public Normal(Map<String, Object> options) {
+        this.structurePopulators.addAll(List.of(
+                new PopulatorFossil(),
+                new PopulatorShipwreck(),
+                new PopulatorSwampHut(),
+                new PopulatorDesertPyramid(),
+                new PopulatorJungleTemple(),
+                new PopulatorIgloo(),
+                new PopulatorPillagerOutpost(),
+                new PopulatorOceanRuin(),
+                new PopulatorVillage(),
+                new PopulatorStronghold(),
+                new PopulatorMineshaft(),
+                new PopulatorDesertWell(),
+                new PopulatorBuriedTreasure(),
+                new PopulatorDungeon(),
+                new PopulatorRuinedPortal(),
+                new PopulatorWoodlandMansion(),
+                new PopulatorAncientCity(),
+                new PopulatorTrialChambers(),
+                new PopulatorTrailRuins(),
+                new PopulatorAbandonedCamp()
+        ));
     }
 
     @Override

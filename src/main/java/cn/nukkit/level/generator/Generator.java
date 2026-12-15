@@ -7,7 +7,9 @@ import cn.nukkit.level.DimensionData;
 import cn.nukkit.level.DimensionEnum;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.generic.BaseFullChunk;
+import cn.nukkit.level.generator.populator.impl.PopulatorAmethystGeode;
 import cn.nukkit.level.generator.populator.type.Populator;
+import cn.nukkit.level.generator.populator.type.PopulatorJigsawStructure;
 import cn.nukkit.math.NukkitRandom;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.NBTIO;
@@ -16,10 +18,7 @@ import cn.nukkit.utils.MainLogger;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
+import java.util.*;
 
 /**
  * @author MagicDroidX
@@ -32,6 +31,8 @@ public abstract class Generator implements BlockID {
     public static final int TYPE_NETHER = 3;
     public static final int TYPE_THE_END = 4;
     public static final int TYPE_VOID = 5;
+
+    final List<Populator> structurePopulators = new ArrayList<>();
 
     public abstract int getId();
 
@@ -131,6 +132,28 @@ public abstract class Generator implements BlockID {
         final ChunkManager structureLevel = new StructureChunkManager(chunk.getProvider(), source.getSeed());
         for (final Populator populator : populators) {
             populator.populate(structureLevel, chunkX, chunkZ, new NukkitRandom(seed), chunk);
+        }
+    }
+
+    /**
+     * 挂载时没有 population 的 3×3 窗口，直接从存档起点恢复。
+     * <p>
+     * Chunk mounting has no 3x3 population window. Resume from the saved start itself.
+     */
+    public final void resumeStructures(BaseFullChunk chunk) {
+        ChunkManager level = new StructureChunkManager(chunk.getProvider(), chunk.getProvider().getSeed());
+        Map<String, Long> starts = chunk.getPendingStructures();
+        // 紫水晶洞原本在普通装饰阶段消耗同一随机流，恢复时也只重放该结构。
+        // Geodes share the decoration RNG. Resume the geode alone, never the entire decoration pass.
+        Long geode = starts.get(PopulatorAmethystGeode.class.getSimpleName());
+        if (geode != null) {
+            new PopulatorAmethystGeode().populate(level, chunk.getX(), chunk.getZ(), NukkitRandom.fromState(geode), chunk);
+        }
+        for (Populator populator : this.structurePopulators) {
+            Long state = starts.get(populator.getClass().getSimpleName());
+            if (state != null && populator instanceof PopulatorJigsawStructure) {
+                populator.populate(level, chunk.getX(), chunk.getZ(), NukkitRandom.fromState(state), chunk);
+            }
         }
     }
 
