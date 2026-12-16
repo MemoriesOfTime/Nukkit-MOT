@@ -510,6 +510,10 @@ public class BinaryStream {
         int protocol = gameVersion.getProtocol();
         if (protocol < ProtocolInfo.v1_2_0) {
             boolean useSteve = skin.isPersona();
+            if (!useSteve) {
+                int skinLen = skin.getSkinData().data.length;
+                useSteve = skinLen != Skin.SINGLE_SKIN_SIZE && skinLen != Skin.DOUBLE_SKIN_SIZE;
+            }
             if (useSteve) {
                 this.putString("Standard_Steve");
                 this.putByteArray(steveSkinDecoded != null ? steveSkinDecoded : (steveSkinDecoded = Base64.getDecoder().decode(Skin.STEVE_SKIN)));
