@@ -10,11 +10,11 @@ import cn.nukkit.command.data.GenericParameter;
 import cn.nukkit.command.tree.ParamList;
 import cn.nukkit.command.tree.node.RemainStringNode;
 import cn.nukkit.command.utils.CommandLogger;
+import cn.nukkit.command.utils.EntitySlot;
 import cn.nukkit.entity.Entity;
-import cn.nukkit.entity.EntityHumanType;
-import cn.nukkit.entity.item.EntityArmorStand;
 import cn.nukkit.entity.passive.EntityHorseBase;
-import cn.nukkit.inventory.*;
+import cn.nukkit.inventory.Inventory;
+import cn.nukkit.inventory.InventoryHolder;
 import cn.nukkit.item.Item;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.Position;
@@ -51,16 +51,10 @@ public class ReplaceItemCommand extends VanillaCommand {
     private static final int MAX_ENDER_CHEST_SLOT = 26;
     private static final String SLOT_CONTAINER = "slot.container";
 
-    private static final List<String> SLOT_TYPES = List.of(
-            "slot.weapon.mainhand", "slot.weapon.offhand",
-            "slot.armor.head", "slot.armor.chest", "slot.armor.legs", "slot.armor.feet", "slot.armor.body",
-            "slot.hotbar", "slot.inventory", "slot.enderchest",
-            "slot.saddle", "slot.armor", "slot.chest", "slot.equippable");
-
     public ReplaceItemCommand(String name) {
         super(name, "commands.replaceitem.description", "commands.replaceitem.usage");
         this.setPermission("nukkit.command.replaceitem");
-        CommandEnum slotTypes = new CommandEnum("EntityEquipmentSlot", SLOT_TYPES);
+        CommandEnum slotTypes = new CommandEnum("EntityEquipmentSlot", EntitySlot.TYPES);
         this.commandParameters.clear();
         this.commandParameters.put("block", blockParameters(false));
         this.commandParameters.put("block-oldItemHandling", blockParameters(true));
@@ -171,7 +165,7 @@ public class ReplaceItemCommand extends VanillaCommand {
                     "0", String.valueOf(inventory.getSize() - 1)).output();
             return 0;
         }
-        if (!write(new SlotRef(inventory, replacement.slotId()), replacement, log)) {
+        if (!write(new EntitySlot(inventory, replacement.slotId()), replacement, log)) {
             log.output();
             return 0;
         }
@@ -199,7 +193,7 @@ public class ReplaceItemCommand extends VanillaCommand {
         if (!checkSlotNumber(entity, replacement, log)) {
             return false;
         }
-        SlotRef slot = resolveSlot(entity, replacement.slotType(), replacement.slotId());
+        EntitySlot slot = EntitySlot.resolve(entity, replacement.slotType(), replacement.slotId());
         if (slot == null) {
             logReplacementFailure(replacement, log);
             return false;
@@ -257,72 +251,7 @@ public class ReplaceItemCommand extends VanillaCommand {
         };
     }
 
-    private static SlotRef resolveSlot(Entity entity, String slotType, int slotId) {
-        if (entity instanceof EntityHumanType human) {
-            return resolveHumanSlot(human, slotType, slotId);
-        }
-        if (entity instanceof EntityArmorStand stand) {
-            return resolveArmorStandSlot(stand, slotType);
-        }
-        if (entity instanceof EntityHorseBase horse) {
-            return resolveHorseSlot(horse, slotType, slotId);
-        }
-        // 狼铠与快乐恶魂挽具共用 body 槽；MOT 没有 minecraft:equippable 组件模型，映射到同一槽位
-        // Wolf armor and happy ghast harness share the body slot; MOT has no minecraft:equippable component model, so slot.equippable maps here
-        if (entity instanceof InventoryHolder holder && holder.getInventory() instanceof EntityArmorInventory armor
-                && ("slot.armor.body".equals(slotType) || "slot.equippable".equals(slotType))) {
-            return new SlotRef(armor, EntityArmorInventory.SLOT_BODY);
-        }
-        return null;
-    }
-
-    private static SlotRef resolveHumanSlot(EntityHumanType human, String slotType, int slotId) {
-        PlayerInventory inventory = human.getInventory();
-        if (inventory == null) {
-            return null;
-        }
-        // 玩家背包 36-39 依次为头盔、胸甲、护腿、靴子，与 EntityArmorInventory 的槽位顺序一致
-        // Player inventory 36-39 hold helmet, chestplate, leggings and boots, matching EntityArmorInventory order
-        return switch (slotType) {
-            case "slot.weapon.mainhand" -> new SlotRef(inventory, inventory.getHeldItemIndex());
-            case "slot.weapon.offhand" -> new SlotRef(human.getOffhandInventory(), 0);
-            case "slot.armor.head" -> new SlotRef(inventory, inventory.getSize() + EntityArmorInventory.SLOT_HEAD);
-            case "slot.armor.chest" -> new SlotRef(inventory, inventory.getSize() + EntityArmorInventory.SLOT_CHEST);
-            case "slot.armor.legs" -> new SlotRef(inventory, inventory.getSize() + EntityArmorInventory.SLOT_LEGS);
-            case "slot.armor.feet" -> new SlotRef(inventory, inventory.getSize() + EntityArmorInventory.SLOT_FEET);
-            case "slot.hotbar" -> new SlotRef(inventory, slotId);
-            case "slot.inventory" -> new SlotRef(inventory, 9 + slotId);
-            case "slot.enderchest" -> new SlotRef(human.getEnderChestInventory(), slotId);
-            default -> null;
-        };
-    }
-
-    private static SlotRef resolveArmorStandSlot(EntityArmorStand stand, String slotType) {
-        return switch (slotType) {
-            case "slot.weapon.mainhand" -> new SlotRef(stand.getEquipmentInventory(), EntityEquipmentInventory.MAINHAND);
-            case "slot.weapon.offhand" -> new SlotRef(stand.getEquipmentInventory(), EntityEquipmentInventory.OFFHAND);
-            case "slot.armor.head" -> new SlotRef(stand.getInventory(), EntityArmorInventory.SLOT_HEAD);
-            case "slot.armor.chest" -> new SlotRef(stand.getInventory(), EntityArmorInventory.SLOT_CHEST);
-            case "slot.armor.legs" -> new SlotRef(stand.getInventory(), EntityArmorInventory.SLOT_LEGS);
-            case "slot.armor.feet" -> new SlotRef(stand.getInventory(), EntityArmorInventory.SLOT_FEET);
-            default -> null;
-        };
-    }
-
-    private static SlotRef resolveHorseSlot(EntityHorseBase horse, String slotType, int slotId) {
-        HorseInventory inventory = horse.getInventory();
-        if (inventory == null) {
-            return null;
-        }
-        return switch (slotType) {
-            case "slot.saddle" -> new SlotRef(inventory, HorseInventory.SLOT_SADDLE);
-            case "slot.armor" -> new SlotRef(inventory, HorseInventory.SLOT_ARMOR);
-            case "slot.chest" -> new SlotRef(inventory, HorseInventory.SLOT_CHEST_BASE + slotId);
-            default -> null;
-        };
-    }
-
-    private static boolean write(SlotRef slot, Replacement replacement, CommandLogger log) {
+    private static boolean write(EntitySlot slot, Replacement replacement, CommandLogger log) {
         if (replacement.keep() && !slot.inventory().getItem(slot.index()).isNull()) {
             log.addError("commands.replaceitem.keepFailed", replacement.slotType(), String.valueOf(replacement.slotId()));
             return false;
@@ -411,9 +340,6 @@ public class ReplaceItemCommand extends VanillaCommand {
             }
         }
         return null;
-    }
-
-    private record SlotRef(Inventory inventory, int index) {
     }
 
     private record Replacement(String slotType, int slotId, Item item, boolean keep) {
