@@ -6,10 +6,7 @@ import cn.nukkit.event.EventPriority;
 import cn.nukkit.event.HandlerList;
 import cn.nukkit.event.Listener;
 import cn.nukkit.event.player.PlayerMoveEvent;
-import cn.nukkit.level.GameRules;
-import cn.nukkit.level.Level;
-import cn.nukkit.level.Location;
-import cn.nukkit.level.Position;
+import cn.nukkit.level.*;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.math.AxisAlignedBB;
@@ -203,6 +200,120 @@ class PlayerBootstrapMovementRollbackTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({"V1_21_124_NETEASE,0,0", "V1_21_130_NETEASE,50,0", "V1_21_124_NETEASE,51,20",
+            "V1_21_130_NETEASE,325,20", "V1_21_93_NETEASE,300,0", "V1_21_124,300,0", "V1_21_130,300,0"})
+    void initialRecipesWaitOnlyForSlowNetEaseViews(GameVersion version, long ping, int delay) throws Exception {
+        try (Fixture f = new Fixture(1, 76, 76, version.getProtocol())) {
+            f.startView(version, ping);
+            if (delay > 0) {
+                f.finishDeliveryAt(100 + delay - 1);
+                verify(server, never()).sendRecipeList(f.player);
+                for (long index : f.player.loadQueue) f.player.usedChunks.put(index, true);
+                f.player.loadQueue.clear();
+                f.finishDeliveryAt(100 + delay);
+            }
+            verify(server).sendRecipeList(f.player);
+            f.finishDeliveryAt(240);
+            verify(server).sendRecipeList(f.player);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"V1_21_124_NETEASE", "V1_21_130_NETEASE"})
+    void initialRecipesCannotSplitTheOuterRingOrWaitIndefinitely(GameVersion version) throws Exception {
+        try (Fixture f = new Fixture(1, 76, 76, version.getProtocol())) {
+            f.startView(version, 310);
+            for (int tick = 101; tick < 180; tick++) f.finishDeliveryAt(tick);
+            assertFalse(f.player.loadQueue.isEmpty());
+            verify(server, never()).sendRecipeList(f.player);
+            f.finishDeliveryAt(180);
+            f.finishDeliveryAt(181);
+            verify(server).sendRecipeList(f.player);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"V1_21_124_NETEASE,true", "V1_21_130_NETEASE,true",
+            "V1_21_124_NETEASE,false", "V1_21_130_NETEASE,false"})
+    void joinTransferReleasesRecipesWhenTheViewDrainsOrTimesOut(GameVersion version, boolean drain) throws Exception {
+        try (Fixture f = new Fixture(1, 76, 76, version.getProtocol())) {
+            f.startView(version, 320);
+            f.player.preSwitchLevel();
+            f.player.orderChunks();
+            f.finishDeliveryAt(120);
+            verify(server, never()).sendRecipeList(f.player);
+            if (drain) {
+                when(server.getTick()).thenReturn(127);
+                f.player.orderChunks();
+                assertEquals(232, f.player.loadQueue.size());
+                for (long index : f.player.loadQueue) f.player.usedChunks.put(index, true);
+                f.player.loadQueue.clear();
+                f.finishDeliveryAt(128);
+            } else {
+                f.finishDeliveryAt(179);
+                verify(server, never()).sendRecipeList(f.player);
+                f.finishDeliveryAt(180);
+            }
+            verify(server).sendRecipeList(f.player);
+            f.finishDeliveryAt(240);
+            verify(server).sendRecipeList(f.player);
+        }
+    }
+
+    @ParameterizedTest @ValueSource(ints = {ProtocolInfo.v1_21_124, ProtocolInfo.v1_21_130})
+    void immediateDimensionChangeDoesNotSuppressTheNextWorldTeleport(int protocol) throws Exception {
+        try (Fixture f = new Fixture(1, 76, 76, protocol)) {
+            f.player.gameVersion = GameVersion.byProtocol(protocol, true);
+            Level first = mock(Level.class);
+            Level second = mock(Level.class);
+            for (Level level : List.of(first, second)) {
+                Fixture.prepareLevel(level);
+                when(level.getDimension()).thenReturn(Level.DIMENSION_NETHER);
+                when(level.getSpawnLocation()).thenReturn(Position.fromObject(f.start, level));
+            }
+
+            f.player.packets.clear();
+            f.player.teleportImmediate(new Location(32.5, 76, 32.5, first), null);
+            assertTrue(f.player.packets.stream().anyMatch(ChangeDimensionPacket.class::isInstance));
+            assertTrue(f.player.packets.stream().anyMatch(packet -> packet instanceof MovePlayerPacket move
+                    && move.mode == MovePlayerPacket.MODE_RESET));
+            f.player.retireReadyTeleport();
+            f.player.packets.clear();
+
+            assertTrue(f.player.teleport(new Location(-64.5, 76, -64.5, second), null));
+            assertSame(second, f.player.getLevel());
+            assertEquals(List.of(MovePlayerPacket.MODE_TELEPORT), f.player.packets.stream()
+                    .filter(MovePlayerPacket.class::isInstance)
+                    .map(MovePlayerPacket.class::cast).map(packet -> packet.mode).toList());
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"V1_21_124_NETEASE,2", "V1_21_130_NETEASE,2", "V1_21_93_NETEASE,1",
+            "V1_21_124,1", "V1_21_130,1"})
+    void immediateWorldTransferUsesTheClientLandingMode(GameVersion version, int expectedMode) throws Exception {
+        try (Fixture f = new Fixture(1, 76, 76, version.getProtocol())) {
+            f.player.gameVersion = version;
+            f.player.packets.clear();
+            f.player.teleportImmediate(new Location(33.5, 76, 48.5, f.level), null);
+            assertTrue(f.player.packets.stream().anyMatch(packet -> packet instanceof MovePlayerPacket move
+                    && move.mode == MovePlayerPacket.MODE_RESET));
+            f.player.retireReadyTeleport();
+
+            Level destination = mock(Level.class);
+            Fixture.prepareLevel(destination);
+            when(destination.getDimensionData()).thenReturn(cn.nukkit.level.DimensionEnum.OVERWORLD.getDimensionData());
+            when(destination.getSpawnLocation()).thenReturn(Position.fromObject(f.start, destination));
+            f.player.packets.clear();
+            f.player.teleportImmediate(new Location(32.5, 76, 48.5, destination), null);
+            assertSame(destination, f.player.getLevel());
+            assertEquals(List.of(expectedMode), f.player.packets.stream()
+                    .filter(MovePlayerPacket.class::isInstance)
+                    .map(MovePlayerPacket.class::cast).map(packet -> packet.mode).toList());
+        }
+    }
+
     @Test void realTeleportBeforeCancellationSeedsRollbackPosition() throws Exception {
         try (Fixture f = new Fixture(1)) {
             Location destination = new Location(f.start.x, 76.25, f.start.z, 0, 0, f.level);
@@ -315,7 +426,27 @@ class PlayerBootstrapMovementRollbackTest {
             player.retireReadyTeleport();
         }
 
+        void startView(GameVersion version, long ping) {
+            when(level.getDimensionData()).thenReturn(cn.nukkit.level.DimensionEnum.OVERWORLD.getDimensionData());
+            player.gameVersion = version;
+            player.spawned = false;
+            player.chunkRadius = 8;
+            when(player.networkSession.getPing()).thenReturn(ping);
+            when(server.getTick()).thenReturn(100);
+            assertTrue(player.orderChunks());
+            assertFalse(player.loadQueue.isEmpty());
+            clearInvocations(server);
+            player.spawnNative();
+            player.retireReadyTeleport();
+        }
+
+        void finishDeliveryAt(int tick) {
+            when(server.getTick()).thenReturn(tick);
+            player.finishViewDelivery();
+        }
+
         private static void prepareLevel(Level level) throws Exception {
+            when(level.getDimensionData()).thenReturn(DimensionEnum.OVERWORLD.getDimensionData());
             when(level.getGameRules()).thenReturn(GameRules.getDefault());
             when(level.getVibrationManager()).thenReturn(mock(cn.nukkit.level.vibration.VibrationManager.class));
             var updates = Level.class.getDeclaredField("updateEntities");

@@ -5,6 +5,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"os"
@@ -25,6 +26,8 @@ type motProbe struct {
 	conn                     *streamnet.FramedConn
 	runtimeID                uint64
 	center                   protocol.ChunkPos
+	landing                  map[protocol.SubChunkOffset][]byte
+	shells                   map[protocol.SubChunkPos]bool
 	pending                  map[protocol.SubChunkOffset]int
 	requested, spawned, echo bool
 }
@@ -43,7 +46,12 @@ func TestMOTSmoke(t *testing.T) {
 	if err := client.SetDeadline(time.Now().Add(25 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	probe := motProbe{t: t, conn: client, pending: make(map[protocol.SubChunkOffset]int)}
+	probe := motProbe{
+		t: t, conn: client,
+		landing: make(map[protocol.SubChunkOffset][]byte),
+		shells:  make(map[protocol.SubChunkPos]bool),
+		pending: make(map[protocol.SubChunkOffset]int),
+	}
 	pool := packet.NewServerPool()
 	for frame := range frames {
 		for _, data := range motPackets(t, frame) {
@@ -131,20 +139,36 @@ func (p *motProbe) receive(id uint32, pk packet.Packet) {
 }
 
 func (p *motProbe) requestTerrain(chunk *packet.LevelChunk) {
-	if _, pull := chunk.SubChunkLimit.Value(); !pull || p.requested {
+	limit, pull := chunk.SubChunkLimit.Value()
+	p.shells[protocol.SubChunkPos{chunk.Position.X(), 0, chunk.Position.Z()}] = pull && limit != 0
+	if p.requested {
 		return
 	}
 	dx, dz := chunk.Position.X()-p.center.X(), chunk.Position.Z()-p.center.Z()
-	if dx < -1 || dx > 1 || dz < -1 || dz > 1 {
+	if dx < -2 || dx > 2 || dz < -2 || dz > 2 {
 		return
 	}
-	// The disposable flat world has its ground in section zero.
-	p.pending[protocol.SubChunkOffset{int8(dx), 0, int8(dz)}] = 0
-	if len(p.pending) != 9 {
+	offset := protocol.SubChunkOffset{int8(dx), 0, int8(dz)}
+	outer := dx == -2 || dx == 2 || dz == -2 || dz == 2
+	if chunk.Dimension != 0 || chunk.CacheEnabled || pull != outer {
+		p.t.Fatalf("unexpected column at %v: dimension=%d cache=%t pull=%t", offset, chunk.Dimension, chunk.CacheEnabled, pull)
+	}
+	if pull {
+		if limit == 0 {
+			p.t.Fatalf("empty pull column at %v", offset)
+		}
+		p.pending[offset] = 0
+	} else {
+		if chunk.SubChunkCount == 0 || len(chunk.RawPayload) == 0 {
+			p.t.Fatalf("empty landing column at %v", offset)
+		}
+		p.landing[offset] = chunk.RawPayload
+	}
+	if len(p.landing) != 9 || len(p.pending) != 16 {
 		return
 	}
 	p.requested = true
-	p.t.Logf("LevelChunk 3x3 center=%v", p.center)
+	p.t.Logf("LevelChunk 3x3 full + 16 pull center=%v", p.center)
 	var offsets []protocol.SubChunkOffset
 	for offset := range p.pending {
 		offsets = append(offsets, offset)
@@ -153,8 +177,26 @@ func (p *motProbe) requestTerrain(chunk *packet.LevelChunk) {
 }
 
 func (p *motProbe) checkTerrain(chunk *packet.SubChunk) {
-	if !p.requested || chunk.Position != (protocol.SubChunkPos{p.center.X(), 0, p.center.Z()}) || chunk.Dimension != 0 {
+	if chunk.Dimension != 0 || chunk.CacheEnabled || len(chunk.SubChunkEntries) == 0 {
 		p.t.Fatalf("unexpected SubChunk %v", chunk.Position)
+	}
+	if p.shells[chunk.Position] {
+		// A delayed fill is relative to its own column. It cannot satisfy a pending client request.
+		for _, entry := range chunk.SubChunkEntries {
+			y := entry.Offset[1]
+			if entry.Offset != (protocol.SubChunkOffset{0, y, 0}) || y < -4 || y > 0 {
+				p.t.Fatalf("unexpected fill offset %v at %v", entry.Offset, chunk.Position)
+			}
+			if y == 0 {
+				p.checkGround(entry)
+			} else if entry.Result != protocol.SubChunkResultSuccessAllAir {
+				p.t.Fatalf("non-air fill below flat ground at %v, y=%d", chunk.Position, y)
+			}
+		}
+		return
+	}
+	if !p.requested || chunk.Position != (protocol.SubChunkPos{p.center.X(), 0, p.center.Z()}) {
+		p.t.Fatalf("unannounced SubChunk %v", chunk.Position)
 	}
 	var retry []protocol.SubChunkOffset
 	for _, entry := range chunk.SubChunkEntries {
@@ -168,16 +210,26 @@ func (p *motProbe) checkTerrain(chunk *packet.SubChunk) {
 			retry = append(retry, entry.Offset)
 			continue
 		}
-		data, ok := entry.RawPayload.Value()
-		if entry.Result != protocol.SubChunkResultSuccess || !ok || len(data) == 0 {
-			p.t.Fatalf("empty flat terrain %v, result=%d", entry.Offset, entry.Result)
-		}
+		p.checkGround(entry)
 		delete(p.pending, entry.Offset)
-		p.t.Logf("SubChunk offset=%v bytes=%d", entry.Offset, len(data))
+		p.t.Logf("SubChunk offset=%v", entry.Offset)
 	}
 	if len(retry) > 0 {
 		// Let generation advance before requesting the missing sections again.
 		time.Sleep(750 * time.Millisecond)
 		p.send(&packet.SubChunkRequest{Position: chunk.Position, Offsets: retry})
+	}
+}
+
+func (p *motProbe) checkGround(entry protocol.SubChunkEntry) {
+	data, ok := entry.RawPayload.Value()
+	if entry.Result != protocol.SubChunkResultSuccess || !ok || len(data) == 0 {
+		p.t.Fatalf("empty flat terrain %v, result=%d", entry.Offset, entry.Result)
+	}
+	// The disposable flat world has identical ground in section zero of every column.
+	for landing, column := range p.landing {
+		if !bytes.Contains(column, data) {
+			p.t.Fatalf("landing column %v missing the ground received at %v", landing, entry.Offset)
+		}
 	}
 }
