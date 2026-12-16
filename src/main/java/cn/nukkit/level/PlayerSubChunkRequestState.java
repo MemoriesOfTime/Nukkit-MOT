@@ -1,6 +1,5 @@
 package cn.nukkit.level;
 
-import cn.nukkit.api.OnlyNetEase;
 import cn.nukkit.math.BlockVector3;
 import cn.nukkit.network.protocol.SubChunkPacket;
 import cn.nukkit.network.protocol.SubChunkRequestPacket;
@@ -65,6 +64,7 @@ public class PlayerSubChunkRequestState {
     // budget), queued per batch and drained from the head
     private final ArrayDeque<long[]> deferredMissBatches = new ArrayDeque<>();
     private int deferredMissHashes;
+    private int blobEpoch;
     // 当前 tick 累计的响应序列化字节（立即应答与排空共用）/ response bytes accumulated
     // in the current tick (immediate answers and drains share it)
     private int responseBytesTick = -1;
@@ -83,9 +83,7 @@ public class PlayerSubChunkRequestState {
     private final ConcurrentLinkedDeque<CompletedSubChunkAnswer> completions = new ConcurrentLinkedDeque<>();
     // 已提交未发送的 offset 数（主线程专用）/ offsets submitted but not yet sent (main-thread only)
     private int inFlightOffsets;
-    // clear() 递增；完成应答携带提交时快照，epoch 不符即丢弃（下线/切维度作废在途回包）
-    // / bumped by clear(); a completion carries the submit-time snapshot and is dropped
-    // on mismatch (in-flight answers die on quit / dimension switch)
+    // 换图必须废弃旧世界的异步应答。Discard in-flight terrain answers after a world change.
     private int epoch;
 
     // ---- 列级数据投递账本 / Column data-delivery ledger ----
@@ -99,14 +97,17 @@ public class PlayerSubChunkRequestState {
 
     private static final class ColumnReceipt {
         long previousSections;
+        long previousWorldSections;
         long deliveredSections;
         long replacementSections;
+        boolean clientRequested;
 
         ColumnReceipt(ColumnReceipt old) {
             if (old == null) return;
             // 重发列头会作废在途请求，但客户端仍可能保留旧方块。
             // A new shell invalidates in-flight requests, not blocks already installed by the client.
             previousSections = old.previousSections | old.deliveredSections;
+            previousWorldSections = old.previousWorldSections & ~old.deliveredSections;
             replacementSections = old.replacementSections & ~old.deliveredSections;
         }
     }
@@ -411,25 +412,32 @@ public class PlayerSubChunkRequestState {
     }
 
     /**
-     * 清空延期队列、miss 积压、完成队列与全部账本（切维度/换世界/下线时）；epoch 递增使
-     * 在途的异步回包作废。
+     * 重置连接时同时作废地形请求和缓存补包。仅切换世界时可单独清理坐标请求。
      * <p>
-     * Clears the deferred queue, miss backlog, completion queue and all ledgers
-     * (dimension switch / world change / quit); the epoch bump invalidates in-flight
-     * async answers.
+     * Reset both terrain and blob requests on disconnect. World switches can clear coordinate requests separately.
      */
     public void clear() {
+        this.clearChunkRequests();
+        this.blobEpoch++;
+        this.deferredMissBatches.clear();
+        this.deferredMissHashes = 0;
+        this.responseBytesTick = -1;
+        this.responseBytesThisTick = 0;
+    }
+
+    /**
+     * 换图时保留缓存补发队列和本 tick 已消耗的字节预算。
+     * <p>
+     * Keep queued blob responses and their per-tick byte charges across a world switch.
+     */
+    public void clearChunkRequests() {
         this.deferredRequests.clear();
         this.deferredOffsets = 0;
         this.rejectedRequests.clear();
         this.rejectedOffsets = 0;
-        this.deferredMissBatches.clear();
-        this.deferredMissHashes = 0;
         this.completions.clear();
         this.inFlightOffsets = 0;
         this.epoch++;
-        this.responseBytesTick = -1;
-        this.responseBytesThisTick = 0;
         this.spentEntriesTick = -1;
         this.spentEntriesThisTick = 0;
         this.columnWaitingSince.clear();
@@ -514,8 +522,6 @@ public class PlayerSubChunkRequestState {
         return hasPullChunk(index) ? this.columnReceipts.get(index) : null;
     }
 
-    // 网易端未拉取的层也可能保留碰撞占位方块。NetEase placeholders can collide even in sections it never requests.
-    @OnlyNetEase
     public void rememberAdvertisedSections(long index, DimensionData dimension, int limit) {
         this.columnReceipts.get(index).previousSections |= advertisedSections(dimension, limit);
     }
@@ -531,7 +537,19 @@ public class PlayerSubChunkRequestState {
 
     long sectionsToReplace(long index) {
         ColumnReceipt receipt = this.columnReceipts.get(index);
-        return receipt == null ? 0 : receipt.previousSections | receipt.deliveredSections | receipt.replacementSections;
+        return receipt == null ? 0 : receipt.previousSections | receipt.previousWorldSections
+                | receipt.deliveredSections | receipt.replacementSections;
+    }
+
+    // 首次加载也会补发，但移出视距时只有上一张地图的方块需要立即清除。
+    // Initial fills also use the refresh queue. Only remaining blocks from the previous world need clearing on exit.
+    void rememberPreviousWorldSections(long index, long sections) {
+        this.columnReceipts.get(index).previousWorldSections |= sections;
+    }
+
+    boolean hasPendingWorldReplacement(long index) {
+        ColumnReceipt receipt = this.columnReceipts.get(index);
+        return receipt != null && (receipt.previousWorldSections & ~receipt.deliveredSections) != 0;
     }
 
     long pendingReplacement(long index) {
@@ -549,6 +567,17 @@ public class PlayerSubChunkRequestState {
         if (receipt == null) return 0;
         receipt.replacementSections |= sections;
         return sections & ~receipt.deliveredSections;
+    }
+
+    // 游戏线程卡顿时，主动补发可早于列头的安装。首个拉取证明客户端已能接收该列。
+    // A stalled game thread can discard a fill before installing the shell. Its first pull confirms installation.
+    long takeUnconfirmedFill(long index) {
+        ColumnReceipt receipt = this.columnReceipts.get(index);
+        if (receipt == null || receipt.clientRequested || !hasPullChunk(index)) return 0;
+        receipt.clientRequested = true;
+        long early = receipt.deliveredSections & receipt.replacementSections;
+        receipt.deliveredSections &= ~early;
+        return early;
     }
 
     /** 维度允许的绝对节坐标为 -32..31 / Absolute section Y ranges from -32 to 31. */
@@ -643,6 +672,10 @@ public class PlayerSubChunkRequestState {
 
     public int epoch() {
         return this.epoch;
+    }
+
+    public int blobEpoch() {
+        return this.blobEpoch;
     }
 
     /**

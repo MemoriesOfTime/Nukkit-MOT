@@ -110,6 +110,11 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
             return;
         }
         PlayerSubChunkRequestState.dedupeRequestOffsets(pk);
+        // 只有客户端请求能确认列头，服务端排队的补发不能触发下一次补发。
+        // Only incoming requests confirm a shell. Deferred server fills must not trigger another fill.
+        if (state.hasPullChunks()) {
+            player.onClientSubChunkRequest(pk.dimension, pk.subChunkPosition, subChunkRequestOffsets(pk));
+        }
         int tick = player.getServer().getTick();
         if (state.hasDeferred() || state.hasCompletions() || state.responseBytesExceeded(tick)
                 || state.remainingEntryBudget(tick, subChunkEntriesPerTickBudget(player)) <= 0

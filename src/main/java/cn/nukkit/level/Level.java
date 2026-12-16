@@ -4,6 +4,7 @@ import cn.nukkit.GameVersion;
 import cn.nukkit.Player;
 import cn.nukkit.Server;
 import cn.nukkit.api.NonComputationAtomic;
+import cn.nukkit.api.OnlyNetEase;
 import cn.nukkit.block.*;
 import cn.nukkit.block.util.RedstoneToggleHelper;
 import cn.nukkit.blockentity.BlockEntity;
@@ -37,11 +38,14 @@ import cn.nukkit.level.format.ChunkSection;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.anvil.Anvil;
+import cn.nukkit.level.format.generic.BaseChunk;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.format.generic.EmptyChunkSection;
 import cn.nukkit.level.format.generic.serializer.NetworkChunkSerializer;
+import cn.nukkit.level.format.leveldb.LevelDBProvider;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunkSection;
+import cn.nukkit.level.format.modernanvil.ModernAnvil;
 import cn.nukkit.level.generator.Generator;
 import cn.nukkit.level.generator.PopChunkManager;
 import cn.nukkit.level.generator.populator.type.PopulatorJigsawStructure;
@@ -82,6 +86,7 @@ import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.Getter;
 import lombok.Setter;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -4715,6 +4720,53 @@ public class Level implements ChunkManager, Metadatable {
         }
     }
 
+    private static boolean shouldSendPullChunk(Player player, long index) {
+        return player.needsPullChunkReplacement(index)
+                || (player.isSubChunkPullMode() && !player.prefersFullColumn(index));
+    }
+
+    // 旧地形清除后，落脚区不能再等一次缓存补包。
+    // Once old terrain is cleared, the landing must not wait for another cache round trip.
+    private static boolean requiresInlineLanding(Player player, long index) {
+        return PlayerChunkTransfer.clearsOverlappingColumns(player.getGameVersion())
+                && player.isLandingColumn(index) && player.needsFullChunkReplacement(index);
+    }
+
+    /**
+     * 切图或世界降频时，客户端仍在模拟下落。仅提前发送已受理且未开始序列化的落脚列。
+     * <p>
+     * Clients keep falling during world transfers and skipped level ticks. Expedite only accepted, unstarted landings.
+     */
+    @OnlyNetEase
+    @ApiStatus.Internal
+    public void sendPendingLandingChunk(Player player) {
+        GameVersion version = player.getGameVersion();
+        if (this.getClass() != Level.class || !PlayerChunkTransfer.needsNetEaseViewSync(version)) return;
+        int x = player.getChunkX();
+        int z = player.getChunkZ();
+        long index = chunkHash(x, z);
+        if (player.usedChunks.get(index) != Boolean.FALSE || shouldSendPullChunk(player, index)
+                || !this.getPendingChunkRequests(version).contains(index) || this.getChunkSendTasks(version).contains(index)) return;
+        var queue = this.getChunkSendQueue(version);
+        var recipients = queue.get(index);
+        int loader = player.getLoaderId();
+        if (recipients == null || recipients.get(loader) != player) return;
+        if (!(this.getChunkIfLoaded(x, z) instanceof BaseChunk chunk) || !chunk.isGenerated() || !chunk.isPopulated()) return;
+        // 自定义存储可能改写网络数据。Custom providers must retain their own serialization hooks.
+        LevelProvider provider = chunk.getProvider();
+        if (provider == null) return;
+        Class<?> type = provider.getClass();
+        if (type != LevelDBProvider.class && type != Anvil.class && type != ModernAnvil.class) return;
+
+        // 不等待缓存往返，其他收件人仍由世界队列处理。Avoid a cache round trip and keep other recipients queued.
+        this.fixLegacyBlockConnections(x, z, chunk);
+        NetworkChunkSerializer.serialize(ObjectSets.singleton(version), chunk, result -> {
+            if (!this.isChunkRecipient(player, index) || queue.get(index) != recipients || recipients.get(loader) != player) return;
+            recipients.remove(loader);
+            player.sendChunk(x, z, result.getSubchunks(), result.getStream().getBuffer(), this.getDimension());
+        }, this.antiXrayEnabled(), this.getDimensionData());
+    }
+
     private void sendChunk(int x, int z, long index, DataPacket packet) {
         for (GameVersion version : chunkSendTasks.keySet()) {
             this.sendChunkInternal(x, z, index, packet, version);
@@ -5342,7 +5394,7 @@ public class Level implements ChunkManager, Metadatable {
         boolean anyPullMode = false;
         for (Player player : recipients.values()) {
             if (this.isChunkRecipient(player, index) && matchMVChunkProtocol(protocol, player.getGameVersion())) {
-                if (player.isSubChunkPullMode() || player.needsPullChunkReplacement(index)) {
+                if (shouldSendPullChunk(player, index)) {
                     anyPullMode = true;
                 }
                 if (player.isClientBlobCacheActive()) {
@@ -5381,7 +5433,7 @@ public class Level implements ChunkManager, Metadatable {
                     if (!this.isChunkRecipient(player, index) || !matchMVChunkProtocol(protocol, player.getGameVersion())) {
                         continue;
                     }
-                    if (player.isSubChunkPullMode() || player.needsPullChunkReplacement(index)) {
+                    if (shouldSendPullChunk(player, index)) {
                         // 热重载可能缺少生物群系快照。切图时拉取列必须继续使用拉取模式。
                         // Reloads can lack captured biomes. Keep pull shells in pull mode across world changes.
                         boolean useShell = biomes != null && !player.needsFullChunkReplacement(index);
@@ -5411,7 +5463,8 @@ public class Level implements ChunkManager, Metadatable {
                             if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
                             player.sendChunk(x, z, subChunkCount, payload, this.getDimension());
                         }
-                    } else if (player.isClientBlobCacheActive() && subChunkBlobs != null) {
+                    } else if (player.isClientBlobCacheActive() && subChunkBlobs != null
+                            && !requiresInlineLanding(player, index)) {
                         if (blobPacket == null) {
                             blobPacket = this.buildBlobLevelChunkPacket(protocol, x, z, subChunkCount, subChunkBlobs, biomes, blockEntities, borderBlocks);
                         }
