@@ -1042,7 +1042,9 @@ public class BinaryStream {
                         stringId = tag.getString(MV_ORIGIN_NAMESPACE);
                         id = null;
                     } else if (id != null) { //数字id
-                        if ((id == Item.INFO_UPDATE && originID >= Item.SUSPICIOUS_STEW) ||
+                        if ((id == Item.INFO_UPDATE && (originID >= Item.SUSPICIOUS_STEW
+                                || (originID != Item.STRING_IDENTIFIED_ITEM
+                                && !Item.get(originID, originMeta, 1).isSupportedOn(gameVersion)))) ||
                                 (id == Item.DIAMOND_SWORD && originID == Item.NETHERITE_SWORD) ||
                                 (id == Item.DIAMOND_SHOVEL && originID == Item.NETHERITE_SHOVEL) ||
                                 (id == Item.DIAMOND_PICKAXE && originID == Item.NETHERITE_PICKAXE) ||
@@ -1462,6 +1464,12 @@ public class BinaryStream {
                     }
                 }
             }
+            // 旧协议直接以 legacy 数字 id 发包，不支持的物品必须降级为占位物，否则老客户端会崩。
+            // Legacy protocols send raw numeric ids; unsupported items must degrade or old clients crash.
+            if (protocolId < ProtocolInfo.v1_16_100 && !saveOriginalID && !item.isSupportedOn(gameVersion)) {
+                saveOriginalID = true;
+                runtimeId = Item.INFO_UPDATE;
+            }
         }
 
         int damage = item.hasMeta() ? item.getDamage() : -1;
@@ -1521,6 +1529,7 @@ public class BinaryStream {
                 || item.hasCompoundTag()) {
             if (protocolId < ProtocolInfo.v1_12_0) {
                 if (saveOriginalID) {
+                    item = item.clone();
                     try {
                         CompoundTag compoundTag = item.getNamedTag();
                         if (compoundTag != null) {
@@ -1556,6 +1565,7 @@ public class BinaryStream {
                     }
 
                     if (saveOriginalID) {
+                        item = item.clone();
                         try {
                             item.setNamedTag(new CompoundTag().putCompound(MV_ORIGIN_NBT, tag));
                             item.setCustomName(item.getName());
