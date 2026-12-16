@@ -49,6 +49,27 @@ public class PlayerSubChunkRequestStateTest {
     }
 
     @Test
+    void aReplacementShellRequiresItsOwnFirstClientPull() {
+        var state = new PlayerSubChunkRequestState();
+        long column = Level.chunkHash(-4, -3);
+        long top = PlayerSubChunkRequestState.sectionBit(19);
+        state.onColumnSent(column, 1, true);
+        assertEquals(0, state.takeUnconfirmedFill(column));
+        assertEquals(top, state.prepareColumnRefresh(column, top));
+        state.invalidateColumn(column);
+
+        state.onColumnSent(column, 30, true);
+        assertEquals(top, state.pendingReplacement(column));
+        assertEquals(top, state.prepareColumnRefresh(column, top));
+        state.completeOutstandingOffsets(column, 1, 19);
+        assertEquals(top, state.takeUnconfirmedFill(column));
+        assertEquals(top, state.pendingReplacement(column));
+        state.completeOutstandingOffsets(column, 1, 19);
+        assertEquals(0, state.takeUnconfirmedFill(column));
+        assertEquals(0, state.pendingReplacement(column));
+    }
+
+    @Test
     void sectionHistoryEndsOnUnloadFullReplacementOrWorldReset() {
         var state = new PlayerSubChunkRequestState();
         for (long column = 0; column < 4; column++) {

@@ -35,7 +35,7 @@ The [launcher](scripts/run.py) creates a temporary flat world, disables Xbox aut
 The [Go test](scripts/mot_smoke_test.go) uses `-overlay` to compile into Cinnabar's `core/proxy` test package. It reuses the offline test identity, session bridge and RakNet implementation. The first build may download pinned dependencies. If test helpers or types are missing, check for API changes in Cinnabar's `core/proxy/session_test.go` and `core/proxy/proxy_test.go`.
 
 - Require exit code zero and an explicit `PASS` for `TestMOTSmoke`. Verify the version, player join and chat in MOT's log. A successful build or a `logged in` message alone is insufficient.
-- Check for a valid `StartGame`, a nonempty `SubChunk` at section Y=0 in each of the 3×3 columns around spawn, `PLAYER_SPAWN` and a chat echo after initialization. The test retries `ChunkNotFound` up to eight times per offset. Report retries and the final outcome separately so first-request failures remain visible.
+- Check for a valid `StartGame`, full 3×3 landing columns around spawn, matching nonempty `SubChunk` responses at section Y=0 for all 16 surrounding columns, `PLAYER_SPAWN` and a chat echo after initialization. The test retries `ChunkNotFound` up to eight times per offset. Report retries and the final outcome separately so first-request failures remain visible.
 - On failure, record the last stage reached, missing coordinates, disconnect reason and corresponding server logs. The test checks selected packet decoding and nonempty terrain payloads. Rust rendering, full terrain contents, NetherNet, Microsoft sign-in, NetEase clients and other versions require separate evidence.
 
 ## Exercise the full client
