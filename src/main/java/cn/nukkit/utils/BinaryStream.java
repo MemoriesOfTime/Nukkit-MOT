@@ -657,7 +657,7 @@ public class BinaryStream {
             SerializedImage skinImage = skin.getSkinData();
             int skinLen = skinImage != null && skinImage.data != null ? skinImage.data.length : 0;
             if (!useSteve && protocol < ProtocolInfo.v1_2_13) {
-                useSteve = skinLen != Skin.SINGLE_SKIN_SIZE;
+                useSteve = skinLen != Skin.SINGLE_SKIN_SIZE && skinLen != Skin.DOUBLE_SKIN_SIZE;
             }
             int steveLen = steveSkinDecoded != null ? steveSkinDecoded.length : Skin.DOUBLE_SKIN_SIZE;
             size += (useSteve ? steveLen : skinLen) + 5L;
