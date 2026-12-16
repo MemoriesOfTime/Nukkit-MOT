@@ -18,6 +18,7 @@ public class AvailableEntityIdentifiersPacket extends DataPacket {
     public static final byte[] NBT527;
     public static final byte[] NBT544;
     public static final byte[] TAG; //582
+    public static final byte[] NBT2259;
 
     static {
         NBT419 = loadEntityIdentifiers(419);
@@ -25,6 +26,7 @@ public class AvailableEntityIdentifiersPacket extends DataPacket {
         NBT527 = loadEntityIdentifiers(527);
         NBT544 = loadEntityIdentifiers(544);
         TAG = loadEntityIdentifiers(582);
+        NBT2259 = loadEntityIdentifiers(2259);
     }
 
     private static byte[] loadEntityIdentifiers(int protocol) {

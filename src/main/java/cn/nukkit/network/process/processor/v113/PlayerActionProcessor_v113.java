@@ -100,7 +100,10 @@ public class PlayerActionProcessor_v113 extends DataPacketProcessor<PlayerAction
                 break;
 
             case ACTION_RELEASE_ITEM_V113:
-                if (playerHandle.getStartAction() > -1 && player.getDataFlag(Player.DATA_FLAGS, Player.DATA_FLAG_ACTION)) {
+                if (player.isUsingItem()) {
+                    int diff = player.getServer().getTick() - player.getStartActionTick();
+                    // Release even when the shot is rejected below (no arrow or no projectile).
+                    player.setUsingItem(false);
                     if (player.getInventory().getItemInHand().getId() == Item.BOW) {
                         Item bow = player.getInventory().getItemInHand();
                         ItemArrow itemArrow = new ItemArrow();
@@ -137,7 +140,6 @@ public class PlayerActionProcessor_v113 extends DataPacketProcessor<PlayerAction
                                 .putShort("Fire", player.isOnFire() || flame ? 45 * 60 : 0)
                                 .putDouble("damage", damage);
 
-                        int diff = (player.getServer().getTick() - playerHandle.getStartAction());
                         double p = (double) diff / 20;
 
                         double f = Math.min((p * p + p * 2) / 3, 1) * 2;
@@ -188,8 +190,6 @@ public class PlayerActionProcessor_v113 extends DataPacketProcessor<PlayerAction
                     }
                 }
 
-                player.setDataFlag(Player.DATA_FLAGS, Player.DATA_FLAG_ACTION, false);
-                playerHandle.setStartAction(-1);
                 break;
 
             case ACTION_STOP_SLEEPING_V113:

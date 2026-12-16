@@ -2,16 +2,15 @@ package cn.nukkit.resourcepacks;
 
 import cn.nukkit.Server;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 import lombok.extern.log4j.Log4j2;
 
 import javax.annotation.Nullable;
-import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.io.IOException;
-import java.io.InputStreamReader;
+import java.io.*;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.Enumeration;
 import java.util.Locale;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -19,17 +18,24 @@ import java.util.zip.ZipOutputStream;
 
 /**
  * 此类描述了放在jar插件文件内assets/resource_pack目录的资源包相关文件
+ * <p>
+ * Describes a resource pack bundled in a plugin jar under assets/resource_pack/.
  */
 @Log4j2
 public class JarPluginResourcePack extends AbstractResourcePack {
     public static final String RESOURCE_PACK_PATH = "assets/resource_pack/";
     protected File jarPluginFile;
+    protected String packPath;
     protected ByteBuffer zippedByteBuffer;
     protected byte[] sha256;
 
     public static boolean hasResourcePack(File jarPluginFile) {
-        try {
-            return findManifestInJar(new ZipFile(jarPluginFile)) != null;
+        return hasManifest(jarPluginFile, RESOURCE_PACK_PATH, true);
+    }
+
+    protected static boolean hasManifest(File jarPluginFile, String packPath, boolean rootFallback) {
+        try (ZipFile jar = new ZipFile(jarPluginFile)) {
+            return findManifestInJar(jar, packPath, rootFallback) != null;
         } catch (IOException e) {
             return false;
         }
@@ -37,11 +43,16 @@ public class JarPluginResourcePack extends AbstractResourcePack {
 
     @Nullable
     protected static ZipEntry findManifestInJar(ZipFile jar) {
-        ZipEntry manifest = jar.getEntry(RESOURCE_PACK_PATH + "manifest.json");
+        return findManifestInJar(jar, RESOURCE_PACK_PATH, true);
+    }
+
+    @Nullable
+    protected static ZipEntry findManifestInJar(ZipFile jar, String packPath, boolean rootFallback) {
+        ZipEntry manifest = jar.getEntry(packPath + "manifest.json");
         if (manifest == null) {
-            manifest = jar.getEntry(RESOURCE_PACK_PATH + "pack_manifest.json");
+            manifest = jar.getEntry(packPath + "pack_manifest.json");
         }
-        if (manifest == null) {
+        if (manifest == null && rootFallback) {
             manifest = jar.stream()
                     .filter(e -> !e.isDirectory() &&
                             (e.getName().toLowerCase(Locale.ROOT).endsWith("manifest.json") || e.getName().toLowerCase(Locale.ROOT).endsWith("pack_manifest.json")))
@@ -59,64 +70,83 @@ public class JarPluginResourcePack extends AbstractResourcePack {
     }
 
     public JarPluginResourcePack(File jarPluginFile) {
+        this(jarPluginFile, RESOURCE_PACK_PATH, true);
+    }
+
+    protected JarPluginResourcePack(File jarPluginFile, String packPath, boolean rootFallback) {
         if (!jarPluginFile.exists()) {
             throw new IllegalArgumentException(Server.getInstance().getLanguage()
                     .translateString("nukkit.resources.zip.not-found", jarPluginFile.getName()));
         }
 
         this.jarPluginFile = jarPluginFile;
+        this.packPath = packPath;
 
-
-        try {
-            ZipFile jar = new ZipFile(jarPluginFile);
-            var byteArrayOutputStream = new ByteArrayOutputStream();
-            var zipOutputStream = new ZipOutputStream(byteArrayOutputStream);
-            ZipEntry manifest = findManifestInJar(jar);
+        byte[] bytes;
+        try (ZipFile jar = new ZipFile(jarPluginFile)) {
+            ZipEntry manifest = findManifestInJar(jar, packPath, rootFallback);
             if (manifest == null) {
                 throw new IllegalArgumentException(
                         Server.getInstance().getLanguage().translateString("nukkit.resources.zip.no-manifest"));
             }
 
-            this.manifest = JsonParser
-                    .parseReader(new InputStreamReader(jar.getInputStream(manifest), StandardCharsets.UTF_8))
-                    .getAsJsonObject();
+            try (InputStream in = jar.getInputStream(manifest)) {
+                this.manifest = JsonParser
+                        .parseReader(new InputStreamReader(in, StandardCharsets.UTF_8))
+                        .getAsJsonObject();
+            }
 
-            ZipEntry encryptionKeyEntry = jar.getEntry(RESOURCE_PACK_PATH + "encryption.key");
+            ZipEntry encryptionKeyEntry = jar.getEntry(packPath + "encryption.key");
             if (encryptionKeyEntry != null) {
-                this.setEncryptionKey(new String(jar.getInputStream(encryptionKeyEntry).readAllBytes(), StandardCharsets.UTF_8));
-            }
-
-            jar.stream().forEach(entry -> {
-                if (!entry.isDirectory() && entry.getName().startsWith(RESOURCE_PACK_PATH) && !entry.getName().equals(RESOURCE_PACK_PATH + "encryption.key")) {
-                    try {
-                        zipOutputStream.putNextEntry(new ZipEntry(entry.getName().substring(RESOURCE_PACK_PATH.length())));
-                        zipOutputStream.write(jar.getInputStream(entry).readAllBytes());
-                    } catch (IOException e) {
-                        throw new RuntimeException(e);
-                    }
+                try (InputStream in = jar.getInputStream(encryptionKeyEntry)) {
+                    this.setEncryptionKey(new String(in.readAllBytes(), StandardCharsets.UTF_8));
                 }
-            });
-
-            jar.close();
-            zipOutputStream.close();
-            byteArrayOutputStream.close();
-
-            zippedByteBuffer = ByteBuffer.allocateDirect(byteArrayOutputStream.size());
-            var bytes = byteArrayOutputStream.toByteArray();
-            zippedByteBuffer.put(bytes);
-            zippedByteBuffer.flip();
-
-            try {
-                this.sha256 = MessageDigest.getInstance("SHA-256").digest(bytes);
-            } catch (Exception e) {
-                log.error("Failed to parse the SHA-256 of the resource pack inside of jar plugin {}", jarPluginFile.getName(), e);
             }
+
+            bytes = zipPackEntries(jar, packPath);
         } catch (IOException e) {
             log.error("An error occurred while loading the resource pack inside of a jar plugin {}", jarPluginFile, e);
+            throw new IllegalArgumentException("Failed to load resource pack from plugin jar: " + jarPluginFile.getName(), e);
         }
 
-        if (!this.verifyManifest()) {
+        this.zippedByteBuffer = ByteBuffer.allocateDirect(bytes.length);
+        this.zippedByteBuffer.put(bytes);
+        this.zippedByteBuffer.flip();
+        this.sha256 = sha256(jarPluginFile, bytes);
+
+        if (!this.verifyManifest()
+                || !(this.manifest.getAsJsonObject("header").get("name") instanceof JsonPrimitive name)
+                || !name.isString()) {
             throw new IllegalArgumentException(Server.getInstance().getLanguage().translateString("nukkit.resources.zip.invalid-manifest"));
+        }
+    }
+
+    private static byte[] zipPackEntries(ZipFile jar, String packPath) throws IOException {
+        ByteArrayOutputStream byteArrayOutputStream = new ByteArrayOutputStream();
+        try (ZipOutputStream zipOutputStream = new ZipOutputStream(byteArrayOutputStream)) {
+            Enumeration<? extends ZipEntry> entries = jar.entries();
+            while (entries.hasMoreElements()) {
+                ZipEntry entry = entries.nextElement();
+                if (entry.isDirectory() || !entry.getName().startsWith(packPath)
+                        || entry.getName().endsWith("/encryption.key")) {
+                    continue;
+                }
+                zipOutputStream.putNextEntry(new ZipEntry(entry.getName().substring(packPath.length())));
+                try (InputStream in = jar.getInputStream(entry)) {
+                    zipOutputStream.write(in.readAllBytes());
+                }
+                zipOutputStream.closeEntry();
+            }
+        }
+        return byteArrayOutputStream.toByteArray();
+    }
+
+    private static byte[] sha256(File jarPluginFile, byte[] bytes) {
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(bytes);
+        } catch (Exception e) {
+            log.error("Failed to parse the SHA-256 of the resource pack inside of jar plugin {}", jarPluginFile.getName(), e);
+            return null;
         }
     }
 
@@ -139,7 +169,7 @@ public class JarPluginResourcePack extends AbstractResourcePack {
             chunk = new byte[this.getPackSize() - off];
         }
 
-        try{
+        try {
             zippedByteBuffer.get(off, chunk);
         } catch (Exception e) {
             log.error("An error occurred while processing the resource pack {} at offset:{} and length:{}", getPackName(), off, len, e);

@@ -98,6 +98,11 @@ public class ItemBucket extends Item {
     }
 
     @Override
+    public boolean placesBlockOnActivate() {
+        return true;
+    }
+
+    @Override
     public boolean onActivate(Level level, Player player, Block block, Block target, BlockFace face, double fx, double fy, double fz) {
         if (player.isAdventure()) {
             return false;
@@ -346,6 +351,10 @@ public class ItemBucket extends Item {
     @Override
     public boolean isSupportedOn(GameVersion protocolId) {
         int damage = this.getDamage();
+        if (protocolId.getProtocol() < ProtocolInfo.v1_2_0) {
+            return damage == EMPTY_BUCKET || damage == MILK_BUCKET
+                    || damage == WATER_BUCKET || damage == LAVA_BUCKET;
+        }
         if (damage <= 10) {
             return true;
         }
