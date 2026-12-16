@@ -1,11 +1,13 @@
 package cn.nukkit.block;
 
+import cn.nukkit.GameVersion;
 import cn.nukkit.Player;
 import cn.nukkit.inventory.StonecutterInventory;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemBlock;
 import cn.nukkit.item.ItemTool;
 import cn.nukkit.math.BlockFace;
+import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.utils.Faceable;
 import org.jetbrains.annotations.NotNull;
 
@@ -27,6 +29,11 @@ public class BlockStonecutterBlock extends BlockSolidMeta implements Faceable {
     @Override
     public int getId() {
         return STONECUTTER_BLOCK;
+    }
+
+    @Override
+    public boolean isStateSupportedOn(GameVersion version) {
+        return version.getProtocol() >= ProtocolInfo.v1_10_0;
     }
 
     @Override
