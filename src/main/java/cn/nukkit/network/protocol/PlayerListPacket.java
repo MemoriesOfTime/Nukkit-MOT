@@ -81,7 +81,9 @@ public class PlayerListPacket extends DataPacket {
                         if (protocol < ProtocolInfo.v1_13_0) {
                             this.putSkin(this.gameVersion, entry.skin);
                         }
-                        this.putString(entry.xboxUserId);
+                        if (protocol >= ProtocolInfo.v1_2_0) {
+                            this.putString(entry.xboxUserId);
+                        }
                         if (protocol >= ProtocolInfo.v1_2_13) {
                             this.putString(entry.platformChatId);
                             if (protocol >= 388) {
