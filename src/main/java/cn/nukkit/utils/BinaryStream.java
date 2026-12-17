@@ -29,8 +29,6 @@ import cn.nukkit.network.protocol.types.inventory.itemstack.request.ItemStackReq
 import cn.nukkit.network.protocol.types.inventory.itemstack.request.TextProcessingEventOrigin;
 import cn.nukkit.network.protocol.types.inventory.itemstack.request.action.*;
 import com.google.common.base.Preconditions;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonParser;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.PooledByteBufAllocator;
 import io.netty.buffer.Unpooled;
@@ -65,7 +63,6 @@ public class BinaryStream {
 
     private static final int MAX_ARRAY_SIZE = 2147483639;
     private static final int MAX_ITEM_STACK_REQUEST_ACTIONS = 128;
-    private static final JsonElement STEVE_GEOMETRY_OLD_JSON = JsonParser.parseString(Skin.STEVE_GEOMETRY_OLD);
     private static final int MAX_ITEM_STACK_REQUEST_FILTER_STRINGS = 128;
     private static final int MAX_ITEM_STACK_REQUEST_CRAFT_ITEMS = 128;
 
@@ -576,7 +573,7 @@ public class BinaryStream {
 
             this.putImage(skin.getCapeData());
             String geometryData = skin.getGeometryData();
-            if (protocol >= ProtocolInfo.v1_26_30 && isLegacyGeometry(geometryData)) {
+            if (protocol >= ProtocolInfo.v1_26_30 && skin.isLegacyGeometry()) {
                 geometryData = Skin.STEVE_GEOMETRY;
             }
             this.putString(geometryData);
@@ -655,17 +652,6 @@ public class BinaryStream {
                     }
                 }
             }
-        }
-    }
-
-    private static boolean isLegacyGeometry(String geometryData) {
-        if (geometryData == null || geometryData.isEmpty()) {
-            return false;
-        }
-        try {
-            return STEVE_GEOMETRY_OLD_JSON.equals(JsonParser.parseString(geometryData));
-        } catch (Exception e) {
-            return false;
         }
     }
 
