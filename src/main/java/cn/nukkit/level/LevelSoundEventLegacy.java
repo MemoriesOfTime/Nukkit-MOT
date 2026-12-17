@@ -79,8 +79,7 @@ final class LevelSoundEventLegacy {
         try (InputStream stream = LevelSoundEventLegacy.class.getClassLoader()
                 .getResourceAsStream("entity_identifiers_id_map.json")) {
             if (stream == null) {
-                throw new IllegalStateException("Missing e" +
-                    "ntity_identifiers_id_map.json");
+                throw new IllegalStateException("Missing entity_identifiers_id_map.json");
             }
             JsonObject object = JsonParser.parseReader(
                     new InputStreamReader(stream, StandardCharsets.UTF_8)).getAsJsonObject();
