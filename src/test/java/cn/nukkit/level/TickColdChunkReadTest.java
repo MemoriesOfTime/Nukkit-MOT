@@ -17,7 +17,6 @@ import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2IntMap;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -27,31 +26,14 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.security.MessageDigest;
-import java.util.ArrayList;
-import java.util.HexFormat;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
-import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.Mockito.CALLS_REAL_METHODS;
-import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.doReturn;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
 
 /** Executes the native tick paths; an unexpected loading provider accessor fails immediately. */
 class TickColdChunkReadTest {
@@ -230,6 +212,32 @@ class TickColdChunkReadTest {
         } catch (InvocationTargetException failure) {
             throw failure.getCause();
         }
+    }
+
+    @Test
+    void queuedFenceConnectionsDoNotProtectGeneratedTerrain() throws Exception {
+        Fixture f = new Fixture();
+        doReturn(MockServer.get().getPluginManager()).when(f.server).getPluginManager();
+        doReturn(MockServer.get().getLogger()).when(f.server).getLogger();
+        when(f.provider.getMaxBlockY()).thenReturn(255);
+        BaseFullChunk chunk = ChunkLifecycleFixture.chunk();
+        chunk.setPosition(CHUNK_X, CHUNK_Z);
+        f.loaded.put(HASH, chunk);
+        BaseFullChunk.runNaturalUpdate(() -> {
+            chunk.setBlock(3, 65, 2, Block.FENCE);
+            chunk.setBlock(4, 65, 2, Block.FENCE);
+        });
+        doAnswer(call -> {
+            Block block = call.getArgument(1);
+            return chunk.setBlock(4, 65, 2, block.getId(), block.getDamage());
+        }).when(f.level).setBlock(any(Vector3.class), any(Block.class), anyBoolean());
+
+        f.level.updateAround(FIRST, 0);
+        f.tick();
+        assertTrue(chunk.getBlockData(4, 65, 2) != 0);
+        assertFalse(chunk.isStructureProtected());
+        chunk.setBlock(4, 65, 2, Block.DIAMOND_BLOCK);
+        assertTrue(chunk.isStructureProtected());
     }
 
     @Test

@@ -9,6 +9,7 @@ import cn.nukkit.level.generator.Generator;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.CompoundTag;
+import cn.nukkit.nbt.tag.IntArrayTag;
 import cn.nukkit.utils.ChunkException;
 import cn.nukkit.utils.LevelException;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
@@ -45,6 +46,15 @@ public abstract class BaseLevelProvider implements LevelProvider {
 
     private Vector3 spawn;
     private Long cachedSeed;
+
+    /**
+     * Java Edition world generation settings: 1.16–1.21.x keep them under {@code Data.WorldGenSettings},
+     * 26.x moves them to {@code data/minecraft/world_gen_settings.dat}. Empty for worlds without them.
+     * <p>
+     * Java 版世界生成设置：1.16–1.21.x 在 {@code Data.WorldGenSettings}，26.x 移到
+     * {@code data/minecraft/world_gen_settings.dat}；没有时为空的 compound。
+     */
+    private final CompoundTag jeWorldGenSettings;
 
     protected final AtomicReference<BaseRegionLoader> lastRegion = new AtomicReference<>();
 
@@ -95,15 +105,70 @@ public abstract class BaseLevelProvider implements LevelProvider {
             throw new LevelException("Invalid level.dat");
         }
 
+        this.jeWorldGenSettings = this.readJeWorldGenSettings();
+
         if (!this.levelData.contains("generatorName")) {
-            this.levelData.putString("generatorName", Generator.getGenerator("DEFAULT").getSimpleName().toLowerCase(Locale.ROOT));
+            this.levelData.putString("generatorName", this.detectGeneratorName());
         }
 
         if (!this.levelData.contains("generatorOptions")) {
             this.levelData.putString("generatorOptions", "");
         }
 
-        this.spawn = new Vector3(this.levelData.getInt("SpawnX"), this.levelData.getInt("SpawnY"), this.levelData.getInt("SpawnZ"));
+        this.spawn = this.readSpawn();
+    }
+
+    /** Reads the Java seed/generator source, without touching the Nukkit-specific level.dat keys.
+     * <p>
+     * 读取 Java 版 seed/generator 来源，不碰 Nukkit 自有 level.dat 键。 */
+    private CompoundTag readJeWorldGenSettings() {
+        CompoundTag settings = this.levelData.getCompound("WorldGenSettings");
+        if (!settings.getTags().isEmpty()) {
+            return settings;
+        }
+
+        File file = new File(this.path, "data/minecraft/world_gen_settings.dat");
+        if (!file.isFile()) {
+            return new CompoundTag();
+        }
+        try (InputStream input = new BufferedInputStream(new FileInputStream(file))) {
+            CompoundTag root = NBTIO.readCompressed(input, ByteOrder.BIG_ENDIAN);
+            if (root.get("data") instanceof CompoundTag data) {
+                return data;
+            }
+            if (root.get("Data") instanceof CompoundTag data) {
+                return data;
+            }
+        } catch (Exception e) {
+            log.warn("Unable to read Java Edition world generation settings at {}", file, e);
+        }
+        return new CompoundTag();
+    }
+
+    /** Maps the Java overworld generator type to a Nukkit generator name; unknown types keep the default.
+     * <p>
+     * 把 Java 主世界生成器类型映射为 Nukkit 生成器名；未知类型保留默认值。 */
+    private String detectGeneratorName() {
+        CompoundTag generator = this.jeWorldGenSettings.getCompound("dimensions")
+                .getCompound("minecraft:overworld")
+                .getCompound("generator");
+        String type = generator.getString("type");
+        return switch (type) {
+            case "minecraft:flat" -> "flat";
+            case "minecraft:debug" -> "void";
+            // Noise, large biomes and amplified all use the normal generator; Nukkit has no
+            // equivalent for the latter two, so the default is the closest available.
+            default -> Generator.getGenerator("DEFAULT").getSimpleName().toLowerCase(Locale.ROOT);
+        };
+    }
+
+    private Vector3 readSpawn() {
+        CompoundTag spawnTag = this.levelData.getCompound("spawn");
+        if (spawnTag.get("pos") instanceof IntArrayTag pos && pos.data.length >= 3) {
+            return new Vector3(pos.data[0], pos.data[1], pos.data[2]);
+        }
+        return new Vector3(this.levelData.getInt("SpawnX"), this.levelData.getInt("SpawnY"),
+                this.levelData.getInt("SpawnZ"));
     }
 
     public abstract BaseFullChunk loadChunk(long index, int chunkX, int chunkZ, boolean create);
@@ -276,7 +341,13 @@ public abstract class BaseLevelProvider implements LevelProvider {
     @Override
     public long getSeed() {
         if (this.cachedSeed == null) {
-            this.cachedSeed = this.levelData.getLong("RandomSeed");
+            long legacy = this.levelData.contains("RandomSeed")
+                    ? this.levelData.getLong("RandomSeed") : 0;
+            long javaSeed = this.jeWorldGenSettings.getLong("seed");
+            // A Nukkit-owned world writes RandomSeed; a Java world keeps the real seed in its
+            // WorldGenSettings. A zero legacy value next to a Java seed means the key was only
+            // materialized by a save, so the Java seed is the authoritative one.
+            this.cachedSeed = legacy != 0 || javaSeed == 0 ? legacy : javaSeed;
         }
         return this.cachedSeed;
     }
@@ -297,6 +368,10 @@ public abstract class BaseLevelProvider implements LevelProvider {
         this.levelData.putInt("SpawnX", (int) pos.x);
         this.levelData.putInt("SpawnY", (int) pos.y);
         this.levelData.putInt("SpawnZ", (int) pos.z);
+        if (this.levelData.get("spawn") instanceof CompoundTag spawnTag) {
+            // 1.21.9+ clients read spawn.pos; keep the compound in sync with the legacy keys.
+            spawnTag.putIntArray("pos", new int[]{(int) pos.x, (int) pos.y, (int) pos.z});
+        }
         spawn = pos;
     }
 

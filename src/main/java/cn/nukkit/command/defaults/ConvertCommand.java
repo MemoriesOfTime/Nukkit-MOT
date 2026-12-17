@@ -54,6 +54,11 @@ public class ConvertCommand extends VanillaCommand {
             return true;
         }
 
+        if (level.getProvider() instanceof cn.nukkit.level.format.modernanvil.ModernAnvil) {
+            sender.sendMessage(worldName + " uses the modern anvil format, which has no LevelDB converter yet");
+            return true;
+        }
+
         if (!level.getPlayers().isEmpty()) {
             sender.sendMessage(worldName + " has players in it! Make sure the world is not used while it's being converted");
             return true;

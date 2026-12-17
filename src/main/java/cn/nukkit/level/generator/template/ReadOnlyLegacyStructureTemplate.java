@@ -1,12 +1,15 @@
 package cn.nukkit.level.generator.template;
 
 import cn.nukkit.Server;
+import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.level.ChunkManager;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.level.generator.structure.data.JigsawTemplate;
 import cn.nukkit.level.generator.task.ActorSpawnTask;
 import cn.nukkit.level.generator.task.BlockActorSpawnTask;
+import cn.nukkit.level.structure.Structure;
 import cn.nukkit.math.BlockVector3;
 import cn.nukkit.math.NukkitRandom;
 import cn.nukkit.math.Vector3;
@@ -17,6 +20,7 @@ import cn.nukkit.nbt.tag.ListTag;
 import cn.nukkit.plugin.InternalPlugin;
 
 import java.util.Comparator;
+import java.util.List;
 import java.util.function.Consumer;
 
 public class ReadOnlyLegacyStructureTemplate extends AbstractLegacyStructureTemplate implements ReadableStructureTemplate {
@@ -49,9 +53,61 @@ public class ReadOnlyLegacyStructureTemplate extends AbstractLegacyStructureTemp
 
         blockInfoList.sort(Comparator.comparingInt(block -> block.pos.y));
 
-        final ListTag<CompoundTag> entities = root.getList("entities", CompoundTag.class);
-        for (int i = 0; i < entities.size(); ++i) {
-            final CompoundTag entity = entities.get(i);
+        loadEntities(root.getList("entities", CompoundTag.class).getAll());
+
+        return this;
+    }
+
+    /**
+     * 读取聚合模板，同时保留旧模板的随机数、空气和区块放置语义。
+     * <p>
+     * Loads an aggregate template while retaining legacy random, air and chunk placement semantics.
+     */
+    public ReadableStructureTemplate load(final JigsawTemplate template) {
+        clean();
+
+        final Structure structure = template.getStructure();
+        this.size = new BlockVector3(template.getSizeX(), template.getSizeY(), template.getSizeZ());
+
+        final SimplePalette palette = new SimplePalette();
+        for (int i = 0; i < structure.getPalette().size(); ++i) {
+            final int legacyId = structure.getLegacyId(i);
+            palette.addMapping(new BlockEntry(legacyId >> Block.DATA_BITS, legacyId & Block.DATA_MASK), i);
+        }
+
+        final int[] legacyOrder = template.getLegacyOrder();
+        if (legacyOrder.length == 0) {
+            for (int index = 0; index < structure.getVolume(); ++index) {
+                addBlock(template, palette, index);
+            }
+        } else {
+            for (int index : legacyOrder) {
+                addBlock(template, palette, index);
+            }
+        }
+
+        blockInfoList.sort(Comparator.comparingInt(block -> block.pos.y));
+        loadEntities(structure.getEntities());
+        return this;
+    }
+
+    private void addBlock(final JigsawTemplate template, final SimplePalette palette, final int index) {
+        final Structure structure = template.getStructure();
+        final int state = structure.getBlockIndex(0, index);
+        if (state < 0) {
+            return;
+        }
+        final int plane = template.getSizeY() * template.getSizeZ();
+        final int x = index / plane;
+        final int y = index % plane / template.getSizeZ();
+        final int z = index % template.getSizeZ();
+        final CompoundTag blockEntity = structure.getBlockEntities().get(index);
+        final CompoundTag nbt = blockEntity == null ? null : blockEntity.getCompound("block_entity_data");
+        blockInfoList.add(new StructureBlockInfo(new BlockVector3(x, y, z), palette.stateFor(state), nbt));
+    }
+
+    private void loadEntities(final List<CompoundTag> entities) {
+        for (final CompoundTag entity : entities) {
             if (entity.contains("nbt")) {
                 final ListTag<DoubleTag> pos = entity.getList("pos", DoubleTag.class);
                 final ListTag<IntTag> blockPos = entity.getList("blockPos", IntTag.class);
@@ -62,8 +118,6 @@ public class ReadOnlyLegacyStructureTemplate extends AbstractLegacyStructureTemp
                     entity.getCompound("nbt")));
             }
         }
-
-        return this;
     }
 
     @Override
@@ -79,19 +133,18 @@ public class ReadOnlyLegacyStructureTemplate extends AbstractLegacyStructureTemp
                 continue;
             }
 
-            final BlockVector3 vec = blockInfo.pos.add(0, position.y, 0);
+            final BlockVector3 vec = blockInfo.pos.add(position);
 
             if (entry.getId() != BlockID.STRUCTURE_BLOCK) {
-                chunk.setBlock(vec.x, vec.y, vec.z, entry.getId(), entry.getMeta());
+                chunk.setBlock(vec.x & 0xf, vec.y, vec.z & 0xf, entry.getId(), entry.getMeta());
             }
 
             if (blockInfo.nbt != null) {
                 final CompoundTag nbt = blockInfo.nbt.clone();
 
-                final BlockVector3 pos = blockInfo.pos.add(position);
-                nbt.putInt("x", pos.x);
-                nbt.putInt("y", pos.y);
-                nbt.putInt("z", pos.z);
+                nbt.putInt("x", vec.x);
+                nbt.putInt("y", vec.y);
+                nbt.putInt("z", vec.z);
 
                 if (entry.getId() != BlockID.STRUCTURE_BLOCK) {
                     Server.getInstance().getScheduler().scheduleTask(InternalPlugin.INSTANCE, new BlockActorSpawnTask(chunk.getProvider().getLevel(), nbt));

@@ -51,6 +51,19 @@ public class AnvilAsyncChunkSupportTest {
     }
 
     @Test
+    public void pendingStructuresSurviveAnvilStorage() {
+        Chunk chunk = new Chunk(Anvil.class);
+        chunk.setGenerated();
+        chunk.setPopulated();
+        chunk.addPendingStructure("PopulatorRuinedPortal", 42L);
+        Chunk reloaded = new Chunk(Anvil.class, chunk.getNBT());
+        Assertions.assertFalse(reloaded.isStructureProtected());
+        Assertions.assertEquals(chunk.getPendingStructures(), reloaded.getPendingStructures());
+        Assertions.assertTrue(new Chunk(Anvil.class,
+                new CompoundTag().putBoolean("TerrainPopulated", true)).isStructureProtected());
+    }
+
+    @Test
     public void putChunkIfAbsentInsertsWhenSlotEmpty() {
         BaseFullChunk chunk = Mockito.mock(BaseFullChunk.class);
 
