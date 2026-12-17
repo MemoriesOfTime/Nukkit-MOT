@@ -1076,22 +1076,48 @@ public class Level implements ChunkManager, Metadatable {
         pk.isBabyMob = isBaby;
 
         if (players == null) {
+            // Keep the original chunk queue timing; the tick flush converts this
+            // canonical packet to each viewer's protocol before broadcasting.
             this.addChunkPacket(pos.getFloorX() >> 4, pos.getFloorZ() >> 4, pk);
         } else {
-            Server.broadcastPacket(players, pk);
+            this.broadcastLevelSoundEvent(players, pk);
+        }
+    }
+
+    private void broadcastLevelSoundEvent(Player[] players, LevelSoundEventPacket packet) {
+        if (players == null || players.length == 0) {
+            return;
+        }
+        LevelSoundEventPacket canonical = LevelSoundEventLegacy.normalize(packet);
+        if (canonical == null) {
+            return;
+        }
+        Object2ObjectMap<GameVersion, ObjectList<Player>> targets = Server.groupPlayersByGameVersion(players);
+        for (GameVersion gameVersion : targets.keySet()) {
+            ObjectList<Player> group = targets.get(gameVersion);
+            LevelSoundEventPacket converted = LevelSoundEventLegacy.forProtocol(canonical, gameVersion.getProtocol());
+            if (converted != null) {
+                Server.broadcastPacket(group.toArray(Player.EMPTY_ARRAY), converted);
+            }
         }
     }
 
     public void addLevelSoundEvent(Vector3 pos, int type, int pitch, int data, boolean isGlobal) {
-        LevelSoundEventPacketV1 pk = new LevelSoundEventPacketV1();
+        LevelSoundEventPacket pk = new LevelSoundEventPacket();
         pk.sound = type;
-        pk.pitch = pitch;
-        pk.extraData = data;
         pk.x = (float) pos.x;
         pk.y = (float) pos.y;
         pk.z = (float) pos.z;
         pk.isGlobal = isGlobal;
+        if (type == LevelSoundEventPacket.SOUND_NOTE) {
+            pk.extraData = LevelSoundEventLegacy.modernNoteExtraData(data, pitch);
+            pk.entityIdentifier = ":";
+        } else {
+            pk.extraData = data;
+            pk.entityIdentifier = LevelSoundEventLegacy.entityIdentifierFromV1Pitch(pitch);
+        }
 
+        // Same queued path as the modern overload; flush converts it per viewer.
         this.addChunkPacket(pos.getFloorX() >> 4, pos.getFloorZ() >> 4, pk);
     }
 
@@ -1579,7 +1605,11 @@ public class Level implements ChunkManager, Metadatable {
             if (!map.isEmpty()) {
                 Player[] chunkPlayers = map.values().toArray(Player.EMPTY_ARRAY);
                 for (DataPacket pk : entry.getValue()) {
-                    Server.broadcastPacket(chunkPlayers, pk);
+                    if (pk instanceof LevelSoundEventPacket soundEvent) {
+                        this.broadcastLevelSoundEvent(chunkPlayers, soundEvent);
+                    } else {
+                        Server.broadcastPacket(chunkPlayers, pk);
+                    }
                 }
             }
         }
@@ -3637,8 +3667,9 @@ public class Level implements ChunkManager, Metadatable {
             Object2ObjectMap<GameVersion, ObjectList<Player>> players = Server.groupPlayersByGameVersion(this.getChunkPlayers(hand.getChunkX(), hand.getChunkZ()).values());
             for (GameVersion gameVersion : players.keySet()) {
                 ObjectList<Player> targets = players.get(gameVersion);
-                int soundData = GlobalBlockPalette.getOrCreateRuntimeId(gameVersion.getProtocol() > ProtocolInfo.v1_2_10 ? gameVersion : GameVersion.getLastVersion(), // no block palette in <= 1.2.10
-                        hand.getId(), hand.getDamage());
+                int soundData = gameVersion.getProtocol() > ProtocolInfo.v1_2_10
+                        ? GlobalBlockPalette.getOrCreateRuntimeId(gameVersion, hand.getId(), hand.getDamage())
+                        : hand.getId(); // <= 1.2.10 has no block palette; the sound packet carries the legacy block ID.
                 this.addLevelSoundEvent(hand, LevelSoundEventPacket.SOUND_PLACE, soundData, targets.toArray(Player.EMPTY_ARRAY));
             }
         }

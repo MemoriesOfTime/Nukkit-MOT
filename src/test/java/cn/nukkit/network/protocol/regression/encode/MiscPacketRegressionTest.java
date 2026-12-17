@@ -578,6 +578,18 @@ public class MiscPacketRegressionTest extends AbstractPacketRegressionTest {
         assertTrue(bodyHex.contains("546573746572"), "name 'Tester' should be in output: " + bodyHex.substring(0, 100));
     }
 
+    @Test
+    void testLevelSoundEventV2UsesDedicatedPacketClassInPool() {
+        int v2Id = ProtocolInfo.toNewProtocolID(ProtocolInfo.LEVEL_SOUND_EVENT_PACKET_V2);
+        var pool = network.getPacketPool(GameVersion.V1_8_0);
+        assertInstanceOf(LevelSoundEventPacketV2.class, pool.getPacket(v2Id));
+        assertEquals(v2Id, pool.getPacketId(LevelSoundEventPacketV2.class));
+
+        int modernId = ProtocolInfo.toNewProtocolID(ProtocolInfo.LEVEL_SOUND_EVENT_PACKET);
+        assertInstanceOf(LevelSoundEventPacket.class, pool.getPacket(modernId));
+        assertEquals(modernId, pool.getPacketId(LevelSoundEventPacket.class));
+    }
+
     @ParameterizedTest(name = "GameRulesChangedPacket v{0}")
     @MethodSource("versionsFrom313")
     void testGameRulesChangedPacket(int protocolVersion) {

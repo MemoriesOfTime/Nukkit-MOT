@@ -1,0 +1,367 @@
+{
+  "minecraft:turtle": [
+    4938,
+    74
+  ],
+  "minecraft:chicken": [
+    4874,
+    10
+  ],
+  "minecraft:pig": [
+    4876,
+    12
+  ],
+  "minecraft:sheep": [
+    4877,
+    13
+  ],
+  "minecraft:wolf": [
+    21262,
+    14
+  ],
+  "minecraft:villager": [
+    16777999,
+    15
+  ],
+  "minecraft:mooshroom": [
+    4880,
+    16
+  ],
+  "minecraft:squid": [
+    8977,
+    17
+  ],
+  "minecraft:rabbit": [
+    4882,
+    18
+  ],
+  "minecraft:bat": [
+    33043,
+    19
+  ],
+  "minecraft:minecart": [
+    524372,
+    84
+  ],
+  "minecraft:iron_golem": [
+    788,
+    20
+  ],
+  "minecraft:ocelot": [
+    21270,
+    22
+  ],
+  "minecraft:horse": [
+    2118423,
+    23
+  ],
+  "minecraft:llama": [
+    4893,
+    29
+  ],
+  "minecraft:polar_bear": [
+    4892,
+    28
+  ],
+  "minecraft:guardian": [
+    2865,
+    49
+  ],
+  "minecraft:parrot": [
+    21278,
+    30
+  ],
+  "minecraft:husk": [
+    199471,
+    47
+  ],
+  "minecraft:tropicalfish": [
+    9071,
+    111
+  ],
+  "minecraft:wither_skeleton": [
+    1116976,
+    48
+  ],
+  "minecraft:cod": [
+    9072,
+    112
+  ],
+  "minecraft:zombie_villager": [
+    199468,
+    44
+  ],
+  "minecraft:pufferfish": [
+    9068,
+    108
+  ],
+  "minecraft:witch": [
+    2861,
+    45
+  ],
+  "minecraft:salmon": [
+    9069,
+    109
+  ],
+  "minecraft:dolphin": [
+    8991,
+    31
+  ],
+  "minecraft:donkey": [
+    2118424,
+    24
+  ],
+  "minecraft:mule": [
+    2118425,
+    25
+  ],
+  "minecraft:skeleton_horse": [
+    2183962,
+    26
+  ],
+  "minecraft:zombie_horse": [
+    2183963,
+    27
+  ],
+  "minecraft:hopper_minecart": [
+    524384,
+    96
+  ],
+  "minecraft:zombie": [
+    199456,
+    32
+  ],
+  "minecraft:tnt_minecart": [
+    524385,
+    97
+  ],
+  "minecraft:creeper": [
+    2849,
+    33
+  ],
+  "minecraft:chest_minecart": [
+    524386,
+    98
+  ],
+  "minecraft:skeleton": [
+    1116962,
+    34
+  ],
+  "minecraft:spider": [
+    264995,
+    35
+  ],
+  "minecraft:command_block_minecart": [
+    524388,
+    100
+  ],
+  "minecraft:zombie_pigman": [
+    68388,
+    36
+  ],
+  "minecraft:slime": [
+    2853,
+    37
+  ],
+  "minecraft:enderman": [
+    2854,
+    38
+  ],
+  "minecraft:silverfish": [
+    264999,
+    39
+  ],
+  "minecraft:cave_spider": [
+    265000,
+    40
+  ],
+  "minecraft:ghast": [
+    2857,
+    41
+  ],
+  "minecraft:magma_cube": [
+    2858,
+    42
+  ],
+  "minecraft:blaze": [
+    2859,
+    43
+  ],
+  "minecraft:wither": [
+    68404,
+    52
+  ],
+  "minecraft:drowned": [
+    199534,
+    110
+  ],
+  "minecraft:stray": [
+    1116974,
+    46
+  ],
+  "minecraft:elder_guardian": [
+    2866,
+    50
+  ],
+  "minecraft:vindicator": [
+    2873,
+    57
+  ],
+  "minecraft:phantom": [
+    68410,
+    58
+  ],
+  "minecraft:ender_dragon": [
+    2869,
+    53
+  ],
+  "minecraft:shulker": [
+    2870,
+    54
+  ],
+  "minecraft:endermite": [
+    265015,
+    55
+  ],
+  "minecraft:armor_stand": [
+    317,
+    61
+  ],
+  "minecraft:item": [
+    64
+  ],
+  "minecraft:tnt": [
+    65
+  ],
+  "minecraft:falling_block": [
+    66
+  ],
+  "minecraft:xp_bottle": [
+    4194372,
+    68
+  ],
+  "minecraft:xp_orb": [
+    69
+  ],
+  "minecraft:eye_of_ender_signal": [
+    70
+  ],
+  "minecraft:ender_crystal": [
+    71
+  ],
+  "minecraft:shulker_bullet": [
+    4194380,
+    76
+  ],
+  "minecraft:fishing_hook": [
+    77
+  ],
+  "minecraft:dragon_fireball": [
+    4194383,
+    79
+  ],
+  "minecraft:arrow": [
+    12582992,
+    80
+  ],
+  "minecraft:snowball": [
+    4194385,
+    81
+  ],
+  "minecraft:egg": [
+    4194386,
+    82
+  ],
+  "minecraft:painting": [
+    83
+  ],
+  "minecraft:thrown_trident": [
+    12582985,
+    73
+  ],
+  "minecraft:fireball": [
+    4194389,
+    85
+  ],
+  "minecraft:splash_potion": [
+    4194390,
+    86
+  ],
+  "minecraft:ender_pearl": [
+    4194391,
+    87
+  ],
+  "minecraft:leash_knot": [
+    88
+  ],
+  "minecraft:wither_skull": [
+    4194393,
+    89
+  ],
+  "minecraft:wither_skull_dangerous": [
+    4194395,
+    91
+  ],
+  "minecraft:boat": [
+    90
+  ],
+  "minecraft:lightning_bolt": [
+    93
+  ],
+  "minecraft:small_fireball": [
+    4194398,
+    94
+  ],
+  "minecraft:llama_spit": [
+    4194406,
+    102
+  ],
+  "minecraft:area_effect_cloud": [
+    95
+  ],
+  "minecraft:lingering_potion": [
+    4194405,
+    101
+  ],
+  "minecraft:fireworks_rocket": [
+    72
+  ],
+  "minecraft:evocation_fang": [
+    4194407,
+    103
+  ],
+  "minecraft:evocation_illager": [
+    2920,
+    104
+  ],
+  "minecraft:vex": [
+    2921,
+    105
+  ],
+  "minecraft:agent": [
+    312,
+    56
+  ],
+  "minecraft:ice_bomb": [
+    4194410,
+    106
+  ],
+  "minecraft:balloon": [
+    107
+  ],
+  "minecraft:cow": [
+    4875,
+    11
+  ],
+  "minecraft:snow_golem": [
+    789,
+    21
+  ],
+  "minecraft:player": [
+    319,
+    63
+  ],
+  "minecraft:moving_block": [
+    67
+  ]
+}
