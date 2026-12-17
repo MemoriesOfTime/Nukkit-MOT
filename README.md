@@ -23,6 +23,9 @@ Nukkit-MOT is a fork of [Nukkit](https://github.com/CloudburstMC/Nukkit) that pr
 5. Generation of dungeons, caves and other structures
 6. Support for vanilla commands
 7. Support for NetEase clients
+8. World storage formats:
+   - **LevelDB:** Bedrock Edition worlds up to 1.26.70
+   - **Anvil:** Java Edition 1.2.1–26.4 worlds
 
 ## How to install?
 1. Install Java 21 or higher
