@@ -59,6 +59,7 @@ import cn.nukkit.level.*;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.generator.End;
+import cn.nukkit.level.generator.Flat;
 import cn.nukkit.level.generator.populator.type.PopulatorJigsawStructure;
 import cn.nukkit.level.particle.ItemBreakParticle;
 import cn.nukkit.level.particle.PunchBlockParticle;
@@ -590,6 +591,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
      * Default kick message for flying
      */
     private static final String MSG_FLYING_NOT_ENABLED = "Flying is not enabled on this server";
+    private static final String MSG_FLAT_HEIGHT = "This flat world requires Minecraft 1.18 or newer at this location.";
 
     private boolean lockCameraInput;
 
@@ -1507,6 +1509,45 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         }
     }
 
+    private boolean canEnterFlatPosition(Position target) {
+        Level world = target.level != null ? target.level : this.level;
+        if (this.protocol >= ProtocolInfo.v1_18_0 || world == null || !(world.getGenerator() instanceof Flat flat)) {
+            return true;
+        }
+        // 旧客户端收不到负高度区块，但已生成区块可能有玩家搭建的平台。
+        // Older clients cannot see negative sections, but players may have built a platform above them.
+        if (target.y < 1) {
+            return false;
+        }
+        if (flat.supportsLegacyHeight(target.getFloorY())) {
+            return true;
+        }
+        FullChunk chunk = world.getChunk(target.getChunkX(), target.getChunkZ(), false);
+        if (chunk == null || !chunk.isGenerated()) {
+            return false;
+        }
+        for (int y = Math.min(target.getFloorY() - 1, 255); y >= 0; y--) {
+            int[] state = chunk.getBlockState(target.getFloorX() & 15, y, target.getFloorZ() & 15);
+            if (world.isFullBlock(Block.get(state[0], state[1]))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Nullable
+    private Position compatibleSpawn(Position target) {
+        if (canEnterFlatPosition(target)) {
+            return target;
+        }
+        Position fallback = (target.level != null ? target.level : this.level).getSafeSpawn();
+        if (canEnterFlatPosition(fallback)) {
+            return fallback;
+        }
+        this.close(this.getLeaveMessage(), MSG_FLAT_HEIGHT);
+        return null;
+    }
+
     public void checkSpawnBlockPosition() {
         if (this.spawnBlockPosition != null && this.spawnBlockPosition.isValid()) {
             Block spawnBlock = spawnBlockPosition.getLevelBlock();
@@ -1960,6 +2001,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         this.checkSpawnBlockPosition();
         PlayerRespawnEvent respawnEvent = new PlayerRespawnEvent(this, this.level.getSafeSpawn(dead ? this.getSpawn() : this), true);
         this.server.getPluginManager().callEvent(respawnEvent);
+        Position respawnPosition = compatibleSpawn(respawnEvent.getRespawnPosition());
+        if (respawnPosition == null) {
+            return;
+        }
 
         if (dead) {
             if (this.server.isHardcore()) {
@@ -1967,13 +2012,13 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 return;
             }
 
-            this.teleport(respawnEvent.getRespawnPosition(), null);
+            this.teleport(respawnPosition, null);
 
             if (this.protocol < ProtocolInfo.v1_13_0) {
                 RespawnPacket respawnPacket = new RespawnPacket();
-                respawnPacket.x = (float) respawnEvent.getRespawnPosition().x;
-                respawnPacket.y = (float) respawnEvent.getRespawnPosition().y;
-                respawnPacket.z = (float) respawnEvent.getRespawnPosition().z;
+                respawnPacket.x = (float) respawnPosition.x;
+                respawnPacket.y = (float) respawnPosition.y;
+                respawnPacket.z = (float) respawnPosition.z;
                 this.dataPacket(respawnPacket);
             }
 
@@ -1981,7 +2026,6 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             this.foodData.setLevel(20, 20);
             this.sendData(this);
         } else {
-            Position respawnPosition = respawnEvent.getRespawnPosition();
             this.setPosition(respawnPosition);
             this.sendPosition(respawnPosition, yaw, pitch, MovePlayerPacket.MODE_RESET);
             this.forceMovement = this.teleportPosition = Location.fromObject(respawnPosition, respawnPosition.level, yaw, pitch, headYaw);
@@ -2520,7 +2564,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             level = ((Position) pos).getLevel();
         }
         this.spawnPosition = new Position(pos.x, pos.y, pos.z, level);
-        this.sendSpawnPos((int) pos.x, (int) pos.y, (int) pos.z, level.getDimension());
+        this.sendSpawnPos(this.spawnPosition);
     }
 
     /**
@@ -2543,26 +2587,17 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 level = this.level;
             }
             this.spawnBlockPosition = new Position(spawnBlock.x, spawnBlock.y, spawnBlock.z, level);
-            SetSpawnPositionPacket pk = new SetSpawnPositionPacket();
-            pk.spawnType = SetSpawnPositionPacket.TYPE_PLAYER_SPAWN;
-            pk.x = this.spawnBlockPosition.getFloorX();
-            pk.y = this.spawnBlockPosition.getFloorY();
-            pk.z = this.spawnBlockPosition.getFloorZ();
-            pk.dimension = this.spawnBlockPosition.level.getDimension();
-            this.dataPacket(pk);
+            this.sendSpawnPos(this.spawnBlockPosition);
         }
     }
 
-    /**
-     * Internal: Send player spawn position
-     */
-    private void sendSpawnPos(int x, int y, int z, int dimension) {
+    private void sendSpawnPos(Position pos) {
         SetSpawnPositionPacket pk = new SetSpawnPositionPacket();
         pk.spawnType = SetSpawnPositionPacket.TYPE_PLAYER_SPAWN;
-        pk.x = x;
-        pk.y = y;
-        pk.z = z;
-        pk.dimension = dimension;
+        pk.x = pos.getFloorX();
+        pk.y = pos.getFloorY();
+        pk.z = pos.getFloorZ();
+        pk.dimension = pos.level.getDimension();
         this.dataPacket(pk);
     }
 
@@ -4928,6 +4963,15 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             return;
         }
 
+        Position loginPosition = compatibleSpawn(this);
+        if (loginPosition == null) {
+            return;
+        }
+        if (loginPosition != this) {
+            this.setPosition(loginPosition);
+            this.forceMovement = this.teleportPosition = this.getLocation();
+        }
+
         if (this.protocol < ProtocolInfo.v1_2_0) {
             this.completeLegacyLoginSequence();
             return;
@@ -4960,9 +5004,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         startGamePacket.dimension = (byte) (this.level.getDimension() & 0xff);
         startGamePacket.worldGamemode = this.getClientFriendlyGamemode(this.gamemode);
         startGamePacket.difficulty = this.server.getDifficulty();
-        startGamePacket.spawnX = (int) this.x;
-        startGamePacket.spawnY = (int) this.y;
-        startGamePacket.spawnZ = (int) this.z;
+        startGamePacket.spawnX = this.getFloorX();
+        startGamePacket.spawnY = this.getFloorY();
+        startGamePacket.spawnZ = this.getFloorZ();
         startGamePacket.commandsEnabled = this.enableClientCommand;
         startGamePacket.experiments.addAll(this.getExperiments());
         startGamePacket.gameRules = this.getLevel().getGameRules();
@@ -5071,7 +5115,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             }
 
             if (this.protocol >= ProtocolInfo.v1_16_100) {
-                this.sendSpawnPos((int) this.x, (int) this.y, (int) this.z, this.level.getDimension());
+                this.sendSpawnPos(this);
             }
             this.getLevel().sendTime(this);
 
@@ -5167,9 +5211,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         startGamePacket.dimension = (byte) (this.level.getDimension() & 0xff);
         startGamePacket.worldGamemode = this.getClientFriendlyGamemode(this.gamemode);
         startGamePacket.difficulty = this.server.getDifficulty();
-        startGamePacket.spawnX = (int) spawnPosition.x;
-        startGamePacket.spawnY = (int) spawnPosition.y;
-        startGamePacket.spawnZ = (int) spawnPosition.z;
+        startGamePacket.spawnX = spawnPosition.getFloorX();
+        startGamePacket.spawnY = spawnPosition.getFloorY();
+        startGamePacket.spawnZ = spawnPosition.getFloorZ();
         startGamePacket.hasAchievementsDisabled = true;
         startGamePacket.dayCycleStopTime = -1;
         startGamePacket.eduMode = false;
@@ -8435,9 +8479,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             this.namedTag.putString("Level", this.level.getFolderName());
             if (this.spawnPosition != null && this.spawnPosition.getLevel() != null) {
                 this.namedTag.putString("SpawnLevel", this.spawnPosition.getLevel().getFolderName());
-                this.namedTag.putInt("SpawnX", (int) this.spawnPosition.x);
-                this.namedTag.putInt("SpawnY", (int) this.spawnPosition.y);
-                this.namedTag.putInt("SpawnZ", (int) this.spawnPosition.z);
+                this.namedTag.putInt("SpawnX", this.spawnPosition.getFloorX());
+                this.namedTag.putInt("SpawnY", this.spawnPosition.getFloorY());
+                this.namedTag.putInt("SpawnZ", this.spawnPosition.getFloorZ());
             }
 
             if (spawnBlockPosition == null) {
@@ -8781,7 +8825,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         PlayerRespawnEvent playerRespawnEvent = new PlayerRespawnEvent(this, this.getSpawn());
         this.server.getPluginManager().callEvent(playerRespawnEvent);
 
-        Position respawnPos = playerRespawnEvent.getRespawnPosition();
+        Position respawnPos = compatibleSpawn(playerRespawnEvent.getRespawnPosition());
+        if (respawnPos == null) {
+            return;
+        }
 
         this.teleport(respawnPos, null);
 
@@ -9299,6 +9346,15 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         } else {
             this.dataPacket(pk);
         }
+    }
+
+    @ApiStatus.Internal
+    public boolean checkTeleportDestination(Position target) {
+        if (canEnterFlatPosition(target)) {
+            return true;
+        }
+        this.sendMessage(MSG_FLAT_HEIGHT);
+        return false;
     }
 
     @Override

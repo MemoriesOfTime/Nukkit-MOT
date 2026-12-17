@@ -43,6 +43,7 @@ import cn.nukkit.level.format.leveldb.LevelDBProvider;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunkSection;
 import cn.nukkit.level.format.modernanvil.ModernAnvil;
+import cn.nukkit.level.generator.Flat;
 import cn.nukkit.level.generator.Generator;
 import cn.nukkit.level.generator.PopChunkManager;
 import cn.nukkit.level.generator.populator.type.PopulatorJigsawStructure;
@@ -6053,57 +6054,53 @@ public class Level implements ChunkManager, Metadatable {
 
         Vector3 pos = new Vector3(spawn.getFloorX(), (int) Math.floor(spawn.y + 0.1), spawn.getFloorZ());
         FullChunk chunk = this.getChunk((int) pos.x >> 4, (int) pos.z >> 4, false);
+        double y = chunk != null && chunk.isGenerated() ? findSafeSpawnY(chunk, pos) : pos.y + 0.1;
+        return new Position(pos.x + 0.5, y, pos.z + 0.5, this);
+    }
+
+    private double findSafeSpawnY(FullChunk chunk, Vector3 pos) {
         int x = (int) pos.x & 0x0f;
         int z = (int) pos.z & 0x0f;
-        if (chunk != null && chunk.isGenerated()) {
-            int minY = this.getMinBlockY();
-            int maxY = this.getMaxBlockY();
-            int y = NukkitMath.clamp((int) pos.y, minY + 1, maxY - 1);
-            boolean foundGround = false;
-            boolean wasAir = chunk.getBlockId(x, y - 1, z) == 0;
-            for (; y > minY; --y) {
-                int[] b = chunk.getBlockState(x, y, z);
-                Block block = Block.get(b[0], b[1]);
-                if (this.isFullBlock(block)) {
-                    if (wasAir) {
-                        y++;
-                        foundGround = true;
-                        break;
-                    }
-                } else {
-                    wasAir = true;
-                }
-            }
-
-            if (!foundGround && y == minY) {
-                int[] b = chunk.getBlockState(x, y, z);
-                Block block = Block.get(b[0], b[1]);
-                if (this.isFullBlock(block)) {
-                    y++;
-                    foundGround = true;
-                }
-            }
-
-            if (foundGround) {
-                for (; y >= minY && y < maxY; y++) {
-                    int[] b = chunk.getBlockState(x, y + 1, z);
-                    Block block = Block.get(b[0], b[1]);
-                    if (!this.isFullBlock(block)) {
-                        b = chunk.getBlockState(x, y, z);
-                        block = Block.get(b[0], b[1]);
-                        if (!this.isFullBlock(block)) {
-                            return new Position(pos.x + 0.5, y + 0.51, pos.z + 0.5, this);
-                        }
-                    } else {
-                        ++y;
-                    }
-                }
-
-                pos.y = y;
+        int minY = this.getMinBlockY();
+        int maxY = this.getMaxBlockY();
+        int groundY = NukkitMath.clamp((int) pos.y, minY + 1, maxY);
+        // 下界顶层的单格空隙会让向上搜索穿过基岩，需先找到两格净空。
+        // A one-block gap would push the upward search through the Nether roof.
+        boolean belowRoof = groundY >= maxY - 1 && this.isNether();
+        int requiredClearance = belowRoof ? 2 : 1;
+        int clearance = 0;
+        if (!belowRoof && (groundY == maxY || chunk.getBlockId(x, groundY - 1, z) == Block.AIR)) {
+            clearance = 1;
+        }
+        for (; groundY >= minY; --groundY) {
+            if (!blocksSpawn(chunk.getBlockState(x, groundY, z))) {
+                clearance++;
+            } else if (clearance >= requiredClearance || groundY == minY) {
+                break;
+            } else {
+                clearance = 0;
             }
         }
+        if (groundY < minY) {
+            return pos.y + 0.1;
+        }
 
-        return new Position(pos.x + 0.5, pos.y + 0.1, pos.z + 0.5, this);
+        // maxY 是最高方块坐标，玩家可站在其上方，无需读取越界方块。
+        // Players can stand above the highest block without reading past the chunk.
+        int feetY = groundY + 1;
+        for (int y = feetY; y <= maxY && y <= feetY + 1; y++) {
+            if (blocksSpawn(chunk.getBlockState(x, y, z))) {
+                feetY = y + 1;
+            }
+        }
+        return feetY + 0.51;
+    }
+
+    private boolean blocksSpawn(int[] state) {
+        Block block = Block.get(state[0], state[1]);
+        // 水世界的整列水下都没有可呼吸的空间。
+        // Water World has no air pocket between the seabed and the surface.
+        return isFullBlock(block) || (block.isWater() && getGenerator() instanceof Flat);
     }
 
     public int getTime() {

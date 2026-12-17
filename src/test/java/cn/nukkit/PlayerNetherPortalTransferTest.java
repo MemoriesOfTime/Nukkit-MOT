@@ -320,6 +320,7 @@ class PlayerNetherPortalTransferTest {
                     player.level = to.level;
                     return true;
                 });
+        doCallRealMethod().when(player).checkTeleportDestination(any(Position.class));
         doCallRealMethod().when(player).teleport(any(Location.class), nullable(TeleportCause.class));
         doCallRealMethod().when(player).teleportImmediate(any(Location.class), nullable(TeleportCause.class));
     }
