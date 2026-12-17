@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
 import java.io.ByteArrayInputStream;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.nio.ByteOrder;
 import java.util.List;
@@ -48,6 +49,30 @@ public class AnvilAsyncChunkSupportTest {
         Field field = BaseLevelProvider.class.getDeclaredField(name);
         field.setAccessible(true);
         field.set(target, value);
+    }
+
+    @Test
+    public void cachedReferenceTracksChunkIdentityAcrossUnloadAndCloning() throws Exception {
+        ThreadLocal<WeakReference<BaseFullChunk>> last = new ThreadLocal<>();
+        setField(this.anvil, "lastChunk", last);
+        long key = Level.chunkHash(3, 5);
+        Chunk original = Chunk.getEmptyChunk(3, 5);
+        this.chunks.put(key, original);
+        Assertions.assertSame(original, this.anvil.getLoadedChunk(key));
+        WeakReference<BaseFullChunk> ref = last.get();
+        Assertions.assertSame(original, ref.get());
+        Assertions.assertNull(this.anvil.getLoadedChunk(0, 0));
+        Assertions.assertSame(original, this.anvil.getChunk(3, 5, false));
+        Assertions.assertSame(ref, last.get());
+
+        for (Chunk replacement : List.of(original.clone(), original.cloneForChunkSending())) {
+            Assertions.assertTrue(this.anvil.unloadChunk(3, 5, false));
+            Assertions.assertNull(last.get());
+            this.chunks.put(key, replacement);
+            Assertions.assertSame(replacement, this.anvil.getLoadedChunk(3, 5));
+            Assertions.assertSame(replacement, last.get().get());
+            Assertions.assertSame(replacement, this.anvil.getLoadedChunk(key));
+        }
     }
 
     @Test

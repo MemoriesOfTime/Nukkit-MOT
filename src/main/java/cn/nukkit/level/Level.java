@@ -3756,6 +3756,15 @@ public class Level implements ChunkManager, Metadatable {
     private static final Entity[] EMPTY_ENTITY_ARR = new Entity[0];
     private static final Entity[] ENTITY_BUFFER = new Entity[512];
 
+    private static Iterator<Entity> entityScanIterator(Map<Long, Entity> entities) {
+        Iterator<Entity> iterator = BaseFullChunk.nativeEntityScanIterator(entities);
+        if (iterator != null) return iterator;
+        if (entities instanceof EntityPresenceIndex index && !index.hasAnyEntities()) {
+            return Collections.emptyIterator();
+        }
+        return entities.values().iterator();
+    }
+
     public Entity[] getNearbyEntities(AxisAlignedBB bb, Entity entity, boolean loadChunks) {
         return getNearbyEntities(bb, entity, loadChunks, false);
     }
@@ -3775,11 +3784,9 @@ public class Level implements ChunkManager, Metadatable {
             try {
                 for (int x = minX; x <= maxX; ++x) {
                     for (int z = minZ; z <= maxZ; ++z) {
-                        Map<Long, Entity> chunkEntities = this.getChunkEntities(x, z, loadChunks);
-                        if (chunkEntities instanceof EntityPresenceIndex indexed && !indexed.hasAnyEntities()) {
-                            continue;
-                        }
-                        for (Entity ent : chunkEntities.values()) {
+                        Iterator<Entity> entities = entityScanIterator(this.getChunkEntities(x, z, loadChunks));
+                        while (entities.hasNext()) {
+                            Entity ent = entities.next();
                             if (ent != entity && ent.boundingBox.intersectsWith(bb)) {
                                 if (index < ENTITY_BUFFER.length) {
                                     ENTITY_BUFFER[index] = ent;
@@ -3917,12 +3924,7 @@ public class Level implements ChunkManager, Metadatable {
         int count = 0;
         for (int x = minX; x <= maxX; ++x) {
             for (int z = minZ; z <= maxZ; ++z) {
-                Map<Long, Entity> chunkEntities = this.getChunkEntities(x, z, false);
-                if (chunkEntities instanceof EntityPresenceIndex indexed && !indexed.hasRideableEntities()) {
-                    continue;
-                }
-                Iterator<Entity> entities = BaseFullChunk.nativeEntityScanIterator(chunkEntities);
-                if (entities == null) entities = chunkEntities.values().iterator();
+                Iterator<Entity> entities = BaseFullChunk.rideableCandidates(this.getChunkEntities(x, z, false));
                 while (entities.hasNext()) {
                     Entity ent = entities.next();
                     if (ent != entity && ent instanceof EntityRideable && !ent.closed && ent.isAlive()

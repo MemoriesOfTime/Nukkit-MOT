@@ -29,6 +29,7 @@ final class PickupEntityIndex extends AbstractMap<Long, Entity> implements Concu
     private final Long2ObjectNonBlockingMap<Entity> backing;
     private final AtomicLong delegatedRevision;
     private final boolean cacheable;
+    private final Long2ObjectNonBlockingMap<Entity>.ValueIndex rideables;
     private final AtomicInteger writers = new AtomicInteger();
     private record Presence(long revision, int kinds) { }
 
@@ -49,6 +50,7 @@ final class PickupEntityIndex extends AbstractMap<Long, Entity> implements Concu
             this.cacheable = false;
             this.delegatedRevision = new AtomicLong(1);
         }
+        this.rideables = cacheable ? backing.new ValueIndex(EntityRideable.class) : null;
     }
 
     Long2ObjectNonBlockingMap<Entity> backing() {
@@ -100,16 +102,28 @@ final class PickupEntityIndex extends AbstractMap<Long, Entity> implements Concu
     }
 
     void scheduleUpdates() {
-        if (hasAnyEntities()) {
-            for (Entity entity : backing.values()) {
-                entity.scheduleUpdate();
-            }
+        if (!hasAnyEntities()) return;
+        if (delegatedRevision == null) {
+            backing.values().forEach(Entity::scheduleUpdate);
+        } else {
+            for (Entity entity : backing.values()) entity.scheduleUpdate();
         }
     }
 
     Iterator<Entity> readOnlyNativeIterator() {
-        if (backing.getClass() != Long2ObjectNonBlockingMap.class) return null;
-        return hasAnyEntities() ? backing.readOnlyValueIterator() : Collections.emptyIterator();
+        if (delegatedRevision != null) return null;
+        Presence present = cached;
+        long stamp = backing.getModificationVersion();
+        if (present != null && present.kinds == 0 && present.revision == stamp) return Collections.emptyIterator();
+        Iterator<Entity> entities = backing.readOnlyValueIterator();
+        if (!entities.hasNext() && cacheable && stamp != 0 && stableVersion() == stamp) {
+            cached = new Presence(stamp, 0);
+        }
+        return entities;
+    }
+
+    Iterator<Entity> rideableCandidates() {
+        return rideables == null ? values().iterator() : rideables.candidates();
     }
 
     private boolean hasKind(int mask) {
@@ -135,15 +149,37 @@ final class PickupEntityIndex extends AbstractMap<Long, Entity> implements Concu
     }
 
     private void beginWrite() {
-        writers.incrementAndGet();
+        // 原生映射已经跟踪单次写入，包括直接修改底层映射的情况。
+        if (delegatedRevision != null) writers.incrementAndGet();
     }
 
     private void endWrite() {
-        if (delegatedRevision != null) delegatedRevision.incrementAndGet();
+        if (delegatedRevision != null) {
+            delegatedRevision.incrementAndGet();
+            writers.decrementAndGet();
+        }
         // Release snapshots holding departing players even if nobody searches this chunk again.
         Players players = cachedPlayers;
         if (players != null && !players.values.isEmpty()) cachedPlayers = null;
-        writers.decrementAndGet();
+    }
+
+    void addEntity(Entity entity) {
+        long id = entity.getId();
+        if (delegatedRevision != null) {
+            put(id, entity);
+            return;
+        }
+        try { backing.put(id, entity); }
+        finally { endWrite(); }
+    }
+
+    void removeEntity(long id) {
+        if (delegatedRevision != null) {
+            remove(id);
+            return;
+        }
+        try { backing.remove(id); }
+        finally { endWrite(); }
     }
 
     @Override
@@ -177,9 +213,14 @@ final class PickupEntityIndex extends AbstractMap<Long, Entity> implements Concu
 
     @Override
     public void putAll(Map<? extends Long, ? extends Entity> map) {
-        beginWrite();
+        // 遍历来源映射时插件可能重入，此时底层尚未开始单次写入。
+        // Source iteration may call back into the index between individual native writes.
+        writers.incrementAndGet();
         try { backing.putAll(map); }
-        finally { endWrite(); }
+        finally {
+            if (delegatedRevision == null) writers.decrementAndGet();
+            endWrite();
+        }
     }
 
     @Override

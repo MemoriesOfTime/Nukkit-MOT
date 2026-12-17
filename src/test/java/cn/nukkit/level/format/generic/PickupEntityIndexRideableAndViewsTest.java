@@ -165,6 +165,15 @@ class PickupEntityIndexRideableAndViewsTest {
         };
         when(first.getLevel()).thenReturn(level);
         level.addEntity(first);
+        for (int i = 0; i < 3; i++) {
+            assertArrayEquals(new Entity[]{first, prefetched, customFirst, customSecond}, level.getNearbyRideables(box, null));
+        }
+        prefetched.boundingBox = new SimpleAxisAlignedBB(1, 64, 1, 2, 65, 2);
+        assertArrayEquals(new Entity[]{first, customFirst, customSecond}, level.getNearbyRideables(box, null));
+        prefetched.boundingBox = box;
+        prefetched.closed = true;
+        assertArrayEquals(new Entity[]{first, customFirst, customSecond}, level.getNearbyRideables(box, null));
+        prefetched.closed = false;
         when(first.isAlive()).thenAnswer(call -> {
             nativeChunk.getEntities().remove(42L);
             return true;

@@ -28,8 +28,10 @@ import cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntArrayFIFOQueue;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
+import org.jetbrains.annotations.ApiStatus;
 
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -47,6 +49,8 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
     protected Long2ObjectNonBlockingMap<Entity> entities;
 
     private volatile PickupEntityIndex pickupEntityIndex;
+
+    private transient volatile WeakReference<BaseFullChunk> lookupReference;
 
     protected Long2ObjectNonBlockingMap<BlockEntity> tiles;
 
@@ -162,12 +166,24 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
 
     protected Map<GameVersion, BatchPacket> chunkPackets;
 
+    // 跨区块扫描时复用弱引用，避免线程缓存延长区块的生命周期。
+    // Reuse the reference across lookups without keeping chunks alive in thread-local caches.
+    final WeakReference<BaseFullChunk> lookupReference() {
+        WeakReference<BaseFullChunk> ref = lookupReference;
+        if (ref == null) {
+            ref = new WeakReference<>(this);
+            lookupReference = ref;
+        }
+        return ref;
+    }
+
     @Override
     public BaseFullChunk clone() {
         if (this.entities != null) this.entityIndex();
         BaseFullChunk chunk;
         try {
             chunk = (BaseFullChunk) super.clone();
+            chunk.lookupReference = null;
         } catch (CloneNotSupportedException e) {
             return null;
         }
@@ -224,6 +240,7 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
         BaseFullChunk chunk;
         try {
             chunk = (BaseFullChunk)super.clone();
+            chunk.lookupReference = null;
         } catch (CloneNotSupportedException e) {
             return null;
         }
@@ -769,7 +786,7 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
         if (this.entities == null) {
             this.entities = new Long2ObjectNonBlockingMap<>();
         }
-        this.entityIndex().put(entity.getId(), entity);
+        this.entityIndex().addEntity(entity);
         if (!(entity instanceof Player) && this.isInit) {
             this.setChanged();
         }
@@ -778,7 +795,7 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
     @Override
     public void removeEntity(Entity entity) {
         if (this.entities != null) {
-            this.entityIndex().remove(entity.getId());
+            this.entityIndex().removeEntity(entity.getId());
             if (!(entity instanceof Player) && this.isInit) {
                 this.setChanged();
             }
@@ -869,6 +886,20 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
     /** Returns a read-only iterator for native entity maps, or null for alternate maps. */
     public static Iterator<Entity> nativeEntityScanIterator(Map<Long, Entity> entities) {
         return entities instanceof PickupEntityIndex index ? index.readOnlyNativeIterator() : null;
+    }
+
+    /**
+     * 调用方仍需在遍历时检查骑乘类型和实体状态。
+     * <p>
+     * Callers must still check rideability and live entity state during traversal.
+     */
+    @ApiStatus.Internal
+    public static Iterator<Entity> rideableCandidates(Map<Long, Entity> entities) {
+        if (entities instanceof PickupEntityIndex index) return index.rideableCandidates();
+        if (entities instanceof EntityPresenceIndex index && !index.hasRideableEntities()) {
+            return Collections.emptyIterator();
+        }
+        return entities.values().iterator();
     }
 
     private PickupEntityIndex entityIndex() {

@@ -210,6 +210,94 @@ class PickupEntityIndexTest {
     }
 
     @Test
+    void chunkWritesRespectBoxedOverridesOfDelegatedMaps() {
+        TestChunk chunk = new TestChunk();
+        Map<Long, Entity> store = new LinkedHashMap<>();
+        chunk.entities = new Long2ObjectNonBlockingMap<>() {
+            @Override public Entity put(Long id, Entity entity) { return store.put(id, entity); }
+            @Override public Entity remove(Object id) { return store.remove(id); }
+            @Override public Collection<Entity> values() { return store.values(); }
+            @Override public int size() { return store.size(); }
+        };
+        Entity rideable = mock(Entity.class, withSettings().extraInterfaces(EntityRideable.class));
+        when(rideable.getId()).thenReturn(200L);
+        chunk.addEntity(rideable);
+        assertSame(rideable, store.get(200L));
+        assertSame(rideable, BaseFullChunk.rideableCandidates(chunk.getEntities()).next());
+        BaseFullChunk.scheduleEntityUpdates(chunk);
+        verify(rideable).scheduleUpdate();
+        chunk.removeEntity(rideable);
+        assertTrue(store.isEmpty());
+        assertFalse(BaseFullChunk.rideableCandidates(chunk.getEntities()).hasNext());
+    }
+
+    @Test
+    void rideableSlotsFollowDirectWritesMutableViewsAndRehashes() {
+        TestChunk chunk = new TestChunk();
+        chunk.replaceBacking(Map.of());
+        Map<Long, Entity> view = chunk.getEntities();
+        Entity mob = mock(Entity.class);
+        Entity first = mock(Entity.class, withSettings().extraInterfaces(EntityRideable.class));
+        Entity last = mock(Entity.class, withSettings().extraInterfaces(EntityRideable.class));
+        view.put(0L, mob);
+        assertFalse(BaseFullChunk.rideableCandidates(view).hasNext());
+        chunk.entities.replace(0L, first);
+        view.put(-1L, last);
+        assertRideableOrder(view);
+        for (long i = 1; i < 200; i++) view.put(i, i % 17 == 0 ? first : mob);
+        assertRideableOrder(view);
+        view.entrySet().iterator().next().setValue(mob);
+        view.values().removeIf(entity -> entity == last);
+        assertRideableOrder(view);
+        chunk.entities.clear(true);
+        assertFalse(BaseFullChunk.rideableCandidates(view).hasNext());
+        chunk.entities.put(42L, last);
+        assertRideableOrder(view);
+    }
+
+    private static void assertRideableOrder(Map<Long, Entity> view) {
+        List<Entity> expected = view.values().stream().filter(EntityRideable.class::isInstance).toList();
+        List<Entity> cold = new ArrayList<>();
+        BaseFullChunk.rideableCandidates(view).forEachRemaining(entity -> {
+            if (entity instanceof EntityRideable) cold.add(entity);
+        });
+        assertEquals(expected, cold);
+        for (int i = 0; i < 2; i++) {
+            Iterator<Entity> candidates = BaseFullChunk.rideableCandidates(view);
+            for (Entity entity : expected) assertSame(entity, candidates.next());
+            assertFalse(candidates.hasNext());
+            assertThrows(NoSuchElementException.class, candidates::next);
+            assertThrows(UnsupportedOperationException.class, candidates::remove);
+        }
+    }
+
+    @Test
+    void cachedScanResumesAtPrefetchedEntryAfterPluginMutation() {
+        PickupEntityIndex index = new PickupEntityIndex(new Long2ObjectNonBlockingMap<>());
+        Entity mob = mock(Entity.class);
+        Entity first = mock(Entity.class, withSettings().extraInterfaces(EntityRideable.class));
+        Entity removed = mock(Entity.class, withSettings().extraInterfaces(EntityRideable.class));
+        Entity added = mock(Entity.class, withSettings().extraInterfaces(EntityRideable.class));
+        index.put(0L, first);
+        index.put(1L, mob);
+        index.put(2L, removed);
+        index.put(3L, mob);
+        assertRideableOrder(index);
+
+        Iterator<Entity> candidates = BaseFullChunk.rideableCandidates(index);
+        assertTrue(candidates.hasNext());
+        assertTrue(candidates.hasNext());
+        assertSame(first, candidates.next());
+        index.remove(1L);
+        index.remove(2L);
+        index.replace(3L, added);
+        assertSame(mob, candidates.next());
+        assertSame(added, candidates.next());
+        assertFalse(candidates.hasNext());
+        assertRideableOrder(index);
+    }
+
+    @Test
     void delegatedWriteThatFinishesDuringPlayerScanRequiresFullQuery() {
         class SnapshotMap extends Long2ObjectNonBlockingMap<Entity> {
             final Map<Long, Entity> store = new LinkedHashMap<>();
