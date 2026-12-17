@@ -505,6 +505,22 @@ public class BinaryStream {
 
     public void putSkin(GameVersion gameVersion, Skin skin) {
         int protocol = gameVersion.getProtocol();
+        if (protocol < ProtocolInfo.v1_2_0) {
+            boolean useSteve = skin.isPersona();
+            if (!useSteve) {
+                int skinLen = skin.getSkinData().data.length;
+                useSteve = skinLen != Skin.SINGLE_SKIN_SIZE && skinLen != Skin.DOUBLE_SKIN_SIZE;
+            }
+            if (useSteve) {
+                this.putString("Standard_Steve");
+                this.putByteArray(steveSkinDecoded != null ? steveSkinDecoded : (steveSkinDecoded = Base64.getDecoder().decode(Skin.STEVE_SKIN)));
+            } else {
+                this.putString(skin.isSlim() ? "Standard_CustomSlim" : "Standard_Custom");
+                this.putByteArray(skin.getSkinData().data);
+            }
+            return;
+        }
+
         this.putString(skin.getSkinId());
 
         if (protocol < ProtocolInfo.v1_13_0) {
@@ -524,7 +540,7 @@ public class BinaryStream {
                 if (protocol >= ProtocolInfo.v1_2_13) {
                     this.putByteArray(skin.getCapeData().data);
                 }
-                this.putString(skin.isLegacySlim ? "geometry.humanoid.customSlim" : "geometry.humanoid.custom");
+                this.putString(skin.isSlim() ? "geometry.humanoid.customSlim" : "geometry.humanoid.custom");
                 this.putString(skin.getGeometryData());
             }
         } else {
@@ -556,7 +572,11 @@ public class BinaryStream {
             }
 
             this.putImage(skin.getCapeData());
-            this.putString(skin.getGeometryData());
+            String geometryData = skin.getGeometryData();
+            if (protocol >= ProtocolInfo.v1_26_30 && skin.isLegacyGeometry()) {
+                geometryData = Skin.STEVE_GEOMETRY;
+            }
+            this.putString(geometryData);
             if (protocol >= ProtocolInfo.v1_17_30) {
                 this.putString(skin.getGeometryDataEngineVersion());
             }
@@ -571,10 +591,10 @@ public class BinaryStream {
             if (protocol >= ProtocolInfo.v1_14_60) {
                 boolean v2168 = protocol >= ProtocolInfo.v1_26_40;
                 if (v2168) {
-                    this.putByte((byte) ("wide".equalsIgnoreCase(skin.getArmSize()) ? 1 : 0));
+                    this.putByte((byte) (skin.isSlim() ? 0 : 1));
                     this.putLInt(skinColorToInt(skin.getSkinColor()));
                 } else {
-                    this.putString(skin.getArmSize());
+                    this.putString(skin.isSlim() ? "slim" : "wide");
                     this.putString(skin.getSkinColor());
                 }
 
