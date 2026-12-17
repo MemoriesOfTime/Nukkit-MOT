@@ -1351,7 +1351,7 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
     @Override
     public int getBlockDataAt(int x, int y, int z, int layer) {
         if (x >> 4 == this.x && z >> 4 == this.z) {
-            return getBlockIdAt(x & 15, y, z & 15, layer);
+            return getBlockData(x & 15, y, z & 15, layer);
         }
         return 0;
     }

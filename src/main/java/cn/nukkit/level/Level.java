@@ -1798,18 +1798,18 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     public void sendBlocks(Player[] target, Vector3[] blocks) {
-        this.sendBlocks(target, blocks, UpdateBlockPacket.FLAG_NONE, 0);
-        this.sendBlocks(target, blocks, UpdateBlockPacket.FLAG_NONE, 1);
+        this.sendBlocks(target, blocks, UpdateBlockPacket.FLAG_NONE, BlockLayer.NORMAL);
+        this.sendBlocks(target, blocks, UpdateBlockPacket.FLAG_NONE, BlockLayer.WATERLOGGED);
     }
 
     public void sendBlocks(Player[] target, Vector3[] blocks, int flags) {
-        this.sendBlocks(target, blocks, flags, 0);
-        this.sendBlocks(target, blocks, flags, 1);
+        this.sendBlocks(target, blocks, flags, BlockLayer.NORMAL);
+        this.sendBlocks(target, blocks, flags, BlockLayer.WATERLOGGED);
     }
 
     public void sendBlocks(Player[] target, Vector3[] blocks, int flags, boolean optimizeRebuilds) {
-        this.sendBlocks(target, blocks, flags, 0, optimizeRebuilds);
-        this.sendBlocks(target, blocks, flags, 1, optimizeRebuilds);
+        this.sendBlocks(target, blocks, flags, BlockLayer.NORMAL, optimizeRebuilds);
+        this.sendBlocks(target, blocks, flags, BlockLayer.WATERLOGGED, optimizeRebuilds);
     }
 
     public void sendBlocks(Player[] target, Vector3[] blocks, int flags, int dataLayer) {
@@ -1818,6 +1818,14 @@ public class Level implements ChunkManager, Metadatable {
 
     public void sendBlocks(Player[] target, Vector3[] blocks, int flags, int dataLayer, boolean optimizeRebuilds) {
         this.sendBlocks(target, blocks, flags, dataLayer, optimizeRebuilds, null);
+    }
+
+    public void sendBlocks(Player[] target, Vector3[] blocks, int flags, BlockLayer layer) {
+        this.sendBlocks(target, blocks, flags, layer.ordinal());
+    }
+
+    public void sendBlocks(Player[] target, Vector3[] blocks, int flags, BlockLayer layer, boolean optimizeRebuilds) {
+        this.sendBlocks(target, blocks, flags, layer.ordinal(), optimizeRebuilds);
     }
 
     private void sendBlocks(Player[] target, Vector3[] blocks, int flags, int dataLayer,
@@ -2146,8 +2154,12 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     public void updateAround(Vector3 pos) {
-        updateAround(pos, 0);
-        updateAround(pos, 1);
+        updateAround(pos, BlockLayer.NORMAL);
+        updateAround(pos, BlockLayer.WATERLOGGED);
+    }
+
+    public void updateAround(Vector3 pos, BlockLayer layer) {
+        this.updateAround(pos, layer.ordinal());
     }
 
     public void updateAround(Vector3 pos, int layer) {
@@ -2157,7 +2169,7 @@ public class Level implements ChunkManager, Metadatable {
             // Layer 1 only holds waterlogging and is air almost everywhere. Updating that air
             // fires a BlockUpdateEvent and a no-op onUpdate, so skip it. If water reaches the
             // cell before the queue is drained, the setBlock that puts it there updates it.
-            if (layer == 1 && side.getId() == Block.AIR) {
+            if (layer == BlockLayer.WATERLOGGED.ordinal() && side.getId() == Block.AIR) {
                 continue;
             }
             this.queueNormalUpdate(new QueuedUpdate(side, face));
@@ -2208,6 +2220,10 @@ public class Level implements ChunkManager, Metadatable {
         if (!ev.isCancelled()) {
             normalUpdateQueue.add(ev.getBlock());
         }*/
+    }
+
+    public void updateAround(int x, int y, int z, BlockLayer layer) {
+        updateAround(new Vector3(x, y, z), layer.ordinal());
     }
 
     public void scheduleUpdate(Block pos, int delay) {
@@ -2550,6 +2566,14 @@ public class Level implements ChunkManager, Metadatable {
         return this.getFullBlock(null, x, y, z, layer);
     }
 
+    public int getFullBlock(int x, int y, int z, BlockLayer layer) {
+        return this.getFullBlock(x, y, z, layer.ordinal());
+    }
+
+    public int getFullBlock(FullChunk fullChunk, int x, int y, int z, BlockLayer layer) {
+        return this.getFullBlock(fullChunk, x, y, z, layer.ordinal());
+    }
+
     public int getFullBlock(FullChunk fullChunk, int x, int y, int z, int layer) {
         if (!isYInRange(y)) {
             return 0;
@@ -2567,13 +2591,26 @@ public class Level implements ChunkManager, Metadatable {
         return this.getBlockRuntimeId(GameVersion.getLastVersion(), x, y, z, layer);
     }
 
+    public int getBlockRuntimeId(int x, int y, int z, BlockLayer layer) {
+        return this.getBlockRuntimeId(x, y, z, layer.ordinal());
+    }
+
     @Deprecated
     public int getBlockRuntimeId(int protocolId, int x, int y, int z, int layer) {
         return this.getBlockRuntimeId(GameVersion.byProtocol(protocolId, Server.getInstance().onlyNetEaseMode), x, y, z, layer);
     }
 
+    @Deprecated
+    public int getBlockRuntimeId(int protocolId, int x, int y, int z, BlockLayer layer) {
+        return this.getBlockRuntimeId(protocolId, x, y, z, layer.ordinal());
+    }
+
     public int getBlockRuntimeId(GameVersion protocolId, int x, int y, int z, int layer) {
         return this.getChunk(x >> 4, z >> 4, false).getBlockRuntimeId(protocolId, x & 0x0f, y, z & 0x0f, layer);
+    }
+
+    public int getBlockRuntimeId(GameVersion protocolId, int x, int y, int z, BlockLayer layer) {
+        return this.getBlockRuntimeId(protocolId, x, y, z, layer.ordinal());
     }
 
     public Set<Block> getBlockAround(@NotNull Vector3 pos) {
@@ -2588,6 +2625,10 @@ public class Level implements ChunkManager, Metadatable {
             around.add(side);
         }
         return around;
+    }
+
+    public Set<Block> getBlockAround(@NotNull Vector3 pos, BlockLayer layer) {
+        return this.getBlockAround(pos, layer.ordinal());
     }
 
     public Block getBlock(Vector3 pos) {
@@ -2622,6 +2663,10 @@ public class Level implements ChunkManager, Metadatable {
         return getBlock(x, y, z, layer, true);
     }
 
+    public Block getBlock(int x, int y, int z, BlockLayer layer) {
+        return this.getBlock(x, y, z, layer.ordinal());
+    }
+
     public Block getBlock(int x, int y, int z, boolean load) {
         return getBlock(x, y, z, 0, load);
     }
@@ -2630,8 +2675,16 @@ public class Level implements ChunkManager, Metadatable {
         return this.getBlock(null, x, y, z, layer, load);
     }
 
+    public Block getBlock(int x, int y, int z, BlockLayer layer, boolean load) {
+        return this.getBlock(x, y, z, layer.ordinal(), load);
+    }
+
     public Block getBlock(FullChunk chunk, int x, int y, int z, boolean load) {
         return this.getBlock(chunk, x, y, z, BlockLayer.NORMAL.ordinal(), load);
+    }
+
+    public Block getBlock(FullChunk chunk, int x, int y, int z, BlockLayer layer, boolean load) {
+        return this.getBlock(chunk, x, y, z, layer.ordinal(), load);
     }
 
     public Block getBlock(FullChunk chunk, int x, int y, int z, int layer, boolean load) {
@@ -2933,7 +2986,7 @@ public class Level implements ChunkManager, Metadatable {
                 }
                 block = ev.getBlock();
                 block.onUpdate(BLOCK_UPDATE_NORMAL);
-                block.getLevelBlockAtLayer(layer == 0 ? 1 : 0).onUpdate(BLOCK_UPDATE_NORMAL);
+                block.getLevelBlock(layer == 0 ? BlockLayer.WATERLOGGED : BlockLayer.NORMAL).onUpdate(BLOCK_UPDATE_NORMAL);
                 if (block.isTransparent()) {
                     this.antiXrayOnBlockChange(null, block, 1);
                 }
@@ -3441,13 +3494,13 @@ public class Level implements ChunkManager, Metadatable {
                 }
             } else {
                 if (item.getId() == ItemID.BUCKET && ItemBucket.getDamageByTarget(item.getDamage()) == BlockID.WATER) {
-                    player.getLevel().sendBlocks(new Player[]{player}, new Block[]{Block.get(Block.AIR, 0, target.getLevelBlockAtLayer(1))}, UpdateBlockPacket.FLAG_ALL_PRIORITY, 1);
+                    player.getLevel().sendBlocks(new Player[]{player}, new Block[]{Block.get(Block.AIR, 0, target.getLevelBlock(BlockLayer.WATERLOGGED))}, UpdateBlockPacket.FLAG_ALL_PRIORITY, BlockLayer.WATERLOGGED);
                 }
                 return null;
             }
 
             if (item.getId() == ItemID.BUCKET && ItemBucket.getDamageByTarget(item.getDamage()) == BlockID.WATER) {
-                player.getLevel().sendBlocks(new Player[]{player}, new Block[]{target.getLevelBlockAtLayer(1)}, UpdateBlockPacket.FLAG_ALL_PRIORITY, 1);
+                player.getLevel().sendBlocks(new Player[]{player}, new Block[]{target.getLevelBlock(BlockLayer.WATERLOGGED)}, UpdateBlockPacket.FLAG_ALL_PRIORITY, BlockLayer.WATERLOGGED);
             }
         } else if (target.canBeActivated()) {
             int damageBefore = item.getDamage();
@@ -3605,15 +3658,15 @@ public class Level implements ChunkManager, Metadatable {
             }
         }
 
-        if (hand.getWaterloggingType() == Block.WaterloggingType.NO_WATERLOGGING && hand.canBeFlowedInto() && (block instanceof BlockLiquid || block.getLevelBlockAtLayer(1) instanceof BlockLiquid)) {
+        if (hand.getWaterloggingType() == Block.WaterloggingType.NO_WATERLOGGING && hand.canBeFlowedInto() && (block instanceof BlockLiquid || block.getLevelBlock(BlockLayer.WATERLOGGED) instanceof BlockLiquid)) {
             return null;
         }
 
         boolean liquidMoved = false;
         if ((block instanceof BlockLiquid) && ((BlockLiquid) block).usesWaterLogging()) {
             liquidMoved = true;
-            this.setBlock(block, 1, block, false, false);
-            this.setBlock(block, 0, Block.get(BlockID.AIR), false, false);
+            this.setBlock(block, BlockLayer.WATERLOGGED, block, false, false);
+            this.setBlock(block, BlockLayer.NORMAL, Block.get(BlockID.AIR), false, false);
             this.scheduleUpdate(block, 1);
         }
 
@@ -3624,8 +3677,8 @@ public class Level implements ChunkManager, Metadatable {
         }
         if (!placed) {
             if (liquidMoved) {
-                this.setBlock(block, 0, block, false, false);
-                this.setBlock(block, 1, Block.get(BlockID.AIR), false, false);
+                this.setBlock(block, BlockLayer.NORMAL, block, false, false);
+                this.setBlock(block, BlockLayer.WATERLOGGED, Block.get(BlockID.AIR), false, false);
             }
             return null;
         }
@@ -4049,6 +4102,10 @@ public class Level implements ChunkManager, Metadatable {
 
     public int getBlockIdAt(FullChunk chunk, int x, int y, int z) {
         return this.getBlockIdAt(chunk, x, y, z, 0);
+    }
+
+    public int getBlockIdAt(FullChunk chunk, int x, int y, int z, BlockLayer layer) {
+        return this.getBlockIdAt(chunk, x, y, z, layer.ordinal());
     }
 
     public int getBlockIdAt(FullChunk chunk, int x, int y, int z, int layer) {
@@ -4482,7 +4539,7 @@ public class Level implements ChunkManager, Metadatable {
             color = darker(color, 1 - (-deltaY) / (192 * 3));
         }
 
-        if ((block.getSide(BlockFace.UP) instanceof BlockWater || block.getSideAtLayer(1, BlockFace.UP) instanceof BlockWater)) {
+        if ((block.getSide(BlockFace.UP) instanceof BlockWater || block.getSideAtLayer(BlockLayer.WATERLOGGED, BlockFace.UP) instanceof BlockWater)) {
             int r1 = color.getRed();
             int g1 = color.getGreen();
             int b1 = color.getBlue();
@@ -5028,7 +5085,7 @@ public class Level implements ChunkManager, Metadatable {
                             if (id == 0 || !targetIds.contains(id)) {
                                 continue;
                             }
-                            Block block = this.getBlock(baseX + bx, blockY, baseZ + bz, 0);
+                            Block block = this.getBlock(baseX + bx, blockY, baseZ + bz, BlockLayer.NORMAL);
                             if (block == null) {
                                 continue;
                             }
@@ -5047,7 +5104,7 @@ public class Level implements ChunkManager, Metadatable {
                                 wallPositions.add(((blockY - minY) << 8) | (bx << 4) | bz);
                             }
                             if (changed) {
-                                BaseFullChunk.runNaturalUpdate(() -> this.setBlock(block, 0, block, true, false));
+                                BaseFullChunk.runNaturalUpdate(() -> this.setBlock(block, BlockLayer.NORMAL, block, true, false));
                             }
                         }
                     }
@@ -5060,9 +5117,9 @@ public class Level implements ChunkManager, Metadatable {
                 int wallY = (packed >>> 8) + minY;
                 int bx = (packed >>> 4) & 0xF;
                 int bz = packed & 0xF;
-                Block wallBlock = this.getBlock(baseX + bx, wallY, baseZ + bz, 0);
+                Block wallBlock = this.getBlock(baseX + bx, wallY, baseZ + bz, BlockLayer.NORMAL);
                 if (wallBlock instanceof BlockWall wall && wall.autoConfigureState()) {
-                    BaseFullChunk.runNaturalUpdate(() -> this.setBlock(wallBlock, 0, wallBlock, true, false));
+                    BaseFullChunk.runNaturalUpdate(() -> this.setBlock(wallBlock, BlockLayer.NORMAL, wallBlock, true, false));
                 }
             }
             // 成功完成后才清标志：中途异常保留标志，待发送/邻居挂载时重试
@@ -7215,7 +7272,7 @@ public class Level implements ChunkManager, Metadatable {
         if (chunk == null || y < this.getMinBlockY() || y > this.getMaxBlockY()) {
             return false;
         }
-        int block = chunk.getBlockId(x & 0x0f, y, z & 0x0f, BlockLayer.WATERLOGGED.ordinal());
+        int block = chunk.getBlockId(x & 0x0f, y, z & 0x0f, BlockLayer.WATERLOGGED);
         return Block.isWater(block);
     }
 

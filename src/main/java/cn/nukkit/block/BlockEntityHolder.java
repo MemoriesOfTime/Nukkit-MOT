@@ -125,15 +125,15 @@ public interface BlockEntityHolder<E extends BlockEntity> {
             @Nullable Object... args) {
         Block block = holder.getBlock();
         Level level = block.getLevel();
-        Block layer0 = level.getBlock(block, 0);
-        Block layer1 = level.getBlock(block, 1);
+        Block layer0 = level.getBlock(block, BlockLayer.NORMAL);
+        Block layer1 = level.getBlock(block, BlockLayer.WATERLOGGED);
         if (level.setBlock(block, block, direct, update)) {
             try {
                 return holder.createBlockEntity(initialData, args);
             } catch (Exception e) {
                 log.warn("Failed to create block entity {} at {} at ", holder.getBlockEntityType(), holder.getLocation(), e);
-                level.setBlock(layer0, 0, layer0, direct, update);
-                level.setBlock(layer1, 1, layer1, direct, update);
+                level.setBlock(layer0, BlockLayer.NORMAL, layer0, direct, update);
+                level.setBlock(layer1, BlockLayer.WATERLOGGED, layer1, direct, update);
                 throw e;
             }
         }

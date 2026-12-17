@@ -5,12 +5,17 @@ import cn.nukkit.MockServer;
 import cn.nukkit.Player;
 import cn.nukkit.Server;
 import cn.nukkit.block.Block;
+import cn.nukkit.block.BlockLayer;
 import cn.nukkit.entity.Entity;
+import cn.nukkit.event.block.BlockUpdateEvent;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.network.protocol.DataPacket;
+import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.network.protocol.UpdateBlockPacket;
+import cn.nukkit.network.protocol.v113.ProtocolInfo_v113;
+import cn.nukkit.plugin.PluginManager;
 import cn.nukkit.scheduler.BlockUpdateScheduler;
 import cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
@@ -215,6 +220,29 @@ class TickColdChunkReadTest {
     }
 
     @Test
+    void legacyLayerUpdatesDoNotInterruptTheNextBatch() throws Exception {
+        Fixture f = new Fixture();
+        PluginManager plugins = mock(PluginManager.class);
+        when(f.server.getPluginManager()).thenReturn(plugins);
+        when(f.provider.getMaxBlockY()).thenReturn(255);
+        BaseFullChunk chunk = ChunkLifecycleFixture.chunk();
+        chunk.setPosition(CHUNK_X, CHUNK_Z);
+        f.loaded.put(HASH, chunk);
+        List<Integer> layers = new ArrayList<>();
+        doAnswer(call -> {
+            layers.add(call.<BlockUpdateEvent>getArgument(0).getBlock().layer);
+            return null;
+        }).when(plugins).callEvent(any(BlockUpdateEvent.class));
+
+        f.level.updateAround(FIRST, 2);
+        f.level.updateAround(SECOND, BlockLayer.NORMAL);
+        f.tick();
+
+        assertEquals(List.of(2, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0), layers);
+        assertEquals(0, f.level.getNormalBlockUpdateBacklog());
+    }
+
+    @Test
     void queuedFenceConnectionsDoNotProtectGeneratedTerrain() throws Exception {
         Fixture f = new Fixture();
         doReturn(MockServer.get().getPluginManager()).when(f.server).getPluginManager();
@@ -306,6 +334,41 @@ class TickColdChunkReadTest {
         assertTrue(fixture.packets.isEmpty(), "cold chunks must not be encoded as air");
         verify(fixture.player, never()).onChunkChanged(any());
         verify(chunk, never()).replayDeferredBlockUpdates();
+    }
+
+    @Test
+    void directLayerPacketsMatchLegacyEncodingAcrossVersions() throws Exception {
+        MockServer.installLegacyPacketPool(UpdateBlockPacket.class, ProtocolInfo_v113.UPDATE_BLOCK_PACKET);
+        Fixture f = new Fixture();
+        Player[] targets = {f.player};
+        Block[] base = {Block.get(Block.FENCE, 0, f.level, 35, 65, 50)};
+        Block[] water = {Block.get(Block.WATER, 3, f.level, 35, 65, 50, BlockLayer.WATERLOGGED)};
+        int flags = UpdateBlockPacket.FLAG_ALL_PRIORITY;
+        for (GameVersion version : GameVersion.values()) {
+            when(f.player.getGameVersion()).thenReturn(version);
+            f.packets.clear();
+            f.level.sendBlocks(targets, base, flags, 0);
+            f.level.sendBlocks(targets, water, flags, 1);
+            f.level.sendBlocks(targets, base, flags, BlockLayer.NORMAL);
+            f.level.sendBlocks(targets, water, flags, BlockLayer.WATERLOGGED);
+
+            int layers = version.getProtocol() < ProtocolInfo.v1_4_0 ? 1 : 2;
+            assertEquals(2 * layers, f.packets.size(), version.name());
+            for (int layer = 0; layer < layers; layer++) {
+                UpdateBlockPacket legacy = f.packets.get(layer);
+                UpdateBlockPacket typed = f.packets.get(layer + layers);
+                assertEquals(layer, typed.dataLayer, version.name());
+                assertEquals(flags, typed.flags, version.name());
+                assertArrayEquals(encoded(legacy, version), encoded(typed, version), version.name());
+            }
+        }
+    }
+
+    private static byte[] encoded(UpdateBlockPacket packet, GameVersion version) {
+        packet.protocol = version.getProtocol();
+        packet.gameVersion = version;
+        packet.encode();
+        return packet.getBuffer();
     }
 
     @Test

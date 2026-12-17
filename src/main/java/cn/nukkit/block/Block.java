@@ -93,8 +93,26 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
     private static final int JUMP_FLOWABLE = 16;
     private static volatile byte[] jumpSemantics;
 
+    public static final BlockLayer LAYER_NORMAL = BlockLayer.NORMAL;
+    public static final BlockLayer LAYER_WATERLOGGED = BlockLayer.WATERLOGGED;
+
     public AxisAlignedBB boundingBox = null;
     public int layer = 0;
+
+    /**
+     * 自定义存储层可能没有对应的枚举值，透传层号时请使用 {@link #layer}。
+     * <p>
+     * Custom storage layers may have no enum value. Use {@link #layer} to forward the raw index.
+     *
+     * @throws IllegalArgumentException if the layer is not represented by {@link BlockLayer}
+     */
+    public BlockLayer getLayer() {
+        return BlockLayer.fromOrdinal(this.layer);
+    }
+
+    public void setLayer(BlockLayer layer) {
+        this.layer = layer.ordinal();
+    }
 
     /**
      * A commonly used block face pattern
@@ -509,6 +527,11 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
     }
 
     @NotNull
+    public static Block get(int id, Integer meta, Position pos, BlockLayer layer) {
+        return get(id, meta, pos, layer.ordinal());
+    }
+
+    @NotNull
     public static Block get(int id, Integer meta, Position pos, int layer) {
         if (id < 0) {
             id = 255 - id;
@@ -531,8 +554,8 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
             block.y = pos.y;
             block.z = pos.z;
             block.level = pos.level;
-            block.layer = layer;
         }
+        block.layer = layer;
         return block;
     }
 
@@ -561,6 +584,11 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
     }
 
     @NotNull
+    public static Block get(int fullId, Level level, int x, int y, int z, BlockLayer layer) {
+        return get(fullId, level, x, y, z, layer.ordinal());
+    }
+
+    @NotNull
     public static Block get(int fullId, Level level, int x, int y, int z, int layer) {
         int id = fullId >> DATA_BITS;
 
@@ -581,6 +609,11 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
     @NotNull
     public static Block get(int id, int meta, Level level, int x, int y, int z) {
         return get(id, meta, level, x, y, z, 0);
+    }
+
+    @NotNull
+    public static Block get(int id, int meta, Level level, int x, int y, int z, BlockLayer layer) {
+        return get(id, meta, level, x, y, z, layer.ordinal());
     }
 
     @NotNull
@@ -1216,11 +1249,27 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
         return this.getSideAtLayer(layer, face, step);
     }
 
+    public Block getSide(BlockLayer layer, BlockFace face) {
+        return this.getSideAtLayer(layer.ordinal(), face);
+    }
+
+    public Block getSide(BlockLayer layer, BlockFace face, int step) {
+        return this.getSideAtLayer(layer.ordinal(), face, step);
+    }
+
+    public Block getSideAtLayer(BlockLayer layer, BlockFace face) {
+        return this.getSideAtLayer(layer.ordinal(), face);
+    }
+
+    public Block getSideAtLayer(BlockLayer layer, BlockFace face, int step) {
+        return this.getSideAtLayer(layer.ordinal(), face, step);
+    }
+
     public Block getSideAtLayer(int layer, BlockFace face) {
         if (this.isValid()) {
             return this.getLevel().getBlock((int) x + face.getXOffset(), (int) y + face.getYOffset(), (int) z + face.getZOffset(), layer);
         }
-        return this.getSide(face, 1);
+        return this.getSideAtLayer(layer, face, 1);
     }
 
     public Block getSideAtLayer(int layer, BlockFace face, int step) {
@@ -1276,6 +1325,10 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
         return getSide(BlockFace.UP, step);
     }
 
+    public Block up(int step, BlockLayer layer) {
+        return this.up(step, layer.ordinal());
+    }
+
     public Block up(int step, int layer) {
         return this.getSideAtLayer(layer, BlockFace.UP, step);
     }
@@ -1288,6 +1341,10 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
     @Override
     public Block down(int step) {
         return getSide(BlockFace.DOWN, step);
+    }
+
+    public Block down(int step, BlockLayer layer) {
+        return this.down(step, layer.ordinal());
     }
 
     public Block down(int step, int layer) {
@@ -1304,6 +1361,10 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
         return getSide(BlockFace.NORTH, step);
     }
 
+    public Block north(int step, BlockLayer layer) {
+        return this.north(step, layer.ordinal());
+    }
+
     public Block north(int step, int layer) {
         return this.getSideAtLayer(layer, BlockFace.NORTH, step);
     }
@@ -1316,6 +1377,10 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
     @Override
     public Block south(int step) {
         return getSide(BlockFace.SOUTH, step);
+    }
+
+    public Block south(int step, BlockLayer layer) {
+        return this.south(step, layer.ordinal());
     }
 
     public Block south(int step, int layer) {
@@ -1332,6 +1397,10 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
         return getSide(BlockFace.EAST, step);
     }
 
+    public Block east(int step, BlockLayer layer) {
+        return this.east(step, layer.ordinal());
+    }
+
     public Block east(int step, int layer) {
         return this.getSideAtLayer(layer, BlockFace.EAST, step);
     }
@@ -1344,6 +1413,10 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
     @Override
     public Block west(int step) {
         return getSide(BlockFace.WEST, step);
+    }
+
+    public Block west(int step, BlockLayer layer) {
+        return this.west(step, layer.ordinal());
     }
 
     public Block west(int step, int layer) {
