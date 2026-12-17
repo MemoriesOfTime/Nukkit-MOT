@@ -461,7 +461,7 @@ public abstract class EntityLiving extends Entity implements EntityDamageable {
                     if ((this.inLavaTicks % 10) == 0) {
                         Block lavaBlock = level.getBlock(this.getFloorX(), this.getFloorY(), this.getFloorZ());
                         if (!(lavaBlock instanceof BlockLava)) {
-                            lavaBlock = lavaBlock.getLevelBlockAtLayer(1);
+                            lavaBlock = lavaBlock.getLevelBlock(BlockLayer.WATERLOGGED);
                         }
                         this.attack(new EntityDamageByBlockEvent(lavaBlock, this, DamageCause.LAVA, 4));
                         this.inLavaTicks = 0;

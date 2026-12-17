@@ -3,6 +3,7 @@ package cn.nukkit.entity.item;
 import cn.nukkit.Player;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
+import cn.nukkit.block.BlockLayer;
 import cn.nukkit.block.BlockWater;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.data.ByteEntityData;
@@ -637,7 +638,7 @@ public class EntityBoat extends EntityVehicle {
         if (current.isWater()) {
             return new BoatFriction(BoatPaddlePhysics.WATER_FRICTION, true);
         }
-        Block below = this.level.getBlock(x, y - 1, z, 0);
+        Block below = this.level.getBlock(x, y - 1, z, BlockLayer.NORMAL);
         if (current.isAir() || current.getId() == BlockID.SNOW_LAYER) {
             if (this.onGround) {
                 return new BoatFriction(blockFriction(below), true);
@@ -649,13 +650,13 @@ public class EntityBoat extends EntityVehicle {
         if (!this.onGround) {
             return new BoatFriction(BoatPaddlePhysics.AIR_FRICTION, false);
         }
-        Block block = this.level.getBlock(x, y, z, 0);
+        Block block = this.level.getBlock(x, y, z, BlockLayer.NORMAL);
         return new BoatFriction(blockFriction(hasVolume(block) ? block : below), true);
     }
 
     private Block liquidBlock(int x, int y, int z) {
-        Block extra = this.level.getBlock(x, y, z, 1);
-        return extra.isAir() ? this.level.getBlock(x, y, z, 0) : extra;
+        Block extra = this.level.getBlock(x, y, z, BlockLayer.WATERLOGGED);
+        return extra.isAir() ? this.level.getBlock(x, y, z, BlockLayer.NORMAL) : extra;
     }
 
     private static float blockFriction(Block block) {

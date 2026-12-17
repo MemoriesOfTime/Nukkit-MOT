@@ -2,7 +2,6 @@ package cn.nukkit.block;
 
 import cn.nukkit.Player;
 import cn.nukkit.Server;
-import cn.nukkit.utils.CollisionHelper;
 import cn.nukkit.event.block.BlockFadeEvent;
 import cn.nukkit.event.block.BlockGrowEvent;
 import cn.nukkit.event.block.BlockSpreadEvent;
@@ -13,6 +12,7 @@ import cn.nukkit.level.particle.BoneMealParticle;
 import cn.nukkit.math.BlockFace;
 import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.utils.BlockColor;
+import cn.nukkit.utils.CollisionHelper;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.List;
@@ -59,7 +59,7 @@ public class BlockSeaPickle extends BlockFlowable {
                 return type;
             }
 
-            Block layer1 = getLevelBlockAtLayer(1);
+            Block layer1 = getLevelBlock(BlockLayer.WATERLOGGED);
             if (layer1 instanceof BlockWater) {
                 if (this.isDead() || layer1.getDamage() != 0 && layer1.getDamage() != 8) {
                     this.getLevel().useBreakOn(this);
@@ -87,20 +87,20 @@ public class BlockSeaPickle extends BlockFlowable {
         }
 
         if (target.isSolid() && target.getId() != MAGMA){
-            Block layer1 = block.getLevelBlockAtLayer(1);
+            Block layer1 = block.getLevelBlock(BlockLayer.WATERLOGGED);
             if (layer1 instanceof BlockWater) {
                 if (layer1.getDamage() != 0 && layer1.getDamage() != 8) {
                     return false;
                 }
 
                 if (layer1.getDamage() == 8) {
-                    this.getLevel().setBlock(block, 1, new BlockWater(), true, false);
+                    this.getLevel().setBlock(block, BlockLayer.WATERLOGGED, new BlockWater(), true, false);
                 }
             } else {
                 this.setDead(true);
             }
 
-            this.getLevel().setBlock(block, 0, this, true, true);
+            this.getLevel().setBlock(block, BlockLayer.NORMAL, this, true, true);
             return true;
         }
         return false;
@@ -159,7 +159,7 @@ public class BlockSeaPickle extends BlockFlowable {
                     );
                     Server.getInstance().getPluginManager().callEvent(event);
                     if (!event.isCancelled()) {
-                        level.setBlock(up, 1, new BlockWater(), true, false);
+                        level.setBlock(up, BlockLayer.WATERLOGGED, new BlockWater(), true, false);
                         level.setBlock(up, event.getNewState(), true, true);
                     }
                 }

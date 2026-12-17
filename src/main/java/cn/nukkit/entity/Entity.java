@@ -6,6 +6,7 @@ import cn.nukkit.Player;
 import cn.nukkit.Server;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
+import cn.nukkit.block.BlockLayer;
 import cn.nukkit.block.BlockWater;
 import cn.nukkit.blockentity.BlockEntityPistonArm;
 import cn.nukkit.entity.custom.CustomEntity;
@@ -2879,6 +2880,10 @@ public abstract class Entity extends Location implements Metadatable {
      * <p>
      * Reads ordinary block IDs only through loaded built-in paths; -1 requires materialisation.
      */
+    protected final int getBuiltinBlockIdAt(int x, int y, int z, BlockLayer layer) {
+        return getBuiltinBlockIdAt(x, y, z, layer.ordinal());
+    }
+
     protected final int getBuiltinBlockIdAt(int x, int y, int z, int layer) {
         Level level = this.level;
         if (level == null || level.getClass() != Level.class || !level.isYInRange(y)) {
@@ -2906,18 +2911,18 @@ public abstract class Entity extends Location implements Metadatable {
         int blockX = NukkitMath.floorDouble(this.x);
         int blockY = NukkitMath.floorDouble(this.y + this.getEyeHeight());
         int blockZ = NukkitMath.floorDouble(this.z);
-        int id0 = this.getBuiltinBlockIdAt(blockX, blockY, blockZ, 0);
+        int id0 = this.getBuiltinBlockIdAt(blockX, blockY, blockZ, BlockLayer.NORMAL);
         if (id0 >= 0) {
             if (id0 == Block.WATER || id0 == Block.STILL_WATER) {
                 return true;
             }
-            int id1 = this.getBuiltinBlockIdAt(blockX, blockY, blockZ, 1);
+            int id1 = this.getBuiltinBlockIdAt(blockX, blockY, blockZ, BlockLayer.WATERLOGGED);
             if (id1 >= 0) {
                 return id1 == Block.WATER || id1 == Block.STILL_WATER;
             }
         }
         Block block = this.level.getBlock(this.temporalVector.setComponents(blockX, blockY, blockZ));
-        return block instanceof BlockWater || this.level.getBlock(block, 1) instanceof BlockWater;
+        return block instanceof BlockWater || this.level.getBlock(block, BlockLayer.WATERLOGGED) instanceof BlockWater;
     }
 
     /**
@@ -2932,18 +2937,18 @@ public abstract class Entity extends Location implements Metadatable {
         int fx = this.getFloorX();
         int fy = this.getFloorY();
         int fz = this.getFloorZ();
-        int id0 = this.getBuiltinBlockIdAt(fx, fy, fz, 0);
+        int id0 = this.getBuiltinBlockIdAt(fx, fy, fz, BlockLayer.NORMAL);
         if (id0 >= 0) {
             if (id0 == Block.WATER || id0 == Block.STILL_WATER) {
                 return true;
             }
-            int id1 = this.getBuiltinBlockIdAt(fx, fy, fz, 1);
+            int id1 = this.getBuiltinBlockIdAt(fx, fy, fz, BlockLayer.WATERLOGGED);
             if (id1 >= 0 && id1 != Block.WATER && id1 != Block.STILL_WATER) {
                 return false;
             }
         }
         Block block = level.getBlock(fx, fy, fz);
-        return block.isWater() || block.getWaterloggingType() != Block.WaterloggingType.NO_WATERLOGGING && block.getLevelBlockAtLayer(1).isWater();
+        return block.isWater() || block.getWaterloggingType() != Block.WaterloggingType.NO_WATERLOGGING && block.getLevelBlock(BlockLayer.WATERLOGGED).isWater();
     }
 
     public boolean isInsideOfLava() {
@@ -2954,7 +2959,7 @@ public abstract class Entity extends Location implements Metadatable {
         int blockX = NukkitMath.floorDouble(this.x);
         int blockY = NukkitMath.floorDouble(this.y + this.getEyeHeight());
         int blockZ = NukkitMath.floorDouble(this.z);
-        if (this.getBuiltinBlockIdAt(blockX, blockY, blockZ, 0) == Block.AIR) {
+        if (this.getBuiltinBlockIdAt(blockX, blockY, blockZ, BlockLayer.NORMAL) == Block.AIR) {
             return false;
         }
         Block block = this.level.getBlock(
@@ -3173,8 +3178,8 @@ public abstract class Entity extends Location implements Metadatable {
 
     protected void handleBlockCollision(Block block) {
         block.onEntityCollide(this);
-        if (block.getLevel().getBlockIdAt(block.getFloorX(), block.getFloorY(), block.getFloorZ(), 1) != Block.AIR) {
-            block.getLevelBlockAtLayer(1).onEntityCollide(this);
+        if (block.getLevel().getBlockIdAt(block.getFloorX(), block.getFloorY(), block.getFloorZ(), BlockLayer.WATERLOGGED) != Block.AIR) {
+            block.getLevelBlock(BlockLayer.WATERLOGGED).onEntityCollide(this);
         }
     }
 

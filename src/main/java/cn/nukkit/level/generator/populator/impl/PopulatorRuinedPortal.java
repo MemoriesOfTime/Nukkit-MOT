@@ -3,6 +3,7 @@ package cn.nukkit.level.generator.populator.impl;
 import cn.nukkit.Server;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
+import cn.nukkit.block.BlockLayer;
 import cn.nukkit.block.BlockSlab;
 import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.level.ChunkManager;
@@ -377,14 +378,14 @@ public class PopulatorRuinedPortal extends PopulatorJigsawStructure {
 
         private void placeBlock(int[] block) {
             int x = block[0], y = block[1], z = block[2];
-            int layer = this.level.getBlockIdAt(x, y, z, 1);
+            int layer = this.level.getBlockIdAt(x, y, z, BlockLayer.WATERLOGGED);
             boolean wet = isWater(layer) || isWater(this.level.getBlockIdAt(x, y, z));
             this.level.setBlockAt(x, y, z, block[3], block[4]);
             if (wet) {
                 boolean waterloggable = Block.get(block[3], block[4]).getWaterloggingType()
                         != Block.WaterloggingType.NO_WATERLOGGING;
                 if (waterloggable || isWater(layer)) {
-                    this.level.setBlockAtLayer(x, y, z, 1, waterloggable ? BlockID.STILL_WATER : BlockID.AIR, 0);
+                    this.level.setBlockAtLayer(x, y, z, BlockLayer.WATERLOGGED, waterloggable ? BlockID.STILL_WATER : BlockID.AIR, 0);
                 }
             }
         }

@@ -86,9 +86,9 @@ public class BlockMagma extends BlockSolid {
                 event.call();
                 if (!event.isCancelled()) {
                     if (event.getNewState().getWaterloggingType() != WaterloggingType.NO_WATERLOGGING) {
-                        this.getLevel().setBlock(up, 1, Block.get(WATER), true, false);
+                        this.getLevel().setBlock(up, BlockLayer.WATERLOGGED, Block.get(WATER), true, false);
                     }
-                    this.getLevel().setBlock(up, 0, event.getNewState(), true, true);
+                    this.getLevel().setBlock(up, BlockLayer.NORMAL, event.getNewState(), true, true);
                 }
             }
         }

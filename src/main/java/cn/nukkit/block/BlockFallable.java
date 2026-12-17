@@ -56,7 +56,7 @@ public abstract class BlockFallable extends BlockSolid {
             return true;
         }
         if (below instanceof BlockBubbleColumn) {
-            return below.getLevelBlockAtLayer(1) instanceof BlockLiquid;
+            return below.getLevelBlock(BlockLayer.WATERLOGGED) instanceof BlockLiquid;
         }
         if (falling instanceof BlockSnowLayer && below instanceof BlockSnowLayer) {
             return false;
