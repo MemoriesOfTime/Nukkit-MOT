@@ -35,8 +35,8 @@ public class MiscPacketRegressionTest extends AbstractPacketRegressionTest {
     private static final String LEGACY_113_MOVE_PLAYER_HEX =
             "0B0000A03F00008042000020C0000048410000624200000A42000163";
     private static final String LEGACY_113_START_GAME_HEX =
-            "0102060000A03F00008142000070C0000028410000A241540204080A14400F0101000000803E0000003F01000008776F726C642D696405526574726F00";
-    private static final String LEGACY_113_CONTAINER_SET_CONTENT_HEX = "000B0000";
+            "0202060000A03F00008142000070C0000028410000A241540204080A14400F0101000000803E0000003F01000008776F726C642D696405526574726F00";
+    private static final String LEGACY_113_CONTAINER_SET_CONTENT_HEX = "00160000";
     private static final java.util.UUID LEGACY_PLAYER_LIST_UUID =
             java.util.UUID.fromString("00000000-0000-0000-0000-000000000001");
     private static Network network;
@@ -506,6 +506,54 @@ public class MiscPacketRegressionTest extends AbstractPacketRegressionTest {
         assertEquals(11, nukkitPacket.eid);
         assertEquals(0, nukkitPacket.slots.length);
         assertEquals(0, nukkitPacket.hotbar.length);
+    }
+
+    @Test
+    void testContainerOpenPacketLegacy113UsesSignedVarLongEntityId() {
+        var nukkitPacket = new cn.nukkit.network.protocol.ContainerOpenPacket();
+        nukkitPacket.protocol = LEGACY_PROTOCOL_113;
+        nukkitPacket.gameVersion = cn.nukkit.GameVersion.byProtocol(LEGACY_PROTOCOL_113, false);
+        nukkitPacket.windowId = 11;
+        nukkitPacket.type = 0;
+        nukkitPacket.x = 10;
+        nukkitPacket.y = 64;
+        nukkitPacket.z = -8;
+        nukkitPacket.entityId = -1;
+
+        // 1.1.5 client reads windowId/type bytes, NetworkBlockPosition, then EntityUniqueID as
+        // a zig-zag var-long (-1 => 0x01). A raw unsigned var-int would decode as -2147483648 and
+        // send the client down its entity-container path, where fetchEntity() returning null traps.
+        assertEquals("0B0014400F01", encodeLegacy113BodyHex(nukkitPacket));
+    }
+
+    @Test
+    void testLegacy113RuntimeEntityIdsUseUnsignedVarLong() {
+        var addPainting = new AddPaintingPacket();
+        addPainting.protocol = LEGACY_PROTOCOL_113;
+        addPainting.gameVersion = cn.nukkit.GameVersion.byProtocol(LEGACY_PROTOCOL_113, false);
+        addPainting.entityUniqueId = 11;
+        addPainting.entityRuntimeId = 20;
+        addPainting.title = "";
+        assertTrue(encodeLegacy113BodyHex(addPainting).startsWith("1614"));
+
+        var setEntityData = new SetEntityDataPacket();
+        setEntityData.protocol = LEGACY_PROTOCOL_113;
+        setEntityData.gameVersion = cn.nukkit.GameVersion.byProtocol(LEGACY_PROTOCOL_113, false);
+        setEntityData.eid = 11;
+        setEntityData.metadata = new cn.nukkit.entity.data.EntityMetadata();
+        assertTrue(encodeLegacy113BodyHex(setEntityData).startsWith("0B"));
+
+        var updateAttributes = new UpdateAttributesPacket();
+        updateAttributes.protocol = LEGACY_PROTOCOL_113;
+        updateAttributes.gameVersion = cn.nukkit.GameVersion.byProtocol(LEGACY_PROTOCOL_113, false);
+        updateAttributes.entityId = 11;
+        assertTrue(encodeLegacy113BodyHex(updateAttributes).startsWith("0B"));
+
+        var moveEntity = new MoveEntityAbsolutePacket();
+        moveEntity.protocol = LEGACY_PROTOCOL_113;
+        moveEntity.gameVersion = cn.nukkit.GameVersion.byProtocol(LEGACY_PROTOCOL_113, false);
+        moveEntity.eid = 11;
+        assertTrue(encodeLegacy113BodyHex(moveEntity).startsWith("0B"));
     }
 
     @Test

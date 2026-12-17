@@ -234,7 +234,7 @@ public class AddEntityPacket extends DataPacket {
         this.reset();
         if (this.protocol < ProtocolInfo.v1_2_0) {
             this.putEntityUniqueId(this.entityUniqueId);
-            this.putEntityUniqueId(this.entityRuntimeId);
+            this.putEntityRuntimeId(this.entityRuntimeId);
             this.putUnsignedVarInt(this.type);
             this.putVector3f(this.x, this.y, this.z);
             this.putVector3f(this.speedX, this.speedY, this.speedZ);
