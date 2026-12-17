@@ -1987,9 +1987,7 @@ public class Level implements ChunkManager, Metadatable {
                     iter.remove();
                 }
 
-                for (Entity entity : chunk.getEntities().values()) {
-                    entity.scheduleUpdate();
-                }
+                BaseFullChunk.scheduleEntityUpdates(chunk);
 
                 if (doRandomTick && randomTickSpeed > 0) {
                     if (this.useSections) {
@@ -3811,6 +3809,15 @@ public class Level implements ChunkManager, Metadatable {
     private static final Entity[] EMPTY_ENTITY_ARR = new Entity[0];
     private static final Entity[] ENTITY_BUFFER = new Entity[512];
 
+    private static Iterator<Entity> entityScanIterator(Map<Long, Entity> entities) {
+        Iterator<Entity> iterator = BaseFullChunk.nativeEntityScanIterator(entities);
+        if (iterator != null) return iterator;
+        if (entities instanceof EntityPresenceIndex index && !index.hasAnyEntities()) {
+            return Collections.emptyIterator();
+        }
+        return entities.values().iterator();
+    }
+
     public Entity[] getNearbyEntities(AxisAlignedBB bb, Entity entity, boolean loadChunks) {
         return getNearbyEntities(bb, entity, loadChunks, false);
     }
@@ -3830,7 +3837,9 @@ public class Level implements ChunkManager, Metadatable {
             try {
                 for (int x = minX; x <= maxX; ++x) {
                     for (int z = minZ; z <= maxZ; ++z) {
-                        for (Entity ent : this.getChunkEntities(x, z, loadChunks).values()) {
+                        Iterator<Entity> entities = entityScanIterator(this.getChunkEntities(x, z, loadChunks));
+                        while (entities.hasNext()) {
+                            Entity ent = entities.next();
                             if (ent != entity && ent.boundingBox.intersectsWith(bb)) {
                                 if (index < ENTITY_BUFFER.length) {
                                     ENTITY_BUFFER[index] = ent;
@@ -3939,6 +3948,15 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     /**
+     * 检查世界中是否有已登记的可骑乘实体，不检查存活状态或距离。
+     * <p>
+     * Checks for registered rideables in this level regardless of health or distance.
+     */
+    public boolean hasRideableEntities() {
+        return this.rideableEntityCount.get() > 0;
+    }
+
+    /**
      * 骑乘检测专用查询：与 bb 相交的存活 EntityRideable。
      * <p>
      * Rideable proximity probe for the entity base tick. Deliberately bypasses
@@ -3959,7 +3977,9 @@ public class Level implements ChunkManager, Metadatable {
         int count = 0;
         for (int x = minX; x <= maxX; ++x) {
             for (int z = minZ; z <= maxZ; ++z) {
-                for (Entity ent : this.getChunkEntities(x, z, false).values()) {
+                Iterator<Entity> entities = BaseFullChunk.rideableCandidates(this.getChunkEntities(x, z, false));
+                while (entities.hasNext()) {
+                    Entity ent = entities.next();
                     if (ent != entity && ent instanceof EntityRideable && !ent.closed && ent.isAlive()
                             && ent.boundingBox.intersectsWith(bb)) {
                         if (count == result.length) {
