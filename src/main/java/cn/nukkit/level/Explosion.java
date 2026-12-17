@@ -1,9 +1,11 @@
 package cn.nukkit.level;
 
+import cn.nukkit.Player;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.block.BlockTNT;
 import cn.nukkit.blockentity.BlockEntity;
+import cn.nukkit.blockentity.BlockEntityChest;
 import cn.nukkit.blockentity.BlockEntityShulkerBox;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.EntityExplosive;
@@ -13,6 +15,7 @@ import cn.nukkit.event.block.BlockExplodeEvent;
 import cn.nukkit.event.block.BlockUpdateEvent;
 import cn.nukkit.event.entity.*;
 import cn.nukkit.event.entity.EntityDamageEvent.DamageCause;
+import cn.nukkit.inventory.Inventory;
 import cn.nukkit.inventory.InventoryHolder;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemBlock;
@@ -325,37 +328,20 @@ public class Explosion {
         for (Block originalBlock : new ArrayList<>(this.affectedBlocks)) {
             Block currentBlock = this.level.getBlock(originalBlock.getFloorX(), originalBlock.getFloorY(), originalBlock.getFloorZ(), originalBlock.layer);
 
-            if (currentBlock.getId() != originalBlock.getId()) {
+            if (currentBlock.isAir() || currentBlock.getFullId() != originalBlock.getFullId()) {
                 continue;
             }
 
             if (currentBlock instanceof BlockTNT tnt) {
                 Entity exploder = (this.sourceObject instanceof ExplosionSource.EntitySource es) ? es.entity() : null;
-                tnt.prime(random.nextInt(10, 31), exploder);
+                if (!tnt.primeAccepted(random.nextInt(10, 31), exploder)) continue;
             } else {
-                BlockEntity container = currentBlock.getLevel().getBlockEntity(currentBlock);
-                if (container instanceof InventoryHolder inventoryHolder) {
-                    if (container instanceof BlockEntityShulkerBox) {
-                        this.level.dropItem(currentBlock.add(0.5, 0.5, 0.5), currentBlock.toItem());
-                        inventoryHolder.getInventory().clearAll();
-                    } else {
-                        for (Item drop : inventoryHolder.getInventory().getContents().values()) {
-                            this.level.dropItem(currentBlock.add(0.5, 0.5, 0.5), drop);
-                        }
-                        inventoryHolder.getInventory().clearAll();
-                    }
-                } else if (random.nextDouble() * 100 < yield) {
-                    for (Item drop : currentBlock.getDrops(air)) {
-                        this.level.dropItem(currentBlock.add(0.5, 0.5, 0.5), drop);
-                    }
-                }
+                if (!this.removeAndDropExplosionBlock(currentBlock, air, yield, random, true, true, false)) continue;
             }
 
             if (random.nextInt(8) == 0) {
                 smokePositions.add(currentBlock);
             }
-
-            this.level.setBlock(new Vector3(currentBlock.getFloorX(), currentBlock.getFloorY(), currentBlock.getFloorZ()), currentBlock.layer, Block.get(BlockID.AIR));
 
             if (currentBlock.layer == 0) {
                 Vector3 pos = new Vector3(currentBlock.x, currentBlock.y, currentBlock.z);
@@ -422,5 +408,117 @@ public class Explosion {
         if (!ev.isCancelled()) {
             ev.getBlock().onUpdate(Level.BLOCK_UPDATE_NORMAL);
         }
+    }
+
+    /**
+     * Removes an exploded block before publishing any container or block drops so refused
+     * removals or reentrant callbacks cannot duplicate items.
+     */
+    protected final boolean removeAndDropExplosionBlock(
+            Block currentBlock,
+            Item tool,
+            double yield,
+            ThreadLocalRandom random,
+            boolean allowContainerLoot,
+            boolean allowBlockDrops,
+            boolean useSetBlockAt
+    ) {
+        Level targetLevel = currentBlock.getLevel() != null ? currentBlock.getLevel() : this.level;
+        // Block entities belong to the primary layer, even if a secondary block shares its position.
+        BlockEntity blockEntity = currentBlock.layer == 0 ? targetLevel.getBlockEntity(currentBlock) : null;
+        Item shulkerDrop = null;
+        Item[] blockDrops = null;
+        if (blockEntity instanceof BlockEntityShulkerBox && allowContainerLoot) {
+            shulkerDrop = currentBlock.toItem();
+        } else if (!(blockEntity instanceof InventoryHolder) && allowBlockDrops && random.nextDouble() * 100 < yield) {
+            // Capture drops before block removal and blockEntity.close() so entity-backed blocks
+            // (flower pot, decorated pot, item frame, etc.) can still read their block entity state.
+            blockDrops = currentBlock.getDrops(tool);
+        }
+
+        if (useSetBlockAt) {
+            if (!targetLevel.setBlockAtLayer(currentBlock.getFloorX(), currentBlock.getFloorY(),
+                    currentBlock.getFloorZ(), currentBlock.layer, BlockID.AIR, 0)) {
+                return false;
+            }
+        } else {
+            Vector3 blockPos = new Vector3(currentBlock.getFloorX(), currentBlock.getFloorY(), currentBlock.getFloorZ());
+            if (!targetLevel.setBlock(blockPos, currentBlock.layer, Block.get(BlockID.AIR))) {
+                return false;
+            }
+        }
+
+        Vector3 dropPos = currentBlock.add(0.5, 0.5, 0.5);
+        if (blockEntity instanceof InventoryHolder inventoryHolder) {
+            if (blockEntity instanceof BlockEntityShulkerBox) {
+                Inventory shulkerInventory = inventoryHolder.getInventory();
+                if (shulkerInventory != null) {
+                    shulkerInventory.clearAll();
+                }
+                blockEntity.close();
+                if (shulkerDrop != null && !shulkerDrop.isNull()) {
+                    targetLevel.dropItem(dropPos, shulkerDrop);
+                }
+            } else {
+                Inventory sourceInventory = detachExplosionContainerInventory(blockEntity, inventoryHolder);
+                List<Item> acceptedDrops = drainAcceptedInventoryDrops(sourceInventory);
+                blockEntity.close();
+                if (allowContainerLoot) {
+                    for (Item drop : acceptedDrops) {
+                        targetLevel.dropItem(dropPos, drop);
+                    }
+                }
+            }
+            return true;
+        }
+
+        if (blockEntity != null) {
+            blockEntity.close();
+        }
+
+        if (blockDrops != null) {
+            for (Item drop : blockDrops) {
+                targetLevel.dropItem(dropPos, drop);
+            }
+        }
+        return true;
+    }
+
+    private static Inventory detachExplosionContainerInventory(BlockEntity blockEntity, InventoryHolder holder) {
+        if (blockEntity instanceof BlockEntityChest chest) {
+            if (chest.namedTag != null && chest.isPaired()) {
+                Inventory combined = chest.getInventory();
+                if (combined != null) {
+                    for (Player viewer : new HashSet<>(combined.getViewers())) {
+                        viewer.removeWindow(combined);
+                    }
+                }
+                chest.unpair();
+            }
+            return chest.getRealInventory();
+        }
+        return holder.getInventory();
+    }
+
+    private static List<Item> drainAcceptedInventoryDrops(Inventory inventory) {
+        if (inventory == null) {
+            return List.of();
+        }
+        List<Integer> slots = new ArrayList<>(inventory.getContents().keySet());
+        if (slots.isEmpty()) {
+            return List.of();
+        }
+        List<Item> acceptedDrops = new ArrayList<>(slots.size());
+        for (int slot : slots) {
+            Item current = inventory.getItem(slot);
+            if (current == null || current.isNull() || current.getCount() <= 0) {
+                continue;
+            }
+            Item copy = current.clone();
+            if (inventory.clear(slot) && inventory.getItem(slot).isNull()) {
+                acceptedDrops.add(copy);
+            }
+        }
+        return acceptedDrops;
     }
 }
