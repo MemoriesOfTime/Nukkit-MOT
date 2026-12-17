@@ -12,9 +12,7 @@ import cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import java.util.Iterator;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -75,6 +73,38 @@ class PickupEntityIndexTest {
     }
 
     @Test
+    void emptyBulkWriteKeepsMapAndViewsEmpty() {
+        PickupEntityIndex index = new PickupEntityIndex(new Long2ObjectNonBlockingMap<>());
+        index.putAll(new AbstractMap<Long, Entity>() {
+            @Override
+            public Set<Entry<Long, Entity>> entrySet() {
+                assertEquals(0, index.size());
+                assertTrue(index.isEmpty());
+                assertTrue(index.values().isEmpty());
+                assertTrue(index.keySet().isEmpty());
+                assertTrue(index.entrySet().isEmpty());
+                return Set.of();
+            }
+        });
+    }
+
+    @Test
+    void keyAndEntryViewsDoNotScanEntitiesAfterWrites() {
+        Long2ObjectNonBlockingMap<Entity> backing = spy(new Long2ObjectNonBlockingMap<>());
+        PickupEntityIndex index = new PickupEntityIndex(backing);
+        Entity item = mock(EntityItem.class);
+        index.put(42L, item);
+        assertTrue(index.keySet().contains(42L));
+        assertFalse(index.keySet().contains(1L));
+        assertTrue(index.keySet().iterator().hasNext());
+        index.put(7L, item);
+        assertTrue(index.entrySet().contains(Map.entry(7L, item)));
+        assertFalse(index.entrySet().contains(Map.entry(1L, item)));
+        assertTrue(index.entrySet().iterator().hasNext());
+        verify(backing, never()).values();
+    }
+
+    @Test
     void mutableViewsAndIteratorRemovalInvalidatePresence() {
         PickupEntityIndex index = new PickupEntityIndex(new Long2ObjectNonBlockingMap<>());
         Entity mob = mock(Entity.class);
@@ -99,6 +129,106 @@ class PickupEntityIndexTest {
         assertTrue(index.hasPickupEntities(true));
         index.values().clear();
         assertFalse(index.hasPickupEntities(false));
+    }
+
+    @Test
+    void indexAttachedAfterWritesStartedRechecksNegativeResults() {
+        Long2ObjectNonBlockingMap<Entity> backing = spy(new Long2ObjectNonBlockingMap<>());
+        backing.put(7L, mock(Entity.class));
+        PickupEntityIndex index = new PickupEntityIndex(backing);
+
+        // 跟踪开始前的写入可能仍在进行，不能凭相同的版本跳过第二次查询。
+        assertFalse(index.hasPickupEntities(true));
+        assertFalse(index.hasPickupEntities(true));
+        verify(backing, times(2)).values();
+    }
+
+    @Test
+    void firstIndexQueryDuringOverlappingDirectWritesWaitsForBothToFinish() {
+        TestChunk chunk = new TestChunk();
+        Entity mob = mock(Entity.class);
+        chunk.replaceBacking(Map.of(0L, mob, 7L, mob));
+
+        // 两次条件删除都已开始，首次查询才创建索引。
+        Object inner = new Object() {
+            @Override public boolean equals(Object value) {
+                assertSame(mob, value);
+                assertUnstableIndex(chunk);
+                return false;
+            }
+        };
+        Object outer = new Object() {
+            @Override public boolean equals(Object value) {
+                assertSame(mob, value);
+                assertFalse(chunk.entities.remove(7L, inner));
+                assertUnstableIndex(chunk);
+                return false;
+            }
+        };
+        assertFalse(chunk.entities.remove(0L, outer));
+
+        EntityPresenceIndex index = (EntityPresenceIndex) chunk.getEntities();
+        assertNotEquals(0, chunk.entities.getModificationVersion());
+        assertFalse(index.hasRideableEntities());
+        assertFalse(index.hasPickupEntities(true));
+        assertEquals(List.of(), index.playersInIterationOrder());
+    }
+
+    private static void assertUnstableIndex(TestChunk chunk) {
+        EntityPresenceIndex index = (EntityPresenceIndex) chunk.getEntities();
+        assertTrue(index.hasRideableEntities());
+        assertTrue(index.hasPickupEntities(true));
+        assertNull(index.playersInIterationOrder());
+        assertEquals(0, chunk.entities.getModificationVersion());
+    }
+
+    @Test
+    void delegatedBackingMapDoesNotReuseNativePresenceOrPlayerSnapshots() {
+        Map<Long, Entity> store = new LinkedHashMap<>();
+        Long2ObjectNonBlockingMap<Entity> backing = new Long2ObjectNonBlockingMap<>() {
+            @Override public Entity put(Long key, Entity value) { return store.put(key, value); }
+            @Override public Entity get(Object key) { return store.get(key); }
+            @Override public int size() { return store.size(); }
+            @Override public Collection<Entity> values() { return store.values(); }
+        };
+        PickupEntityIndex index = new PickupEntityIndex(backing);
+        assertFalse(index.hasAnyEntities());
+        assertEquals(List.of(), index.playersInIterationOrder());
+
+        Entity item = mock(EntityItem.class);
+        index.put(7L, item);
+        assertSame(item, index.get(7L));
+        assertSame(item, index.values().iterator().next());
+        assertTrue(index.hasPickupEntities(true));
+        Player player = mock(Player.class);
+        store.put(7L, player);
+        assertFalse(index.hasPickupEntities(false));
+        assertEquals(List.of(player), index.playersInIterationOrder());
+        store.clear();
+        assertFalse(index.hasAnyEntities());
+        assertEquals(List.of(), index.playersInIterationOrder());
+    }
+
+    @Test
+    void delegatedWriteThatFinishesDuringPlayerScanRequiresFullQuery() {
+        class SnapshotMap extends Long2ObjectNonBlockingMap<Entity> {
+            final Map<Long, Entity> store = new LinkedHashMap<>();
+            Runnable afterSnapshot;
+
+            @Override public Entity put(Long key, Entity value) { return store.put(key, value); }
+            @Override public Collection<Entity> values() {
+                List<Entity> snapshot = List.copyOf(store.values());
+                if (afterSnapshot != null) afterSnapshot.run();
+                return snapshot;
+            }
+        }
+        SnapshotMap backing = new SnapshotMap();
+        PickupEntityIndex index = new PickupEntityIndex(backing);
+        Player player = mock(Player.class);
+        backing.afterSnapshot = () -> index.put(1L, player);
+        assertNull(index.playersInIterationOrder());
+        backing.afterSnapshot = null;
+        assertEquals(List.of(player), index.playersInIterationOrder());
     }
 
     @Test
@@ -199,6 +329,33 @@ class PickupEntityIndexTest {
         assertSame(item, values.next());
         values.remove();
         assertFalse(index.hasPickupEntities(false));
+    }
+
+    @Test
+    void directConditionalWriteInvalidatesPresenceAndPlayerSnapshotsUntilItFinishes() {
+        Long2ObjectNonBlockingMap<Entity> backing = new Long2ObjectNonBlockingMap<>();
+        PickupEntityIndex index = new PickupEntityIndex(backing);
+        Entity mob = mock(Entity.class);
+        backing.put(7L, mob);
+        assertFalse(index.hasRideableEntities());
+        assertEquals(List.of(), index.playersInIterationOrder());
+
+        // 条件删除比较旧值时，外层写入尚未完成，即使嵌套写入已经返回。
+        Object expected = new Object() {
+            @Override public boolean equals(Object other) {
+                assertSame(mob, other);
+                backing.put(42L, mob);
+                assertTrue(index.hasRideableEntities());
+                assertTrue(index.hasPickupEntities(true));
+                assertNull(index.playersInIterationOrder());
+                return false;
+            }
+        };
+        assertFalse(backing.remove(7L, expected));
+        assertSame(mob, index.get(42L));
+        assertFalse(index.hasRideableEntities());
+        assertFalse(index.hasPickupEntities(true));
+        assertEquals(List.of(), index.playersInIterationOrder());
     }
 
     @Test

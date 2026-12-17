@@ -33,11 +33,7 @@ import cn.nukkit.item.ItemBucket;
 import cn.nukkit.item.ItemID;
 import cn.nukkit.item.enchantment.Enchantment;
 import cn.nukkit.level.biome.Biome;
-import cn.nukkit.level.format.Chunk;
-import cn.nukkit.level.format.ChunkSection;
-import cn.nukkit.level.format.EntityPresenceIndex;
-import cn.nukkit.level.format.FullChunk;
-import cn.nukkit.level.format.LevelProvider;
+import cn.nukkit.level.format.*;
 import cn.nukkit.level.format.anvil.Anvil;
 import cn.nukkit.level.format.generic.BaseChunk;
 import cn.nukkit.level.format.generic.BaseFullChunk;
@@ -3891,6 +3887,15 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     /**
+     * 检查世界中是否有已登记的可骑乘实体，不检查存活状态或距离。
+     * <p>
+     * Checks for registered rideables in this level regardless of health or distance.
+     */
+    public boolean hasRideableEntities() {
+        return this.rideableEntityCount.get() > 0;
+    }
+
+    /**
      * 骑乘检测专用查询：与 bb 相交的存活 EntityRideable。
      * <p>
      * Rideable proximity probe for the entity base tick. Deliberately bypasses
@@ -3899,10 +3904,6 @@ public class Level implements ChunkManager, Metadatable {
      * sharing the entries used to evict each other every tick. The live rideable
      * count check makes the common no-rideables case O(1).
      */
-    public boolean hasRideableEntities() {
-        return this.rideableEntityCount.get() > 0;
-    }
-
     public Entity[] getNearbyRideables(AxisAlignedBB bb, Entity entity) {
         if (this.rideableEntityCount.get() <= 0) {
             return EMPTY_ENTITY_ARR;

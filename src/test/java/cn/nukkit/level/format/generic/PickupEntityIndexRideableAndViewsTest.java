@@ -3,8 +3,11 @@ package cn.nukkit.level.format.generic;
 import cn.nukkit.MockServer;
 import cn.nukkit.Server;
 import cn.nukkit.entity.Entity;
+import cn.nukkit.entity.EntityLiving;
 import cn.nukkit.entity.EntityRideable;
 import cn.nukkit.entity.item.EntityItem;
+import cn.nukkit.level.DimensionData;
+import cn.nukkit.level.GameRules;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.EntityPresenceIndex;
 import cn.nukkit.level.format.FullChunk;
@@ -12,6 +15,7 @@ import cn.nukkit.level.format.anvil.Anvil;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
 import cn.nukkit.level.generator.Flat;
 import cn.nukkit.math.SimpleAxisAlignedBB;
+import cn.nukkit.math.Vector3;
 import cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap;
 import com.sun.management.ThreadMXBean;
 import org.junit.jupiter.api.AfterAll;
@@ -19,20 +23,18 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.Mockito;
 
-import java.io.File;
 import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Collections;
-import java.util.Comparator;
-import java.util.LinkedHashMap;
-import java.util.Map;
+import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntSupplier;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.Mockito.*;
 
 class PickupEntityIndexRideableAndViewsTest {
@@ -63,6 +65,20 @@ class PickupEntityIndexRideableAndViewsTest {
         BaseFullChunk.scheduleEntityUpdates(chunk);
         verify(item).scheduleUpdate();
         verify(rideable).scheduleUpdate();
+    }
+
+    @Test
+    void rideableLookupUsesTheChunksOverriddenEntityMap() {
+        Map<Long, Entity> customEntities = new LinkedHashMap<>();
+        LevelDBChunk chunk = new LevelDBChunk(null, 0, 0) {
+            @Override public Map<Long, Entity> getEntities() { return customEntities; }
+        };
+        Entity rideable = mock(Entity.class, withSettings().extraInterfaces(EntityRideable.class));
+        assertFalse(chunk.hasRideableEntities());
+        customEntities.put(1L, rideable);
+        assertTrue(chunk.hasRideableEntities());
+        customEntities.clear();
+        assertFalse(chunk.hasRideableEntities());
     }
 
     @Test
@@ -167,21 +183,83 @@ class PickupEntityIndexRideableAndViewsTest {
         return entity;
     }
 
+    @Test
+    void nestedLivingTickKeepsTheOuterRideableScanBox(@TempDir Path world) throws Exception {
+        when(Server.getInstance().getLanguage()).thenReturn(new cn.nukkit.lang.BaseLang("eng"));
+        Anvil.generate(world + "/", "nested", 0L, Flat.class);
+        Level level = new Level(Server.getInstance(), "nested", world + "/", Anvil.class);
+        try {
+            level.setDimensionData(DimensionData.LEGACY_DIMENSION);
+            level.gameRules = GameRules.getDefault();
+            BaseFullChunk chunk = level.getChunk(0, 0, true);
+            chunk.setGenerated();
+            List<Entity> collisions = new ArrayList<>();
+            EntityLiving mob = new EntityLiving(chunk, Entity.getDefaultNBT(new Vector3(4.5, 64, 4.5))) {
+                @Override public int getNetworkId() { return -1; }
+                @Override public void collidingWith(Entity entity) { collisions.add(entity); }
+            };
+            SimpleAxisAlignedBB original = new SimpleAxisAlignedBB(4, 64, 4, 5, 65, 5);
+            mob.boundingBox = original;
+            Entity first = rideable(0L, original);
+            Entity second = rideable(-1L, new SimpleAxisAlignedBB(5.1, 64, 4, 6, 65, 5));
+            for (Entity rideable : List.of(first, second)) {
+                when(rideable.getLevel()).thenReturn(level);
+                level.addEntity(rideable);
+                chunk.addEntity(rideable);
+            }
+            when(first.isAlive()).thenAnswer(call -> {
+                if (mob.boundingBox == original) {
+                    mob.boundingBox = new SimpleAxisAlignedBB(10, 64, 10, 11, 65, 11);
+                    mob.entityBaseTick(2);
+                    mob.boundingBox = original;
+                }
+                return true;
+            });
+
+            mob.entityBaseTick(1);
+
+            verify(first, times(2)).isAlive();
+            assertEquals(List.of(first, second), collisions);
+        } finally {
+            level.close();
+        }
+    }
+
     @Tag("perf")
     @Test
-    void emptyChunkIterationAndNonRideableChunkScanAllocateZeroBytes() throws Exception {
-        if (isChunkInstrumentedByAgent()) {
-            runCleanChildProbe();
-            return;
+    void emptyChunkIterationAndNonRideableChunkScanAllocateZeroBytes(@TempDir Path directory) throws Exception {
+        assumeTrue(ManagementFactory.getThreadMXBean() instanceof ThreadMXBean mx
+                && mx.isThreadAllocatedMemorySupported(), "Thread allocation accounting unsupported");
+
+        // 在独立 JVM 测量，避免其他测试的 Mockito 插桩影响分配统计。
+        String javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        String classpath = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
+        Path mockitoAgent = Path.of(Mockito.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        Path log = directory.resolve("rideable-allocation.log");
+        Process child = new ProcessBuilder(javaBin, "-ea", "-Xmx512m", "-javaagent:" + mockitoAgent, "-cp", classpath,
+                PickupEntityIndexRideableAndViewsTest.class.getName(), directory.toString())
+                .redirectErrorStream(true).redirectOutput(log.toFile()).start();
+        try {
+            boolean finished = child.waitFor(30, TimeUnit.SECONDS);
+            String output;
+            try (var input = Files.newInputStream(log)) {
+                output = new String(input.readNBytes(65_536), StandardCharsets.UTF_8);
+            }
+            assertTrue(finished, "Child allocation probe timed out\n" + output);
+            assertEquals(0, child.exitValue(), output);
+        } finally {
+            if (child.isAlive()) {
+                child.destroyForcibly();
+                assertTrue(child.waitFor(10, TimeUnit.SECONDS), "Child allocation probe must be reaped");
+            }
         }
-        verifyZeroAllocationScan();
     }
 
     public static void main(String[] args) {
         int exitCode = 0;
         MockServer.init();
         try {
-            verifyZeroAllocationScan();
+            verifyZeroAllocationScan(args[0] + "/");
         } catch (Throwable t) {
             t.printStackTrace();
             exitCode = 1;
@@ -198,52 +276,18 @@ class PickupEntityIndexRideableAndViewsTest {
         return entities instanceof EntityPresenceIndex indexed ? indexed.hasAnyEntities() : !entities.isEmpty();
     }
 
-    private static long measureMinAllocatedBytes(ThreadMXBean mx, long tid, int rounds, IntSupplier body) {
-        mx.getThreadAllocatedBytes(tid);
+    private static long measureMinAllocatedBytes(ThreadMXBean mx, IntSupplier body) {
+        // 取五轮最低值，避免首次读取计数器的固定分配干扰结果。
         long minAllocated = Long.MAX_VALUE;
-        for (int round = 0; round < rounds; round++) {
-            long before = mx.getThreadAllocatedBytes(tid);
+        for (int round = 0; round < 5; round++) {
+            long before = mx.getCurrentThreadAllocatedBytes();
             int sink = body.getAsInt();
-            long allocated = mx.getThreadAllocatedBytes(tid) - before;
+            long after = mx.getCurrentThreadAllocatedBytes();
+            assertTrue(before >= 0 && after >= before, "Invalid thread allocation counter");
             assertEquals(0, sink);
-            if (allocated < minAllocated) {
-                minAllocated = allocated;
-            }
+            minAllocated = Math.min(minAllocated, after - before);
         }
         return minAllocated;
-    }
-
-    private static boolean isChunkInstrumentedByAgent() {
-        LevelDBChunk probe = createInitializedChunk(0, 0);
-        for (int i = 0; i < 1_000; i++) {
-            assertFalse(hasAnyEntities(probe));
-        }
-        ThreadMXBean mx = (ThreadMXBean) ManagementFactory.getThreadMXBean();
-        long tid = Thread.currentThread().getId();
-        long minAllocated = measureMinAllocatedBytes(mx, tid, 3, () -> {
-            int sink = 0;
-            for (int i = 0; i < 1_000; i++) {
-                if (hasAnyEntities(probe)) sink++;
-            }
-            return sink;
-        });
-        // A bytecode coverage/profiler agent allocates per-call on chunk methods (tens of KB across 1,000 calls),
-        // whereas ThreadMXBean.getThreadAllocatedBytes itself has a one-off ~96-592 B bracket overhead.
-        return minAllocated > 4_096L;
-    }
-
-    private static void runCleanChildProbe() throws Exception {
-        String javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        Process proc = new ProcessBuilder(javaBin, "-cp", System.getProperty("java.class.path"),
-                PickupEntityIndexRideableAndViewsTest.class.getName())
-                .redirectErrorStream(true)
-                .start();
-        String output;
-        try (var in = proc.getInputStream()) {
-            output = new String(in.readAllBytes(), StandardCharsets.UTF_8);
-        }
-        assertTrue(proc.waitFor(30, TimeUnit.SECONDS), "Child allocation probe timed out");
-        assertEquals(0, proc.exitValue(), () -> "Child allocation probe failed:\n" + output);
     }
 
     private static LevelDBChunk createInitializedChunk(int x, int z) {
@@ -258,68 +302,61 @@ class PickupEntityIndexRideableAndViewsTest {
         };
     }
 
-    private static void verifyZeroAllocationScan() throws Exception {
-        Path tempWorld = Files.createTempDirectory("rideable-index-probe");
-        try {
-            LevelDBChunk emptyChunk = createInitializedChunk(0, 0);
-            Entity dummy = mock(Entity.class);
-            when(dummy.getId()).thenReturn(99L);
-            emptyChunk.addEntity(dummy);
-            emptyChunk.removeEntity(dummy);
-            assertFalse(hasAnyEntities(emptyChunk));
+    private static void verifyZeroAllocationScan(String worldPath) throws Exception {
+        ThreadMXBean mx = assertInstanceOf(ThreadMXBean.class, ManagementFactory.getThreadMXBean());
+        assertTrue(mx.isThreadAllocatedMemorySupported());
+        if (!mx.isThreadAllocatedMemoryEnabled()) mx.setThreadAllocatedMemoryEnabled(true);
+        assertTrue(mx.isThreadAllocatedMemoryEnabled());
 
-            LevelDBChunk mobChunk = createInitializedChunk(1, 0);
-            Entity mob = mock(Entity.class);
-            when(mob.getId()).thenReturn(101L);
-            mobChunk.addEntity(mob);
-            assertTrue(hasAnyEntities(mobChunk));
-            assertFalse(mobChunk.hasRideableEntities());
+        LevelDBChunk emptyChunk = createInitializedChunk(0, 0);
+        Entity dummy = mock(Entity.class);
+        when(dummy.getId()).thenReturn(99L);
+        emptyChunk.addEntity(dummy);
+        emptyChunk.removeEntity(dummy);
+        assertFalse(hasAnyEntities(emptyChunk));
 
-            when(Server.getInstance().getLanguage()).thenReturn(new cn.nukkit.lang.BaseLang("eng"));
-            Anvil.generate(tempWorld.toString() + "/", "stub", 0L, Flat.class);
-            StubLevel level = new StubLevel(Server.getInstance(), "stub", tempWorld.toString() + "/", emptyChunk, mobChunk);
-            Entity distantBoat = mock(Entity.class, withSettings().extraInterfaces(EntityRideable.class));
-            when(distantBoat.getId()).thenReturn(500L);
-            when(distantBoat.getLevel()).thenReturn(level);
-            level.addEntity(distantBoat);
-            assertTrue(level.hasRideableEntities());
+        LevelDBChunk mobChunk = createInitializedChunk(1, 0);
+        Entity mob = mock(Entity.class);
+        when(mob.getId()).thenReturn(101L);
+        mobChunk.addEntity(mob);
+        assertTrue(hasAnyEntities(mobChunk));
+        assertFalse(mobChunk.hasRideableEntities());
 
-            SimpleAxisAlignedBB box = new SimpleAxisAlignedBB(14.0, 64.0, 14.0, 18.0, 66.0, 18.0);
-            for (int i = 0; i < 2_000; i++) {
-                assertEquals(0, runDirectChunkPresencePass(emptyChunk, mobChunk));
-                assertEquals(0, level.getNearbyRideables(box, mob).length);
-            }
+        when(Server.getInstance().getLanguage()).thenReturn(new cn.nukkit.lang.BaseLang("eng"));
+        Anvil.generate(worldPath, "stub", 0L, Flat.class);
+        StubLevel level = new StubLevel(worldPath, emptyChunk, mobChunk);
+        Entity distantBoat = mock(Entity.class, withSettings().extraInterfaces(EntityRideable.class));
+        when(distantBoat.getId()).thenReturn(500L);
+        when(distantBoat.getLevel()).thenReturn(level);
+        level.addEntity(distantBoat);
+        assertTrue(level.hasRideableEntities());
 
-            ThreadMXBean mx = (ThreadMXBean) ManagementFactory.getThreadMXBean();
-            long tid = Thread.currentThread().getId();
-            // ThreadMXBean.getThreadAllocatedBytes(long) has ~96-592 B one-off bracket overhead across JVM builds;
-            // taking the minimum across 5 rounds with a 2,048 B budget cleanly separates zero-alloc from the
-            // >440,000 B pre-patch allocation across 5,000 probes without flaking on MXBean noise.
-            long directAllocated = measureMinAllocatedBytes(mx, tid, 5, () -> {
-                int sink = 0;
-                for (int i = 0; i < 5_000; i++) {
-                    sink += runDirectChunkPresencePass(emptyChunk, mobChunk);
-                }
-                return sink;
-            });
-            assertTrue(directAllocated <= 2_048L,
-                    "Expected near-zero allocation for chunk entity/rideable probes, got " + directAllocated + " B across 5,000 ticks");
-
-            long levelAllocated = measureMinAllocatedBytes(mx, tid, 5, () -> {
-                int sink = 0;
-                for (int i = 0; i < 5_000; i++) {
-                    sink += level.getNearbyRideables(box, mob).length;
-                }
-                return sink;
-            });
-            long perLevelCall = levelAllocated / 5_000;
-            assertTrue(perLevelCall <= 64L,
-                    "Expected <=64 B/call, got " + perLevelCall + " B/call");
-        } finally {
-            try (var walk = Files.walk(tempWorld)) {
-                walk.sorted(Comparator.reverseOrder()).map(Path::toFile).forEach(File::delete);
-            }
+        SimpleAxisAlignedBB box = new SimpleAxisAlignedBB(14.0, 64.0, 14.0, 18.0, 66.0, 18.0);
+        for (int i = 0; i < 2_000; i++) {
+            assertEquals(0, runDirectChunkPresencePass(emptyChunk, mobChunk));
+            assertEquals(0, level.getNearbyRideables(box, mob).length);
         }
+
+        long directAllocated = measureMinAllocatedBytes(mx, () -> {
+            int sink = 0;
+            for (int i = 0; i < 5_000; i++) {
+                sink += runDirectChunkPresencePass(emptyChunk, mobChunk);
+            }
+            return sink;
+        });
+        assertTrue(directAllocated <= 2_048L,
+                "Expected near-zero allocation for chunk entity/rideable probes, got " + directAllocated + " B across 5,000 ticks");
+
+        long levelAllocated = measureMinAllocatedBytes(mx, () -> {
+            int sink = 0;
+            for (int i = 0; i < 5_000; i++) {
+                sink += level.getNearbyRideables(box, mob).length;
+            }
+            return sink;
+        });
+        long perLevelCall = levelAllocated / 5_000;
+        assertTrue(perLevelCall <= 64L,
+                "Expected <=64 B/call, got " + perLevelCall + " B/call");
     }
 
     private static int runDirectChunkPresencePass(LevelDBChunk emptyChunk, LevelDBChunk mobChunk) {
@@ -337,8 +374,8 @@ class PickupEntityIndexRideableAndViewsTest {
         final LevelDBChunk emptyChunk;
         final LevelDBChunk mobChunk;
 
-        StubLevel(Server server, String name, String path, LevelDBChunk emptyChunk, LevelDBChunk mobChunk) {
-            super(server, name, path, Anvil.class);
+        StubLevel(String path, LevelDBChunk emptyChunk, LevelDBChunk mobChunk) {
+            super(Server.getInstance(), "stub", path, Anvil.class);
             this.emptyChunk = emptyChunk;
             this.mobChunk = mobChunk;
         }

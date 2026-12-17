@@ -889,11 +889,6 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
     }
 
     @Override
-    public boolean hasRideableEntities() {
-        return this.entities != null && this.entityIndex().hasRideableEntities();
-    }
-
-    @Override
     public Map<Long, BlockEntity> getBlockEntities() {
         return tiles == null ? Collections.emptyMap() : tiles;
     }

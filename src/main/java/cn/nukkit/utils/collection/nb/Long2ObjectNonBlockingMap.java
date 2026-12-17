@@ -171,23 +171,45 @@ public class Long2ObjectNonBlockingMap<TypeV>
     private transient volatile Set<Entry<Long, TypeV>> _entrySet;
     private transient volatile Set<LongObjectEntry<TypeV>> _fastEntrySet;
     private transient volatile long _modificationVersion;
+    private transient volatile long _writesStarted;
+    private transient volatile boolean _writtenBeforeTracking;
     private static final AtomicLongFieldUpdater<Long2ObjectNonBlockingMap> VERSION_UPDATER =
             AtomicLongFieldUpdater.newUpdater(Long2ObjectNonBlockingMap.class, "_modificationVersion");
+    private static final AtomicLongFieldUpdater<Long2ObjectNonBlockingMap> STARTED_UPDATER =
+            AtomicLongFieldUpdater.newUpdater(Long2ObjectNonBlockingMap.class, "_writesStarted");
 
     /**
-     * 首次读取后才跟踪写入，避免未使用缓存的映射承担原子递增开销。
+     * 仅在首次写入前就已注册跟踪时允许跨查询复用缓存。
      * <p>
-     * Tracks writes from the first read onward so maps without caches avoid atomic increments.
+     * Allows cache reuse only when tracking was requested before the first write.
+     */
+    public boolean trackModifications() {
+        VERSION_UPDATER.compareAndSet(this, 0, 1);
+        return !_writtenBeforeTracking;
+    }
+
+    /**
+     * 写入尚未全部完成时返回 0，包括首次读取版本之前就已开始的写入。
+     * <p>
+     * Returns zero during a write, even if it began before the first version query.
      */
     public long getModificationVersion() {
         long version = _modificationVersion;
-        if (version != 0) return version;
-        VERSION_UPDATER.compareAndSet(this, 0, 1);
-        return _modificationVersion;
+        if (version == 0) {
+            trackModifications();
+            version = _modificationVersion;
+        }
+        // 先读完成次数，再读开始次数，重叠写入必须全部结束后才能使用版本号。
+        return version == _writesStarted + 1 ? version : 0;
     }
 
-    private void recordWrite() {
-        if (_modificationVersion != 0) VERSION_UPDATER.incrementAndGet(this);
+    private void beginWrite() {
+        // 先登记写入，首次查询才不会把正在修改的映射当作稳定快照。
+        STARTED_UPDATER.incrementAndGet(this);
+        if (_modificationVersion == 0) {
+            _writtenBeforeTracking = true;
+            VERSION_UPDATER.compareAndSet(this, 0, 1);
+        }
     }
 
     /**
@@ -372,10 +394,11 @@ public class Long2ObjectNonBlockingMap<TypeV>
     }
 
     private TypeV putIfMatch(long key, Object newVal, Object oldVal) {
+        beginWrite();
         try {
             return updateMapping(key, newVal, oldVal);
         } finally {
-            recordWrite();
+            VERSION_UPDATER.incrementAndGet(this);
         }
     }
 
@@ -407,16 +430,24 @@ public class Long2ObjectNonBlockingMap<TypeV>
     @Override
     public void clear() {         // Smack a new empty table down
         CHM newchm = new CHM(this, new ConcurrentAutoLongTable(), MIN_SIZE_LOG);
-        while (!CAS(_chm_handler, _chm, newchm)) { /*Spin until the clear works*/}
-        CAS(_val_1_handler, _val_1, TOMBSTONE);
-        recordWrite();
+        beginWrite();
+        try {
+            while (!CAS(_chm_handler, _chm, newchm)) { /*Spin until the clear works*/}
+            CAS(_val_1_handler, _val_1, TOMBSTONE);
+        } finally {
+            VERSION_UPDATER.incrementAndGet(this);
+        }
     }
 
     // Non-atomic clear, preserving existing large arrays
     public void clear(boolean large) {         // Smack a new empty table down
-        _chm.clear();
-        CAS(_val_1_handler, _val_1, TOMBSTONE);
-        recordWrite();
+        beginWrite();
+        try {
+            _chm.clear();
+            CAS(_val_1_handler, _val_1, TOMBSTONE);
+        } finally {
+            VERSION_UPDATER.incrementAndGet(this);
+        }
     }
 
     /**
@@ -1714,6 +1745,8 @@ public class Long2ObjectNonBlockingMap<TypeV>
             t._entrySet = null;
             t._fastEntrySet = null;
             t._modificationVersion = 0;
+            t._writesStarted = 0;
+            t._writtenBeforeTracking = false;
             t.clear();
             // Now copy sanely
             for (long K : keySetLong())

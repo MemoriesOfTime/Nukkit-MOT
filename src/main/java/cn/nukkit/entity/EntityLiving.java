@@ -553,25 +553,7 @@ public abstract class EntityLiving extends Entity implements EntityDamageable {
 
             if (this.riding == null && this.age % 2 == 1 && !this.closed && this.isAlive()
                     && (level.getClass() != Level.class || level.hasRideableEntities())) {
-                AxisAlignedBB queryBox;
-                if (level.getClass() == Level.class && this.boundingBox.getClass() == SimpleAxisAlignedBB.class) {
-                    SimpleAxisAlignedBB scratch = this.rideableScanBox;
-                    if (scratch == null) {
-                        this.rideableScanBox = scratch = new SimpleAxisAlignedBB(0, 0, 0, 0, 0, 0);
-                    }
-                    scratch.setBounds(
-                            this.boundingBox.getMinX() - 0.20000000298023224,
-                            this.boundingBox.getMinY(),
-                            this.boundingBox.getMinZ() - 0.20000000298023224,
-                            this.boundingBox.getMaxX() + 0.20000000298023224,
-                            this.boundingBox.getMaxY(),
-                            this.boundingBox.getMaxZ() + 0.20000000298023224
-                    );
-                    queryBox = scratch;
-                } else {
-                    queryBox = this.boundingBox.grow(0.20000000298023224, 0.0D, 0.20000000298023224);
-                }
-                for (Entity entity : level.getNearbyRideables(queryBox, this)) {
+                for (Entity entity : this.findNearbyRideables()) {
                     this.collidingWith(entity);
                 }
             }
@@ -580,6 +562,25 @@ public abstract class EntityLiving extends Entity implements EntityDamageable {
         }
 
         return hasUpdate;
+    }
+
+    private Entity[] findNearbyRideables() {
+        final double margin = 0.2F;
+        AxisAlignedBB bounds = this.boundingBox;
+        if (level.getClass() != Level.class || bounds.getClass() != SimpleAxisAlignedBB.class) {
+            return level.getNearbyRideables(bounds.grow(margin, 0, margin), this);
+        }
+
+        // 载具回调可能重入同一实体的 tick，外层扫描结束前不能复用这个碰撞箱。
+        SimpleAxisAlignedBB box = this.rideableScanBox;
+        this.rideableScanBox = null;
+        if (box == null) box = new SimpleAxisAlignedBB(0, 0, 0, 0, 0, 0);
+        try {
+            box.setBB(bounds).expand(margin, 0, margin);
+            return level.getNearbyRideables(box, this);
+        } finally {
+            this.rideableScanBox = box;
+        }
     }
 
     public Item[] getDrops() {

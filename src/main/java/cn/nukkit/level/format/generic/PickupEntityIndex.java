@@ -10,6 +10,7 @@ import cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap;
 import java.util.*;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Typed presence cache over a chunk's existing entity map. Membership mutations invalidate the
@@ -26,10 +27,12 @@ final class PickupEntityIndex extends AbstractMap<Long, Entity> implements Concu
     private static final int ALL_KINDS = KIND_ANY_PICKUP | KIND_RIDEABLE | KIND_ANY;
 
     private final Long2ObjectNonBlockingMap<Entity> backing;
+    private final AtomicLong delegatedRevision;
+    private final boolean cacheable;
     private final AtomicInteger writers = new AtomicInteger();
     private record Presence(long revision, int kinds) { }
 
-    private volatile Presence cached = new Presence(-1, 0);
+    private volatile Presence cached;
     private record Players(long revision, List<Player> values) { }
     private volatile Players cachedPlayers;
     private volatile Collection<Entity> valuesView;
@@ -38,17 +41,30 @@ final class PickupEntityIndex extends AbstractMap<Long, Entity> implements Concu
 
     PickupEntityIndex(Long2ObjectNonBlockingMap<Entity> backing) {
         this.backing = backing;
+        if (backing.getClass() == Long2ObjectNonBlockingMap.class) {
+            this.cacheable = backing.trackModifications();
+            this.delegatedRevision = null;
+        } else {
+            // 子类可能委托给其他存储，只能检测经本视图的写入，不能跨查询复用缓存。
+            this.cacheable = false;
+            this.delegatedRevision = new AtomicLong(1);
+        }
     }
 
     Long2ObjectNonBlockingMap<Entity> backing() {
         return backing;
     }
 
+    private long stableVersion() {
+        if (writers.get() != 0) return 0;
+        return delegatedRevision == null ? backing.getModificationVersion() : delegatedRevision.get();
+    }
+
     @Override
     public List<Player> playersInIterationOrder() {
-        long stamp = backing.getModificationVersion();
-        if (writers.get() != 0) return null;
         Players players = cachedPlayers;
+        long stamp = stableVersion();
+        if (stamp == 0) return null;
         if (players != null && players.revision == stamp) return players.values;
         ArrayList<Player> found = null;
         for (Entity entity : backing.values()) {
@@ -58,9 +74,10 @@ final class PickupEntityIndex extends AbstractMap<Long, Entity> implements Concu
             }
         }
         List<Player> values = found == null ? List.of() : List.copyOf(found);
+        if (!cacheable) return stableVersion() == stamp ? values : null;
         Players snapshot = new Players(stamp, values);
         cachedPlayers = snapshot;
-        if (writers.get() != 0 || backing.getModificationVersion() != stamp) {
+        if (stableVersion() != stamp) {
             if (cachedPlayers == snapshot) cachedPlayers = null;
             return null;
         }
@@ -96,10 +113,12 @@ final class PickupEntityIndex extends AbstractMap<Long, Entity> implements Concu
     }
 
     private boolean hasKind(int mask) {
-        long stamp = backing.getModificationVersion();
-        if (writers.get() != 0) return true;
         Presence present = cached;
-        if (present.revision == stamp) return (present.kinds & mask) != 0;
+        long stamp = stableVersion();
+        if (stamp == 0) return true;
+        if (present != null && present.revision == stamp) return (present.kinds & mask) != 0;
+        // 并发写入时计数可能滞后，非零可跳过分类，零仍需核对实际内容。
+        if (mask == KIND_ANY && !backing.isEmpty()) return true;
         int kinds = 0;
         for (Entity entity : backing.values()) {
             kinds |= KIND_ANY;
@@ -110,8 +129,8 @@ final class PickupEntityIndex extends AbstractMap<Long, Entity> implements Concu
         }
         // A concurrent insertion may have been missed by the weakly consistent iterator.
         // In-flight/changing membership means "possibly present", never a false empty result.
-        if (writers.get() != 0 || backing.getModificationVersion() != stamp) return true;
-        cached = new Presence(stamp, kinds);
+        if (stableVersion() != stamp) return true;
+        if (cacheable) cached = new Presence(stamp, kinds);
         return (kinds & mask) != 0;
     }
 
@@ -120,6 +139,7 @@ final class PickupEntityIndex extends AbstractMap<Long, Entity> implements Concu
     }
 
     private void endWrite() {
+        if (delegatedRevision != null) delegatedRevision.incrementAndGet();
         // Release snapshots holding departing players even if nobody searches this chunk again.
         Players players = cachedPlayers;
         if (players != null && !players.values.isEmpty()) cachedPlayers = null;
@@ -129,11 +149,6 @@ final class PickupEntityIndex extends AbstractMap<Long, Entity> implements Concu
     @Override
     public int size() {
         return backing.size();
-    }
-
-    @Override
-    public boolean isEmpty() {
-        return !hasAnyEntities() && backing.isEmpty();
     }
 
     @Override
@@ -222,8 +237,7 @@ final class PickupEntityIndex extends AbstractMap<Long, Entity> implements Concu
         }
         return this.valuesView = new AbstractCollection<>() {
             @Override public int size() { return backing.size(); }
-            @Override public boolean isEmpty() { return PickupEntityIndex.this.isEmpty(); }
-            @Override public boolean contains(Object value) { return hasAnyEntities() && backing.containsValue(value); }
+            @Override public boolean contains(Object value) { return backing.containsValue(value); }
             @Override public void clear() { PickupEntityIndex.this.clear(); }
             @Override public Iterator<Entity> iterator() {
                 if (!hasAnyEntities()) return Collections.emptyIterator();
@@ -240,8 +254,7 @@ final class PickupEntityIndex extends AbstractMap<Long, Entity> implements Concu
         }
         return this.keySetView = new AbstractSet<>() {
             @Override public int size() { return backing.size(); }
-            @Override public boolean isEmpty() { return PickupEntityIndex.this.isEmpty(); }
-            @Override public boolean contains(Object key) { return hasAnyEntities() && backing.containsKey(key); }
+            @Override public boolean contains(Object key) { return backing.containsKey(key); }
             @Override public void clear() { PickupEntityIndex.this.clear(); }
             @Override public boolean remove(Object key) { return PickupEntityIndex.this.remove(key) != null; }
             @Override public Iterator<Long> iterator() {
@@ -259,9 +272,8 @@ final class PickupEntityIndex extends AbstractMap<Long, Entity> implements Concu
         }
         return this.entrySetView = new AbstractSet<>() {
             @Override public int size() { return backing.size(); }
-            @Override public boolean isEmpty() { return PickupEntityIndex.this.isEmpty(); }
             @Override public void clear() { PickupEntityIndex.this.clear(); }
-            @Override public boolean contains(Object object) { return hasAnyEntities() && backing.entrySet().contains(object); }
+            @Override public boolean contains(Object object) { return backing.entrySet().contains(object); }
             @Override public boolean remove(Object object) {
                 return object instanceof Entry<?, ?> entry
                         && PickupEntityIndex.this.remove(entry.getKey(), entry.getValue());
