@@ -2,6 +2,7 @@ package cn.nukkit.entity.item;
 
 import cn.nukkit.Server;
 import cn.nukkit.block.Block;
+import cn.nukkit.block.BlockLayer;
 import cn.nukkit.block.BlockLiquid;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.event.entity.EntityDamageEvent;
@@ -309,7 +310,7 @@ public class EntityItem extends Entity {
         }
 
         Block floor = getLevelBlock();
-        if (floor.isLiquidSource() || (floor = level.getBlock(floor, 1)).isLiquidSource()) {
+        if (floor.isLiquidSource() || (floor = level.getBlock(floor, BlockLayer.WATERLOGGED)).isLiquidSource()) {
             double height = floor.y + 1 - ((BlockLiquid) floor).getFluidHeightPercent() - 0.1111111;
             if (this.getEyeY() < height) {
                 //item is going up in liquid, don't let it go back down too fast

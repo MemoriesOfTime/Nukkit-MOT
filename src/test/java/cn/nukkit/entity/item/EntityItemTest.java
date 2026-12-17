@@ -4,6 +4,7 @@ import cn.nukkit.MockServer;
 import cn.nukkit.Server;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockAir;
+import cn.nukkit.block.BlockLayer;
 import cn.nukkit.block.BlockLiquid;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.event.Event;
@@ -116,6 +117,7 @@ class EntityItemTest {
    when(level.getBlock(5, 10, 5)).thenReturn(air);
    when(item.getLevelBlock()).thenReturn(air);
    when(level.getBlock(any(Vector3.class), eq(1))).thenReturn(air);
+   when(level.getBlock(any(Vector3.class), eq(BlockLayer.WATERLOGGED))).thenCallRealMethod();
    return item;
   }
 
@@ -339,6 +341,7 @@ class EntityItemTest {
     when(level.getMinBlockY()).thenReturn(-64);
     when(level.getBlock(anyInt(), anyInt(), anyInt())).thenReturn(new BlockAir());
     when(level.getBlock(any(Vector3.class), anyInt())).thenReturn(new BlockAir());
+    when(level.getBlock(any(Vector3.class), any(BlockLayer.class))).thenCallRealMethod();
     doReturn(chunks).when(level).getChunks();
     when(level.getEntities()).thenAnswer(call -> registries.values().stream()
             .flatMap(map -> map.values().stream()).toArray(Entity[]::new));

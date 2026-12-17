@@ -34,15 +34,15 @@ public class BlockSeagrass extends BlockFlowable {
     @Override
     public boolean place(@NotNull Item item, @NotNull Block block, @NotNull Block target, @NotNull BlockFace face, double fx, double fy, double fz, Player player) {
         Block down = this.down();
-        Block layer1Block = block.getLevelBlockAtLayer(1);
+        Block layer1Block = block.getLevelBlock(BlockLayer.WATERLOGGED);
         int waterDamage;
         if (down.isSolid() && down.getId() != MAGMA && down.getId() != SOUL_SAND &&
                 (layer1Block instanceof BlockWater && ((waterDamage = (block.getDamage())) == 0 || waterDamage == 8))
         ) {
             if (waterDamage == 8) {
-                this.getLevel().setBlock(this, 1, new BlockWater(), true, false);
+                this.getLevel().setBlock(this, BlockLayer.WATERLOGGED, new BlockWater(), true, false);
             }
-            this.getLevel().setBlock(this, 0, this, true, true);
+            this.getLevel().setBlock(this, BlockLayer.NORMAL, this, true, true);
             return true;
         }
         return false;
@@ -51,7 +51,7 @@ public class BlockSeagrass extends BlockFlowable {
     @Override
     public int onUpdate(int type) {
         if (type == Level.BLOCK_UPDATE_NORMAL) {
-            Block blockLayer1 = this.getLevelBlockAtLayer(1);
+            Block blockLayer1 = this.getLevelBlock(BlockLayer.WATERLOGGED);
             int damage;
             if (!(blockLayer1 instanceof BlockIceFrosted)
                     && (!(blockLayer1 instanceof BlockWater) || ((damage = blockLayer1.getDamage()) != 0 && damage != 8))) {
@@ -101,8 +101,8 @@ public class BlockSeagrass extends BlockFlowable {
 
                 this.level.addParticle(new BoneMealParticle(this));
                 this.level.setBlock(this, new BlockSeagrass(2), true, false);
-                this.level.setBlock(up, 1, up, true, false);
-                this.level.setBlock(up, 0, new BlockSeagrass(1), true);
+                this.level.setBlock(up, BlockLayer.WATERLOGGED, up, true, false);
+                this.level.setBlock(up, BlockLayer.NORMAL, new BlockSeagrass(1), true);
                 return true;
             }
         }
