@@ -7,19 +7,9 @@ import cn.nukkit.level.format.EntityPresenceIndex;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap;
 
-import java.util.AbstractCollection;
-import java.util.AbstractMap;
-import java.util.AbstractSet;
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.Collections;
-import java.util.Iterator;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
+import java.util.*;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Typed presence cache over a chunk's existing entity map. Membership mutations invalidate the
@@ -36,7 +26,6 @@ final class PickupEntityIndex extends AbstractMap<Long, Entity> implements Concu
     private static final int ALL_KINDS = KIND_ANY_PICKUP | KIND_RIDEABLE | KIND_ANY;
 
     private final Long2ObjectNonBlockingMap<Entity> backing;
-    private final AtomicLong revision = new AtomicLong();
     private final AtomicInteger writers = new AtomicInteger();
     private record Presence(long revision, int kinds) { }
 
@@ -57,7 +46,7 @@ final class PickupEntityIndex extends AbstractMap<Long, Entity> implements Concu
 
     @Override
     public List<Player> playersInIterationOrder() {
-        long stamp = revision.get();
+        long stamp = backing.getModificationVersion();
         if (writers.get() != 0) return null;
         Players players = cachedPlayers;
         if (players != null && players.revision == stamp) return players.values;
@@ -71,7 +60,7 @@ final class PickupEntityIndex extends AbstractMap<Long, Entity> implements Concu
         List<Player> values = found == null ? List.of() : List.copyOf(found);
         Players snapshot = new Players(stamp, values);
         cachedPlayers = snapshot;
-        if (writers.get() != 0 || revision.get() != stamp) {
+        if (writers.get() != 0 || backing.getModificationVersion() != stamp) {
             if (cachedPlayers == snapshot) cachedPlayers = null;
             return null;
         }
@@ -107,7 +96,7 @@ final class PickupEntityIndex extends AbstractMap<Long, Entity> implements Concu
     }
 
     private boolean hasKind(int mask) {
-        long stamp = revision.get();
+        long stamp = backing.getModificationVersion();
         if (writers.get() != 0) return true;
         Presence present = cached;
         if (present.revision == stamp) return (present.kinds & mask) != 0;
@@ -121,7 +110,7 @@ final class PickupEntityIndex extends AbstractMap<Long, Entity> implements Concu
         }
         // A concurrent insertion may have been missed by the weakly consistent iterator.
         // In-flight/changing membership means "possibly present", never a false empty result.
-        if (writers.get() != 0 || revision.get() != stamp) return true;
+        if (writers.get() != 0 || backing.getModificationVersion() != stamp) return true;
         cached = new Presence(stamp, kinds);
         return (kinds & mask) != 0;
     }
@@ -131,7 +120,6 @@ final class PickupEntityIndex extends AbstractMap<Long, Entity> implements Concu
     }
 
     private void endWrite() {
-        revision.incrementAndGet();
         // Release snapshots holding departing players even if nobody searches this chunk again.
         Players players = cachedPlayers;
         if (players != null && !players.values.isEmpty()) cachedPlayers = null;

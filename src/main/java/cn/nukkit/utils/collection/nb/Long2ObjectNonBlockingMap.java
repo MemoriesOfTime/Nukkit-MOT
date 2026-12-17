@@ -170,6 +170,25 @@ public class Long2ObjectNonBlockingMap<TypeV>
     private transient volatile LongSet _keySet;
     private transient volatile Set<Entry<Long, TypeV>> _entrySet;
     private transient volatile Set<LongObjectEntry<TypeV>> _fastEntrySet;
+    private transient volatile long _modificationVersion;
+    private static final AtomicLongFieldUpdater<Long2ObjectNonBlockingMap> VERSION_UPDATER =
+            AtomicLongFieldUpdater.newUpdater(Long2ObjectNonBlockingMap.class, "_modificationVersion");
+
+    /**
+     * 首次读取后才跟踪写入，避免未使用缓存的映射承担原子递增开销。
+     * <p>
+     * Tracks writes from the first read onward so maps without caches avoid atomic increments.
+     */
+    public long getModificationVersion() {
+        long version = _modificationVersion;
+        if (version != 0) return version;
+        VERSION_UPDATER.compareAndSet(this, 0, 1);
+        return _modificationVersion;
+    }
+
+    private void recordWrite() {
+        if (_modificationVersion != 0) VERSION_UPDATER.incrementAndGet(this);
+    }
 
     /**
      * Get and clear the current count of reprobes.  Reprobes happen on key
@@ -352,8 +371,16 @@ public class Long2ObjectNonBlockingMap<TypeV>
         return putIfMatch(key, newValue, oldValue) == oldValue;
     }
 
-    @SuppressWarnings("unchecked")
     private TypeV putIfMatch(long key, Object newVal, Object oldVal) {
+        try {
+            return updateMapping(key, newVal, oldVal);
+        } finally {
+            recordWrite();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private TypeV updateMapping(long key, Object newVal, Object oldVal) {
         if (oldVal == null || newVal == null) throw new NullPointerException();
         if (key == NO_KEY) {
             Object curVal = _val_1;
@@ -382,12 +409,14 @@ public class Long2ObjectNonBlockingMap<TypeV>
         CHM newchm = new CHM(this, new ConcurrentAutoLongTable(), MIN_SIZE_LOG);
         while (!CAS(_chm_handler, _chm, newchm)) { /*Spin until the clear works*/}
         CAS(_val_1_handler, _val_1, TOMBSTONE);
+        recordWrite();
     }
 
     // Non-atomic clear, preserving existing large arrays
     public void clear(boolean large) {         // Smack a new empty table down
         _chm.clear();
         CAS(_val_1_handler, _val_1, TOMBSTONE);
+        recordWrite();
     }
 
     /**
@@ -1684,6 +1713,7 @@ public class Long2ObjectNonBlockingMap<TypeV>
             t._keySet = null;
             t._entrySet = null;
             t._fastEntrySet = null;
+            t._modificationVersion = 0;
             t.clear();
             // Now copy sanely
             for (long K : keySetLong())

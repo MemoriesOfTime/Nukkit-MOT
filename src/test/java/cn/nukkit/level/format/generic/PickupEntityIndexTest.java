@@ -1,9 +1,12 @@
 package cn.nukkit.level.format.generic;
 
 import cn.nukkit.MockServer;
+import cn.nukkit.Player;
 import cn.nukkit.entity.Entity;
+import cn.nukkit.entity.EntityRideable;
 import cn.nukkit.entity.item.EntityItem;
 import cn.nukkit.entity.item.EntityXPOrb;
+import cn.nukkit.level.format.EntityPresenceIndex;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
 import cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap;
 import org.junit.jupiter.api.BeforeAll;
@@ -16,11 +19,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class PickupEntityIndexTest {
@@ -100,6 +99,57 @@ class PickupEntityIndexTest {
         assertTrue(index.hasPickupEntities(true));
         index.values().clear();
         assertFalse(index.hasPickupEntities(false));
+    }
+
+    @Test
+    void directBackingWritesRefreshViewsSchedulingAndTypedQueries() {
+        TestChunk chunk = new TestChunk();
+        chunk.replaceBacking(Map.of());
+        Map<Long, Entity> view = chunk.getEntities();
+        EntityPresenceIndex index = (EntityPresenceIndex) view;
+        assertFalse(view.values().iterator().hasNext());
+        assertEquals(List.of(), index.playersInIterationOrder());
+
+        Player player = mock(Player.class);
+        chunk.entities.put(0L, player);
+        assertSame(player, view.values().iterator().next());
+        assertEquals(List.of(player), index.playersInIterationOrder());
+        assertFalse(chunk.hasRideableEntities());
+        BaseFullChunk.scheduleEntityUpdates(chunk);
+        verify(player).scheduleUpdate();
+
+        Entity rideable = mock(Entity.class, withSettings().extraInterfaces(EntityRideable.class));
+        chunk.entities.replace(0L, rideable);
+        assertTrue(chunk.hasRideableEntities());
+        assertEquals(List.of(), index.playersInIterationOrder());
+        assertSame(rideable, BaseFullChunk.nativeEntityScanIterator(view).next());
+
+        chunk.entities.entrySet().iterator().next().setValue(mock(EntityItem.class));
+        assertFalse(chunk.hasRideableEntities());
+        assertTrue(chunk.hasPickupEntities(true));
+        chunk.entities.clear();
+        assertTrue(view.isEmpty());
+        assertFalse(chunk.hasPickupEntities(true));
+    }
+
+    @Test
+    void directBackingIteratorRemovalAndInPlaceClearInvalidateCachedViews() {
+        TestChunk chunk = new TestChunk();
+        chunk.replaceBacking(Map.of(42L, mock(EntityItem.class)));
+        Map<Long, Entity> view = chunk.getEntities();
+        assertTrue(chunk.hasPickupEntities(true));
+        Iterator<Long> keys = chunk.entities.keySet().iterator();
+        assertEquals(42L, keys.next());
+        keys.remove();
+        assertFalse(chunk.hasPickupEntities(true));
+        assertTrue(view.keySet().isEmpty());
+
+        Entity item = mock(EntityItem.class);
+        chunk.entities.put(7L, item);
+        assertTrue(view.entrySet().contains(Map.entry(7L, item)));
+        chunk.entities.clear(true);
+        assertTrue(view.values().isEmpty());
+        assertFalse(chunk.hasPickupEntities(true));
     }
 
     @Test

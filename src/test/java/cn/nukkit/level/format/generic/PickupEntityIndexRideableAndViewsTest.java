@@ -7,6 +7,7 @@ import cn.nukkit.entity.EntityRideable;
 import cn.nukkit.entity.item.EntityItem;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.EntityPresenceIndex;
+import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.anvil.Anvil;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
 import cn.nukkit.level.generator.Flat;
@@ -15,6 +16,7 @@ import cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap;
 import com.sun.management.ThreadMXBean;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -43,6 +45,24 @@ class PickupEntityIndexRideableAndViewsTest {
     @AfterAll
     static void cleanup() {
         MockServer.reset();
+    }
+
+    @Test
+    void legacyPlayerIndexKeepsFullTraversalForOtherEntityQueries() {
+        class LegacyMap extends LinkedHashMap<Long, Entity> implements EntityPresenceIndex { }
+        LegacyMap entities = new LegacyMap();
+        Entity item = mock(EntityItem.class);
+        Entity rideable = mock(Entity.class, withSettings().extraInterfaces(EntityRideable.class));
+        entities.put(1L, item);
+        entities.put(2L, rideable);
+        FullChunk chunk = mock(FullChunk.class, CALLS_REAL_METHODS);
+        when(chunk.getEntities()).thenReturn(entities);
+
+        assertTrue(chunk.hasPickupEntities(true));
+        assertTrue(chunk.hasRideableEntities());
+        BaseFullChunk.scheduleEntityUpdates(chunk);
+        verify(item).scheduleUpdate();
+        verify(rideable).scheduleUpdate();
     }
 
     @Test
@@ -147,6 +167,7 @@ class PickupEntityIndexRideableAndViewsTest {
         return entity;
     }
 
+    @Tag("perf")
     @Test
     void emptyChunkIterationAndNonRideableChunkScanAllocateZeroBytes() throws Exception {
         if (isChunkInstrumentedByAgent()) {
