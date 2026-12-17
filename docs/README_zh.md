@@ -23,6 +23,9 @@ Nukkit-MOT 是基于 [Nukkit](https://github.com/CloudburstMC/Nukkit) 的分支�
 5. 生成地牢、洞穴和其他结构
 6. 支持原版命令
 7. 支持网易客户端
+8. 世界存档格式：
+   - **LevelDB：** 最高支持基岩版 1.26.70 存档
+   - **Anvil：** 支持 Java 版 1.2.1–26.4 存档
 
 ## 如何安装？
 1. 安装 Java 21 或更高版本
