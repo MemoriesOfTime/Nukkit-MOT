@@ -3757,7 +3757,7 @@ public abstract class Entity extends Location implements Metadatable {
     }
 
     public static Entity create(Object type, Position source, Object... args) {
-        FullChunk chunk = source.getLevel().getChunk((int) source.x >> 4, (int) source.z >> 4, true);
+        FullChunk chunk = source.getLevel().getChunk(source.getChunkX(), source.getChunkZ(), true);
         if (!chunk.isGenerated()) {
             chunk.setGenerated();
         }
