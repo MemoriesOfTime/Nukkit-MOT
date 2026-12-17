@@ -1847,7 +1847,8 @@ public abstract class Entity extends Location implements Metadatable {
             return false;
         }
 
-        if (source.isApplicable(EntityDamageEvent.DamageModifier.CRITICAL)) {
+        if (source.isApplicable(EntityDamageEvent.DamageModifier.CRITICAL)
+                && !source.isApplicable(EntityDamageEvent.DamageModifier.PREVIOUS_DAMAGE_COOLDOWN)) {
             AnimatePacket animate = new AnimatePacket();
             animate.action = AnimatePacket.Action.CRITICAL_HIT;
             animate.eid = this.getId();
@@ -1932,7 +1933,10 @@ public abstract class Entity extends Location implements Metadatable {
                     }
 
                     // EntityLiving.attack cannot start its hurt window when rescue returns false.
-                    p.attackTime = Math.max(p.attackTime, source.getAttackCooldown());
+                    if (!source.isApplicable(EntityDamageEvent.DamageModifier.PREVIOUS_DAMAGE_COOLDOWN)
+                            || p.attackTime <= 0) {
+                        p.attackTime = Math.max(p.attackTime, source.getAttackCooldown());
+                    }
                     this.scheduleUpdate();
                     source.setCancelled(true);
                     return false;
