@@ -63,7 +63,7 @@ public class AddPlayerPacket extends DataPacket {
         this.putString(this.username);
         if (protocol < ProtocolInfo.v1_2_0) {
             this.putEntityUniqueId(this.entityUniqueId);
-            this.putEntityUniqueId(this.entityRuntimeId);
+            this.putEntityRuntimeId(this.entityRuntimeId);
             this.putVector3f(this.x, this.y, this.z);
             this.putVector3f(this.speedX, this.speedY, this.speedZ);
             this.putLFloat(this.pitch);
