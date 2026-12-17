@@ -218,12 +218,12 @@ public final class StructurePlacement {
             int y = this.options.position.y + dest[1];
             int z = this.options.position.z + dest[2];
             return this.level.getBlock(x, y, z).isWater()
-                    || this.level.getBlock(x, y, z, BlockLayer.WATERLOGGED.ordinal()).isWater();
+                    || this.level.getBlock(x, y, z, BlockLayer.WATERLOGGED).isWater();
         }
 
         private void waterlog(int[] dest) {
             this.level.setBlock(this.options.position.x + dest[0], this.options.position.y + dest[1],
-                    this.options.position.z + dest[2], BlockLayer.WATERLOGGED.ordinal(),
+                    this.options.position.z + dest[2], BlockLayer.WATERLOGGED,
                     Block.get(Block.STILL_WATER), false, false);
         }
 

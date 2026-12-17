@@ -7747,7 +7747,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (loaded == null) {
             return false;
         }
-        for (int layer = 0; layer <= 1; layer++) {
+        for (BlockLayer layer : BlockLayer.values()) {
             // Packet listeners may teleport the player or replace/unload the chunk synchronously.
             if (this.level != origin || origin.getChunkIfLoaded(pos.getFloorX() >> 4, pos.getFloorZ() >> 4) != loaded) {
                 return false;

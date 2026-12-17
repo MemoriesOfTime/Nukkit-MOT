@@ -104,7 +104,7 @@ public class BlockBubbleColumn extends BlockTransparentMeta {
     @Override
     public boolean place(@NotNull Item item, @NotNull Block block, @NotNull Block target, @NotNull BlockFace face, double fx, double fy, double fz, @Nullable Player player) {
         if (this.getLevel().setBlock(this, this, true, true)) {
-            this.getLevel().setBlock(this, 1, Block.get(Block.STILL_WATER), true, true);
+            this.getLevel().setBlock(this, BlockLayer.WATERLOGGED, Block.get(Block.STILL_WATER), true, true);
             return true;
         }
         return false;
@@ -128,7 +128,7 @@ public class BlockBubbleColumn extends BlockTransparentMeta {
     @Override
     public int onUpdate(int type) {
         if (type == Level.BLOCK_UPDATE_NORMAL) {
-            Block water = getLevelBlockAtLayer(1);
+            Block water = getLevelBlock(BlockLayer.WATERLOGGED);
             if (!(water instanceof BlockWater) || water.getDamage() != 0 && water.getDamage() != 8) {
                 fadeOut(water);
                 return type;
@@ -159,8 +159,8 @@ public class BlockBubbleColumn extends BlockTransparentMeta {
                 BlockFromToEvent event = new BlockFromToEvent(this, up);
                 event.call();
                 if (!event.isCancelled()) {
-                    this.getLevel().setBlock(up, 1, Block.get(WATER), true, false);
-                    this.getLevel().setBlock(up, 0, Block.get(BUBBLE_COLUMN, this.getDamage()), true, true);
+                    this.getLevel().setBlock(up, BlockLayer.WATERLOGGED, Block.get(WATER), true, false);
+                    this.getLevel().setBlock(up, BlockLayer.NORMAL, Block.get(BUBBLE_COLUMN, this.getDamage()), true, true);
                 }
             }
 
@@ -227,8 +227,8 @@ public class BlockBubbleColumn extends BlockTransparentMeta {
         BlockFadeEvent event = new BlockFadeEvent(this, water.clone());
         event.call();
         if (!event.isCancelled()) {
-            this.getLevel().setBlock(this, 1, Block.get(AIR), true, false);
-            this.getLevel().setBlock(this, 0, event.getNewState(), true, true);
+            this.getLevel().setBlock(this, BlockLayer.WATERLOGGED, Block.get(AIR), true, false);
+            this.getLevel().setBlock(this, BlockLayer.NORMAL, event.getNewState(), true, true);
         }
     }
 

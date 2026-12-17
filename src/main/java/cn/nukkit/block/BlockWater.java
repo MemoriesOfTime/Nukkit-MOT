@@ -102,7 +102,7 @@ public class BlockWater extends BlockLiquid {
     private boolean hasAdjacentNonWaterBlock() {
         for (BlockFace face : BlockFace.Plane.HORIZONTAL) {
             Block side = this.getSide(face);
-            if (!side.isWater() && !side.getLevelBlockAtLayer(1).isWater()) {
+            if (!side.isWater() && !side.getLevelBlock(BlockLayer.WATERLOGGED).isWater()) {
                 return true;
             }
         }
