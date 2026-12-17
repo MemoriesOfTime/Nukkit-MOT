@@ -82,11 +82,20 @@ public abstract class ProjectileItem extends Item {
                     player.onThrowEnderPearl();
                 }
                 projectile.spawnToAll();
-                player.getLevel().addLevelSoundEvent(player, LevelSoundEventPacket.SOUND_BOW);
+                player.getLevel().addLevelSoundEvent(player, this.getThrowSoundEvent());
             }
         }
 
         return true;
+    }
+
+    /**
+     * 投掷音效，默认弓箭音。
+     * <p>
+     * Level sound event for throws; defaults to the bow sound.
+     */
+    protected int getThrowSoundEvent() {
+        return LevelSoundEventPacket.SOUND_BOW;
     }
 
     protected void correctNBT(CompoundTag nbt) {

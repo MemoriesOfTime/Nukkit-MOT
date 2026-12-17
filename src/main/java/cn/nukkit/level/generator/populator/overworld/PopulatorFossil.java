@@ -4,8 +4,8 @@ import cn.nukkit.block.BlockID;
 import cn.nukkit.level.ChunkManager;
 import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.format.FullChunk;
-import cn.nukkit.level.generator.Generator;
 import cn.nukkit.level.generator.populator.type.Populator;
+import cn.nukkit.level.generator.structure.data.JigsawTemplates;
 import cn.nukkit.level.generator.template.ReadOnlyLegacyStructureTemplate;
 import cn.nukkit.level.generator.template.ReadableStructureTemplate;
 import cn.nukkit.math.BlockVector3;
@@ -13,25 +13,25 @@ import cn.nukkit.math.NukkitRandom;
 
 public class PopulatorFossil extends Populator {
     protected static final ReadableStructureTemplate[] FOSSILS = {
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/fossils/fossil_spine_01.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/fossils/fossil_spine_02.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/fossils/fossil_spine_03.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/fossils/fossil_spine_04.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/fossils/fossil_skull_01.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/fossils/fossil_skull_02.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/fossils/fossil_skull_03.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/fossils/fossil_skull_04.nbt"))
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("fossil/spine_1")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("fossil/spine_2")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("fossil/spine_3")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("fossil/spine_4")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("fossil/skull_1")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("fossil/skull_2")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("fossil/skull_3")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("fossil/skull_4"))
     };
 
     protected static final ReadableStructureTemplate[] FOSSILS_COAL = {
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/fossils/fossil_spine_01_coal.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/fossils/fossil_spine_02_coal.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/fossils/fossil_spine_03_coal.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/fossils/fossil_spine_04_coal.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/fossils/fossil_skull_01_coal.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/fossils/fossil_skull_02_coal.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/fossils/fossil_skull_03_coal.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/fossils/fossil_skull_04_coal.nbt"))
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("fossil/spine_1_coal")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("fossil/spine_2_coal")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("fossil/spine_3_coal")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("fossil/spine_4_coal")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("fossil/skull_1_coal")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("fossil/skull_2_coal")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("fossil/skull_3_coal")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("fossil/skull_4_coal"))
     };
 
     @Override

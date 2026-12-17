@@ -510,7 +510,7 @@ public class BinaryStream {
         if (protocol < ProtocolInfo.v1_13_0) {
             boolean useSteve = skin.isPersona();
             if (!useSteve && protocol < ProtocolInfo.v1_2_13) {
-                useSteve = skin.getSkinData().data.length != Skin.SINGLE_SKIN_SIZE;
+                useSteve = skin.getSkinData().data.length != Skin.SINGLE_SKIN_SIZE && skin.getSkinData().data.length != Skin.DOUBLE_SKIN_SIZE;
             }
             if (useSteve) {
                 this.putByteArray(steveSkinDecoded != null ? steveSkinDecoded : (steveSkinDecoded = Base64.getDecoder().decode(Skin.STEVE_SKIN)));
@@ -657,7 +657,7 @@ public class BinaryStream {
             SerializedImage skinImage = skin.getSkinData();
             int skinLen = skinImage != null && skinImage.data != null ? skinImage.data.length : 0;
             if (!useSteve && protocol < ProtocolInfo.v1_2_13) {
-                useSteve = skinLen != Skin.SINGLE_SKIN_SIZE;
+                useSteve = skinLen != Skin.SINGLE_SKIN_SIZE && skinLen != Skin.DOUBLE_SKIN_SIZE;
             }
             int steveLen = steveSkinDecoded != null ? steveSkinDecoded.length : Skin.DOUBLE_SKIN_SIZE;
             size += (useSteve ? steveLen : skinLen) + 5L;
@@ -1042,7 +1042,9 @@ public class BinaryStream {
                         stringId = tag.getString(MV_ORIGIN_NAMESPACE);
                         id = null;
                     } else if (id != null) { //数字id
-                        if ((id == Item.INFO_UPDATE && originID >= Item.SUSPICIOUS_STEW) ||
+                        if ((id == Item.INFO_UPDATE && (originID >= Item.SUSPICIOUS_STEW
+                                || (originID != Item.STRING_IDENTIFIED_ITEM
+                                && !Item.get(originID, originMeta, 1).isSupportedOn(gameVersion)))) ||
                                 (id == Item.DIAMOND_SWORD && originID == Item.NETHERITE_SWORD) ||
                                 (id == Item.DIAMOND_SHOVEL && originID == Item.NETHERITE_SHOVEL) ||
                                 (id == Item.DIAMOND_PICKAXE && originID == Item.NETHERITE_PICKAXE) ||
@@ -1462,6 +1464,12 @@ public class BinaryStream {
                     }
                 }
             }
+            // 旧协议直接以 legacy 数字 id 发包，不支持的物品必须降级为占位物，否则老客户端会崩。
+            // Legacy protocols send raw numeric ids; unsupported items must degrade or old clients crash.
+            if (protocolId < ProtocolInfo.v1_16_100 && !saveOriginalID && !item.isSupportedOn(gameVersion)) {
+                saveOriginalID = true;
+                runtimeId = Item.INFO_UPDATE;
+            }
         }
 
         int damage = item.hasMeta() ? item.getDamage() : -1;
@@ -1521,6 +1529,7 @@ public class BinaryStream {
                 || item.hasCompoundTag()) {
             if (protocolId < ProtocolInfo.v1_12_0) {
                 if (saveOriginalID) {
+                    item = item.clone();
                     try {
                         CompoundTag compoundTag = item.getNamedTag();
                         if (compoundTag != null) {
@@ -1556,6 +1565,7 @@ public class BinaryStream {
                     }
 
                     if (saveOriginalID) {
+                        item = item.clone();
                         try {
                             item.setNamedTag(new CompoundTag().putCompound(MV_ORIGIN_NBT, tag));
                             item.setCustomName(item.getName());
@@ -1605,6 +1615,16 @@ public class BinaryStream {
         int auxValue = (((item.hasMeta() ? item.getDamage() : -1) & 0x7fff) << 8) | item.getCount();
         this.putVarInt(auxValue);
         byte[] nbt = item.getCompoundTag();
+        if (item instanceof ItemMap map) {
+            CompoundTag converted = ItemMap.withStringMapUuid(map.getNamedTag());
+            if (converted != null) {
+                try {
+                    nbt = NBTIO.write(converted, ByteOrder.LITTLE_ENDIAN);
+                } catch (IOException e) {
+                    throw new RuntimeException(e);
+                }
+            }
+        }
         this.putLShort(nbt.length);
         this.put(nbt);
         this.putVarInt(0); //CanPlaceOn entry count

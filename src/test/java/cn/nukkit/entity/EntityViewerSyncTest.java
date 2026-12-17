@@ -9,6 +9,7 @@ import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.nbt.tag.CompoundTag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.objenesis.ObjenesisStd;
 
@@ -101,6 +102,22 @@ class EntityViewerSyncTest {
     }
 
     // ---------------------------------------------------------------- checkChunks
+
+    @ParameterizedTest
+    @CsvSource({"-212.5, -480.5", "-208.5, -481", "-224, -496"})
+    void negativePositionsStayRegisteredInTheirSavedChunk(double x, double z) {
+        Fixture f = new Fixture(0);
+        f.chunks[0].setPosition(-14, -31);
+        f.world.destinationUnavailable = true;
+        f.actor.x = x;
+        f.actor.z = z;
+
+        f.actor.crossChunks();
+
+        assertSame(f.chunks[0], f.actor.chunk);
+        assertSame(f.actor, f.chunks[0].registered);
+        assertTrue(f.recorded.isEmpty());
+    }
 
     @Test
     void unchangedChunkDoesNotTouchRegistryOrViewers() {

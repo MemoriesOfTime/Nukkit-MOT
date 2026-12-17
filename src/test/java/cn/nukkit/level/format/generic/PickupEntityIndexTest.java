@@ -16,7 +16,11 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
 
 class PickupEntityIndexTest {
@@ -192,6 +196,7 @@ class PickupEntityIndexTest {
         BaseFullChunk liveClone = first.clone();
         assertTrue(liveClone.hasPickupEntities(true));
         first.getEntities().replace(8L, orb);
+        // clone 与源区块共享实体 map；通过公开 map 变更后，拾取索引须随之更新。
         assertFalse(liveClone.hasPickupEntities(true));
         assertTrue(liveClone.hasPickupEntities(false));
         first.getEntities().keySet().remove(8L);

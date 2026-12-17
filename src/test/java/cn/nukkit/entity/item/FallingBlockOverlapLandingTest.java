@@ -7,16 +7,14 @@ import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.EntityLiving;
 import cn.nukkit.event.entity.EntityBlockChangeEvent;
 import cn.nukkit.event.entity.EntityDamageByBlockEvent;
-import org.junit.jupiter.api.Test;
 import cn.nukkit.item.Item;
-import cn.nukkit.level.DimensionData;
-import cn.nukkit.level.GameRule;
-import cn.nukkit.level.GameRules;
-import cn.nukkit.level.Level;
-import cn.nukkit.level.Position;
+import cn.nukkit.level.*;
+import cn.nukkit.level.format.anvil.Anvil;
+import cn.nukkit.level.format.anvil.Chunk;
 import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.math.Vector3;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -68,6 +66,21 @@ class FallingBlockOverlapLandingTest {
         assertEquals(64.1, second.y, 0);
         assertEquals(1, fixture.placements);
         assertTrue(fixture.drops.isEmpty());
+    }
+
+    @Test
+    void settlingGravelDoesNotProtectNaturalTerrainFromStructures() {
+        Fixture fixture = new Fixture(Block.GRAVEL);
+        Chunk chunk = new Chunk(Anvil.class);
+        chunk.setPopulated();
+        doAnswer(call -> chunk.setBlock(0, 64, 0, call.<Block>getArgument(1).getId()))
+                .when(fixture.level).setBlock(any(Vector3.class), any(Block.class), eq(true), eq(true));
+
+        fixture.entity(Block.GRAVEL, 64).onUpdate(1);
+        assertEquals(Block.GRAVEL, chunk.getBlockId(0, 64, 0));
+        assertFalse(chunk.isStructureProtected());
+        chunk.setBlock(0, 64, 0, Block.DIAMOND_BLOCK);
+        assertTrue(chunk.isStructureProtected());
     }
 
     @Test
