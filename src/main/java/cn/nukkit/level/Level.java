@@ -33,10 +33,7 @@ import cn.nukkit.item.ItemBucket;
 import cn.nukkit.item.ItemID;
 import cn.nukkit.item.enchantment.Enchantment;
 import cn.nukkit.level.biome.Biome;
-import cn.nukkit.level.format.Chunk;
-import cn.nukkit.level.format.ChunkSection;
-import cn.nukkit.level.format.FullChunk;
-import cn.nukkit.level.format.LevelProvider;
+import cn.nukkit.level.format.*;
 import cn.nukkit.level.format.anvil.Anvil;
 import cn.nukkit.level.format.generic.BaseChunk;
 import cn.nukkit.level.format.generic.BaseFullChunk;
@@ -46,6 +43,7 @@ import cn.nukkit.level.format.leveldb.LevelDBProvider;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunkSection;
 import cn.nukkit.level.format.modernanvil.ModernAnvil;
+import cn.nukkit.level.generator.Flat;
 import cn.nukkit.level.generator.Generator;
 import cn.nukkit.level.generator.PopChunkManager;
 import cn.nukkit.level.generator.populator.type.PopulatorJigsawStructure;
@@ -422,10 +420,18 @@ public class Level implements ChunkManager, Metadatable {
             .expireAfterWrite(1, TimeUnit.SECONDS)
             .build();
 
-    private final Cache<Long, Entity[]> nearbyEntitiesCache = Caffeine.newBuilder()
+    private final Cache<Long, Object> nearbyEntitiesCache = Caffeine.newBuilder()
             .maximumSize(4096)
             .expireAfterWrite(700, TimeUnit.MILLISECONDS)
             .build();
+
+    public record NearbyPlayerTargets(List<Player> players) {
+        private static final NearbyPlayerTargets EMPTY = new NearbyPlayerTargets(List.of());
+
+        public NearbyPlayerTargets {
+            players = List.copyOf(players);
+        }
+    }
 
     /** Live EntityRideable count in this level; lets the per-tick rideable proximity probe skip entirely when zero. */
     private final AtomicInteger rideableEntityCount = new AtomicInteger();
@@ -3806,14 +3812,71 @@ public class Level implements ChunkManager, Metadatable {
                 return new Entity[]{};
             }
             long chunkHash = chunkHash(((int) entity.x) >> 4, ((int) entity.z) >> 4);
-            Entity[] cached = this.nearbyEntitiesCache.getIfPresent(entity.getId());
-            if (entityNearbyCacheDirty.getIfPresent(chunkHash) != null || cached == null) {
-                cached = this.getNearbyEntities(bb, entity, loadChunks);
-                this.nearbyEntitiesCache.put(entity.getId(), cached);
-                entityNearbyCacheDirty.invalidate(chunkHash);
+            Object cached = this.nearbyEntitiesCache.getIfPresent(entity.getId());
+            if (entityNearbyCacheDirty.getIfPresent(chunkHash) == null && cached instanceof Entity[] entities) {
+                return entities;
             }
-            return cached;
+            // Entering breeding (or another full query) needs non-player candidates.
+            Entity[] entities = this.getNearbyEntities(bb, entity, loadChunks);
+            this.nearbyEntitiesCache.put(entity.getId(), entities);
+            entityNearbyCacheDirty.invalidate(chunkHash);
+            return entities;
         }
+    }
+
+    /**
+     * Cached candidates for native walking animals with a player-only target predicate.
+     * Uses resident entities in legacy traversal order. A null result requests the full query.
+     */
+    public NearbyPlayerTargets getNearbyPlayerTargets(AxisAlignedBB bb, Entity entity) {
+        if (entity.getLevel() != this) return NearbyPlayerTargets.EMPTY;
+        Long id = entity.getId();
+        Object cached = this.nearbyEntitiesCache.getIfPresent(id);
+        // Keep using the full entry if a breeding or extension query populated it.
+        if (cached instanceof Entity[]) return null;
+        Long chunkHash = chunkHash(((int) entity.x) >> 4, ((int) entity.z) >> 4);
+        if (entityNearbyCacheDirty.getIfPresent(chunkHash) == null && cached instanceof NearbyPlayerTargets players) {
+            return players;
+        }
+
+        int minX = NukkitMath.floorDouble((bb.getMinX() - 2) * 0.0625);
+        int maxX = NukkitMath.floorDouble((bb.getMaxX() + 2) * 0.0625);
+        int minZ = NukkitMath.floorDouble((bb.getMinZ() - 2) * 0.0625);
+        int maxZ = NukkitMath.floorDouble((bb.getMaxZ() + 2) * 0.0625);
+        Player first = null;
+        ArrayList<Player> found = null;
+        for (int x = minX; x <= maxX; ++x) {
+            for (int z = minZ; z <= maxZ; ++z) {
+                Map<Long, Entity> chunkEntities = this.getChunkEntities(x, z, false);
+                if (!(chunkEntities instanceof EntityPresenceIndex indexed)) {
+                    if (chunkEntities.isEmpty()) continue;
+                    return null;
+                }
+                List<Player> players = indexed.playersInIterationOrder();
+                if (players == null) return null;
+                for (int i = 0; i < players.size(); i++) {
+                    Player player = players.get(i);
+                    if (player.boundingBox.intersectsWith(bb)) {
+                        // A custom player's callbacks can change the animal's targeting mode.
+                        if (player.getClass() != Player.class) return null;
+                        if (first == null) {
+                            first = player;
+                        } else {
+                            if (found == null) {
+                                found = new ArrayList<>(4);
+                                found.add(first);
+                            }
+                            found.add(player);
+                        }
+                    }
+                }
+            }
+        }
+        NearbyPlayerTargets players = first == null ? NearbyPlayerTargets.EMPTY
+                : new NearbyPlayerTargets(found == null ? List.of(first) : found);
+        this.nearbyEntitiesCache.put(id, players);
+        entityNearbyCacheDirty.invalidate(chunkHash);
+        return players;
     }
 
     public void setDirtyNearby(Entity entity) {
@@ -5973,57 +6036,53 @@ public class Level implements ChunkManager, Metadatable {
 
         Vector3 pos = new Vector3(spawn.getFloorX(), (int) Math.floor(spawn.y + 0.1), spawn.getFloorZ());
         FullChunk chunk = this.getChunk((int) pos.x >> 4, (int) pos.z >> 4, false);
+        double y = chunk != null && chunk.isGenerated() ? findSafeSpawnY(chunk, pos) : pos.y + 0.1;
+        return new Position(pos.x + 0.5, y, pos.z + 0.5, this);
+    }
+
+    private double findSafeSpawnY(FullChunk chunk, Vector3 pos) {
         int x = (int) pos.x & 0x0f;
         int z = (int) pos.z & 0x0f;
-        if (chunk != null && chunk.isGenerated()) {
-            int minY = this.getMinBlockY();
-            int maxY = this.getMaxBlockY();
-            int y = NukkitMath.clamp((int) pos.y, minY + 1, maxY - 1);
-            boolean foundGround = false;
-            boolean wasAir = chunk.getBlockId(x, y - 1, z) == 0;
-            for (; y > minY; --y) {
-                int[] b = chunk.getBlockState(x, y, z);
-                Block block = Block.get(b[0], b[1]);
-                if (this.isFullBlock(block)) {
-                    if (wasAir) {
-                        y++;
-                        foundGround = true;
-                        break;
-                    }
-                } else {
-                    wasAir = true;
-                }
-            }
-
-            if (!foundGround && y == minY) {
-                int[] b = chunk.getBlockState(x, y, z);
-                Block block = Block.get(b[0], b[1]);
-                if (this.isFullBlock(block)) {
-                    y++;
-                    foundGround = true;
-                }
-            }
-
-            if (foundGround) {
-                for (; y >= minY && y < maxY; y++) {
-                    int[] b = chunk.getBlockState(x, y + 1, z);
-                    Block block = Block.get(b[0], b[1]);
-                    if (!this.isFullBlock(block)) {
-                        b = chunk.getBlockState(x, y, z);
-                        block = Block.get(b[0], b[1]);
-                        if (!this.isFullBlock(block)) {
-                            return new Position(pos.x + 0.5, y + 0.51, pos.z + 0.5, this);
-                        }
-                    } else {
-                        ++y;
-                    }
-                }
-
-                pos.y = y;
+        int minY = this.getMinBlockY();
+        int maxY = this.getMaxBlockY();
+        int groundY = NukkitMath.clamp((int) pos.y, minY + 1, maxY);
+        // 下界顶层的单格空隙会让向上搜索穿过基岩，需先找到两格净空。
+        // A one-block gap would push the upward search through the Nether roof.
+        boolean belowRoof = groundY >= maxY - 1 && this.isNether();
+        int requiredClearance = belowRoof ? 2 : 1;
+        int clearance = 0;
+        if (!belowRoof && (groundY == maxY || chunk.getBlockId(x, groundY - 1, z) == Block.AIR)) {
+            clearance = 1;
+        }
+        for (; groundY >= minY; --groundY) {
+            if (!blocksSpawn(chunk.getBlockState(x, groundY, z))) {
+                clearance++;
+            } else if (clearance >= requiredClearance || groundY == minY) {
+                break;
+            } else {
+                clearance = 0;
             }
         }
+        if (groundY < minY) {
+            return pos.y + 0.1;
+        }
 
-        return new Position(pos.x + 0.5, pos.y + 0.1, pos.z + 0.5, this);
+        // maxY 是最高方块坐标，玩家可站在其上方，无需读取越界方块。
+        // Players can stand above the highest block without reading past the chunk.
+        int feetY = groundY + 1;
+        for (int y = feetY; y <= maxY && y <= feetY + 1; y++) {
+            if (blocksSpawn(chunk.getBlockState(x, y, z))) {
+                feetY = y + 1;
+            }
+        }
+        return feetY + 0.51;
+    }
+
+    private boolean blocksSpawn(int[] state) {
+        Block block = Block.get(state[0], state[1]);
+        // 水世界的整列水下都没有可呼吸的空间。
+        // Water World has no air pocket between the seabed and the surface.
+        return isFullBlock(block) || (block.isWater() && getGenerator() instanceof Flat);
     }
 
     public int getTime() {

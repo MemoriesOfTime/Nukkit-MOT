@@ -77,6 +77,31 @@ public class LevelTest {
     }
 
     @Test
+    public void netherSafeSpawnSearchesBelowTheBedrockRoof() {
+        MockServer.init();
+        Level level = Mockito.mock(Level.class, Mockito.CALLS_REAL_METHODS);
+        BaseFullChunk chunk = Mockito.mock(BaseFullChunk.class);
+        Mockito.when(chunk.isGenerated()).thenReturn(true);
+        Mockito.when(chunk.getBlockId(anyInt(), anyInt(), anyInt())).thenAnswer(invocation -> {
+            int y = invocation.getArgument(1);
+            if (y == 125) {
+                return BlockID.AIR;
+            }
+            return y == 127 ? BlockID.BEDROCK : y > 120 || y <= 70 ? BlockID.NETHERRACK : BlockID.AIR;
+        });
+        Mockito.when(chunk.getBlockState(anyInt(), anyInt(), anyInt()))
+                .thenAnswer(invocation -> new int[]{chunk.getBlockId(0, invocation.getArgument(1), 0), 0});
+        Mockito.doReturn(chunk).when(level).getChunk(anyInt(), anyInt(), anyBoolean());
+        Mockito.doReturn(Level.DIMENSION_NETHER).when(level).getDimension();
+        Mockito.doReturn(0).when(level).getMinBlockY();
+        Mockito.doReturn(127).when(level).getMaxBlockY();
+
+        for (int y = 126; y <= 128; y++) {
+            Assertions.assertEquals(71.51, level.getSafeSpawn(new Vector3(0, y, 0)).y, 0.000001);
+        }
+    }
+
+    @Test
     public void getSafeSpawnKeepsConfiguredHeightWhenSpawnColumnHasNoGround() {
         MockServer.init();
 
