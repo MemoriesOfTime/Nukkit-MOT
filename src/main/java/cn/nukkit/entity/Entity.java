@@ -3408,6 +3408,10 @@ public abstract class Entity extends Location implements Metadatable {
             to = ev.getTo();
         }
 
+        if (this instanceof Player player && !player.checkTeleportDestination(to)) {
+            return false;
+        }
+
         if (this.riding != null && !this.riding.dismountEntity(this)) {
             return false;
         }
