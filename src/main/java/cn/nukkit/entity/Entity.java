@@ -32,6 +32,7 @@ import cn.nukkit.item.enchantment.Enchantment;
 import cn.nukkit.level.*;
 import cn.nukkit.level.format.ChunkSection;
 import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.level.format.anvil.Chunk;
 import cn.nukkit.level.format.generic.EmptyChunkSection;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunkSection;
@@ -1083,11 +1084,11 @@ public abstract class Entity extends Location implements Metadatable {
     }
 
     public Effect getEffect(int effectId) {
-        return this.effects.isEmpty() ? null : this.effects.getOrDefault(effectId, null);
+        return this.effects.getOrDefault(effectId, null);
     }
 
     public boolean hasEffect(int effectId) {
-        return !this.effects.isEmpty() && this.effects.containsKey(effectId);
+        return this.effects.containsKey(effectId);
     }
 
     /**
@@ -2891,14 +2892,8 @@ public abstract class Entity extends Location implements Metadatable {
     }
 
     public boolean isInsideBubbleColumn() {
-        int bx = NukkitMath.floorDouble(this.x);
-        int by = NukkitMath.floorDouble(this.y + this.getEyeHeight());
-        int bz = NukkitMath.floorDouble(this.z);
-        int builtin = this.getBuiltinBlockIdAt(bx, by, bz, 0);
-        if (builtin >= 0) {
-            return builtin == Block.BUBBLE_COLUMN;
-        }
-        return this.level.getBlockIdAt(bx, by, bz) == Block.BUBBLE_COLUMN;
+        double y = this.y + this.getEyeHeight();
+        return this.level.getBlockIdAt(NukkitMath.floorDouble(this.x), NukkitMath.floorDouble(y), NukkitMath.floorDouble(this.z)) == Block.BUBBLE_COLUMN;
     }
 
     /**
@@ -2912,17 +2907,13 @@ public abstract class Entity extends Location implements Metadatable {
 
     protected final int getBuiltinBlockIdAt(int x, int y, int z, int layer) {
         ChunkSection section = this.getBuiltinSectionAt(x, y, z);
-        return section == null ? -1 : readBuiltinBlockId(section, x & 0xF, y & 0xF, z & 0xF, layer);
-    }
-
-    private static int readBuiltinBlockId(ChunkSection section, int lx, int ly, int lz, int layer) {
+        if (section == null) {
+            return -1;
+        }
         if (section.getClass() == EmptyChunkSection.class) {
             return Block.AIR;
         }
-        if (section.getClass() != LevelDBChunkSection.class) {
-            return -1;
-        }
-        int id = section.getBlockId(lx, ly, lz, layer);
+        int id = section.getBlockId(x & 0xF, y & 0xF, z & 0xF, layer);
         return id >= 0 && id < Block.MAX_BLOCK_ID ? id : -1;
     }
 
@@ -2938,7 +2929,9 @@ public abstract class Entity extends Location implements Metadatable {
         if (chunk == null || chunk.getClass() != LevelDBChunk.class) {
             return null;
         }
-        return ((LevelDBChunk) chunk).getSection(y >> 4);
+        ChunkSection section = ((LevelDBChunk) chunk).getSection(y >> 4);
+        return section != null && (section.getClass() == LevelDBChunkSection.class
+                || section.getClass() == EmptyChunkSection.class) ? section : null;
     }
 
     public boolean isSubmerged() {
@@ -2946,17 +2939,27 @@ public abstract class Entity extends Location implements Metadatable {
         int blockY = NukkitMath.floorDouble(this.y + this.getEyeHeight());
         int blockZ = NukkitMath.floorDouble(this.z);
         ChunkSection section = this.getBuiltinSectionAt(blockX, blockY, blockZ);
+        // Anvil 原来通过 Level 读当前区块，保留挂载行为和插件自定义 section 的读取路径。
+        // Keep the original Level lookup for Anvil, including mounting and custom section handling.
+        if (section == null && this.chunk instanceof Chunk anvil && anvil.getClass() == Chunk.class
+                && this.level.getClass() == Level.class && this.level.isYInRange(blockY)
+                && this.level.getChunk(blockX >> 4, blockZ >> 4) == anvil) {
+            section = anvil.getSection(blockY >> 4);
+            if (section.getClass() != EmptyChunkSection.class && section.getClass() != cn.nukkit.level.format.anvil.ChunkSection.class) {
+                section = null;
+            }
+        }
         if (section != null) {
+            if (section.getClass() == EmptyChunkSection.class) {
+                return false;
+            }
             int lx = blockX & 0xF, ly = blockY & 0xF, lz = blockZ & 0xF;
-            int id0 = readBuiltinBlockId(section, lx, ly, lz, 0);
-            if (id0 >= 0) {
-                if (id0 == Block.WATER || id0 == Block.STILL_WATER) {
-                    return true;
-                }
-                int id1 = readBuiltinBlockId(section, lx, ly, lz, 1);
-                if (id1 >= 0) {
-                    return id1 == Block.WATER || id1 == Block.STILL_WATER;
-                }
+            int id = section.getBlockId(lx, ly, lz, BlockLayer.NORMAL);
+            if (!mayMaterialiseAsWater(id)) {
+                id = section.getBlockId(lx, ly, lz, BlockLayer.WATERLOGGED);
+            }
+            if (id >= 0 && id < Block.MAX_BLOCK_ID) {
+                return id == Block.WATER || id == Block.STILL_WATER;
             }
         }
         Block block = this.level.getBlock(this.temporalVector.setComponents(blockX, blockY, blockZ));
@@ -2997,7 +3000,14 @@ public abstract class Entity extends Location implements Metadatable {
         int blockX = NukkitMath.floorDouble(this.x);
         int blockY = NukkitMath.floorDouble(this.y + this.getEyeHeight());
         int blockZ = NukkitMath.floorDouble(this.z);
-        if (this.getBuiltinBlockIdAt(blockX, blockY, blockZ, BlockLayer.NORMAL) == Block.AIR) {
+        int id = this.getBuiltinBlockIdAt(blockX, blockY, blockZ, BlockLayer.NORMAL);
+        if (id == Block.AIR) {
+            return false;
+        }
+        // 区块被替换后，实体可能仍持有旧区块中的水。
+        // After chunk replacement the entity may still see water in the old chunk.
+        if ((id == Block.WATER || id == Block.STILL_WATER) && this.chunk != null
+                && this.level.getChunk(blockX >> 4, blockZ >> 4) == this.chunk) {
             return false;
         }
         Block block = this.level.getBlock(
@@ -3821,13 +3831,7 @@ public abstract class Entity extends Location implements Metadatable {
     }
 
     public boolean isOnLadder() {
-        int fx = this.getFloorX();
-        int fy = this.getFloorY();
-        int fz = this.getFloorZ();
-        int blockId = this.getBuiltinBlockIdAt(fx, fy, fz, 0);
-        if (blockId < 0) {
-            blockId = this.level.getBlockIdAt(chunk, fx, fy, fz);
-        }
+        int blockId = this.level.getBlockIdAt(chunk, this.getFloorX(), this.getFloorY(), this.getFloorZ());
         return blockId == Block.LADDER || blockId == Block.VINES || blockId == Block.COBWEB || blockId == Block.SCAFFOLDING;
     }
 
