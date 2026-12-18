@@ -12,9 +12,9 @@ import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.IntArrayTag;
 import cn.nukkit.utils.ChunkException;
 import cn.nukkit.utils.LevelException;
-import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.objects.ObjectIterator;
 import lombok.extern.log4j.Log4j2;
 import org.jetbrains.annotations.Nullable;
@@ -22,11 +22,7 @@ import org.jetbrains.annotations.Nullable;
 import java.io.*;
 import java.lang.ref.WeakReference;
 import java.nio.ByteOrder;
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.Iterator;
-import java.util.Locale;
-import java.util.Map;
+import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicReference;
@@ -500,8 +496,7 @@ public abstract class BaseLevelProvider implements LevelProvider {
             return tmp;
         }
         long index = Level.chunkHash(chunkX, chunkZ);
-        lastChunk.set(new WeakReference<>(tmp = chunks.get(index)));
-        return tmp;
+        return rememberChunk(chunks.get(index));
     }
 
     @Override
@@ -510,8 +505,7 @@ public abstract class BaseLevelProvider implements LevelProvider {
         if (tmp != null && tmp.getIndex() == hash) {
             return tmp;
         }
-        lastChunk.set(new WeakReference<>(tmp = chunks.get(hash)));
-        return tmp;
+        return rememberChunk(chunks.get(hash));
     }
 
     @Override
@@ -521,12 +515,16 @@ public abstract class BaseLevelProvider implements LevelProvider {
             return tmp;
         }
         long index = Level.chunkHash(chunkX, chunkZ);
-        lastChunk.set(new WeakReference<>(tmp = chunks.get(index)));
+        tmp = rememberChunk(chunks.get(index));
         if (tmp == null) {
-            tmp = this.loadChunk(index, chunkX, chunkZ, create);
-            lastChunk.set(new WeakReference<>(tmp));
+            return rememberChunk(this.loadChunk(index, chunkX, chunkZ, create));
         }
         return tmp;
+    }
+
+    private BaseFullChunk rememberChunk(BaseFullChunk chunk) {
+        lastChunk.set(chunk == null ? null : chunk.lookupReference());
+        return chunk;
     }
 
     @Nullable

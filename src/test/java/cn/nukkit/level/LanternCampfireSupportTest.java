@@ -5,25 +5,23 @@ import cn.nukkit.Server;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockCampfire;
 import cn.nukkit.block.BlockLantern;
+import cn.nukkit.block.BlockLayer;
 import cn.nukkit.item.Item;
 import cn.nukkit.level.vibration.VibrationManager;
 import cn.nukkit.math.BlockFace;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.plugin.PluginManager;
-import java.lang.reflect.Field;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.stream.IntStream;
-import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+
+import java.lang.reflect.Field;
+import java.util.*;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -246,13 +244,23 @@ class LanternCampfireSupportTest {
                 Vector3 at = call.getArgument(0);
                 return block(at.getFloorX(), at.getFloorY(), at.getFloorZ(), call.getArgument(1));
             });
+            when(level.getBlock(any(Vector3.class), any(BlockLayer.class))).thenCallRealMethod();
             when(level.getBlock(anyInt(), anyInt(), anyInt(), anyInt())).thenAnswer(call ->
                     block(call.getArgument(0), call.getArgument(1), call.getArgument(2), call.getArgument(3)));
+            when(level.getBlock(anyInt(), anyInt(), anyInt(), any(BlockLayer.class))).thenCallRealMethod();
             when(level.setBlock(any(Vector3.class), any(Block.class), anyBoolean(), anyBoolean()))
                     .thenAnswer(call -> {
                         Vector3 at = call.getArgument(0);
                         Block next = call.getArgument(1);
                         put(at.getFloorX(), at.getFloorY(), at.getFloorZ(), next.getId(), next.getDamage());
+                        return true;
+                    });
+            when(level.setBlock(any(Vector3.class), any(BlockLayer.class), any(Block.class), anyBoolean(), anyBoolean()))
+                    .thenAnswer(call -> {
+                        Vector3 at = call.getArgument(0);
+                        Block next = call.getArgument(2);
+                        put(at.getFloorX(), at.getFloorY(), at.getFloorZ(),
+                                ((BlockLayer) call.getArgument(1)).ordinal(), next.getId(), next.getDamage());
                         return true;
                     });
             when(level.useBreakOn(any(Vector3.class))).thenCallRealMethod();

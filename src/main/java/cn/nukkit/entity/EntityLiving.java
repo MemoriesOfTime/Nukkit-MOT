@@ -18,10 +18,12 @@ import cn.nukkit.item.ItemTurtleShell;
 import cn.nukkit.item.enchantment.Enchantment;
 import cn.nukkit.lang.TranslationContainer;
 import cn.nukkit.level.GameRule;
+import cn.nukkit.level.Level;
 import cn.nukkit.level.Sound;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.NukkitMath;
+import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.FloatTag;
@@ -37,6 +39,8 @@ import java.util.*;
  * Nukkit Project
  */
 public abstract class EntityLiving extends Entity implements EntityDamageable {
+
+    private SimpleAxisAlignedBB rideableScanBox;
 
     public EntityLiving(FullChunk chunk, CompoundTag nbt) {
         super(chunk, nbt);
@@ -461,7 +465,7 @@ public abstract class EntityLiving extends Entity implements EntityDamageable {
                     if ((this.inLavaTicks % 10) == 0) {
                         Block lavaBlock = level.getBlock(this.getFloorX(), this.getFloorY(), this.getFloorZ());
                         if (!(lavaBlock instanceof BlockLava)) {
-                            lavaBlock = lavaBlock.getLevelBlockAtLayer(1);
+                            lavaBlock = lavaBlock.getLevelBlock(BlockLayer.WATERLOGGED);
                         }
                         this.attack(new EntityDamageByBlockEvent(lavaBlock, this, DamageCause.LAVA, 4));
                         this.inLavaTicks = 0;
@@ -547,8 +551,9 @@ public abstract class EntityLiving extends Entity implements EntityDamageable {
                 this.knockBackTime -= tickDiff;
             }
 
-            if (this.riding == null && this.age % 2 == 1 && !this.closed && this.isAlive()) {
-                for (Entity entity : level.getNearbyRideables(this.boundingBox.grow(0.20000000298023224, 0.0D, 0.20000000298023224), this)) {
+            if (this.riding == null && this.age % 2 == 1 && !this.closed && this.isAlive()
+                    && (level.getClass() != Level.class || level.hasRideableEntities())) {
+                for (Entity entity : this.findNearbyRideables()) {
                     this.collidingWith(entity);
                 }
             }
@@ -557,6 +562,25 @@ public abstract class EntityLiving extends Entity implements EntityDamageable {
         }
 
         return hasUpdate;
+    }
+
+    private Entity[] findNearbyRideables() {
+        final double margin = 0.2F;
+        AxisAlignedBB bounds = this.boundingBox;
+        if (level.getClass() != Level.class || bounds.getClass() != SimpleAxisAlignedBB.class) {
+            return level.getNearbyRideables(bounds.grow(margin, 0, margin), this);
+        }
+
+        // 载具回调可能重入同一实体的 tick，外层扫描结束前不能复用这个碰撞箱。
+        SimpleAxisAlignedBB box = this.rideableScanBox;
+        this.rideableScanBox = null;
+        if (box == null) box = new SimpleAxisAlignedBB(0, 0, 0, 0, 0, 0);
+        try {
+            box.setBB(bounds).expand(margin, 0, margin);
+            return level.getNearbyRideables(box, this);
+        } finally {
+            this.rideableScanBox = box;
+        }
     }
 
     public Item[] getDrops() {

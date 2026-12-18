@@ -9,6 +9,8 @@ import cn.nukkit.event.player.PlayerMoveEvent;
 import cn.nukkit.level.*;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseFullChunk;
+import cn.nukkit.level.format.leveldb.LevelDBConstants;
+import cn.nukkit.level.generator.Flat;
 import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.network.SourceInterface;
@@ -29,6 +31,7 @@ import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -74,6 +77,102 @@ class PlayerBootstrapMovementRollbackTest {
         var config = new ServerConfig();
         config.customBlockSettings().autoDownloadVanillaPalette(false);
         when(server.getServerConfig()).thenReturn(config);
+    }
+
+    @Test
+    void legacyClientCannotTeleportIntoNegativeFlatTerrain() throws Exception {
+        try (Fixture f = new Fixture(1, 76, 76, ProtocolInfo.v1_17_40)) {
+            when(server.getLanguage()).thenReturn(new cn.nukkit.lang.BaseLang("eng"));
+            Level target = mock(Level.class);
+            Fixture.prepareLevel(target);
+            when(target.getGenerator()).thenReturn(new Flat(Map.of("FlatWorldLayers", LevelDBConstants.DEFAULT_FLAT_WORLD_LAYERS)));
+            Location spawn = new Location(128, -60, 128, target);
+            when(target.getSpawnLocation()).thenReturn(spawn);
+            f.player.motionY = 0.5;
+            f.player.packets.clear();
+            assertFalse(f.player.teleport(spawn, null));
+            f.player.teleportImmediate(spawn, null);
+            assertFalse(f.player.teleport(new Location(128, 70, 128, target), null));
+            assertEquals(0.5, f.player.motionY);
+            assertSame(f.level, f.player.getLevel());
+            assertPoint(f.start, f.player);
+            assertTrue(f.player.packets.stream().anyMatch(TextPacket.class::isInstance));
+        }
+    }
+
+    @Test
+    void legacyTeleportRequiresVisibleGroundBelowTheAirLayers() throws Exception {
+        try (Fixture f = new Fixture(1, 76, 76, ProtocolInfo.v1_17_40)) {
+            when(server.getLanguage()).thenReturn(new cn.nukkit.lang.BaseLang("eng"));
+            Level target = mock(Level.class);
+            when(target.getGenerator()).thenReturn(new Flat(Map.of("FlatWorldLayers", """
+                    {"encoding_version":6,"block_layers":[
+                    {"block_name":"minecraft:bedrock","count":1},{"block_name":"minecraft:air","count":64}]}
+                    """)));
+            assertFalse(f.player.teleport(new Location(128, 1, 128, target), null));
+            when(f.level.getGenerator()).thenReturn(new Flat());
+            assertTrue(f.player.teleport(new Location(f.start.x, 4, f.start.z, f.level), null));
+            when(f.level.getGenerator()).thenReturn(new Flat(Map.of("preset", "2;0;1;")));
+            assertTrue(f.player.teleport(new Location(f.start.x, 70, f.start.z, f.level), null));
+        }
+    }
+
+    @Test
+    void legacyLoginRejectsAnUnreachableFlatSpawnBeforeStartGame() throws Exception {
+        try (Fixture f = new Fixture(1, -60, -60, ProtocolInfo.v1_17_40)) {
+            when(f.level.getGenerator()).thenReturn(new Flat(Map.of("FlatWorldLayers", LevelDBConstants.DEFAULT_FLAT_WORLD_LAYERS)));
+            when(server.getMaxPlayers()).thenReturn(10);
+            NativePlayer player = spy(f.player);
+            player.loggedIn = false;
+            player.packets.clear();
+            doNothing().when(player).close(any(cn.nukkit.lang.TextContainer.class), anyString());
+            player.completeLoginSequence();
+            verify(player).close(any(cn.nukkit.lang.TextContainer.class), contains("1.18"));
+            assertFalse(player.loggedIn);
+            assertFalse(player.packets.stream().anyMatch(StartGamePacket.class::isInstance));
+        }
+    }
+
+    @Test
+    void legacyFirstSpawnUsesABuiltPlatformWhenAvailable() throws Exception {
+        try (Fixture f = new Fixture(1, -60, -60, ProtocolInfo.v1_17_40)) {
+            when(f.level.getGenerator()).thenReturn(new Flat(Map.of("FlatWorldLayers", LevelDBConstants.DEFAULT_FLAT_WORLD_LAYERS)));
+            BaseFullChunk chunk = f.level.getChunk(f.start.getChunkX(), f.start.getChunkZ(), false);
+            when(chunk.getBlockState(anyInt(), eq(3), anyInt())).thenReturn(new int[]{Block.STONE, 0});
+            when(f.level.isFullBlock(any())).thenCallRealMethod();
+            when(f.level.getSafeSpawn()).thenReturn(new Position(f.start.x, 4, f.start.z, f.level));
+            f.player.spawned = false;
+            f.player.spawnNative();
+            assertTrue(f.player.spawned);
+            assertEquals(4, f.player.y);
+        }
+    }
+
+    @Test
+    void modernClientCanSpawnOnNegativeFlatTerrain() throws Exception {
+        try (Fixture f = new Fixture(1, 76, 76, ProtocolInfo.v1_18_0)) {
+            when(f.level.getGenerator()).thenReturn(new Flat(Map.of("FlatWorldLayers", LevelDBConstants.DEFAULT_FLAT_WORLD_LAYERS)));
+            assertTrue(f.player.teleport(new Location(f.start.x, -59.49, f.start.z, f.level), null));
+            assertEquals(-59.49, f.player.y, 0.00001);
+        }
+    }
+
+    @Test
+    void negativeSpawnUsesTheSameBlockOnTheClientAndOnDisk() throws Exception {
+        try (Fixture f = new Fixture(-1, -59.49, -59.49, ProtocolInfo.v1_18_0)) {
+            when(f.level.getFolderName()).thenReturn("flat");
+            f.player.username = "Steve";
+            f.player.packets.clear();
+            f.player.setSpawn(f.start);
+            SetSpawnPositionPacket packet = assertInstanceOf(SetSpawnPositionPacket.class, f.player.packets.get(0));
+            f.player.save();
+            assertEquals(-33, packet.x);
+            assertEquals(-60, packet.y);
+            assertEquals(-49, packet.z);
+            assertEquals(packet.x, f.player.namedTag.getInt("SpawnX"));
+            assertEquals(packet.y, f.player.namedTag.getInt("SpawnY"));
+            assertEquals(packet.z, f.player.namedTag.getInt("SpawnZ"));
+        }
     }
 
     @ParameterizedTest @CsvSource({"1,2168", "-1,2168", "0,2168", "1,786"})

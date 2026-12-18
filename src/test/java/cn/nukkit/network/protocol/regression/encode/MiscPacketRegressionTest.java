@@ -558,24 +558,58 @@ public class MiscPacketRegressionTest extends AbstractPacketRegressionTest {
 
     @Test
     void testPlayerListPacketLegacy113UsesLegacyEntityIdEncoding() {
+        var skin = new cn.nukkit.entity.data.Skin();
+        skin.setSkinId("legacy-test-skin");
+        skin.setSkinData(new byte[cn.nukkit.entity.data.Skin.DOUBLE_SKIN_SIZE]);
+        skin.setGeometryData("{\"marker\":\"geometry-must-not-be-sent\"}");
+
         var nukkitPacket = new PlayerListPacket();
         nukkitPacket.protocol = LEGACY_PROTOCOL_113;
         nukkitPacket.gameVersion = cn.nukkit.GameVersion.byProtocol(LEGACY_PROTOCOL_113, false);
         nukkitPacket.type = PlayerListPacket.TYPE_ADD;
         nukkitPacket.entries = new PlayerListPacket.Entry[]{
-                new PlayerListPacket.Entry(LEGACY_PLAYER_LIST_UUID, 11, "Tester", cn.nukkit.entity.data.Skin.NO_PERSONA_SKIN)
+                new PlayerListPacket.Entry(LEGACY_PLAYER_LIST_UUID, 11, "Tester", skin, "xbox-id-must-not-be-sent")
         };
 
-        String bodyHex = encodeLegacy113BodyHex(nukkitPacket);
-        // Pre-v223 (v1_2_13) does not write UUID.
-        // The encoding starts with: type(ADD=0x00) + count(1=0x01) + entityId + name + skin...
-        // Verify type and count are correct, and the name "Tester" appears in the encoded output.
-        assertTrue(bodyHex.startsWith("0001"), "type and count should be ADD=00, count=01, got: " + bodyHex.substring(0, Math.min(20, bodyHex.length())));
-        // Name "Tester" as UTF-8 hex should be present in the output
-        assertTrue(bodyHex.contains("546573746572"), "name 'Tester' hex should appear");
-        // Skin id "Standard_Custom" should be present
-        assertTrue(bodyHex.contains("5374616E646172645F437573746F6D"), "skin id 'Standard_Custom' hex should appear");
-        assertTrue(bodyHex.contains("546573746572"), "name 'Tester' should be in output: " + bodyHex.substring(0, 100));
+        byte[] body = Binary.hexStringToBytes(encodeLegacy113BodyHex(nukkitPacket));
+        BinaryStream in = new BinaryStream(body);
+        assertEquals(PlayerListPacket.TYPE_ADD, in.getByte());
+        assertEquals(1, in.getUnsignedVarInt());
+        assertEquals(LEGACY_PLAYER_LIST_UUID, in.getUUID());
+        assertEquals(11, in.getVarLong());
+        assertEquals("Tester", in.getString());
+        assertEquals("Standard_Custom", in.getString());
+        assertEquals(cn.nukkit.entity.data.Skin.DOUBLE_SKIN_SIZE, in.getByteArray().length);
+        assertEquals(body.length, in.getOffset(),
+                "1.1 PlayerList ADD must end after the skin payload; no xbox id or geometry is written");
+        assertFalse(new String(body, StandardCharsets.ISO_8859_1).contains("xbox-id-must-not-be-sent"));
+        assertFalse(new String(body, StandardCharsets.ISO_8859_1).contains("geometry-must-not-be-sent"));
+    }
+
+    @Test
+    void testPlayerListPacketLegacy113FallsBackToSteveForHdSkin() {
+        var skin = new cn.nukkit.entity.data.Skin();
+        skin.setSkinId("legacy-hd-skin");
+        skin.setSkinData(new byte[cn.nukkit.entity.data.Skin.SKIN_128_128_SIZE]);
+
+        var nukkitPacket = new PlayerListPacket();
+        nukkitPacket.protocol = LEGACY_PROTOCOL_113;
+        nukkitPacket.gameVersion = cn.nukkit.GameVersion.byProtocol(LEGACY_PROTOCOL_113, false);
+        nukkitPacket.type = PlayerListPacket.TYPE_ADD;
+        nukkitPacket.entries = new PlayerListPacket.Entry[]{
+                new PlayerListPacket.Entry(LEGACY_PLAYER_LIST_UUID, 11, "HDSkin", skin)
+        };
+
+        byte[] body = Binary.hexStringToBytes(encodeLegacy113BodyHex(nukkitPacket));
+        BinaryStream in = new BinaryStream(body);
+        in.getByte();
+        in.getUnsignedVarInt();
+        in.getUUID();
+        in.getVarLong();
+        in.getString();
+        assertEquals("Standard_Steve", in.getString());
+        assertEquals(cn.nukkit.entity.data.Skin.DOUBLE_SKIN_SIZE, in.getByteArray().length);
+        assertEquals(body.length, in.getOffset());
     }
 
     @Test

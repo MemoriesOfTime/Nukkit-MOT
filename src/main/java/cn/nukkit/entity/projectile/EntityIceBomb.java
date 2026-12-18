@@ -2,6 +2,7 @@ package cn.nukkit.entity.projectile;
 
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
+import cn.nukkit.block.BlockLayer;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.nbt.tag.CompoundTag;
@@ -93,7 +94,7 @@ public class EntityIceBomb extends EntityProjectile {
                 for (int z = -1; z <= 1; z++) {
                     int blockId = this.level.getBlockIdAt(centerX + x, centerY + y, centerZ + z);
                     if (blockId == BlockID.WATER || blockId == BlockID.STILL_WATER) {
-                        this.level.setBlock(centerX + x, centerY + y, centerZ + z, 0, Block.get(BlockID.ICE), true, true);
+                        this.level.setBlock(centerX + x, centerY + y, centerZ + z, BlockLayer.NORMAL, Block.get(BlockID.ICE), true, true);
                     }
                 }
             }
