@@ -1111,7 +1111,7 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     private static void broadcastLevelSoundEventTo(Player[] players, LevelSoundEventPacket canonical, GameVersion gameVersion) {
-        LevelSoundEventPacket converted = LevelSoundEventLegacy.forProtocol(canonical, gameVersion.getProtocol());
+        LevelSoundEventPacket converted = LevelSoundEventLegacy.forProtocol(canonical, gameVersion);
         if (converted != null) {
             Server.broadcastPacket(players, converted);
         }

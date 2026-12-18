@@ -1,14 +1,23 @@
 package cn.nukkit.level;
 
+import cn.nukkit.GameVersion;
+import cn.nukkit.MockServer;
+import cn.nukkit.block.Block;
 import cn.nukkit.network.protocol.LevelSoundEventPacket;
 import cn.nukkit.network.protocol.LevelSoundEventPacketV1;
 import cn.nukkit.network.protocol.LevelSoundEventPacketV2;
 import cn.nukkit.network.protocol.ProtocolInfo;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class LevelSoundEventLegacyTest {
+
+    @BeforeAll
+    static void initServer() {
+        MockServer.init();
+    }
 
     @Test
     void entityIdentifiersMapToFullIdsAndBack() {
@@ -292,6 +301,111 @@ class LevelSoundEventLegacyTest {
                 LevelSoundEventLegacy.forProtocol(LevelSoundEventLegacy.normalize(modern), ProtocolInfo.v1_7_0));
         assertEquals(5, legacy.extraData);
         assertEquals(12, legacy.pitch);
+    }
+
+    @Test
+    void blockExtraDataConvertsBetweenLegacyProtocols() {
+        int runtimeId213 = GlobalBlockPalette.getOrCreateRuntimeId(GameVersion.V1_2_13, Block.STONE, 0);
+
+        LevelSoundEventPacketV1 source = new LevelSoundEventPacketV1();
+        source.protocol = ProtocolInfo.v1_2_10;
+        source.gameVersion = GameVersion.V1_2_10;
+        source.sound = LevelSoundEventPacket.SOUND_PLACE;
+        source.extraData = Block.STONE;
+        source.pitch = 1;
+
+        LevelSoundEventPacket canonical = LevelSoundEventLegacy.normalize(source);
+        assertNotNull(canonical);
+        LevelSoundEventPacketV1 target = assertInstanceOf(LevelSoundEventPacketV1.class,
+                LevelSoundEventLegacy.forProtocol(canonical, GameVersion.V1_2_13));
+        assertEquals(LevelSoundEventPacket.SOUND_PLACE, target.sound);
+        assertEquals(runtimeId213, target.extraData);
+
+        LevelSoundEventPacketV1 reply = new LevelSoundEventPacketV1();
+        reply.protocol = ProtocolInfo.v1_2_13;
+        reply.gameVersion = GameVersion.V1_2_13;
+        reply.sound = LevelSoundEventPacket.SOUND_PLACE;
+        reply.extraData = runtimeId213;
+        reply.pitch = 1;
+
+        LevelSoundEventPacket normalized = LevelSoundEventLegacy.normalize(reply);
+        assertNotNull(normalized);
+        LevelSoundEventPacketV1 back = assertInstanceOf(LevelSoundEventPacketV1.class,
+                LevelSoundEventLegacy.forProtocol(normalized, GameVersion.V1_2_10));
+        assertEquals(Block.STONE, back.extraData);
+    }
+
+    @Test
+    void blockExtraDataPreservesStateAcrossLegacyAndModernProtocols() {
+        int runtimeId213 = GlobalBlockPalette.getOrCreateRuntimeId(GameVersion.V1_2_13, Block.WOOL, 3);
+        int runtimeId313 = GlobalBlockPalette.getOrCreateRuntimeId(GameVersion.V1_8_0, Block.WOOL, 3);
+        int runtimeIdModern = GlobalBlockPalette.getOrCreateRuntimeId(GameVersion.V1_21_130, Block.WOOL, 3);
+
+        LevelSoundEventPacketV1 legacy = new LevelSoundEventPacketV1();
+        legacy.protocol = ProtocolInfo.v1_2_13;
+        legacy.gameVersion = GameVersion.V1_2_13;
+        legacy.sound = LevelSoundEventPacket.SOUND_STEP;
+        legacy.extraData = runtimeId213;
+
+        LevelSoundEventPacket canonical = LevelSoundEventLegacy.normalize(legacy);
+        assertNotNull(canonical);
+        LevelSoundEventPacketV2 v18 = assertInstanceOf(LevelSoundEventPacketV2.class,
+                LevelSoundEventLegacy.forProtocol(canonical, GameVersion.V1_8_0));
+        assertEquals(runtimeId313, v18.extraData);
+        LevelSoundEventPacket modern = LevelSoundEventLegacy.forProtocol(canonical, GameVersion.V1_21_130);
+        assertEquals(runtimeIdModern, modern.extraData);
+        assertNotSame(canonical, modern);
+
+        LevelSoundEventPacket modernSource = new LevelSoundEventPacket();
+        modernSource.protocol = ProtocolInfo.v1_21_130;
+        modernSource.gameVersion = GameVersion.V1_21_130;
+        modernSource.sound = LevelSoundEventPacket.SOUND_STEP;
+        modernSource.extraData = runtimeIdModern;
+        modernSource.entityIdentifier = ":";
+
+        LevelSoundEventPacketV1 toOld = assertInstanceOf(LevelSoundEventPacketV1.class,
+                LevelSoundEventLegacy.forProtocol(modernSource, GameVersion.V1_2_10));
+        assertEquals(Block.WOOL, toOld.extraData);
+    }
+
+    @Test
+    void blockExtraDataConvertsFromSixBitLegacyPalette() {
+        int runtimeId388 = GlobalBlockPalette.getOrCreateRuntimeId(GameVersion.V1_13_0, Block.WOOL, 3);
+        int runtimeId313 = GlobalBlockPalette.getOrCreateRuntimeId(GameVersion.V1_8_0, Block.WOOL, 3);
+
+        LevelSoundEventPacket source = new LevelSoundEventPacket();
+        source.protocol = ProtocolInfo.v1_13_0;
+        source.gameVersion = GameVersion.V1_13_0;
+        source.sound = LevelSoundEventPacket.SOUND_STEP;
+        source.extraData = runtimeId388;
+        source.entityIdentifier = ":";
+
+        LevelSoundEventPacketV2 target = assertInstanceOf(LevelSoundEventPacketV2.class,
+                LevelSoundEventLegacy.forProtocol(source, GameVersion.V1_8_0));
+        assertEquals(runtimeId313, target.extraData);
+    }
+
+    @Test
+    void hashedBlockExtraDataConvertsToLegacyProtocol() {
+        boolean oldHashed = GlobalBlockPalette.useHashedBlockNetworkIds();
+        try {
+            GlobalBlockPalette.setUseHashedBlockNetworkIds(true);
+            int hashId = GlobalBlockPalette.getOrCreateRuntimeId(GameVersion.V1_21_130, Block.WOOL, 3);
+            assertNotEquals(GlobalBlockPalette.getOrCreateRuntimeId(GameVersion.V1_21_130, Block.WOOL, 0), hashId);
+
+            LevelSoundEventPacket source = new LevelSoundEventPacket();
+            source.protocol = ProtocolInfo.v1_21_130;
+            source.gameVersion = GameVersion.V1_21_130;
+            source.sound = LevelSoundEventPacket.SOUND_STEP;
+            source.extraData = hashId;
+            source.entityIdentifier = ":";
+
+            LevelSoundEventPacketV1 target = assertInstanceOf(LevelSoundEventPacketV1.class,
+                    LevelSoundEventLegacy.forProtocol(source, GameVersion.V1_2_10));
+            assertEquals(Block.WOOL, target.extraData);
+        } finally {
+            GlobalBlockPalette.setUseHashedBlockNetworkIds(oldHashed);
+        }
     }
 
     private static LevelSoundEventPacket modernSound() {

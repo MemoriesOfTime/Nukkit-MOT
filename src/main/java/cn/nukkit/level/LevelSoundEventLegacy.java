@@ -1,5 +1,7 @@
 package cn.nukkit.level;
 
+import cn.nukkit.GameVersion;
+import cn.nukkit.block.Block;
 import cn.nukkit.network.protocol.LevelSoundEventPacket;
 import cn.nukkit.network.protocol.LevelSoundEventPacketV1;
 import cn.nukkit.network.protocol.LevelSoundEventPacketV2;
@@ -124,21 +126,126 @@ final class LevelSoundEventLegacy {
     }
 
     static LevelSoundEventPacket forProtocol(LevelSoundEventPacket canonical, int protocol) {
+        return forProtocol(canonical, protocol, GameVersion.byProtocol(protocol, false));
+    }
+
+    static LevelSoundEventPacket forProtocol(LevelSoundEventPacket canonical, GameVersion gameVersion) {
+        return forProtocol(canonical, gameVersion.getProtocol(), gameVersion);
+    }
+
+    private static LevelSoundEventPacket forProtocol(LevelSoundEventPacket canonical, int protocol, GameVersion gameVersion) {
+        int extraData = convertBlockExtraData(canonical, gameVersion);
         if (protocol <= ProtocolInfo.v1_7_0) {
-            LevelSoundEventPacketV1 legacy = toV1(canonical, protocol);
+            LevelSoundEventPacketV1 legacy = toV1(canonical, protocol, extraData);
             if (legacy != null) {
                 legacy.protocol = protocol;
             }
             return legacy;
         }
         if (protocol <= ProtocolInfo.v1_8_0) {
-            LevelSoundEventPacketV2 legacy = toV2(canonical);
+            LevelSoundEventPacketV2 legacy = toV2(canonical, extraData);
             if (legacy != null) {
                 legacy.protocol = protocol;
             }
             return legacy;
         }
+        if (extraData != canonical.extraData) {
+            LevelSoundEventPacket copy = copyForTarget(canonical, extraData);
+            copy.protocol = protocol;
+            copy.gameVersion = gameVersion;
+            return copy;
+        }
         return canonical;
+    }
+
+    private static int convertBlockExtraData(LevelSoundEventPacket packet, GameVersion targetVersion) {
+        if (targetVersion == null || packet.protocol == Integer.MAX_VALUE || !isBlockExtraDataSound(packet.sound)) {
+            return packet.extraData;
+        }
+        GameVersion sourceVersion = sourceVersion(packet);
+        if (sourceVersion == null || (sourceVersion.getProtocol() == targetVersion.getProtocol()
+                && sourceVersion.isNetEase() == targetVersion.isNetEase())) {
+            return packet.extraData;
+        }
+        int fullId = decodeBlockExtraData(sourceVersion, packet.extraData);
+        if (fullId < 0) {
+            return packet.extraData;
+        }
+        return encodeBlockExtraData(targetVersion, fullId);
+    }
+
+    private static GameVersion sourceVersion(LevelSoundEventPacket packet) {
+        GameVersion gameVersion = packet.gameVersion;
+        if (gameVersion != null && gameVersion.getProtocol() == packet.protocol) {
+            return gameVersion;
+        }
+        return GameVersion.byProtocol(packet.protocol, false);
+    }
+
+    private static int decodeBlockExtraData(GameVersion sourceVersion, int extraData) {
+        if (sourceVersion.getProtocol() <= ProtocolInfo.v1_2_10) {
+            return extraData < 0 ? -1 : extraData << Block.DATA_BITS;
+        }
+        return GlobalBlockPalette.shouldUseHashedBlockNetworkIds(sourceVersion)
+                ? GlobalBlockPalette.getLegacyFullIdFromHashId(sourceVersion, extraData)
+                : GlobalBlockPalette.getLegacyFullId(sourceVersion, extraData);
+    }
+
+    private static int encodeBlockExtraData(GameVersion targetVersion, int fullId) {
+        int blockId = fullId >> Block.DATA_BITS;
+        if (targetVersion.getProtocol() <= ProtocolInfo.v1_2_10) {
+            return blockId;
+        }
+        return GlobalBlockPalette.getOrCreateRuntimeId(targetVersion, blockId, fullId & Block.DATA_MASK);
+    }
+
+    // Sounds whose extraData carries a block state ID.
+    private static boolean isBlockExtraDataSound(int sound) {
+        return switch (sound) {
+            case LevelSoundEventPacket.SOUND_ITEM_USE_ON,
+                 LevelSoundEventPacket.SOUND_HIT,
+                 LevelSoundEventPacket.SOUND_STEP,
+                 LevelSoundEventPacket.SOUND_PLACE,
+                 LevelSoundEventPacket.SOUND_HEAVY_STEP,
+                 LevelSoundEventPacket.SOUND_LAND,
+                 LevelSoundEventPacket.SOUND_POWER_ON,
+                 LevelSoundEventPacket.SOUND_POWER_OFF,
+                 LevelSoundEventPacket.SOUND_PRESSURE_PLATE_CLICK_OFF,
+                 LevelSoundEventPacket.SOUND_PRESSURE_PLATE_CLICK_ON,
+                 LevelSoundEventPacket.SOUND_BUTTON_CLICK_OFF,
+                 LevelSoundEventPacket.SOUND_BUTTON_CLICK_ON,
+                 LevelSoundEventPacket.SOUND_DOOR_OPEN,
+                 LevelSoundEventPacket.SOUND_DOOR_CLOSE,
+                 LevelSoundEventPacket.SOUND_TRAPDOOR_OPEN,
+                 LevelSoundEventPacket.SOUND_TRAPDOOR_CLOSE,
+                 LevelSoundEventPacket.SOUND_FENCE_GATE_OPEN,
+                 LevelSoundEventPacket.SOUND_FENCE_GATE_CLOSE,
+                 LevelSoundEventPacket.SOUND_BRUSH,
+                 LevelSoundEventPacket.SOUND_BRUSH_COMPLETED,
+                 LevelSoundEventPacket.SOUND_CRAFTER_CRAFT,
+                 LevelSoundEventPacket.SOUND_CRAFTER_FAILED,
+                 LevelSoundEventPacket.SOUND_COPPER_BULB_ON,
+                 LevelSoundEventPacket.SOUND_COPPER_BULB_OFF,
+                 LevelSoundEventPacket.SOUND_PLACE_ITEM,
+                 LevelSoundEventPacket.SOUND_SINGLE_ITEM_SWAP,
+                 LevelSoundEventPacket.SOUND_MULTI_ITEM_SWAP -> true;
+            default -> false;
+        };
+    }
+
+    private static LevelSoundEventPacket copyForTarget(LevelSoundEventPacket source, int extraData) {
+        LevelSoundEventPacket copy = new LevelSoundEventPacket();
+        copy.sound = source.sound;
+        copy.x = source.x;
+        copy.y = source.y;
+        copy.z = source.z;
+        copy.extraData = extraData;
+        copy.entityIdentifier = source.entityIdentifier;
+        copy.isBabyMob = source.isBabyMob;
+        copy.isGlobal = source.isGlobal;
+        copy.entityUniqueId = source.entityUniqueId;
+        copy.fireAtPosition = source.fireAtPosition;
+        return copy;
     }
 
     static int fullEntityId(String identifier) {
@@ -185,6 +292,8 @@ final class LevelSoundEventLegacy {
             modern.extraData = legacy.extraData;
             modern.entityIdentifier = entityIdentifierFromV1Pitch(legacy.pitch);
         }
+        modern.protocol = legacy.protocol;
+        modern.gameVersion = legacy.gameVersion;
         return modern;
     }
 
@@ -205,10 +314,12 @@ final class LevelSoundEventLegacy {
         modern.isBabyMob = legacy.isBabyMob;
         modern.isGlobal = legacy.isGlobal;
         modern.entityUniqueId = legacy.entityUniqueId;
+        modern.protocol = legacy.protocol;
+        modern.gameVersion = legacy.gameVersion;
         return modern;
     }
 
-    private static LevelSoundEventPacketV1 toV1(LevelSoundEventPacket packet, int protocol) {
+    private static LevelSoundEventPacketV1 toV1(LevelSoundEventPacket packet, int protocol, int extraData) {
         int sound = modernSoundToLegacy(packet.sound, protocol);
         if (sound < 0 || sound > 0xFF) {
             return null;
@@ -220,11 +331,11 @@ final class LevelSoundEventLegacy {
         legacy.y = packet.y;
         legacy.z = packet.z;
         if (packet.sound == LevelSoundEventPacket.SOUND_NOTE) {
-            int extraData = swapNoteInstrument(packet.extraData);
-            legacy.extraData = extraData >> 8;
-            legacy.pitch = extraData & 0xFF;
+            int noteData = swapNoteInstrument(packet.extraData);
+            legacy.extraData = noteData >> 8;
+            legacy.pitch = noteData & 0xFF;
         } else {
-            legacy.extraData = packet.extraData;
+            legacy.extraData = extraData;
             legacy.pitch = fullEntityId(packet.entityIdentifier);
         }
         legacy.isBabyMob = packet.isBabyMob;
@@ -232,7 +343,7 @@ final class LevelSoundEventLegacy {
         return legacy;
     }
 
-    private static LevelSoundEventPacketV2 toV2(LevelSoundEventPacket packet) {
+    private static LevelSoundEventPacketV2 toV2(LevelSoundEventPacket packet, int extraData) {
         if (packet.sound < 0 || packet.sound > MAX_V2_SOUND_ID || !isKnownIdentitySound(packet.sound)) {
             return null;
         }
@@ -244,7 +355,7 @@ final class LevelSoundEventLegacy {
         legacy.z = packet.z;
         legacy.extraData = packet.sound == LevelSoundEventPacket.SOUND_NOTE
                 ? swapNoteInstrument(packet.extraData)
-                : packet.extraData;
+                : extraData;
         legacy.entityIdentifier = packet.entityIdentifier == null
                 ? DEFAULT_ENTITY_IDENTIFIER
                 : packet.entityIdentifier;

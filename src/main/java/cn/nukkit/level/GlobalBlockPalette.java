@@ -12,6 +12,7 @@ import cn.nukkit.utils.BinaryStream;
 import com.google.common.io.ByteStreams;
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
+import it.unimi.dsi.fastutil.ints.Int2IntMap;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import lombok.extern.log4j.Log4j2;
 
@@ -57,6 +58,7 @@ public class GlobalBlockPalette {
     private static final Int2IntOpenHashMap legacyToRuntimeId407 = new Int2IntOpenHashMap();
 
     private static final Map<GameVersion, BlockPalette> paletteCache = new ConcurrentHashMap<>();
+    private static final Map<Integer, Int2IntOpenHashMap> legacyRuntimeToState = new ConcurrentHashMap<>();
 
     private static final int PALETTE_LOOKUP_SIZE = Math.max(
             GameVersion.getLastVersion().getProtocol(),
@@ -633,11 +635,52 @@ public class GlobalBlockPalette {
     }
 
     public static int getLegacyFullId(GameVersion protocolId, int runtimeId) {
-        BlockPalette blockPalette = getPaletteByProtocol(protocolId);
-        if (blockPalette != null) {
-            return blockPalette.getLegacyFullId(runtimeId);
+        int protocol = protocolId.getProtocol();
+        if (protocol >= ProtocolInfo.v1_16_100) {
+            BlockPalette blockPalette = getPaletteByProtocol(protocolId);
+            if (blockPalette != null) {
+                return blockPalette.getLegacyFullId(runtimeId);
+            }
+        }
+        Int2IntOpenHashMap reverse = getLegacyRuntimeToState(protocol);
+        if (reverse != null) {
+            return reverse.get(runtimeId);
         }
         throw new IllegalArgumentException("Tried to get legacyFullId for unsupported protocol version: " + protocolId);
+    }
+
+    private static Int2IntOpenHashMap getLegacyRuntimeToState(int protocol) {
+        if (!initialized) {
+            return null;
+        }
+        Int2IntOpenHashMap forward = legacyStateTable(protocol);
+        if (forward == null) {
+            return null;
+        }
+        int dataBits = protocol >= ProtocolInfo.v1_13_0 ? 6 : 4;
+        int dataMask = (1 << dataBits) - 1;
+        // Repack legacy palette keys (id << 4/6 | meta) into Block full ids.
+        return legacyRuntimeToState.computeIfAbsent(legacyPaletteKey(protocol), key -> {
+            Int2IntOpenHashMap reverse = new Int2IntOpenHashMap(forward.size());
+            reverse.defaultReturnValue(-1);
+            for (Int2IntMap.Entry entry : forward.int2IntEntrySet()) {
+                int legacyId = entry.getIntKey();
+                int fullId = (legacyId >> dataBits) << Block.DATA_BITS | (legacyId & dataMask);
+                reverse.putIfAbsent(entry.getIntValue(), fullId);
+            }
+            return reverse;
+        });
+    }
+
+    private static int legacyPaletteKey(int protocol) {
+        return switch (protocol) {
+            case ProtocolInfo.v1_2_13_11 -> ProtocolInfo.v1_2_13;
+            case ProtocolInfo.v1_6_0_5 -> ProtocolInfo.v1_6_0;
+            case ProtocolInfo.v1_14_60 -> ProtocolInfo.v1_14_0;
+            case ProtocolInfo.v1_16_20, ProtocolInfo.v1_16_100_0, ProtocolInfo.v1_16_100_51,
+                 ProtocolInfo.v1_16_100_52 -> ProtocolInfo.v1_16_0;
+            default -> protocol;
+        };
     }
 
     /**
