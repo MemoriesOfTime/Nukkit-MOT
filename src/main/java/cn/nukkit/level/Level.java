@@ -68,6 +68,7 @@ import cn.nukkit.metadata.Metadatable;
 import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.*;
 import cn.nukkit.network.protocol.*;
+import cn.nukkit.network.protocol.mapping.LevelSoundEventLegacy;
 import cn.nukkit.network.protocol.types.clock.*;
 import cn.nukkit.plugin.InternalPlugin;
 import cn.nukkit.plugin.Plugin;
@@ -1082,22 +1083,63 @@ public class Level implements ChunkManager, Metadatable {
         pk.isBabyMob = isBaby;
 
         if (players == null) {
+            // Keep the original chunk queue timing; the tick flush converts this
+            // canonical packet to each viewer's protocol before broadcasting.
             this.addChunkPacket(pos.getFloorX() >> 4, pos.getFloorZ() >> 4, pk);
         } else {
-            Server.broadcastPacket(players, pk);
+            this.broadcastLevelSoundEvent(players, pk);
+        }
+    }
+
+    private void broadcastLevelSoundEvent(Player[] players, LevelSoundEventPacket packet) {
+        if (players == null || players.length == 0) {
+            return;
+        }
+        LevelSoundEventPacket canonical = LevelSoundEventLegacy.normalize(packet);
+        if (canonical == null) {
+            return;
+        }
+        GameVersion firstVersion = players[0].getGameVersion();
+        boolean uniform = true;
+        for (int i = 1; i < players.length; i++) {
+            if (players[i].getGameVersion() != firstVersion) {
+                uniform = false;
+                break;
+            }
+        }
+        if (uniform) {
+            broadcastLevelSoundEventTo(players, canonical, firstVersion);
+            return;
+        }
+        Object2ObjectMap<GameVersion, ObjectList<Player>> targets = Server.groupPlayersByGameVersion(players);
+        for (Map.Entry<GameVersion, ObjectList<Player>> entry : targets.entrySet()) {
+            broadcastLevelSoundEventTo(entry.getValue().toArray(Player.EMPTY_ARRAY), canonical, entry.getKey());
+        }
+    }
+
+    private static void broadcastLevelSoundEventTo(Player[] players, LevelSoundEventPacket canonical, GameVersion gameVersion) {
+        LevelSoundEventPacket converted = LevelSoundEventLegacy.forProtocol(canonical, gameVersion);
+        if (converted != null) {
+            Server.broadcastPacket(players, converted);
         }
     }
 
     public void addLevelSoundEvent(Vector3 pos, int type, int pitch, int data, boolean isGlobal) {
-        LevelSoundEventPacketV1 pk = new LevelSoundEventPacketV1();
+        LevelSoundEventPacket pk = new LevelSoundEventPacket();
         pk.sound = type;
-        pk.pitch = pitch;
-        pk.extraData = data;
         pk.x = (float) pos.x;
         pk.y = (float) pos.y;
         pk.z = (float) pos.z;
         pk.isGlobal = isGlobal;
+        if (type == LevelSoundEventPacket.SOUND_NOTE) {
+            pk.extraData = LevelSoundEventLegacy.modernNoteExtraData(data, pitch);
+            pk.entityIdentifier = ":";
+        } else {
+            pk.extraData = data;
+            pk.entityIdentifier = LevelSoundEventLegacy.entityIdentifierFromV1Pitch(pitch);
+        }
 
+        // Same queued path as the modern overload; flush converts it per viewer.
         this.addChunkPacket(pos.getFloorX() >> 4, pos.getFloorZ() >> 4, pk);
     }
 
@@ -1585,7 +1627,11 @@ public class Level implements ChunkManager, Metadatable {
             if (!map.isEmpty()) {
                 Player[] chunkPlayers = map.values().toArray(Player.EMPTY_ARRAY);
                 for (DataPacket pk : entry.getValue()) {
-                    Server.broadcastPacket(chunkPlayers, pk);
+                    if (pk instanceof LevelSoundEventPacket soundEvent) {
+                        this.broadcastLevelSoundEvent(chunkPlayers, soundEvent);
+                    } else {
+                        Server.broadcastPacket(chunkPlayers, pk);
+                    }
                 }
             }
         }
@@ -3424,6 +3470,14 @@ public class Level implements ChunkManager, Metadatable {
         }
     }
 
+    static int placeSoundData(GameVersion gameVersion, int blockId, int blockDamage) {
+        if (gameVersion.getProtocol() > ProtocolInfo.v1_2_10) {
+            return GlobalBlockPalette.getOrCreateRuntimeId(gameVersion, blockId, blockDamage);
+        }
+        // <= 1.2.10 has no block palette; the sound packet carries the legacy block ID.
+        return blockId;
+    }
+
     public Item useItemOn(@NotNull Vector3 vector, @NotNull Item item, @NotNull BlockFace face, float fx, float fy, float fz) {
         return this.useItemOn(vector, item, face, fx, fy, fz, null);
     }
@@ -3694,8 +3748,7 @@ public class Level implements ChunkManager, Metadatable {
             Object2ObjectMap<GameVersion, ObjectList<Player>> players = Server.groupPlayersByGameVersion(this.getChunkPlayers(hand.getChunkX(), hand.getChunkZ()).values());
             for (GameVersion gameVersion : players.keySet()) {
                 ObjectList<Player> targets = players.get(gameVersion);
-                int soundData = GlobalBlockPalette.getOrCreateRuntimeId(gameVersion.getProtocol() > ProtocolInfo.v1_2_10 ? gameVersion : GameVersion.getLastVersion(), // no block palette in <= 1.2.10
-                        hand.getId(), hand.getDamage());
+                int soundData = placeSoundData(gameVersion, hand.getId(), hand.getDamage());
                 this.addLevelSoundEvent(hand, LevelSoundEventPacket.SOUND_PLACE, soundData, targets.toArray(Player.EMPTY_ARRAY));
             }
         }
