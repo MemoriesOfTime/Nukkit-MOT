@@ -2,6 +2,7 @@ package cn.nukkit.block;
 
 import cn.nukkit.Player;
 import cn.nukkit.item.Item;
+import cn.nukkit.item.ItemBlock;
 import cn.nukkit.level.Level;
 import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
@@ -168,9 +169,13 @@ public abstract class BlockStairs extends BlockSolidMeta implements Faceable {
 
     @Override
     public Item toItem() {
-        Item item = super.toItem();
-        item.setDamage(0);
-        return item;
+        Block canonical = Block.get(this.getId(), 0);
+        if (canonical instanceof BlockUnknown) {
+            canonical = this.clone();
+            canonical.setDamage(0);
+            canonical.level = null;
+        }
+        return new ItemBlock(canonical, 0);
     }
 
     @Override
