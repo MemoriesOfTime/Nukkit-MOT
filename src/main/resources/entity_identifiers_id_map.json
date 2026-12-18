@@ -20,7 +20,7 @@
     14
   ],
   "minecraft:villager": [
-    16777999,
+    783,
     15
   ],
   "minecraft:mooshroom": [
@@ -28,7 +28,7 @@
     16
   ],
   "minecraft:squid": [
-    8977,
+    16786193,
     17
   ],
   "minecraft:rabbit": [
@@ -36,7 +36,7 @@
     18
   ],
   "minecraft:bat": [
-    33043,
+    33587475,
     19
   ],
   "minecraft:minecart": [
@@ -64,7 +64,7 @@
     28
   ],
   "minecraft:guardian": [
-    2865,
+    33557297,
     49
   ],
   "minecraft:parrot": [
@@ -72,39 +72,39 @@
     30
   ],
   "minecraft:husk": [
-    199471,
+    33753903,
     47
   ],
   "minecraft:tropicalfish": [
-    9071,
+    16786287,
     111
   ],
   "minecraft:wither_skeleton": [
-    1116976,
+    34671408,
     48
   ],
   "minecraft:cod": [
-    9072,
+    16786288,
     112
   ],
   "minecraft:zombie_villager": [
-    199468,
+    33753900,
     44
   ],
   "minecraft:pufferfish": [
-    9068,
+    16786284,
     108
   ],
   "minecraft:witch": [
-    2861,
+    33557293,
     45
   ],
   "minecraft:salmon": [
-    9069,
+    16786285,
     109
   ],
   "minecraft:dolphin": [
-    8991,
+    16786207,
     31
   ],
   "minecraft:donkey": [
@@ -116,11 +116,11 @@
     25
   ],
   "minecraft:skeleton_horse": [
-    2183962,
+    35740442,
     26
   ],
   "minecraft:zombie_horse": [
-    2183963,
+    35740443,
     27
   ],
   "minecraft:hopper_minecart": [
@@ -128,7 +128,7 @@
     96
   ],
   "minecraft:zombie": [
-    199456,
+    33753888,
     32
   ],
   "minecraft:tnt_minecart": [
@@ -136,7 +136,7 @@
     97
   ],
   "minecraft:creeper": [
-    2849,
+    33557281,
     33
   ],
   "minecraft:chest_minecart": [
@@ -144,11 +144,11 @@
     98
   ],
   "minecraft:skeleton": [
-    1116962,
+    34671394,
     34
   ],
   "minecraft:spider": [
-    264995,
+    33819427,
     35
   ],
   "minecraft:command_block_minecart": [
@@ -156,71 +156,71 @@
     100
   ],
   "minecraft:zombie_pigman": [
-    68388,
+    33622820,
     36
   ],
   "minecraft:slime": [
-    2853,
+    33557285,
     37
   ],
   "minecraft:enderman": [
-    2854,
+    33557286,
     38
   ],
   "minecraft:silverfish": [
-    264999,
+    33819431,
     39
   ],
   "minecraft:cave_spider": [
-    265000,
+    33819432,
     40
   ],
   "minecraft:ghast": [
-    2857,
+    33557289,
     41
   ],
   "minecraft:magma_cube": [
-    2858,
+    33557290,
     42
   ],
   "minecraft:blaze": [
-    2859,
+    33557291,
     43
   ],
   "minecraft:wither": [
-    68404,
+    33622836,
     52
   ],
   "minecraft:drowned": [
-    199534,
+    50531182,
     110
   ],
   "minecraft:stray": [
-    1116974,
+    34671406,
     46
   ],
   "minecraft:elder_guardian": [
-    2866,
+    33557298,
     50
   ],
   "minecraft:vindicator": [
-    2873,
+    33557305,
     57
   ],
   "minecraft:phantom": [
-    68410,
+    33622842,
     58
   ],
   "minecraft:ender_dragon": [
-    2869,
+    33557301,
     53
   ],
   "minecraft:shulker": [
-    2870,
+    33557302,
     54
   ],
   "minecraft:endermite": [
-    265015,
+    33819447,
     55
   ],
   "minecraft:armor_stand": [
@@ -331,11 +331,11 @@
     103
   ],
   "minecraft:evocation_illager": [
-    2920,
+    33557352,
     104
   ],
   "minecraft:vex": [
-    2921,
+    33557353,
     105
   ],
   "minecraft:agent": [
@@ -363,5 +363,17 @@
   ],
   "minecraft:moving_block": [
     67
+  ],
+  "minecraft:npc": [
+    307,
+    51
+  ],
+  "minecraft:tripod_camera": [
+    318,
+    62
+  ],
+  "minecraft:chalkboard": [
+    78,
+    78
   ]
 }
