@@ -21,6 +21,8 @@ import cn.nukkit.level.GameRule;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.Sound;
 import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.level.format.anvil.Chunk;
+import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
 import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.NukkitMath;
 import cn.nukkit.math.SimpleAxisAlignedBB;
@@ -39,6 +41,21 @@ import java.util.*;
  * Nukkit Project
  */
 public abstract class EntityLiving extends Entity implements EntityDamageable {
+
+    // 保留插件的气泡柱、眼高和药效回调顺序。
+    // Keep the order of bubble, eye height and effect callbacks for plugins.
+    private static final ClassValue<Boolean> PRESERVE_BUBBLE_PROBE_ORDER = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> type) {
+            try {
+                return type.getClassLoader() != Entity.class.getClassLoader()
+                        || type.getMethod("isInsideBubbleColumn").getDeclaringClass() != Entity.class
+                        || type.getMethod("hasEffect", int.class).getDeclaringClass() != Entity.class;
+            } catch (NoSuchMethodException | SecurityException | LinkageError unavailable) {
+                return true;
+            }
+        }
+    };
 
     private SimpleAxisAlignedBB rideableScanBox;
 
@@ -460,86 +477,12 @@ public abstract class EntityLiving extends Entity implements EntityDamageable {
             }
 
             if (this.level.getGameRules().getBoolean(GameRule.FIRE_DAMAGE) && !this.hasEffect(Effect.FIRE_RESISTANCE)) {
-                if (this.isInsideOfLava()) {
-                    this.inLavaTicks++;
-                    if ((this.inLavaTicks % 10) == 0) {
-                        Block lavaBlock = level.getBlock(this.getFloorX(), this.getFloorY(), this.getFloorZ());
-                        if (!(lavaBlock instanceof BlockLava)) {
-                            lavaBlock = lavaBlock.getLevelBlock(BlockLayer.WATERLOGGED);
-                        }
-                        this.attack(new EntityDamageByBlockEvent(lavaBlock, this, DamageCause.LAVA, 4));
-                        this.inLavaTicks = 0;
-                    }
-                }
-
-                if (this.isInsideOfFire()) {
-                    this.inFireTicks++;
-                    if ((this.inFireTicks % 10) == 0) {
-                        Block fireBlock = level.getBlock(this.getFloorX(), this.getFloorY(), this.getFloorZ());
-                        int fireDamage = 1;
-                        if (fireBlock instanceof BlockSoulFire) {
-                            fireDamage = 2;
-                        }
-                        this.attack(new EntityDamageByBlockEvent(fireBlock, this, DamageCause.FIRE, fireDamage));
-                        this.inFireTicks = 0;
-                    }
-                }
+                this.tickFireDamage();
             }
 
-            boolean inBubbleColumn = this.isInsideBubbleColumn();
-            if (inWater && !inBubbleColumn && !this.hasEffect(Effect.WATER_BREATHING) && !this.hasEffect(Effect.CONDUIT_POWER)) {
-                if (this instanceof EntitySwimming || this.isDrowned || this instanceof EntitySkeletonHorse || this instanceof EntityIronGolem || this instanceof Player player && (player.isCreative() || player.isSpectator())) {
-                    this.setAirTicks(400);
-                } else {
-                    if (turtleTicks <= 0 && level.getCurrentTick() % respirationTick == 0) {
-                        hasUpdate = true;
-                        int airTicks = this.getAirTicks() - tickDiff;
-
-                        if (airTicks <= -20) {
-                            airTicks = 0;
-                            if (!(this instanceof Player) || level.getGameRules().getBoolean(GameRule.DROWNING_DAMAGE)) {
-                                this.attack(new EntityDamageEvent(this, DamageCause.DROWNING, 2));
-                            }
-                        }
-
-                        this.setAirTicks(airTicks);
-                    }
-                }
-            } else {
-                if (this instanceof EntitySwimming) {
-                    hasUpdate = true;
-                    int airTicks = this.getAirTicks() - tickDiff;
-
-                    if (airTicks <= -20) {
-                        airTicks = 0;
-                        this.attack(new EntityDamageEvent(this, DamageCause.SUFFOCATION, 2));
-                    }
-
-                    this.setAirTicks(airTicks);
-                } else {
-                    int airTicks = getAirTicks();
-                    if (airTicks < 400) {
-                        setAirTicks(Math.min(400, airTicks + tickDiff * 5));
-                    }
-                }
-            }
-
-            // Check collisions with blocks
-            int floorProbePeriod = this instanceof Player ? 2 : 10;
-            boolean floorProbeDue = tickDiff <= 1 || this instanceof Player
-                    ? this.age % floorProbePeriod == 0
-                    // A caught-up mob tick covers the ages [age - tickDiff + 1, age] (age was already advanced).
-                    : hitsResidue((long) this.age - tickDiff + 1, tickDiff, floorProbePeriod, 0);
-            if ((this instanceof Player || this instanceof BaseEntity) && this.riding == null && floorProbeDue) {
-                int floorY = NukkitMath.floorDouble(this.y - 0.25);
-                if (floorY != getFloorY()) {
-                    Block block = this.level.getBlock(this.chunk, getFloorX(), floorY, getFloorZ(), false);
-                    if (block instanceof BlockCactus) {
-                        block.onEntityCollide(this);
-                    } else if (block instanceof BlockMagma) {
-                        block.onEntityCollide(this);
-                    }
-                }
+            hasUpdate |= this.tickAirSupply(inWater, respirationTick, tickDiff);
+            if ((this instanceof Player || this instanceof BaseEntity) && this.riding == null) {
+                this.checkFloorCollision(tickDiff);
             }
 
             if (this.attackTime > 0) {
@@ -562,6 +505,102 @@ public abstract class EntityLiving extends Entity implements EntityDamageable {
         }
 
         return hasUpdate;
+    }
+
+    private void tickFireDamage() {
+        if (this.isInsideOfLava()) {
+            this.inLavaTicks++;
+            if ((this.inLavaTicks % 10) == 0) {
+                Block lavaBlock = level.getBlock(this.getFloorX(), this.getFloorY(), this.getFloorZ());
+                if (!(lavaBlock instanceof BlockLava)) {
+                    lavaBlock = lavaBlock.getLevelBlock(BlockLayer.WATERLOGGED);
+                }
+                this.attack(new EntityDamageByBlockEvent(lavaBlock, this, DamageCause.LAVA, 4));
+                this.inLavaTicks = 0;
+            }
+        }
+
+        if (this.isInsideOfFire()) {
+            this.inFireTicks++;
+            if ((this.inFireTicks % 10) == 0) {
+                Block fireBlock = level.getBlock(this.getFloorX(), this.getFloorY(), this.getFloorZ());
+                int fireDamage = 1;
+                if (fireBlock instanceof BlockSoulFire) {
+                    fireDamage = 2;
+                }
+                this.attack(new EntityDamageByBlockEvent(fireBlock, this, DamageCause.FIRE, fireDamage));
+                this.inFireTicks = 0;
+            }
+        }
+    }
+
+    private boolean isUnderwaterWithoutAir(boolean inWater) {
+        boolean nativeChunk = this.chunk != null
+                && (this.chunk.getClass() == LevelDBChunk.class || this.chunk.getClass() == Chunk.class);
+        boolean probeFirst = !nativeChunk || this.level.getClass() != Level.class || PRESERVE_BUBBLE_PROBE_ORDER.get(getClass());
+        if (probeFirst && this.isInsideBubbleColumn()) {
+            return false;
+        }
+        if (!inWater || this.hasEffect(Effect.WATER_BREATHING) || this.hasEffect(Effect.CONDUIT_POWER)) {
+            return false;
+        }
+        return probeFirst || !this.isInsideBubbleColumn();
+    }
+
+    private boolean tickAirSupply(boolean inWater, int respirationTick, int tickDiff) {
+        if (this.isUnderwaterWithoutAir(inWater)) {
+            if (this instanceof EntitySwimming || this.isDrowned || this instanceof EntitySkeletonHorse
+                    || this instanceof EntityIronGolem || this instanceof Player player && (player.isCreative() || player.isSpectator())) {
+                this.setAirTicks(400);
+                return false;
+            }
+            if (turtleTicks > 0 || level.getCurrentTick() % respirationTick != 0) {
+                return false;
+            }
+        } else if (!(this instanceof EntitySwimming)) {
+            int airTicks = this.getAirTicks();
+            if (airTicks < 400) {
+                this.setAirTicks(Math.min(400, airTicks + tickDiff * 5));
+            }
+            return false;
+        }
+
+        int airTicks = this.getAirTicks() - tickDiff;
+        if (airTicks <= -20) {
+            airTicks = 0;
+            if (!(this instanceof Player) || level.getGameRules().getBoolean(GameRule.DROWNING_DAMAGE)) {
+                DamageCause cause = this instanceof EntitySwimming ? DamageCause.SUFFOCATION : DamageCause.DROWNING;
+                this.attack(new EntityDamageEvent(this, cause, 2));
+            }
+        }
+        this.setAirTicks(airTicks);
+        return true;
+    }
+
+    private void checkFloorCollision(int tickDiff) {
+        int period = this instanceof Player ? 2 : 10;
+        // A caught-up mob tick covers the ages [age - tickDiff + 1, age] (age was already advanced).
+        boolean due = tickDiff <= 1 || this instanceof Player
+                ? this.age % period == 0
+                : hitsResidue((long) this.age - tickDiff + 1, tickDiff, period, 0);
+        if (!due) {
+            return;
+        }
+
+        int floorY = NukkitMath.floorDouble(this.y - 0.25);
+        if (floorY == getFloorY()) {
+            return;
+        }
+        int x = getFloorX();
+        int z = getFloorZ();
+        int id = this.getBuiltinBlockIdAt(x, floorY, z, BlockLayer.NORMAL);
+        if (id >= 0 && id != Block.CACTUS && id != Block.MAGMA) {
+            return;
+        }
+        Block block = this.level.getBlock(this.chunk, x, floorY, z, false);
+        if (block instanceof BlockCactus || block instanceof BlockMagma) {
+            block.onEntityCollide(this);
+        }
     }
 
     private Entity[] findNearbyRideables() {
