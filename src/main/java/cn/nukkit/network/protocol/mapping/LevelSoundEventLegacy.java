@@ -1,7 +1,8 @@
-package cn.nukkit.level;
+package cn.nukkit.network.protocol.mapping;
 
 import cn.nukkit.GameVersion;
 import cn.nukkit.block.Block;
+import cn.nukkit.level.GlobalBlockPalette;
 import cn.nukkit.network.protocol.LevelSoundEventPacket;
 import cn.nukkit.network.protocol.LevelSoundEventPacketV1;
 import cn.nukkit.network.protocol.LevelSoundEventPacketV2;
@@ -23,7 +24,7 @@ import java.util.Map;
  * Converts level sound events between the modern representation and the legacy
  * V1/V2 packet formats.
  */
-final class LevelSoundEventLegacy {
+public final class LevelSoundEventLegacy {
 
     private static final int DEFAULT_ENTITY_TYPE = 1;
     private static final String DEFAULT_ENTITY_IDENTIFIER = ":";
@@ -115,7 +116,7 @@ final class LevelSoundEventLegacy {
     private LevelSoundEventLegacy() {
     }
 
-    static LevelSoundEventPacket normalize(LevelSoundEventPacket packet) {
+    public static LevelSoundEventPacket normalize(LevelSoundEventPacket packet) {
         if (packet instanceof LevelSoundEventPacketV1 legacy) {
             return normalizeV1(legacy);
         }
@@ -129,7 +130,7 @@ final class LevelSoundEventLegacy {
         return forProtocol(canonical, protocol, GameVersion.byProtocol(protocol, false));
     }
 
-    static LevelSoundEventPacket forProtocol(LevelSoundEventPacket canonical, GameVersion gameVersion) {
+    public static LevelSoundEventPacket forProtocol(LevelSoundEventPacket canonical, GameVersion gameVersion) {
         return forProtocol(canonical, gameVersion.getProtocol(), gameVersion);
     }
 
@@ -255,7 +256,7 @@ final class LevelSoundEventLegacy {
         return IDENTIFIER_TO_FULL_ID.getOrDefault(identifier, DEFAULT_ENTITY_TYPE);
     }
 
-    static String entityIdentifierFromV1Pitch(int pitch) {
+    public static String entityIdentifierFromV1Pitch(int pitch) {
         String identifier = FULL_ID_TO_IDENTIFIER.get(pitch);
         if (identifier != null) {
             return identifier;
@@ -266,7 +267,7 @@ final class LevelSoundEventLegacy {
                 : FULL_ID_TO_IDENTIFIER.getOrDefault(fullId, DEFAULT_ENTITY_IDENTIFIER);
     }
 
-    static int modernNoteExtraData(int legacyExtraData, int legacyPitch) {
+    public static int modernNoteExtraData(int legacyExtraData, int legacyPitch) {
         return swapNoteInstrument((legacyExtraData & 0xFF) << 8 | (legacyPitch & 0xFF));
     }
 

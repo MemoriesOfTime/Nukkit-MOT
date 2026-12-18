@@ -1,8 +1,9 @@
-package cn.nukkit.level;
+package cn.nukkit.network.protocol.mapping;
 
 import cn.nukkit.GameVersion;
 import cn.nukkit.MockServer;
 import cn.nukkit.block.Block;
+import cn.nukkit.level.GlobalBlockPalette;
 import cn.nukkit.network.protocol.LevelSoundEventPacket;
 import cn.nukkit.network.protocol.LevelSoundEventPacketV1;
 import cn.nukkit.network.protocol.LevelSoundEventPacketV2;
