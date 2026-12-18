@@ -6,6 +6,7 @@ import cn.nukkit.Player;
 import cn.nukkit.Server;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
+import cn.nukkit.block.BlockLayer;
 import cn.nukkit.block.BlockWater;
 import cn.nukkit.blockentity.BlockEntityPistonArm;
 import cn.nukkit.entity.custom.CustomEntity;
@@ -2618,6 +2619,9 @@ public abstract class Entity extends Location implements Metadatable {
     }
 
     public void setAbsorption(float absorption) {
+        if (Float.isNaN(absorption)) {
+            absorption = 0.0f;
+        }
         if (absorption != this.absorption || (this instanceof Player player && player.protocol >= ProtocolInfo.v1_21_60)) {
             this.absorption = absorption;
             if (this instanceof Player player) player.setAttribute(Attribute.getAttribute(Attribute.ABSORPTION).setValue(absorption));
@@ -2902,6 +2906,15 @@ public abstract class Entity extends Location implements Metadatable {
      * <p>
      * Reads ordinary block IDs only through loaded built-in paths; -1 requires materialisation.
      */
+    protected final int getBuiltinBlockIdAt(int x, int y, int z, BlockLayer layer) {
+        return getBuiltinBlockIdAt(x, y, z, layer.ordinal());
+    }
+
+    protected final int getBuiltinBlockIdAt(int x, int y, int z, int layer) {
+        ChunkSection section = this.getBuiltinSectionAt(x, y, z);
+        return section == null ? -1 : readBuiltinBlockId(section, x & 0xF, y & 0xF, z & 0xF, layer);
+    }
+
     private static int readBuiltinBlockId(ChunkSection section, int lx, int ly, int lz, int layer) {
         if (section.getClass() == EmptyChunkSection.class) {
             return Block.AIR;
@@ -2911,11 +2924,6 @@ public abstract class Entity extends Location implements Metadatable {
         }
         int id = section.getBlockId(lx, ly, lz, layer);
         return id >= 0 && id < Block.MAX_BLOCK_ID ? id : -1;
-    }
-
-    protected final int getBuiltinBlockIdAt(int x, int y, int z, int layer) {
-        ChunkSection section = this.getBuiltinSectionAt(x, y, z);
-        return section == null ? -1 : readBuiltinBlockId(section, x & 0xF, y & 0xF, z & 0xF, layer);
     }
 
     private ChunkSection getBuiltinSectionAt(int x, int y, int z) {
@@ -2952,7 +2960,7 @@ public abstract class Entity extends Location implements Metadatable {
             }
         }
         Block block = this.level.getBlock(this.temporalVector.setComponents(blockX, blockY, blockZ));
-        return block instanceof BlockWater || this.level.getBlock(block, 1) instanceof BlockWater;
+        return block instanceof BlockWater || this.level.getBlock(block, BlockLayer.WATERLOGGED) instanceof BlockWater;
     }
 
     /**
@@ -2967,18 +2975,18 @@ public abstract class Entity extends Location implements Metadatable {
         int fx = this.getFloorX();
         int fy = this.getFloorY();
         int fz = this.getFloorZ();
-        int id0 = this.getBuiltinBlockIdAt(fx, fy, fz, 0);
+        int id0 = this.getBuiltinBlockIdAt(fx, fy, fz, BlockLayer.NORMAL);
         if (id0 >= 0) {
             if (id0 == Block.WATER || id0 == Block.STILL_WATER) {
                 return true;
             }
-            int id1 = this.getBuiltinBlockIdAt(fx, fy, fz, 1);
+            int id1 = this.getBuiltinBlockIdAt(fx, fy, fz, BlockLayer.WATERLOGGED);
             if (id1 >= 0 && id1 != Block.WATER && id1 != Block.STILL_WATER) {
                 return false;
             }
         }
         Block block = level.getBlock(fx, fy, fz);
-        return block.isWater() || block.getWaterloggingType() != Block.WaterloggingType.NO_WATERLOGGING && block.getLevelBlockAtLayer(1).isWater();
+        return block.isWater() || block.getWaterloggingType() != Block.WaterloggingType.NO_WATERLOGGING && block.getLevelBlock(BlockLayer.WATERLOGGED).isWater();
     }
 
     public boolean isInsideOfLava() {
@@ -2989,7 +2997,7 @@ public abstract class Entity extends Location implements Metadatable {
         int blockX = NukkitMath.floorDouble(this.x);
         int blockY = NukkitMath.floorDouble(this.y + this.getEyeHeight());
         int blockZ = NukkitMath.floorDouble(this.z);
-        if (this.getBuiltinBlockIdAt(blockX, blockY, blockZ, 0) == Block.AIR) {
+        if (this.getBuiltinBlockIdAt(blockX, blockY, blockZ, BlockLayer.NORMAL) == Block.AIR) {
             return false;
         }
         Block block = this.level.getBlock(
@@ -3208,8 +3216,8 @@ public abstract class Entity extends Location implements Metadatable {
 
     protected void handleBlockCollision(Block block) {
         block.onEntityCollide(this);
-        if (block.getLevel().getBlockIdAt(block.getFloorX(), block.getFloorY(), block.getFloorZ(), 1) != Block.AIR) {
-            block.getLevelBlockAtLayer(1).onEntityCollide(this);
+        if (block.getLevel().getBlockIdAt(block.getFloorX(), block.getFloorY(), block.getFloorZ(), BlockLayer.WATERLOGGED) != Block.AIR) {
+            block.getLevelBlock(BlockLayer.WATERLOGGED).onEntityCollide(this);
         }
     }
 
@@ -3284,8 +3292,8 @@ public abstract class Entity extends Location implements Metadatable {
     }
 
     protected void checkChunks() {
-        int cx = (int) this.x >> 4;
-        int cz = (int) this.z >> 4;
+        int cx = this.getChunkX();
+        int cz = this.getChunkZ();
         if (this.chunk == null || (this.chunk.getX() != cx) || this.chunk.getZ() != cz) {
             if (this.chunk != null) {
                 this.chunk.removeEntity(this);
@@ -3443,6 +3451,10 @@ public abstract class Entity extends Location implements Metadatable {
             to = ev.getTo();
         }
 
+        if (this instanceof Player player && !player.checkTeleportDestination(to)) {
+            return false;
+        }
+
         if (this.riding != null && !this.riding.dismountEntity(this)) {
             return false;
         }
@@ -3555,10 +3567,15 @@ public abstract class Entity extends Location implements Metadatable {
         if (this.chunk != null && !(this instanceof Player)) {
             this.chunk.setChanged();
         }
+        if (data.getId() == DATA_ALWAYS_SHOW_NAMETAG) {
+            Object value = data.getData();
+            this.setDataFlag(DATA_FLAGS, DATA_FLAG_ALWAYS_SHOW_NAMETAG,
+                    value instanceof Number number && number.intValue() != 0, false);
+        }
         if (send) {
             EntityMetadata metadata = new EntityMetadata();
             metadata.put(this.dataProperties.get(data.getId()));
-            if (data.getId() == DATA_FLAGS2) {
+            if (data.getId() == DATA_FLAGS2 || data.getId() == DATA_ALWAYS_SHOW_NAMETAG) {
                 metadata.put(this.dataProperties.get(DATA_FLAGS));
             }
             this.sendData(this.hasSpawned.values().toArray(Player.EMPTY_ARRAY), metadata);

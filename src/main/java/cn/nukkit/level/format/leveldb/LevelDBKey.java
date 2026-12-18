@@ -40,6 +40,7 @@ public enum LevelDBKey {
      * missing/0 means the recompute is still pending.
      */
     NUKKIT_CONN_FIX_DONE((char) 1002),
+    NUKKIT_STRUCTURE_STATE((char) 1003),
     ;
 
     private final byte encoded;

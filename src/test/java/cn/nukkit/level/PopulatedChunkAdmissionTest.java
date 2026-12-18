@@ -1,6 +1,7 @@
 package cn.nukkit.level;
 
 import cn.nukkit.Server;
+import cn.nukkit.block.BlockID;
 import cn.nukkit.event.level.ChunkPopulateEvent;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseFullChunk;
@@ -486,6 +487,277 @@ class PopulatedChunkAdmissionTest {
         assertEquals(submitted + 1, fixture.tasks.size(), "the next request must re-arm the rejected light task");
     }
 
+    @Test
+    void structureRelightRejectsChunksThatAreNotPopulated() throws Exception {
+        Level level = mock(Level.class, CALLS_REAL_METHODS);
+        field(level, "server", mock(Server.class));
+        field(level, "chunkPopulationQueue", new Long2ObjectOpenHashMap<Boolean>());
+        field(level, "chunkPopulationLock", new Long2LongOpenHashMap());
+        BaseFullChunk chunk = mock(BaseFullChunk.class);
+
+        assertFalse(level.tryScheduleStructureRelight(3, 5, chunk));
+        assertFalse(level.tryScheduleStructureRelight(3, 5, null));
+    }
+
+    @Test
+    void structureRelightReturnsFalseWhileTheColumnIsBusy() throws Exception {
+        Level level = mock(Level.class, CALLS_REAL_METHODS);
+        Server server = mock(Server.class);
+        ServerScheduler scheduler = mock(ServerScheduler.class);
+        when(server.getScheduler()).thenReturn(scheduler);
+        field(level, "server", server);
+        Long2ObjectOpenHashMap<Boolean> queue = new Long2ObjectOpenHashMap<>();
+        Long2ObjectOpenHashMap<Object> retries = new Long2ObjectOpenHashMap<>();
+        queue.put(Level.chunkHash(3, 5), Boolean.TRUE);
+        retries.put(Level.chunkHash(9, 9), new Object());
+        field(level, "chunkPopulationQueue", queue);
+        field(level, "chunkLightRetries", retries);
+        field(level, "chunkPopulationLock", new Long2LongOpenHashMap());
+        BaseFullChunk chunk = populated();
+
+        assertFalse(level.tryScheduleStructureRelight(3, 5, chunk), "a queued column must defer the relight");
+        assertFalse(level.tryScheduleStructureRelight(9, 9, chunk), "a light-retried column must defer the relight");
+        verify(scheduler, never()).scheduleAsyncTask(any(), any(AsyncTask.class));
+    }
+
+    /**
+     * 邻列的 population 任务通过 3×3 锁占用本列时，结构补光必须等待，不能与 population 写入并发。
+     * <p>
+     * While a neighbour's population task holds the 3x3 lock covering this column, the structure
+     * relight must wait instead of racing the population writes.
+     */
+    @Test
+    void structureRelightDefersWhileANeighbourPopulationOwnsTheColumn() throws Exception {
+        Level level = mock(Level.class, CALLS_REAL_METHODS);
+        Server server = mock(Server.class);
+        ServerScheduler scheduler = mock(ServerScheduler.class);
+        when(server.getScheduler()).thenReturn(scheduler);
+        field(level, "server", server);
+        field(level, "chunkPopulationQueue", new Long2ObjectOpenHashMap<Boolean>());
+        field(level, "chunkLightRetries", new Long2ObjectOpenHashMap<Object>());
+        Long2LongOpenHashMap locks = new Long2LongOpenHashMap();
+        locks.put(Level.chunkHash(3, 5), Level.chunkHash(2, 4));
+        field(level, "chunkPopulationLock", locks);
+
+        assertFalse(level.tryScheduleStructureRelight(3, 5, populated()),
+                "a 3x3 population lock owned by a neighbour must defer the relight");
+        verify(scheduler, never()).scheduleAsyncTask(any(), any(AsyncTask.class));
+    }
+
+    @Test
+    void relightCannotReplaceAColumnBorrowedAfterItsSnapshot() throws Exception {
+        BaseFullChunk source = populated();
+        when(source.getX()).thenReturn(3);
+        when(source.getZ()).thenReturn(5);
+        BaseFullChunk copy = mock(BaseFullChunk.class);
+        when(source.clone()).thenReturn(copy);
+        when(copy.clone()).thenReturn(copy);
+        Level level = level(source, false, false);
+        Server server = mock(Server.class);
+        ServerScheduler scheduler = mock(ServerScheduler.class);
+        when(server.getScheduler()).thenReturn(scheduler);
+        when(server.getLevel(anyInt())).thenReturn(level);
+        field(level, "server", server);
+        field(level, "chunkLightRetries", new Long2ObjectOpenHashMap<>());
+        Long2LongOpenHashMap locks = new Long2LongOpenHashMap();
+        field(level, "chunkPopulationLock", locks);
+        doReturn(true).when(level).tryGenerateChunkCallback(anyInt(), anyInt(), same(copy));
+
+        LightPopulationTask task = new LightPopulationTask(level, source, null, true);
+        task.onRun();
+        locks.put(Level.chunkHash(3, 5), Level.chunkHash(2, 4));
+        task.onCompletion(server);
+
+        verify(level, never()).tryGenerateChunkCallback(anyInt(), anyInt(), any());
+        verify(scheduler).scheduleDelayedTask(eq(InternalPlugin.INSTANCE), any(Runnable.class), eq(20));
+    }
+
+    /**
+     * 结构补光不得创建回执：回执会走 completeChunkLightRetry 的旧光短路。这里断言它确实以
+     * null 回执、强制重发的任务调度，并且不改 population 队列与锁。
+     * <p>
+     * A structure relight must not create a receipt, which would hit the stale-light short-circuit in
+     * completeChunkLightRetry; it schedules a null-receipt, resend-forcing task and leaves the queue
+     * and locks untouched.
+     */
+    @Test
+    void structureRelightSchedulesAForcedNullReceiptTask() throws Exception {
+        Level level = mock(Level.class, CALLS_REAL_METHODS);
+        Server server = mock(Server.class);
+        ServerScheduler scheduler = mock(ServerScheduler.class);
+        when(server.getScheduler()).thenReturn(scheduler);
+        field(level, "server", server);
+        Long2ObjectOpenHashMap<Boolean> queue = new Long2ObjectOpenHashMap<>();
+        Long2ObjectOpenHashMap<Object> retries = new Long2ObjectOpenHashMap<>();
+        Long2LongOpenHashMap locks = new Long2LongOpenHashMap();
+        locks.put(Level.chunkHash(2, 4), Level.chunkHash(2, 4));
+        field(level, "chunkPopulationQueue", queue);
+        field(level, "chunkLightRetries", retries);
+        field(level, "chunkPopulationLock", locks);
+        BaseFullChunk chunk = populated();
+        when(chunk.getX()).thenReturn(3);
+        when(chunk.getZ()).thenReturn(5);
+        BaseFullChunk lit = mock(BaseFullChunk.class);
+        when(lit.getX()).thenReturn(3);
+        when(lit.getZ()).thenReturn(5);
+        when(lit.isLightPopulated()).thenReturn(true);
+        when(chunk.clone()).thenReturn(lit);
+        when(lit.clone()).thenReturn(lit);
+        doReturn(chunk).when(level).getChunkIfLoaded(3, 5);
+        doReturn(level).when(server).getLevel(anyInt());
+        doReturn(true).when(level).tryGenerateChunkCallback(eq(3), eq(5), same(lit));
+        doNothing().when(level).resendChunk(3, 5);
+        AtomicBoolean finished = new AtomicBoolean();
+        java.util.function.Consumer<Boolean> onFinished = finished::set;
+
+        assertTrue(level.tryScheduleStructureRelight(3, 5, chunk, onFinished));
+
+        ArgumentCaptor<AsyncTask> task = ArgumentCaptor.forClass(AsyncTask.class);
+        verify(scheduler).scheduleAsyncTask(eq(InternalPlugin.INSTANCE), task.capture());
+        LightPopulationTask relight = assertInstanceOf(LightPopulationTask.class, task.getValue());
+        relight.onRun();
+        relight.onCompletion(server);
+
+        // 可观察行为：null 回执走 generateChunkCallback 分支，强制重发，并回报成功
+        // Observable behavior: a null receipt takes the generateChunkCallback branch, forces a resend,
+        // and reports success
+        verify(level).tryGenerateChunkCallback(3, 5, lit);
+        verify(level).resendChunk(3, 5);
+        verify(level, never()).completeChunkLightRetry(anyInt(), anyInt(), any(), any());
+        assertTrue(finished.get(), "the gate's completion listener must be wired through");
+        assertTrue(queue.isEmpty(), "the relight must not touch the population queue");
+        assertTrue(retries.isEmpty(), "the relight must not arm a light-retry entry");
+        assertTrue(locks.containsKey(Level.chunkHash(2, 4)), "the relight must not release other columns' locks");
+    }
+
+    @Test
+    void overlappingStructuresWaitForTheSameColumnToFinishRelighting() throws Exception {
+        PopulationFixture fixture = new PopulationFixture();
+        BaseFullChunk source = fixture.chunk(3, 5);
+        when(source.isPopulated()).thenReturn(true);
+        BaseFullChunk lit = populated();
+        when(lit.getX()).thenReturn(3);
+        when(lit.getZ()).thenReturn(5);
+        when(source.clone()).thenReturn(lit);
+        when(lit.clone()).thenReturn(lit);
+        doReturn(true).when(fixture.level).tryGenerateChunkCallback(3, 5, lit);
+
+        assertTrue(fixture.level.tryScheduleStructureRelight(3, 5, source));
+        assertFalse(fixture.level.tryScheduleStructureRelight(3, 5, source));
+        assertEquals(1, fixture.tasks.size());
+
+        AsyncTask relight = fixture.tasks.get(0);
+        relight.onRun();
+        relight.onCompletion(fixture.server);
+        verify(fixture.level).tryGenerateChunkCallback(3, 5, lit);
+        assertTrue(fixture.level.tryScheduleStructureRelight(3, 5, lit));
+    }
+
+    @Test
+    void adjacentRelightsWaitForTheSourceTheyWouldInvalidate() throws Exception {
+        PopulationFixture fixture = new PopulationFixture();
+        BaseFullChunk center = fixture.chunk(3, 5);
+        BaseFullChunk diagonal = fixture.chunk(4, 6);
+        BaseFullChunk distant = fixture.chunk(1, 5);
+        for (BaseFullChunk chunk : List.of(center, diagonal, distant)) {
+            when(chunk.isPopulated()).thenReturn(true);
+        }
+        BaseFullChunk lit = populated();
+        when(lit.getX()).thenReturn(3);
+        when(lit.getZ()).thenReturn(5);
+        when(center.clone()).thenReturn(lit);
+        when(lit.clone()).thenReturn(lit);
+        doReturn(true).when(fixture.level).tryGenerateChunkCallback(3, 5, lit);
+
+        assertTrue(fixture.level.tryScheduleStructureRelight(3, 5, center));
+        assertFalse(fixture.level.tryScheduleStructureRelight(4, 6, diagonal));
+        assertTrue(fixture.level.tryScheduleStructureRelight(1, 5, distant));
+        AsyncTask task = fixture.tasks.get(0);
+        task.onRun();
+        task.onCompletion(fixture.server);
+        assertTrue(fixture.level.tryScheduleStructureRelight(4, 6, diagonal));
+    }
+
+    @Test
+    void restoredRelightRetriesAfterRepeatedEditsWithoutAnotherReload() throws Exception {
+        PopulationFixture fixture = new PopulationFixture();
+        BaseFullChunk source = fixture.restoreStructureLight();
+        List<Runnable> delayed = new ArrayList<>();
+        doAnswer(call -> {
+            delayed.add(call.getArgument(1));
+            return null;
+        }).when(fixture.scheduler).scheduleDelayedTask(eq(InternalPlugin.INSTANCE), any(Runnable.class), eq(20));
+        fixture.level.resumeStructureLights();
+        for (int attempt = 0; attempt < 3; attempt++) {
+            AsyncTask task = fixture.tasks.get(attempt);
+            task.onRun();
+            source.setBlock(attempt, 64, 8, BlockID.STONE);
+            task.onCompletion(fixture.server);
+            if (attempt < 2) delayed.get(attempt).run();
+        }
+
+        assertTrue(source.isStructureLightPending());
+        assertFalse(source.takeStructureResumeRequest());
+        verify(fixture.level, never()).tryGenerateChunkCallback(anyInt(), anyInt(), any());
+        fixture.level.resumeStructureLights();
+        assertEquals(3, fixture.tasks.size(), "terminal failures must back off");
+        doReturn(200L).when(fixture.level).getCurrentTick();
+        fixture.level.resumeStructureLights();
+        fixture.level.resumeStructureLights();
+        assertEquals(4, fixture.tasks.size(), "a still-loaded column needs exactly one new attempt");
+
+        AsyncTask retry = fixture.tasks.get(3);
+        retry.onRun();
+        retry.onCompletion(fixture.server);
+        assertFalse(fixture.chunk(3, 5).isStructureLightPending());
+        verify(fixture.level).resendChunk(3, 5);
+        doReturn(600L).when(fixture.level).getCurrentTick();
+        fixture.level.resumeStructureLights();
+        assertEquals(4, fixture.tasks.size());
+    }
+
+    @Test
+    void failedRestoredRelightDoesNotLoadAnUnloadedColumnOnRetry() throws Exception {
+        PopulationFixture fixture = new PopulationFixture();
+        BaseFullChunk source = fixture.restoreStructureLight();
+        doReturn(false).when(fixture.level).tryGenerateChunkCallback(eq(3), eq(5), any());
+        fixture.level.resumeStructureLights();
+        AsyncTask task = fixture.tasks.get(0);
+        task.onRun();
+        task.onCompletion(fixture.server);
+        assertTrue(source.isStructureLightPending());
+
+        fixture.chunks.clear();
+        clearInvocations(fixture.level);
+        doReturn(200L).when(fixture.level).getCurrentTick();
+        fixture.level.resumeStructureLights();
+        assertEquals(1, fixture.tasks.size());
+        verify(fixture.level, never()).getChunk(anyInt(), anyInt(), anyBoolean());
+        verify(fixture.level, never()).resendChunk(anyInt(), anyInt());
+    }
+
+    @Test
+    void rejectedStructureRelightLeavesTheColumnAvailable() throws Exception {
+        PopulationFixture fixture = new PopulationFixture();
+        BaseFullChunk chunk = fixture.chunk(3, 5);
+        when(chunk.isPopulated()).thenReturn(true);
+        doThrow(new IllegalStateException("rejected")).doReturn(null)
+                .when(fixture.scheduler).scheduleAsyncTask(any(Plugin.class), any(AsyncTask.class));
+
+        assertFalse(fixture.level.tryScheduleStructureRelight(3, 5, chunk));
+        assertTrue(fixture.level.tryScheduleStructureRelight(3, 5, chunk));
+    }
+
+    @Test
+    void structureRelightWithoutAServerFailsClosed() throws Exception {
+        Level level = mock(Level.class, CALLS_REAL_METHODS);
+        field(level, "chunkPopulationQueue", new Long2ObjectOpenHashMap<Boolean>());
+        field(level, "chunkLightRetries", new Long2ObjectOpenHashMap<Object>());
+        field(level, "chunkPopulationLock", new Long2LongOpenHashMap());
+
+        assertFalse(level.tryScheduleStructureRelight(3, 5, populated()));
+    }
+
     private static final class PopulationFixture {
         final Level level = mock(Level.class, CALLS_REAL_METHODS);
         final Server server = mock(Server.class);
@@ -520,6 +792,22 @@ class PopulatedChunkAdmissionTest {
                 tasks.add(call.getArgument(1));
                 return null;
             });
+        }
+
+        BaseFullChunk restoreStructureLight() {
+            var saved = ChunkLifecycleFixture.chunk();
+            saved.setLightPopulated();
+            saved.setStructureLightPending(true);
+            var loaded = ChunkLifecycleFixture.chunk();
+            loaded.setLightPopulated();
+            loaded.loadStructureState(saved.saveStructureState());
+            chunks.put(loaded.getIndex(), loaded);
+            when(server.isPrimaryThread()).thenReturn(true);
+            when(provider.getLoadedChunk(loaded.getIndex())).thenReturn(loaded);
+            doCallRealMethod().when(level).getChunk(3, 5, false);
+            doNothing().when(level).resendChunk(3, 5);
+            assertSame(loaded, level.getChunk(3, 5, false));
+            return loaded;
         }
 
         BaseFullChunk chunk(int x, int z) {

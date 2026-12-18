@@ -16,9 +16,7 @@ import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.ByteTag;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.ListTag;
-import cn.nukkit.utils.BinaryStream;
-import cn.nukkit.utils.BlockUpdateEntry;
-import cn.nukkit.utils.Zlib;
+import cn.nukkit.utils.*;
 import org.jetbrains.annotations.NotNull;
 
 import javax.annotation.Nullable;
@@ -227,6 +225,48 @@ public class LevelDBChunk extends BaseChunk {
             }
         } else if (this.state.ordinal() >= ChunkState.POPULATED.ordinal()) {
             this.setState(ChunkState.GENERATED);
+        }
+    }
+
+    @Override
+    public CompoundTag saveStructureState() {
+        // Bedrock 的子区块记录不含方块光，重载 FINISHED 区块也不会再次补光。
+        // Bedrock subchunks omit block light, and FINISHED chunks skip the initial light pass on load.
+        CompoundTag state = super.saveStructureState();
+        if (!isLightPopulated()) return state;
+        CompoundTag lights = new CompoundTag();
+        for (ChunkSection section : sections) {
+            if (!(section instanceof LevelDBChunkSection)) continue;
+            byte[] data = section.getLightArray();
+            if (data != EmptyChunkSection.EMPTY_LIGHT_ARR && !Utils.isByteArrayEmpty(data)) {
+                lights.putByteArray(Integer.toString(section.getY()), data.clone());
+            }
+        }
+        if (!lights.isEmpty()) state.putCompound("BlockLight", lights);
+        return state;
+    }
+
+    @Override
+    public void loadStructureState(CompoundTag state) {
+        super.loadStructureState(state);
+        CompoundTag lights = state.getCompound("BlockLight");
+        if (lights.isEmpty()) return;
+        for (int i = 0; i < sections.length; i++) {
+            int y = i - getSectionOffset();
+            String key = Integer.toString(y);
+            if (!lights.contains(key)) continue;
+            byte[] data = lights.getByteArray(key);
+            if (data.length != EmptyChunkSection.EMPTY_LIGHT_ARR.length) {
+                throw new ChunkException("Invalid block light length for section " + y);
+            }
+            if (sections[i] instanceof EmptyChunkSection) {
+                LevelDBChunkSection air = new LevelDBChunkSection(this, y);
+                air.hasSkyLight = dimensionData.getDimensionId() == Level.DIMENSION_OVERWORLD;
+                sections[i] = air;
+            }
+            LevelDBChunkSection section = (LevelDBChunkSection) sections[i];
+            section.blockLight = data;
+            section.hasBlockLight = true;
         }
     }
 

@@ -27,7 +27,12 @@ public abstract class StructureStart {
     public abstract void generatePieces(ChunkManager level, int chunkX, int chunkZ);
 
     public BoundingBox getBoundingBox() {
-        return boundingBox;
+        // postProcess 在 pieces 锁内重算包围盒；同步读取避免拿到重算中的未知/部分盒
+        // postProcess recalculates the box under the pieces lock; synchronize reads so callers never
+        // observe an unknown or partially updated box
+        synchronized (pieces) {
+            return boundingBox;
+        }
     }
 
     public List<StructurePiece> getPieces() {

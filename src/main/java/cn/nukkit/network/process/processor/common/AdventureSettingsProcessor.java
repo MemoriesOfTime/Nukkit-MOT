@@ -24,7 +24,7 @@ public class AdventureSettingsProcessor extends DataPacketProcessor<AdventureSet
     @Override
     public void handle(@NotNull PlayerHandle playerHandle, @NotNull AdventureSettingsPacket pk) {
         Player player = playerHandle.player;
-        if (pk.entityUniqueId != player.getId()) {
+        if (player.protocol >= ProtocolInfo.v1_2_0 && pk.entityUniqueId != player.getId()) {
             return;
         }
         if (!player.getServer().getAllowFlight() && pk.getFlag(AdventureSettingsPacket.FLYING) && !player.getAdventureSettings().get(AdventureSettings.Type.ALLOW_FLIGHT)

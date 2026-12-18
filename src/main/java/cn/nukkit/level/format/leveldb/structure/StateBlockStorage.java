@@ -1183,7 +1183,7 @@ public class StateBlockStorage {
      */
     public boolean maybeHasLightSource() {
         for (BlockStateSnapshot state : this.palette) {
-            if (Block.getBlockLight(state.getLegacyId()) > 0) {
+            if (Block.getBlockLight(state.getLegacyId(), state.getLegacyData()) > 0) {
                 return true;
             }
         }

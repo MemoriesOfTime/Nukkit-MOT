@@ -156,7 +156,7 @@ public class CraftLoomActionProcessor implements ItemStackRequestActionProcessor
     private static boolean requiresPatternItem(BannerPattern.Type type) {
         return switch (type) {
             case PATTERN_CREEPER, PATTERN_SKULL, PATTERN_FLOWER, PATTERN_MOJANG,
-                 PATTERN_FLOW, PATTERN_GUSTER,
+                 PATTERN_FLOW, PATTERN_GUSTER, PATTERN_GLOBE, PATTERN_PIGLIN,
                  PATTERN_BRICK, PATTERN_CURLY_BORDER -> true;
             default -> false;
         };
@@ -166,6 +166,8 @@ public class CraftLoomActionProcessor implements ItemStackRequestActionProcessor
         return switch (type) {
             case PATTERN_FLOW -> Item.FLOW_BANNER_PATTERN.equals(material.getNamespaceId());
             case PATTERN_GUSTER -> Item.GUSTER_BANNER_PATTERN.equals(material.getNamespaceId());
+            case PATTERN_GLOBE -> Item.GLOBE_BANNER_PATTERN.equals(material.getNamespaceId());
+            case PATTERN_PIGLIN -> Item.PIGLIN_BANNER_PATTERN.equals(material.getNamespaceId());
             // Legacy banner pattern item (id 434) uses meta to distinguish
             // creeper/skull/flower/mojang/bricks/curly_border variants; client
             // UI gates this by greying out incompatible patterns, so we accept

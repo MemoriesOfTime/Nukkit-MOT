@@ -38,7 +38,7 @@ public class BlockNetherSprouts extends BlockRoots {
 
     @Override
     public boolean place(@NotNull Item item, @NotNull Block block, @NotNull Block target, @NotNull BlockFace face, double fx, double fy, double fz, Player player) {
-        if (block.isLiquid() || !block.isAir() && block.getWaterloggingType() != WaterloggingType.NO_WATERLOGGING && level.getBlock(this, 1).isWater()) {
+        if (block.isLiquid() || !block.isAir() && block.getWaterloggingType() != WaterloggingType.NO_WATERLOGGING && level.getBlock(this, BlockLayer.WATERLOGGED).isWater()) {
             return false;
         }
 

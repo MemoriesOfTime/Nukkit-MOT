@@ -1,4 +1,6 @@
 import com.github.jengelman.gradle.plugins.shadow.transformers.Log4j2PluginsCacheFileTransformer
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
 plugins {
@@ -474,11 +476,26 @@ tasks {
             val minifyGson = com.google.gson.GsonBuilder().disableHtmlEscaping().create()
             @Suppress("DEPRECATION")
             val outDir = destinationDir
+            // 任务临时目录与输出同盘，保证原子替换可用，残留也不会进入资源树
+            // Task temp dir shares the output volume for atomic moves; leftovers never reach the resource tree
+            val tempDir = temporaryDir.toPath()
+            Files.createDirectories(tempDir)
             outDir.walkTopDown()
                 .filter { it.isFile && it.extension.equals("json", ignoreCase = true) }
                 .forEach { file ->
                     val parsed = com.google.gson.JsonParser.parseReader(file.reader(Charsets.UTF_8))
-                    file.writeText(minifyGson.toJson(parsed), Charsets.UTF_8)
+                    val tmp = Files.createTempFile(tempDir, file.name, ".tmp")
+                    try {
+                        Files.newBufferedWriter(tmp, Charsets.UTF_8).use { it.write(minifyGson.toJson(parsed)) }
+                        Files.move(tmp, file.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                    } catch (e: Exception) {
+                        try {
+                            Files.deleteIfExists(tmp)
+                        } catch (cleanup: Exception) {
+                            e.addSuppressed(cleanup)
+                        }
+                        throw e
+                    }
                     logger.debug("Minified ${file.name}")
                 }
         }

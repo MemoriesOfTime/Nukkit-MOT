@@ -35,11 +35,14 @@ public class Scores extends CachedSimpleSelectorArgument {
             String condition = splittedEntry.get(1);
             boolean reversed = ParseUtils.checkReversed(condition);
             if (reversed) condition = condition.substring(1);
-            if (condition.contains("..")) {
+            if (condition.equals(SCORE_SCOPE_SEPARATOR)) {
+                throw new SelectorSyntaxException("Empty score range");
+            }
+            if (condition.contains(SCORE_SCOPE_SEPARATOR)) {
                 //条件为一个区间
                 int min = Integer.MIN_VALUE;
                 int max = Integer.MAX_VALUE;
-                var splittedScoreScope = Utils.fastSplit(SCORE_SCOPE_SEPARATOR, condition);
+                var splittedScoreScope = Utils.fastSplit(SCORE_SCOPE_SEPARATOR, condition, 2);
                 String min_str = splittedScoreScope.get(0);
                 if (!min_str.isEmpty()) {
                     min = Integer.parseInt(min_str);
