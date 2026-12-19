@@ -8,7 +8,7 @@ public class IglooChest extends RandomizableContainer {
     private static final IglooChest INSTANCE = new IglooChest();
 
     private IglooChest() {
-        super(Maps.newHashMap(), InventoryType.CHEST.getDefaultSize());
+        super(Maps.newLinkedHashMap(), InventoryType.CHEST.getDefaultSize());
 
         final PoolBuilder pool1 = new PoolBuilder()
             .register(new ItemEntry(Item.APPLE, 0, 3, 15))

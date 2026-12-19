@@ -230,6 +230,9 @@ public class BlockStrawBed extends BlockTransparentMeta implements Faceable {
 
         int meta = player.getDirection().getHorizontalIndex();
         Level level = this.getLevel();
+        if (level.isDenyProtected(next, player)) {
+            return false;
+        }
         // 两半先以 update=false 写入：update=true 会在另一半就位前触发孤儿清理，删掉刚放的半边（创造模式还会掉床）。
         // Write both halves with update=false; update=true would run orphan cleanup before the partner exists.
         level.setBlock(block, Block.get(STRAW_BED, meta), true, false);

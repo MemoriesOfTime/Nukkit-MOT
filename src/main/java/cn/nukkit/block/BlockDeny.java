@@ -1,9 +1,10 @@
 package cn.nukkit.block;
 
 /**
- * 拒绝方块：结构生成用的标记方块，任何工具都能破坏并掉落自身。
+ * 拒绝方块：只有管理员能放置或破坏；非管理员无法改动其上方区域的方块。
  * <p>
- * Deny block, a structure-generation marker; any tool breaks it and it drops itself.
+ * Deny block: only operators may place or destroy it, and non-operators cannot change
+ * blocks in the area above it.
  */
 public class BlockDeny extends BlockSolid {
 

@@ -12,13 +12,14 @@ import cn.nukkit.plugin.PluginManager;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.reflect.Field;
 import java.util.Collections;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.mockito.Mockito.lenient;
-import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.*;
 
 /**
  * Verifies that the command block entity persists its {@code command} (and name)
@@ -94,6 +95,19 @@ public class BlockEntityCommandBlockSaveTest {
 
     private static CompoundTag cloneCompound(CompoundTag tag) {
         return tag.clone();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"say hello", "/say hello", "  / say hello"})
+    void dispatchesWithoutSlashAndPreservesEditorText(String command) {
+        Level level = newMockLevel();
+        lenient().when(level.getCurrentTick()).thenReturn(10L);
+        var block = new BlockEntityCommandBlock(newMockChunk(level), baseNbt());
+        block.setCommand(command);
+        block.setPowered(true);
+        block.execute(0);
+        verify(serverMock).dispatchCommand(block, "say hello");
+        assertEquals(command, block.getCommand());
     }
 
     @Test

@@ -84,6 +84,22 @@ public class EntityEnderman extends EntityWalkingMob {
 
     @Override
     public boolean attack(EntityDamageEvent ev) {
+        if (ev.getCause() == EntityDamageEvent.DamageCause.PROJECTILE) {
+            if (!this.isAlive() || this.closed || this.noDamageTicks > 0) {
+                return false;
+            }
+            this.server.getPluginManager().callEvent(ev);
+            if (ev.isCancelled()) {
+                return false;
+            }
+            if (!isAngry()) {
+                setAngry(2400);
+            }
+            ev.setCancelled(true);
+            this.teleport();
+            return false;
+        }
+
         super.attack(ev);
 
         if (!ev.isCancelled()) {
@@ -93,14 +109,7 @@ public class EntityEnderman extends EntityWalkingMob {
                 }
             }
 
-            if (ev.getCause() == EntityDamageEvent.DamageCause.PROJECTILE) {
-                if (!isAngry()) {
-                    setAngry(2400);
-                }
-                ev.setCancelled(true);
-                this.teleport();
-                return false;
-            } else if (!this.teleported && Utils.rand(1, 10) == 1) {
+            if (!this.teleported && Utils.rand(1, 10) == 1) {
                 this.teleport();
             }
         }

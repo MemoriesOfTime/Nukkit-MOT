@@ -103,11 +103,12 @@ public class UseItemProcessor_v113 extends DataPacketProcessor<UseItemPacket_v11
                 item = player.getInventory().getItemInHand();
             }
 
+            long revision = player.getInventory().getHeldItemRevision();
             PlayerInteractEvent playerInteractEvent = new PlayerInteractEvent(player, item, aimPos, null, PlayerInteractEvent.Action.RIGHT_CLICK_AIR);
 
             player.getServer().getPluginManager().callEvent(playerInteractEvent);
 
-            if (playerInteractEvent.isCancelled()) {
+            if (playerInteractEvent.isCancelled() || revision != player.getInventory().getHeldItemRevision()) {
                 player.getInventory().sendHeldItem(player);
                 return;
             }
@@ -116,14 +117,15 @@ public class UseItemProcessor_v113 extends DataPacketProcessor<UseItemPacket_v11
             // Legacy clients have no transaction stream: dispatch the instant use and commit the stack here;
             // hold-to-use items keep the setUsingItem path.
             if (item instanceof ProjectileItem || !item.canRelease()) {
+                player.setUsingItem(false);
                 if (item.onClickAir(player, aimPos) && (player.isSurvival() || player.isAdventure())
                         && (item.getId() == 0 || player.getInventory().getItemInHandFast().getId() == item.getId())) {
                     player.getInventory().setItemInHand(item);
                     player.getInventory().sendHeldItem(player.hasSpawned.values());
                 }
+            } else if (!player.isUsingItem()) {
+                player.setUsingItem(true);
             }
-
-            player.setUsingItem(true);
         }
     }
 

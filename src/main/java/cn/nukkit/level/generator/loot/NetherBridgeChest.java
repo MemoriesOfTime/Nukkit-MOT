@@ -9,7 +9,7 @@ public class NetherBridgeChest extends RandomizableContainer {
     private static final NetherBridgeChest INSTANCE = new NetherBridgeChest();
 
     private NetherBridgeChest() {
-        super(Maps.newHashMap(), InventoryType.CHEST.getDefaultSize());
+        super(Maps.newLinkedHashMap(), InventoryType.CHEST.getDefaultSize());
 
         final PoolBuilder pool = new PoolBuilder()
             .register(new ItemEntry(Item.DIAMOND, 0, 3, 5))

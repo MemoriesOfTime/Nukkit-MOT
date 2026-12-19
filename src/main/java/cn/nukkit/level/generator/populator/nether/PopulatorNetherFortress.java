@@ -17,42 +17,41 @@ import java.util.List;
 public class PopulatorNetherFortress extends Populator {
     @Override
     public void populate(final ChunkManager level, final int chunkX, final int chunkZ, final NukkitRandom random, final FullChunk chunk) {
-        final int gx = chunkX >> 4;
-        final int gz = chunkZ >> 4;
         final long seed = level.getSeed();
-        random.setSeed(gx ^ gz << 4 ^ seed);
-        random.nextInt();
-        if (random.nextBoundedInt(3) == (0x51d8e999 & 3) // salted
-            && chunkX == (gx << 4) + 4 + random.nextBoundedInt(8) && chunkZ == (gz << 4) + 4 + random.nextBoundedInt(8)) {
-            random.setSeed(seed);
-            final int r1 = random.nextInt();
-            final int r2 = random.nextInt();
+        // 与堡垒共用下界复杂结构区域：每个区域一个起点，起点按选择器决定要塞还是堡垒
+        // Share the nether complex region with the bastion: one start per region, the selector picks fortress or bastion
+        if (!NetherComplexPlacement.isStart(seed, chunkX, chunkZ)
+                || NetherComplexPlacement.shouldGenerateBastion(seed, chunkX, chunkZ)) {
+            return;
+        }
+        random.setSeed(seed);
+        final int r1 = random.nextInt();
+        final int r2 = random.nextInt();
 
-            final NetherFortressStart start = new NetherFortressStart(level, chunkX, chunkZ);
-            start.generatePieces(level, chunkX, chunkZ);
+        final NetherFortressStart start = new NetherFortressStart(level, chunkX, chunkZ);
+        start.generatePieces(level, chunkX, chunkZ);
 
-            if (start.isValid()) { //TODO: serialize nbt
-                final BoundingBox boundingBox = start.getBoundingBox();
-                for (int cx = boundingBox.x0 >> 4; cx <= boundingBox.x1 >> 4; cx++) {
-                    for (int cz = boundingBox.z0 >> 4; cz <= boundingBox.z1 >> 4; cz++) {
-                        final NukkitRandom rand = new NukkitRandom((long) cx * r1 ^ (long) cz * r2 ^ seed);
-                        final int x = cx << 4;
-                        final int z = cz << 4;
-                        BaseFullChunk ck = level.getChunk(cx, cz);
-                        if (ck == null) {
-                            ck = chunk.getProvider().getChunk(cx, cz, true);
-                        }
+        if (start.isValid()) { //TODO: serialize nbt
+            final BoundingBox boundingBox = start.getBoundingBox();
+            for (int cx = boundingBox.x0 >> 4; cx <= boundingBox.x1 >> 4; cx++) {
+                for (int cz = boundingBox.z0 >> 4; cz <= boundingBox.z1 >> 4; cz++) {
+                    final NukkitRandom rand = NukkitRandom.seeded((long) cx * r1 ^ (long) cz * r2 ^ seed);
+                    final int x = cx << 4;
+                    final int z = cz << 4;
+                    BaseFullChunk ck = level.getChunk(cx, cz);
+                    if (ck == null) {
+                        ck = chunk.getProvider().getChunk(cx, cz, true);
+                    }
 
-                        if (ck.isGenerated()) {
-                            start.postProcess(level, rand, new BoundingBox(x, z, x + 15, z + 15), cx, cz);
-                        } else {
-                            final int f_cx = cx;
-                            final int f_cz = cz;
-                            Server.getInstance().computeThreadPool.submit(new CallbackableChunkGenerationTask<>(
-                                chunk.getProvider().getLevel(), ck, start,
-                                structure -> structure.postProcess(level, rand, new BoundingBox(x, z, x + 15, z + 15), f_cx, f_cz))
-                            );
-                        }
+                    if (ck.isGenerated()) {
+                        start.postProcess(level, rand, new BoundingBox(x, z, x + 15, z + 15), cx, cz);
+                    } else {
+                        final int f_cx = cx;
+                        final int f_cz = cz;
+                        Server.getInstance().computeThreadPool.submit(new CallbackableChunkGenerationTask<>(
+                            chunk.getProvider().getLevel(), ck, start,
+                            structure -> structure.postProcess(level, rand, new BoundingBox(x, z, x + 15, z + 15), f_cx, f_cz))
+                        );
                     }
                 }
             }

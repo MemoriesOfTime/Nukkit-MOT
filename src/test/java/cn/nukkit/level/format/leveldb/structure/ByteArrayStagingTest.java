@@ -10,6 +10,7 @@ import cn.nukkit.level.format.leveldb.serializer.Data3dSerializer;
 import cn.nukkit.level.util.BitArray;
 import cn.nukkit.level.util.BitArrayVersion;
 import cn.nukkit.level.util.PalettedBlockStorage;
+import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.utils.AdaptiveMagazineWait;
 import cn.nukkit.utils.BlockUpdateEntry;
 import io.netty.buffer.AdaptiveByteBufAllocator;
@@ -249,6 +250,7 @@ public class ByteArrayStagingTest {
             Level level = mock(Level.class); when(level.getDimension()).thenReturn(0); when(level.getDimensionData()).thenReturn(DIM);
             field(provider.getClass(), "level").set(provider, level);
             chunk = mock(LevelDBChunk.class); when(chunk.getProvider()).thenReturn(provider);
+            when(chunk.saveStructureState()).thenReturn(new CompoundTag());
             when(chunk.getState()).thenReturn(ChunkState.FINISHED); when(chunk.getX()).thenReturn(X); when(chunk.getZ()).thenReturn(Z);
             when(level.getPendingBlockUpdates(chunk)).thenReturn(nonempty ? Set.of(mock(BlockUpdateEntry.class)) : Set.of());
             field(provider.getClass(), "db").set(provider, database);

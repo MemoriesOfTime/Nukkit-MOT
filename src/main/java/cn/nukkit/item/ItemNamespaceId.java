@@ -48,6 +48,14 @@ public interface ItemNamespaceId {
     String FLOW_POTTERY_SHERD = "minecraft:flow_pottery_sherd";
     String SCRAPE_POTTERY_SHERD = "minecraft:scrape_pottery_sherd";
 
+    String CREEPER_BANNER_PATTERN = "minecraft:creeper_banner_pattern";
+    String SKULL_BANNER_PATTERN = "minecraft:skull_banner_pattern";
+    String FLOWER_BANNER_PATTERN = "minecraft:flower_banner_pattern";
+    String MOJANG_BANNER_PATTERN = "minecraft:mojang_banner_pattern";
+    String FIELD_MASONED_BANNER_PATTERN = "minecraft:field_masoned_banner_pattern";
+    String BORDURE_INDENTED_BANNER_PATTERN = "minecraft:bordure_indented_banner_pattern";
+    String PIGLIN_BANNER_PATTERN = "minecraft:piglin_banner_pattern";
+    String GLOBE_BANNER_PATTERN = "minecraft:globe_banner_pattern";
     String FLOW_BANNER_PATTERN = "minecraft:flow_banner_pattern";
     String GUSTER_BANNER_PATTERN = "minecraft:guster_banner_pattern";
 
@@ -67,6 +75,8 @@ public interface ItemNamespaceId {
     String NETHERITE_HORSE_ARMOR = "minecraft:netherite_horse_armor";
     String MUSIC_DISC_TEARS = "minecraft:music_disc_tears";
     String MUSIC_DISC_LAVA_CHICKEN = "minecraft:music_disc_lava_chicken";
+    String MUSIC_DISC_BOUNCE = "minecraft:music_disc_bounce";
+    String MUSIC_DISC_FLURRY = "minecraft:music_disc_flurry";
 
     String WOODEN_SPEAR = "minecraft:wooden_spear";
     String STONE_SPEAR = "minecraft:stone_spear";
