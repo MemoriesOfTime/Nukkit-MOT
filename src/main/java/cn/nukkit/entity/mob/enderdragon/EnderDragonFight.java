@@ -773,14 +773,14 @@ public final class EnderDragonFight implements ChunkLoader {
                 players.add(player);
             }
         }
-        this.bossBars.updateViewers(players, this.activeDragon, this.server.vanillaBossBar);
+        this.bossBars.updateViewers(players, this.activeDragon);
     }
 
     public void onDragonSpawned(EntityEnderDragon dragon, Player player) {
         // 原生血条随客户端移除实体而消失，即使玩家一直留在战斗范围内。
         // Removing the client actor also drops its native bar, even if the player stayed in range.
         if (this.activeDragon == dragon && this.canSeeBossBar(player)) {
-            this.bossBars.show(player, dragon, this.server.vanillaBossBar);
+            this.bossBars.show(player, dragon);
         }
     }
 

@@ -1668,19 +1668,20 @@ public abstract class Entity extends Location implements Metadatable {
     }
 
     protected void sendBossBarShow(Player player) {
-        if (this instanceof EntityBoss && this.server.vanillaBossBar) {
+        if (this instanceof EntityBoss) {
             BossEventPacket packet = new BossEventPacket();
             packet.bossEid = this.id;
             packet.type = BossEventPacket.TYPE_SHOW;
             packet.title = this.getName();
             packet.filteredTitle = packet.title;
-            packet.healthPercent = this.getMaxHealth() <= 0 ? 0 : this.health / this.getMaxHealth();
-            player.dataPacket(packet);
+            int maxHealth = this.getMaxHealth();
+            packet.healthPercent = maxHealth <= 0 ? 0 : this.health / maxHealth;
+            EntityBoss.sendBossBar(player, packet, maxHealth);
         }
     }
 
     protected void sendBossBarHide(Player player) {
-        if (this instanceof EntityBoss && this.server.vanillaBossBar) {
+        if (this instanceof EntityBoss) {
             BossEventPacket packet = new BossEventPacket();
             packet.bossEid = this.id;
             packet.type = BossEventPacket.TYPE_HIDE;

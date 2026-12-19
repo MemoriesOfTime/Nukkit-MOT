@@ -33,8 +33,7 @@ import cn.nukkit.nbt.tag.IntTag;
 import cn.nukkit.nbt.tag.ListTag;
 import cn.nukkit.network.protocol.BossEventPacket;
 import cn.nukkit.network.protocol.ProtocolInfo;
-import cn.nukkit.utils.DummyBossBar;
-import cn.nukkit.utils.serverconfig.category.GameFeatureSettings;
+import cn.nukkit.network.protocol.UpdateAttributesPacket;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -92,6 +91,7 @@ class EnderDragonFightTest {
         when(level.getVibrationManager()).thenReturn(mock(VibrationManager.class));
         when(level.getEntities()).thenReturn(new Entity[0]);
         player = mock(Player.class);
+        player.protocol = ProtocolInfo.CURRENT_PROTOCOL;
         player.spawned = true;
         when(player.isAlive()).thenReturn(true);
         when(player.isOnline()).thenReturn(true);
@@ -208,151 +208,152 @@ class EnderDragonFightTest {
         when(dragon.isAlive()).thenReturn(true);
         when(level.getEntities()).thenReturn(new Entity[]{dragon});
         when(level.populateChunk(0, 0)).thenReturn(false, true);
-        boolean previous = MockServer.get().vanillaBossBar;
-        MockServer.get().vanillaBossBar = true;
-        try {
-            EnderDragonFight fight = new EnderDragonFight(level);
-            fight.tick();
-            assertFalse(fight.hasExitPortal());
-            fight.tick();
-            assertEquals(66, fight.getExitPortalLocation().y);
-            verify(dragon).setFight(fight);
-            fight.updateDragon(dragon);
-            fight.onDragonKilled(mock(EntityEnderDragon.class));
-            assertFalse(fight.isDragonKilled());
-            fight.onDragonClosed(dragon);
-            verify(player).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar
-                    && bar.type == BossEventPacket.TYPE_SHOW && bar.healthPercent == 1f && bar.filteredTitle.equals(bar.title)));
-            verify(player).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar
-                    && bar.type == BossEventPacket.TYPE_HEALTH_PERCENT && bar.healthPercent == 0.5f));
-            verify(player).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar
-                    && bar.type == BossEventPacket.TYPE_HIDE && bar.bossEid == 17));
-        } finally {
-            MockServer.get().vanillaBossBar = previous;
-        }
+        EnderDragonFight fight = new EnderDragonFight(level);
+        fight.tick();
+        assertFalse(fight.hasExitPortal());
+        fight.tick();
+        assertEquals(66, fight.getExitPortalLocation().y);
+        verify(dragon).setFight(fight);
+        fight.updateDragon(dragon);
+        fight.onDragonKilled(mock(EntityEnderDragon.class));
+        assertFalse(fight.isDragonKilled());
+        fight.onDragonClosed(dragon);
+        verify(player).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar
+                && bar.type == BossEventPacket.TYPE_SHOW && bar.healthPercent == 1f && bar.filteredTitle.equals(bar.title)));
+        verify(player).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar
+                && bar.type == BossEventPacket.TYPE_HEALTH_PERCENT && bar.healthPercent == 0.5f));
+        verify(player).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar
+                && bar.type == BossEventPacket.TYPE_HIDE && bar.bossEid == 17));
     }
 
     @Test
-    void defaultBarFollowsHealthAndSurvivesLeavingAndReenteringTheArena() {
-        boolean previous = MockServer.get().vanillaBossBar;
-        MockServer.get().vanillaBossBar = new GameFeatureSettings().vanillaBossbars();
-        player.protocol = ProtocolInfo.CURRENT_PROTOCOL;
-        try {
-            EnderDragonFight fight = new EnderDragonFight(level);
-            fight.tick();
-            var dragons = ArgumentCaptor.forClass(EntityEnderDragon.class);
-            verify(level).addEntity(dragons.capture());
-            var bars = ArgumentCaptor.forClass(DummyBossBar.class);
-            verify(player).createBossBar(bars.capture());
-            DummyBossBar bar = bars.getValue();
-            assertEquals("Ender Dragon", bar.getText());
-            assertEquals(100, bar.getLength());
-            EntityEnderDragon dragon = dragons.getValue();
-            dragon.setHealth(100);
-            assertEquals(50, bar.getLength());
-            dragon.setHealth(150);
-            assertEquals(75, bar.getLength());
-            fight.tick();
-            verify(player, times(1)).createBossBar(any(DummyBossBar.class));
+    void barFollowsHealthAndSurvivesLeavingAndReenteringTheArena() {
+        EnderDragonFight fight = new EnderDragonFight(level);
+        fight.tick();
+        var dragons = ArgumentCaptor.forClass(EntityEnderDragon.class);
+        verify(level).addEntity(dragons.capture());
+        verify(player).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar
+                && bar.type == BossEventPacket.TYPE_SHOW && bar.healthPercent == 1f));
+        EntityEnderDragon dragon = dragons.getValue();
+        dragon.setHealth(100);
+        dragon.setHealth(150);
+        verify(player).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar
+                && bar.type == BossEventPacket.TYPE_HEALTH_PERCENT && bar.healthPercent == 0.5f));
+        verify(player).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar
+                && bar.type == BossEventPacket.TYPE_HEALTH_PERCENT && bar.healthPercent == 0.75f));
+        fight.tick();
+        verify(player, times(1)).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar
+                && bar.type == BossEventPacket.TYPE_SHOW));
 
-            when(level.getPlayers()).thenReturn(Map.of());
-            fight.tick();
-            verify(player).removeBossBar(bar.getBossBarId());
-            when(level.getPlayers()).thenReturn(Map.of(1L, player));
-            fight.tick();
-            verify(player, times(2)).createBossBar(bars.capture());
-            DummyBossBar restored = bars.getValue();
-            assertNotEquals(bar.getBossBarId(), restored.getBossBarId());
-            assertEquals(75, restored.getLength());
-            dragon.close();
-            verify(player).removeBossBar(restored.getBossBarId());
-        } finally {
-            MockServer.get().vanillaBossBar = previous;
-        }
+        when(level.getPlayers()).thenReturn(Map.of());
+        fight.tick();
+        verify(player).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar
+                && bar.type == BossEventPacket.TYPE_HIDE));
+        when(level.getPlayers()).thenReturn(Map.of(1L, player));
+        fight.tick();
+        verify(player, times(2)).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar
+                && bar.type == BossEventPacket.TYPE_SHOW));
+        verify(player).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar
+                && bar.type == BossEventPacket.TYPE_SHOW && bar.healthPercent == 0.75f));
+        dragon.close();
+        verify(player, times(2)).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar
+                && bar.type == BossEventPacket.TYPE_HIDE));
+    }
+
+    @Test
+    void legacyDragonBarRefreshesHealthWhenTheActorReturns() {
+        player.protocol = ProtocolInfo.v1_1_0;
+        EnderDragonFight fight = new EnderDragonFight(level);
+        fight.tick();
+        var dragons = ArgumentCaptor.forClass(EntityEnderDragon.class);
+        verify(level).addEntity(dragons.capture());
+        EntityEnderDragon dragon = dragons.getValue();
+        clearInvocations(player);
+
+        dragon.setHealth(100);
+        verify(player).dataPacket(argThat(packet -> packet instanceof UpdateAttributesPacket attributes
+                && attributes.entityId == dragon.getId() && attributes.entries[0].getMaxValue() == 200
+                && attributes.entries[0].getValue() == 100));
+        verify(player, never()).dataPacket(isA(BossEventPacket.class));
+
+        clearInvocations(player);
+        fight.onDragonSpawned(dragon, player);
+        var order = inOrder(player);
+        order.verify(player).dataPacket(argThat(packet -> packet instanceof UpdateAttributesPacket attributes
+                && attributes.entityId == dragon.getId() && attributes.entries[0].getValue() == 100));
+        order.verify(player).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar
+                && bar.type == BossEventPacket.TYPE_SHOW && bar.bossEid == dragon.getId()));
+        fight.close();
+        verify(player).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar
+                && bar.type == BossEventPacket.TYPE_HIDE && bar.bossEid == dragon.getId()));
     }
 
     @Test
     void aReconnectingPlayerGetsOneCurrentBarAfterJoining() {
-        boolean previous = MockServer.get().vanillaBossBar;
-        MockServer.get().vanillaBossBar = false;
-        try {
-            when(level.getCurrentTick()).thenReturn(20L);
-            EnderDragonFight fight = new EnderDragonFight(level);
-            fight.tick();
-            var dragons = ArgumentCaptor.forClass(EntityEnderDragon.class);
-            verify(level).addEntity(dragons.capture());
-            var bars = ArgumentCaptor.forClass(DummyBossBar.class);
-            verify(player).createBossBar(bars.capture());
-            Player reconnect = mock(Player.class);
-            when(reconnect.isAlive()).thenReturn(true);
-            when(reconnect.isOnline()).thenReturn(true);
-            when(level.getPlayers()).thenReturn(Map.of(1L, reconnect));
-            when(level.getCurrentTick()).thenReturn(40L);
-            fight.tick();
-            verify(player).removeBossBar(bars.getValue().getBossBarId());
-            verify(reconnect, never()).createBossBar(any(DummyBossBar.class));
+        when(level.getCurrentTick()).thenReturn(20L);
+        EnderDragonFight fight = new EnderDragonFight(level);
+        fight.tick();
+        var dragons = ArgumentCaptor.forClass(EntityEnderDragon.class);
+        verify(level).addEntity(dragons.capture());
+        verify(player).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar
+                && bar.type == BossEventPacket.TYPE_SHOW && bar.healthPercent == 1f));
+        Player reconnect = mock(Player.class);
+        reconnect.protocol = ProtocolInfo.CURRENT_PROTOCOL;
+        when(reconnect.isAlive()).thenReturn(true);
+        when(reconnect.isOnline()).thenReturn(true);
+        when(level.getPlayers()).thenReturn(Map.of(1L, reconnect));
+        when(level.getCurrentTick()).thenReturn(40L);
+        fight.tick();
+        verify(player).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar
+                && bar.type == BossEventPacket.TYPE_HIDE));
+        verify(reconnect, never()).dataPacket(isA(BossEventPacket.class));
 
-            dragons.getValue().setHealth(150);
-            reconnect.spawned = true;
-            when(level.getCurrentTick()).thenReturn(60L);
-            fight.tick();
-            verify(reconnect).createBossBar(bars.capture());
-            assertEquals(75, bars.getValue().getLength());
-            fight.close();
-            verify(reconnect).removeBossBar(bars.getValue().getBossBarId());
-        } finally {
-            MockServer.get().vanillaBossBar = previous;
-        }
+        dragons.getValue().setHealth(150);
+        reconnect.spawned = true;
+        when(level.getCurrentTick()).thenReturn(60L);
+        fight.tick();
+        verify(reconnect).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar
+                && bar.type == BossEventPacket.TYPE_SHOW && bar.healthPercent == 0.75f));
+        fight.close();
+        verify(reconnect).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar
+                && bar.type == BossEventPacket.TYPE_HIDE));
     }
 
     @Test
     void nativeBarReturnsWithTheClientActorButNeverForSpectators() {
-        boolean previous = MockServer.get().vanillaBossBar;
-        MockServer.get().vanillaBossBar = true;
-        try {
-            EnderDragonFight fight = new EnderDragonFight(level);
-            fight.tick();
-            var dragons = ArgumentCaptor.forClass(EntityEnderDragon.class);
-            verify(level).addEntity(dragons.capture());
-            EntityEnderDragon dragon = dragons.getValue();
-            dragon.setHealth(120);
-            clearInvocations(player);
-            fight.onDragonSpawned(dragon, player);
-            verify(player).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar
-                    && bar.type == BossEventPacket.TYPE_SHOW && bar.bossEid == dragon.getId() && bar.healthPercent == 0.6f));
-            when(player.isSpectator()).thenReturn(true);
-            fight.onDragonSpawned(dragon, player);
-            verify(player, times(1)).dataPacket(isA(BossEventPacket.class));
-            verify(player, never()).createBossBar(any(DummyBossBar.class));
-        } finally {
-            MockServer.get().vanillaBossBar = previous;
-        }
+        EnderDragonFight fight = new EnderDragonFight(level);
+        fight.tick();
+        var dragons = ArgumentCaptor.forClass(EntityEnderDragon.class);
+        verify(level).addEntity(dragons.capture());
+        EntityEnderDragon dragon = dragons.getValue();
+        dragon.setHealth(120);
+        clearInvocations(player);
+        fight.onDragonSpawned(dragon, player);
+        verify(player).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar
+                && bar.type == BossEventPacket.TYPE_SHOW && bar.bossEid == dragon.getId() && bar.healthPercent == 0.6f));
+        when(player.isSpectator()).thenReturn(true);
+        fight.onDragonSpawned(dragon, player);
+        verify(player, times(1)).dataPacket(isA(BossEventPacket.class));
     }
 
     @Test
     void bossBarTracksDistanceFromTheDragonWithoutPausingTheArena() {
-        boolean previous = MockServer.get().vanillaBossBar;
-        MockServer.get().vanillaBossBar = true;
-        try {
-            when(player.distanceSquared(isA(EntityEnderDragon.class))).thenReturn(126d * 126, 125d * 125, 126d * 126);
-            EnderDragonFight fight = new EnderDragonFight(level);
-            when(level.getCurrentTick()).thenReturn(20L);
-            fight.tick();
-            assertTrue(fight.isArenaReady());
-            verify(player, never()).dataPacket(isA(BossEventPacket.class));
+        when(player.distanceSquared(isA(EntityEnderDragon.class))).thenReturn(126d * 126, 125d * 125, 126d * 126);
+        EnderDragonFight fight = new EnderDragonFight(level);
+        when(level.getCurrentTick()).thenReturn(20L);
+        fight.tick();
+        assertTrue(fight.isArenaReady());
+        verify(player, never()).dataPacket(isA(BossEventPacket.class));
 
-            when(level.getCurrentTick()).thenReturn(40L);
-            fight.tick();
-            verify(player).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar && bar.type == BossEventPacket.TYPE_SHOW));
+        when(level.getCurrentTick()).thenReturn(40L);
+        fight.tick();
+        verify(player).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar && bar.type == BossEventPacket.TYPE_SHOW));
 
-            when(level.getCurrentTick()).thenReturn(60L);
-            fight.tick();
-            assertTrue(fight.isArenaReady());
-            verify(player).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar && bar.type == BossEventPacket.TYPE_HIDE));
-            verify(level).addEntity(isA(EntityEnderDragon.class));
-        } finally {
-            MockServer.get().vanillaBossBar = previous;
-        }
+        when(level.getCurrentTick()).thenReturn(60L);
+        fight.tick();
+        assertTrue(fight.isArenaReady());
+        verify(player).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar && bar.type == BossEventPacket.TYPE_HIDE));
+        verify(level).addEntity(isA(EntityEnderDragon.class));
     }
 
     @Test
