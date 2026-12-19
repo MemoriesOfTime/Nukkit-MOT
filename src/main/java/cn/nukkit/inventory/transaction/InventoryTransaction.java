@@ -8,15 +8,7 @@ import cn.nukkit.event.inventory.InventoryTransactionEvent;
 import cn.nukkit.inventory.Inventory;
 import cn.nukkit.inventory.PlayerInventory;
 import cn.nukkit.inventory.ShulkerBoxInventory;
-import cn.nukkit.inventory.transaction.action.CraftingTakeResultAction;
-import cn.nukkit.inventory.transaction.action.CreativeInventoryAction;
-import cn.nukkit.inventory.transaction.action.DropItemAction;
-import cn.nukkit.inventory.transaction.action.EnchantingAction;
-import cn.nukkit.inventory.transaction.action.GrindstoneItemAction;
-import cn.nukkit.inventory.transaction.action.InventoryAction;
-import cn.nukkit.inventory.transaction.action.RepairItemAction;
-import cn.nukkit.inventory.transaction.action.SlotChangeAction;
-import cn.nukkit.inventory.transaction.action.SmithingItemAction;
+import cn.nukkit.inventory.transaction.action.*;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemDye;
 import cn.nukkit.item.enchantment.Enchantment;
@@ -175,13 +167,11 @@ public class InventoryTransaction {
                 || eventOutput == null || eventOutput.isNull()) {
             return null;
         }
-        int eventCount = eventOutput.getCount();
-        if (eventCount <= 0 || eventCount > eventOutput.getMaxStackSize()) {
-            return null;
-        }
-
         Item authoritativeOutput = eventOutput.clone();
-        if (authoritativeOutput.equalsExact(originalOutput)) {
+        int eventCount = authoritativeOutput.getCount();
+        // 同一格的动作可能已合并。跨堆批次即使未经插件修改，也要逐格检查。
+        // Actions for one slot can coalesce. Check every destination for batches larger than one stack.
+        if (eventCount <= authoritativeOutput.getMaxStackSize() && authoritativeOutput.equalsExact(originalOutput)) {
             return authoritativeOutput;
         }
 
@@ -208,38 +198,23 @@ public class InventoryTransaction {
             Item source = action.getSourceItem();
             boolean sourceMatchesOriginal = source != null && !source.isNull()
                     && source.equals(originalOutput, true, true);
-            if (sourceMatchesOriginal) {
-                int delta = target.getCount() - source.getCount();
-                if (delta <= 0) {
-                    continue;
-                }
-                if (!source.equals(authoritativeOutput, true, true)) {
-                    return null;
-                }
-                int newCount = countChanged ? source.getCount() + eventCount : target.getCount();
-                if (newCount > authoritativeOutput.getMaxStackSize()) {
-                    return null;
-                }
-                Item rewrittenTarget = authoritativeOutput.clone();
-                rewrittenTarget.setCount(newCount);
-                deliveryActions.add(action);
-                deliveryTargets.add(rewrittenTarget);
-                deliveredUnits += delta;
-            } else {
-                int delta = target.getCount();
-                if (delta <= 0) {
-                    continue;
-                }
-                int newCount = countChanged ? eventCount : delta;
-                if (newCount > authoritativeOutput.getMaxStackSize()) {
-                    return null;
-                }
-                Item rewrittenTarget = authoritativeOutput.clone();
-                rewrittenTarget.setCount(newCount);
-                deliveryActions.add(action);
-                deliveryTargets.add(rewrittenTarget);
-                deliveredUnits += delta;
+            int existing = sourceMatchesOriginal ? source.getCount() : 0;
+            int delta = target.getCount() - existing;
+            if (delta <= 0) {
+                continue;
             }
+            if (sourceMatchesOriginal && !source.equals(authoritativeOutput, true, true)) {
+                return null;
+            }
+            int added = countChanged ? eventCount : delta;
+            if (added > authoritativeOutput.getMaxStackSize() - existing) {
+                return null;
+            }
+            Item rewrittenTarget = authoritativeOutput.clone();
+            rewrittenTarget.setCount(existing + added);
+            deliveryActions.add(action);
+            deliveryTargets.add(rewrittenTarget);
+            deliveredUnits += delta;
         }
 
         if (countChanged && deliveryActions.size() != 1) {
@@ -279,7 +254,7 @@ public class InventoryTransaction {
             return smithingAction.getType() == 2;
         }
         return action instanceof CreativeInventoryAction creativeAction
-                && creativeAction.getActionType() == 0
+                && creativeAction.getActionType() == CreativeInventoryAction.TYPE_CREATE_ITEM
                 && (action.getTargetItem() == null || action.getTargetItem().isNull());
     }
 

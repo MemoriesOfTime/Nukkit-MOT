@@ -834,25 +834,30 @@ class ItemStackRequestProcessorTest {
         powder = ui.getCraftingGrid().getItem(1);
 
         MultiRecipe recipe = new FireworkRecipe();
+        CraftingManager manager = mock(CraftingManager.class);
+        when(manager.getRecipeByNetworkId(recipe.getNetworkId())).thenReturn(recipe);
+        when(MockServer.get().getCraftingManager()).thenReturn(manager);
+        CraftRecipeActionProcessor processor = new CraftRecipeActionProcessor();
+        CraftRecipeAction craft = new CraftRecipeAction(recipe.getNetworkId(), 1);
         Item output = Item.get(Item.FIREWORKS, 0, 3);
         // 1 份火药 -> flight 1；canExecute 要求客户端 output 与服务端按材料计算的结果精确匹配（含 Flight NBT）
         ((ItemFirework) output).setFlight(1);
 
         ItemStackRequestContext missingConsumes = context(
-                new CraftRecipeAction(recipe.getNetworkId(), 1),
+                craft,
                 new CraftResultsDeprecatedAction(new Item[]{output}, 1)
         );
         missingConsumes.setCurrentActionIndex(0);
-        assertFalse(CraftRecipeActionProcessor.validateMultiRecipeConsumePlan(player, recipe, output, missingConsumes));
+        assertFalse(processor.handle(craft, player, missingConsumes).success());
 
         ItemStackRequestContext withConsumes = context(
-                new CraftRecipeAction(recipe.getNetworkId(), 1),
+                craft,
                 new ConsumeAction(1, new ItemStackRequestSlotData(ContainerSlotType.CRAFTING_INPUT, 28, paper.getStackNetId(), null)),
                 new ConsumeAction(1, new ItemStackRequestSlotData(ContainerSlotType.CRAFTING_INPUT, 29, powder.getStackNetId(), null)),
                 new CraftResultsDeprecatedAction(new Item[]{output}, 1)
         );
         withConsumes.setCurrentActionIndex(0);
-        assertTrue(CraftRecipeActionProcessor.validateMultiRecipeConsumePlan(player, recipe, output, withConsumes));
+        assertTrue(processor.handle(craft, player, withConsumes).success());
     }
 
     @Test
@@ -911,7 +916,7 @@ class ItemStackRequestProcessorTest {
     void craftRecipeValidatesWhenGridHoldsFullStack() {
         // 回归:SAI 下玩家常在合成格放整堆材料再多次合成。matchRecipe 的 matchItemList 要求
         // grid 数量严格等于"材料×multiplier",整堆会被判不匹配 → 合成回弹。现在封顶后再匹配,
-        // 精确消耗由 validateCraftingConsumePlan 兜底。
+        // 精确消耗由 validateExpectedConsumePlan 兜底。
         Player player = mockPlayer();
         PlayerUIInventory ui = new PlayerUIInventory(player);
         PlayerInventory inventory = new PlayerInventory(player);
@@ -944,16 +949,16 @@ class ItemStackRequestProcessorTest {
         logStack.autoAssignStackNetworkId();
         assertTrue(ui.getCraftingGrid().setItem(0, logStack, false));
 
-        assertTrue(CraftRecipeActionProcessor.validateCraftingRecipe(player, recipe, Item.get(Item.PLANKS, 0, 4), 1),
+        assertTrue(CraftRecipeActionProcessor.validateCraftingRecipe(player, recipe, 1),
                 "single craft must validate even when grid holds a full stack");
-        assertTrue(CraftRecipeActionProcessor.validateCraftingRecipe(player, recipe, Item.get(Item.PLANKS, 0, 4), 16),
+        assertTrue(CraftRecipeActionProcessor.validateCraftingRecipe(player, recipe, 16),
                 "multi craft must validate when grid holds enough material (no exact-count requirement)");
 
-        // 仍拒绝网格物品类型不匹配(数量兜底交给 validateCraftingConsumePlan)。
+        // 仍拒绝网格物品类型不匹配(数量兜底交给 validateExpectedConsumePlan)。
         Item wrongItem = Item.get(Item.STONE, 0, 64);
         wrongItem.autoAssignStackNetworkId();
         assertTrue(ui.getCraftingGrid().setItem(0, wrongItem, false));
-        assertFalse(CraftRecipeActionProcessor.validateCraftingRecipe(player, recipe, Item.get(Item.PLANKS, 0, 4), 1),
+        assertFalse(CraftRecipeActionProcessor.validateCraftingRecipe(player, recipe, 1),
                 "must reject when the grid holds an item the recipe does not use");
     }
 
@@ -995,9 +1000,9 @@ class ItemStackRequestProcessorTest {
         assertTrue(ui.getCraftingGrid().setItem(0, planksA, false));
         assertTrue(ui.getCraftingGrid().setItem(1, planksB, false));
 
-        assertTrue(CraftRecipeActionProcessor.validateCraftingRecipe(player, recipe, Item.get(Item.STICK, 0, 4), 1),
+        assertTrue(CraftRecipeActionProcessor.validateCraftingRecipe(player, recipe, 1),
                 "single craft with full-stack multi-slot grid must validate");
-        assertTrue(CraftRecipeActionProcessor.validateCraftingRecipe(player, recipe, Item.get(Item.STICK, 0, 4), 16),
+        assertTrue(CraftRecipeActionProcessor.validateCraftingRecipe(player, recipe, 16),
                 "multi craft with full-stack multi-slot grid must validate");
     }
 

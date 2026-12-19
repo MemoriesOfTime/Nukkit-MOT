@@ -4,12 +4,14 @@ import cn.nukkit.Player;
 import cn.nukkit.Server;
 import cn.nukkit.event.inventory.CraftItemEvent;
 import cn.nukkit.inventory.*;
+import cn.nukkit.inventory.special.BookCloningRecipe;
 import cn.nukkit.inventory.special.RepairItemRecipe;
 import cn.nukkit.inventory.transaction.action.CraftingTakeResultAction;
 import cn.nukkit.inventory.transaction.action.CraftingTransferMaterialAction;
 import cn.nukkit.inventory.transaction.action.InventoryAction;
 import cn.nukkit.inventory.transaction.action.SlotChangeAction;
 import cn.nukkit.item.Item;
+import cn.nukkit.item.ItemBookWritten;
 import cn.nukkit.network.protocol.ContainerClosePacket;
 import cn.nukkit.network.protocol.types.ContainerIds;
 import cn.nukkit.network.protocol.types.inventory.ContainerType;
@@ -38,6 +40,7 @@ public class CraftingTransaction extends InventoryTransaction {
     protected int craftingType;
 
     private boolean repairItemRecipe;
+    private int repetitions = 1;
 
     public CraftingTransaction(Player source, List<InventoryAction> actions) {
         super(source, actions, false);
@@ -110,15 +113,28 @@ public class CraftingTransaction extends InventoryTransaction {
     @Override
     public boolean canExecute() {
         this.repairItemRecipe = false;
-        Recipe recipe;
-        recipe = source.getServer().getCraftingManager().matchRecipe(this.inputs, this.primaryOutput, this.secondaryOutputs);
-        if (recipe == null) {
-            MultiRecipe multiRecipe = source.getServer().getCraftingManager().getMultiRecipe(this.source, this.getPrimaryOutput(), this.getInputList());
+        this.repetitions = 1;
+        CraftingManager manager = source.getServer().getCraftingManager();
+        Recipe recipe = manager.matchRecipe(this.inputs, this.primaryOutput, this.secondaryOutputs);
+        if (recipe instanceof CraftingRecipe matched) {
+            // matchRecipe 也会尝试单次配方。旧版上报的是总产量，需要按对应次数核对实际消耗。
+            // matchRecipe also tries a single craft. Check the debits against the entire reported batch.
+            Item unit = matched.getResult();
+            if (unit == null || unit.isNull() || primaryOutput.getCount() % unit.getCount() != 0) {
+                return false;
+            }
+            int times = primaryOutput.getCount() / unit.getCount();
+            if (times > 1 && !matched.matchItems(inputs, secondaryOutputs, times)) {
+                return false;
+            }
+            this.repetitions = times;
+        } else {
+            MultiRecipe multiRecipe = manager.getMultiRecipe(this.source, this.getPrimaryOutput(), this.getInputList());
             if (multiRecipe != null) {
                 this.repairItemRecipe = multiRecipe instanceof RepairItemRecipe;
                 recipe = multiRecipe.toRecipe(this.getPrimaryOutput(), this.getInputList());
                 // Multi-recipe output is rebuilt authoritatively by the server, overriding the client NBT (#798).
-                if (!applyAuthoritativeOutput(recipe.getResult())) {
+                if (recipe == null || !hasValidRemainders(multiRecipe, recipe) || !applyAuthoritativeOutput(recipe.getResult())) {
                     return false;
                 }
             }
@@ -129,6 +145,20 @@ public class CraftingTransaction extends InventoryTransaction {
         }
         this.setTransactionRecipe(recipe);
         return this.getTransactionRecipe() != null && super.canExecute();
+    }
+
+    private boolean hasValidRemainders(MultiRecipe multiRecipe, Recipe resolved) {
+        if (multiRecipe instanceof BookCloningRecipe) {
+            // 原书的输入和返还会在物品平衡检查中抵消，须额外确认玩家确实持有原书。
+            // The template and its return cancel out in the balance check. Verify possession separately.
+            return secondaryOutputs.size() == 1 && secondaryOutputs.get(0) instanceof ItemBookWritten original
+                    && inputs.stream().anyMatch(original::equalsExact)
+                    && (source.getCraftingGrid().contains(original) || source.getInventory().contains(original));
+        }
+        if (resolved instanceof CraftingRecipe crafting && !crafting.getExtraResults().isEmpty()) {
+            return crafting.matchItems(inputs, secondaryOutputs);
+        }
+        return secondaryOutputs.isEmpty();
     }
 
     private boolean hasValidOutputNbt(Recipe recipe) {
@@ -156,13 +186,13 @@ public class CraftingTransaction extends InventoryTransaction {
 
     @Override
     protected boolean callExecuteEvent() {
-        CraftItemEvent ev;
         Item originalOutput = this.primaryOutput == null ? null : this.primaryOutput.clone();
         boolean preserveRepairMetadata = this.repairItemRecipe;
         List<Item> originalInputs = preserveRepairMetadata
                 ? this.inputs.stream().map(Item::clone).toList() : List.of();
 
-        this.source.getServer().getPluginManager().callEvent(ev = new CraftItemEvent(this));
+        CraftItemEvent ev = new CraftItemEvent(this, repetitions);
+        this.source.getServer().getPluginManager().callEvent(ev);
         if (ev.isCancelled() || preserveRepairMetadata
                 && !RepairItemRecipe.preservesInputMetadata(this.primaryOutput, originalInputs)) {
             return false;
@@ -204,12 +234,11 @@ public class CraftingTransaction extends InventoryTransaction {
 
     @Override
     public boolean execute() {
-        if (super.execute()) {
+        boolean handled = super.execute();
+        if (handled && hasExecuted()) {
             awardCraftingAchievement(source, this.primaryOutput);
-            return true;
         }
-
-        return false;
+        return handled;
     }
 
     /**
@@ -262,6 +291,12 @@ public class CraftingTransaction extends InventoryTransaction {
 
     @Override
     public void addAction(InventoryAction action) {
+        // 一批合成只有一个总产量，拆堆只会产生多条目标槽位变更。
+        // A batch has one total result even when delivery spans multiple slots.
+        if (action instanceof CraftingTakeResultAction && primaryOutput != null) {
+            this.invalid = true;
+            return;
+        }
         if (!(action instanceof CraftingTakeResultAction || action instanceof CraftingTransferMaterialAction || action instanceof SlotChangeAction)) {
             this.invalid = true;
             Server.getInstance().getLogger().debug("Failed to add InventoryAction for " + source.getName() + ": unexpected action in crafting transaction: " + action);

@@ -7,6 +7,7 @@ import cn.nukkit.event.inventory.*;
 import cn.nukkit.inventory.*;
 import cn.nukkit.inventory.transaction.action.*;
 import cn.nukkit.item.Item;
+import cn.nukkit.item.ItemBookWritten;
 import cn.nukkit.item.enchantment.Enchantment;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.Position;
@@ -23,9 +24,7 @@ import org.mockito.Mockito;
 import java.util.ArrayList;
 import java.util.List;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 class EventAuthoredLegacyTransactionTest {
 
@@ -103,6 +102,70 @@ class EventAuthoredLegacyTransactionTest {
         assertDelivered(0);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"missing", "modified", "original"})
+    void legacyBookCloningRequiresExactOriginalReturn(String remainder) {
+        Mockito.when(MockServer.get().getCraftingManager()).thenReturn(new CraftingManager());
+        ItemBookWritten original = new ItemBookWritten();
+        original.writeBook("author", "title", new String[]{"original"});
+        ItemBookWritten copy = (ItemBookWritten) original.clone();
+        copy.setGeneration(ItemBookWritten.GENERATION_COPY);
+        Item blank = Item.get(Item.BOOK_AND_QUILL);
+        CraftingGrid grid = ui.getBigCraftingGrid();
+        grid.setItem(0, original, false);
+        grid.setItem(1, blank, false);
+        List<InventoryAction> actions = new ArrayList<>(List.of(
+                new SlotChangeAction(grid, 0, original, Item.AIR_ITEM),
+                new SlotChangeAction(grid, 1, blank, Item.AIR_ITEM),
+                new CraftingTransferMaterialAction(Item.AIR_ITEM, original, 0),
+                new CraftingTransferMaterialAction(Item.AIR_ITEM, blank, 1),
+                new CraftingTakeResultAction(copy, Item.AIR_ITEM),
+                new SlotChangeAction(inventory, 0, Item.AIR_ITEM, copy)));
+
+        if (!remainder.equals("missing")) {
+            Item returned = remainder.equals("original") ? original : original.clone().setCustomName("modified");
+            actions.add(new CraftingTransferMaterialAction(returned, Item.AIR_ITEM, 0));
+            actions.add(new SlotChangeAction(inventory, 1, Item.AIR_ITEM, returned));
+        }
+        CraftingTransaction transaction = new CraftingTransaction(player, actions);
+        if (remainder.equals("original")) {
+            assertTrue(transaction.execute());
+            assertTrue(grid.getItem(0).isNull());
+            assertTrue(grid.getItem(1).isNull());
+            assertEquals(ItemBookWritten.GENERATION_COPY, ((ItemBookWritten) inventory.getItem(0)).getGeneration());
+            assertTrue(inventory.getItem(1).equalsExact(original));
+            return;
+        }
+        assertFalse(transaction.execute());
+        assertTrue(grid.getItem(0).equalsExact(original));
+        assertTrue(grid.getItem(1).equalsExact(blank));
+        assertTrue(inventory.getItem(0).isNull());
+        assertTrue(inventory.getItem(1).isNull());
+    }
+
+    @Test
+    void legacyBookCloningCannotReturnAnOriginalThatWasNeverPresent() {
+        Mockito.when(MockServer.get().getCraftingManager()).thenReturn(new CraftingManager());
+        ItemBookWritten original = new ItemBookWritten();
+        original.writeBook("author", "title", new String[]{"unowned"});
+        ItemBookWritten copy = (ItemBookWritten) original.clone();
+        copy.setGeneration(ItemBookWritten.GENERATION_COPY);
+        Item blank = Item.get(Item.BOOK_AND_QUILL);
+        CraftingGrid grid = ui.getBigCraftingGrid();
+        grid.setItem(1, blank, false);
+        CraftingTransaction transaction = new CraftingTransaction(player, List.of(
+                new SlotChangeAction(grid, 1, blank, Item.AIR_ITEM),
+                new CraftingTransferMaterialAction(Item.AIR_ITEM, original, 0),
+                new CraftingTransferMaterialAction(Item.AIR_ITEM, blank, 1),
+                new CraftingTransferMaterialAction(original, Item.AIR_ITEM, 0),
+                new CraftingTakeResultAction(copy, Item.AIR_ITEM),
+                new SlotChangeAction(inventory, 0, Item.AIR_ITEM, copy)));
+
+        assertFalse(transaction.execute());
+        assertTrue(grid.getItem(1).equalsExact(blank));
+        assertTrue(inventory.getContents().isEmpty());
+    }
+
     @Test
     void craftingSplitDeliveryRewritesAllDestinationSlotsWithoutCanExecuteOverride() {
         CraftingManager craftingManager = new CraftingManager();
@@ -131,6 +194,120 @@ class EventAuthoredLegacyTransactionTest {
         assertDelivered(1);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void craftingBatchCanSpanMultipleFullAndPartialStacks(boolean pluginAddsNbt) {
+        if (!pluginAddsNbt) {
+            Mockito.reset(pluginManager);
+        }
+        CraftingTransaction transaction = stickBatch(17, 68, 0, 1);
+        assertTrue(transaction.execute());
+        assertTrue(transaction.hasExecuted());
+        assertEquals(64, inventory.getItem(0).getCount());
+        assertEquals(4, inventory.getItem(1).getCount());
+        for (int slot = 0; slot < 2; slot++) {
+            assertEquals(Item.STICK, inventory.getItem(slot).getId());
+            assertEquals(pluginAddsNbt, inventory.getItem(slot).hasCompoundTag());
+            if (pluginAddsNbt) {
+                assertDelivered(slot);
+            }
+        }
+    }
+
+    @Test
+    void splitBatchCannotOverflowOneDestinationAfterSlotActionsAreCombined() {
+        Mockito.reset(pluginManager);
+        CraftingTransaction transaction = stickBatch(17, 68, 0, 0);
+        assertTrue(transaction.execute());
+        assertFalse(transaction.hasExecuted());
+        assertEquals(17, ui.getBigCraftingGrid().getItem(0).getCount());
+        assertEquals(17, ui.getBigCraftingGrid().getItem(3).getCount());
+        assertTrue(inventory.getItem(0).isNull());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {3, 5, 12, 68})
+    void legacyBatchMustPayForTheExactNumberOfRecipes(int count) {
+        CraftingTransaction transaction = stickBatch(1, count, 0, 1);
+        assertFalse(transaction.execute());
+        assertFalse(transaction.hasExecuted());
+        Mockito.verify(pluginManager, Mockito.never()).callEvent(Mockito.any(CraftItemEvent.class));
+        assertEquals(1, ui.getBigCraftingGrid().getItem(0).getCount());
+        assertEquals(1, ui.getBigCraftingGrid().getItem(3).getCount());
+        assertTrue(inventory.getItem(0).isNull());
+        assertTrue(inventory.getItem(1).isNull());
+    }
+
+    @Test
+    void oneCraftCannotPublishTheSameResultTwice() {
+        Mockito.reset(pluginManager);
+        CraftingTransaction transaction = stickBatch(1, 4, 0);
+        Item sticks = Item.get(Item.STICK, 0, 4);
+        transaction.addAction(new CraftingTakeResultAction(sticks, Item.AIR_ITEM));
+        transaction.addAction(new SlotChangeAction(inventory, 1, Item.AIR_ITEM, sticks));
+
+        assertFalse(transaction.execute());
+        assertFalse(transaction.hasExecuted());
+        assertEquals(1, ui.getBigCraftingGrid().getItem(0).getCount());
+        assertEquals(1, ui.getBigCraftingGrid().getItem(3).getCount());
+        assertTrue(inventory.getContents().isEmpty());
+    }
+
+    @Test
+    void fireworkCannotSupplyAnUnlistedRemainder() {
+        Mockito.when(MockServer.get().getCraftingManager()).thenReturn(new CraftingManager());
+        CraftingGrid grid = ui.getBigCraftingGrid();
+        Item paper = Item.get(Item.PAPER);
+        Item powder = Item.get(Item.GUNPOWDER);
+        Item output = Item.get(Item.FIREWORKS, 0, 3);
+        Item extra = Item.get(Item.DIAMOND);
+        grid.setItem(0, paper, false);
+        grid.setItem(1, powder, false);
+        CraftingTransaction transaction = new CraftingTransaction(player, List.of(
+                new SlotChangeAction(grid, 0, paper, Item.AIR_ITEM),
+                new SlotChangeAction(grid, 1, powder, Item.AIR_ITEM),
+                new CraftingTransferMaterialAction(Item.AIR_ITEM, paper, 0),
+                new CraftingTransferMaterialAction(Item.AIR_ITEM, powder, 1),
+                new CraftingTakeResultAction(output, Item.AIR_ITEM),
+                new SlotChangeAction(inventory, 0, Item.AIR_ITEM, output),
+                new CraftingTransferMaterialAction(extra, Item.AIR_ITEM, 1),
+                new SlotChangeAction(inventory, 1, Item.AIR_ITEM, extra)));
+
+        assertFalse(transaction.execute());
+        Mockito.verify(pluginManager, Mockito.never()).callEvent(Mockito.any(CraftItemEvent.class));
+        assertTrue(grid.getItem(0).equalsExact(paper));
+        assertTrue(grid.getItem(1).equalsExact(powder));
+        assertTrue(inventory.getContents().isEmpty());
+    }
+
+    @Test
+    void legacyBatchReportsRecipeExecutionsBeforePluginEdits() {
+        CraftingTransaction transaction = stickBatch(3, 12, 0);
+        assertTrue(transaction.execute());
+        assertTrue(transaction.hasExecuted());
+        Mockito.verify(pluginManager).callEvent(Mockito.argThat(event -> event instanceof CraftItemEvent craft
+                && craft.getTransaction() == transaction && craft.getRepetitions() == 3));
+        assertEquals(12, inventory.getItem(0).getCount());
+        assertDelivered(0);
+    }
+
+    private CraftingTransaction stickBatch(int plankPairs, int count, int... destinations) {
+        Mockito.when(player.isCreative()).thenReturn(false);
+        Mockito.when(MockServer.get().getCraftingManager()).thenReturn(new CraftingManager());
+        List<InventoryAction> actions = new ArrayList<>();
+        for (int slot : new int[]{0, 3}) {
+            Item planks = Item.get(Item.PLANKS, 0, plankPairs);
+            assertTrue(ui.getBigCraftingGrid().setItem(slot, planks.clone(), false));
+            actions.add(new SlotChangeAction(ui.getBigCraftingGrid(), slot, planks, Item.AIR_ITEM));
+            actions.add(new CraftingTransferMaterialAction(Item.AIR_ITEM, planks.clone(), slot));
+        }
+        actions.add(new CraftingTakeResultAction(Item.get(Item.STICK, 0, count), Item.AIR_ITEM));
+        for (int i = 0; i < count; i += 64) {
+            actions.add(delivery(destinations[i / 64], Item.get(Item.STICK, 0, Math.min(64, count - i))));
+        }
+        return new CraftingTransaction(player, actions);
+    }
+
     @Test
     void craftingMergeIntoIncompatibleExistingStackIsRejectedAndLeavesStackUntouched() {
         CraftingManager craftingManager = new CraftingManager();
@@ -156,6 +333,7 @@ class EventAuthoredLegacyTransactionTest {
         assertEquals(10, inventory.getItem(0).getCount(), "existing plain stack must stay untouched");
         assertFalse(inventory.getItem(0).hasCompoundTag(), "existing plain stack must not acquire event NBT");
         assertEquals(1, ui.getBigCraftingGrid().getItem(0).getCount(), "ingredients must remain unconsumed");
+        Mockito.verify(player, Mockito.never()).awardAchievement("makeBread");
     }
 
     @Test
@@ -182,6 +360,7 @@ class EventAuthoredLegacyTransactionTest {
         assertTrue(transaction.execute());
         assertTrue(transaction.hasExecuted());
         assertEquals(11, inventory.getItem(0).getCount());
+        Mockito.verify(player).awardAchievement("makeBread");
     }
 
     @Test
@@ -259,6 +438,19 @@ class EventAuthoredLegacyTransactionTest {
 
         assertTrue(transaction.execute());
         assertDelivered(3);
+    }
+
+    @Test
+    void creativeSmithingSourceAndDestinationReflectTheSamePluginOutput() {
+        Item output = Item.get(Item.NETHERITE_SWORD);
+        CreativeInventoryAction create = new CreativeInventoryAction(
+                output.clone(), Item.AIR_ITEM, CreativeInventoryAction.TYPE_CREATE_ITEM);
+        SlotChangeAction destination = delivery(4, output);
+        InventoryTransaction transaction = new InventoryTransaction(player, List.of(create, destination));
+        Item edited = output.clone().setCustomName("plugin");
+        assertTrue(edited.equalsExact(transaction.applyEventOutputToActions(output, edited)));
+        assertTrue(edited.equalsExact(create.getSourceItem()));
+        assertTrue(edited.equalsExact(destination.getTargetItem()));
     }
 
     @Test

@@ -68,12 +68,12 @@ public class CraftItemEvent extends Event implements Cancellable {
     }
 
     /**
-     * Returns the requested number of recipe executions represented by this event
-     * (clamped to at least {@code 1}), rather than the output stack size.
+     * 本次请求执行配方的次数，最小为 1。ItemStackRequest 的主产物是单次产量，
+     * 旧版背包事务的主产物是整批产量。事件触发后请求仍可能取消或回滚。
      * <p>
-     * In item stack request crafting, this event fires before consume-plan validation
-     * completes, so listeners should treat this value as the requested repetition count
-     * rather than a guaranteed completed craft count.
+     * Requested recipe executions, at least one. The primary output is per craft for
+     * ItemStackRequest and a batch total for legacy inventory transactions.
+     * The request can still be cancelled or rolled back after this event.
      */
     public int getRepetitions() {
         return repetitions;

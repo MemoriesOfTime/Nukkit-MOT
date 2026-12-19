@@ -2,15 +2,10 @@ package cn.nukkit.inventory.request;
 
 import cn.nukkit.Player;
 import cn.nukkit.inventory.MultiRecipe;
-import cn.nukkit.inventory.PlayerUIComponent;
 import cn.nukkit.inventory.Recipe;
 import cn.nukkit.item.Item;
-import cn.nukkit.network.protocol.types.inventory.ContainerSlotType;
-import cn.nukkit.network.protocol.types.inventory.FullContainerName;
 import cn.nukkit.network.protocol.types.inventory.itemstack.request.action.CraftResultsDeprecatedAction;
 import cn.nukkit.network.protocol.types.inventory.itemstack.request.action.ItemStackRequestActionType;
-import cn.nukkit.network.protocol.types.inventory.itemstack.response.ItemStackResponseContainer;
-import cn.nukkit.network.protocol.types.inventory.itemstack.response.ItemStackResponseSlot;
 
 import java.util.List;
 
@@ -31,48 +26,21 @@ public class CraftResultDeprecatedActionProcessor implements ItemStackRequestAct
     @Override
     public ActionResponse handle(CraftResultsDeprecatedAction action, Player player, ItemStackRequestContext context) {
         Recipe recipe = context.get(CreateActionProcessor.RECIPE_DATA_KEY);
-        if (recipe instanceof MultiRecipe) {
-            Item[] results = action.getResultItems();
-            if (results != null && results.length > 0) {
-                Item output = results[0].clone();
-                // Scale the single-craft result by the requested craft count (#798).
-                Integer times = context.get(CraftRecipeActionProcessor.TIMES_CRAFTED_KEY);
-                if (times != null && times > 1) {
-                    output.setCount(output.getCount() * times);
-                }
-                List<Item> autoInputs = context.get(CraftRecipeAutoProcessor.AUTO_CRAFT_INPUTS_KEY);
-                boolean valid = autoInputs != null
-                        ? CraftRecipeAutoProcessor.validateAutoCraftingRecipe(player, recipe, output, 1, autoInputs)
-                        : CraftRecipeActionProcessor.validateCraftingRecipe(player, recipe, output, 1);
-                if (!valid) {
-                    return context.error();
-                }
-                Item eventOutput = context.get(CraftRecipeActionProcessor.EVENT_AUTHORED_MULTI_OUTPUT_KEY);
-                if (eventOutput == null || eventOutput.isNull()) {
-                    return context.error();
-                }
-                output = eventOutput.clone();
-                if (times != null && times > 1) {
-                    output.setCount(output.getCount() * times);
-                }
-                context.put(MULTI_RESULTS_KEY, List.of(output.clone()));
-                output.autoAssignStackNetworkId();
-                player.getUIInventory().setItem(PlayerUIComponent.CREATED_ITEM_OUTPUT_UI_SLOT, output, false);
-                ItemStackResponseSlot slot = new ItemStackResponseSlot(
-                        PlayerUIComponent.CREATED_ITEM_OUTPUT_UI_SLOT,
-                        PlayerUIComponent.CREATED_ITEM_OUTPUT_UI_SLOT,
-                        output.getCount(), output.getStackNetId(),
-                        output.hasCustomName() ? output.getCustomName() : "",
-                        ItemStackRequestActionProcessor.durabilityCorrection(output), ""
-                );
-                return context.success(List.of(new ItemStackResponseContainer(
-                        ContainerSlotType.CREATED_OUTPUT,
-                        List.of(slot),
-                        new FullContainerName(ContainerSlotType.CREATED_OUTPUT, null)
-                )));
-            }
+        if (!(recipe instanceof MultiRecipe)) {
+            context.put(DestroyActionProcessor.NO_RESPONSE_DESTROY_KEY, true);
+            return null;
         }
-        context.put(DestroyActionProcessor.NO_RESPONSE_DESTROY_KEY, true);
-        return null;
+
+        // 此时材料可能已扣除，只能领取本次请求在事件后确认的产物。
+        // The inputs may be gone by now. Publish the validated post-event output exactly once.
+        Item primary = context.get(CraftRecipeActionProcessor.EVENT_AUTHORED_MULTI_OUTPUT_KEY);
+        if (primary == null || context.has(MULTI_RESULTS_KEY)) {
+            return context.error();
+        }
+        int times = context.get(CraftRecipeActionProcessor.TIMES_CRAFTED_KEY);
+        Item output = primary.clone();
+        output.setCount(output.getCount() * times);
+        context.put(MULTI_RESULTS_KEY, List.of(output.clone()));
+        return CraftRecipeActionProcessor.stageOutput(player, output, context);
     }
 }
