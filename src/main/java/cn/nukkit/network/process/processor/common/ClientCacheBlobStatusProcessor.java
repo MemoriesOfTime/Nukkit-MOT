@@ -18,6 +18,7 @@ import lombok.NoArgsConstructor;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -69,7 +70,7 @@ public class ClientCacheBlobStatusProcessor extends DataPacketProcessor<ClientCa
             }
         }
         if (!missHashList.isEmpty()) {
-            sendMissBatchWithinBudget(playerHandle, state, missHashList, missPayloadList);
+            sendMissBatchWithinBudget(playerHandle, missHashList, missPayloadList);
         }
     }
 
@@ -100,9 +101,9 @@ public class ClientCacheBlobStatusProcessor extends DataPacketProcessor<ClientCa
             return;
         }
         ClientCacheBlobStore store = player.getServer().getClientCacheBlobStore();
-        int epoch = flow.epoch();
+        int epoch = flow.blobEpoch();
         long[] batch;
-        while (flow.epoch() == epoch && (batch = flow.pollMissBatch()) != null) {
+        while (flow.blobEpoch() == epoch && (batch = flow.pollMissBatch()) != null) {
             LongArrayList hashes = new LongArrayList(batch.length);
             ObjectArrayList<byte[]> payloads = new ObjectArrayList<>(batch.length);
             for (long hash : batch) {
@@ -117,7 +118,7 @@ public class ClientCacheBlobStatusProcessor extends DataPacketProcessor<ClientCa
             if (hashes.isEmpty()) {
                 continue;
             }
-            boolean fullySent = sendMissBatchWithinBudget(playerHandle, state, hashes, payloads);
+            boolean fullySent = sendMissBatchWithinBudget(playerHandle, hashes, payloads);
             if (!fullySent) {
                 break;
             }
@@ -137,11 +138,12 @@ public class ClientCacheBlobStatusProcessor extends DataPacketProcessor<ClientCa
      *
      * @return 是否整批已补发（无积压）/ whether the whole batch was served (nothing backlogged)
      */
-    private static boolean sendMissBatchWithinBudget(PlayerHandle playerHandle, PlayerBlobCacheState state,
-                                                     LongArrayList hashes, ObjectArrayList<byte[]> payloads) {
+    private static boolean sendMissBatchWithinBudget(PlayerHandle playerHandle, LongArrayList hashes,
+                                                     ObjectArrayList<byte[]> payloads) {
         Player player = playerHandle.player;
+        PlayerBlobCacheState state = playerHandle.getBlobCacheState();
         PlayerSubChunkRequestState flow = playerHandle.getSubChunkRequestState();
-        int epoch = flow == null ? 0 : flow.epoch();
+        int epoch = flow == null ? 0 : flow.blobEpoch();
         int tick = player.getServer().getTick();
         int allowed = flow == null ? Integer.MAX_VALUE : flow.remainingResponseBytes(tick);
         int sendable = missPrefixWithinByteBudget(payloads, allowed,
@@ -161,30 +163,18 @@ public class ClientCacheBlobStatusProcessor extends DataPacketProcessor<ClientCa
             }
             for (ClientCacheMissResponsePacket missResponse : buildMissResponsePackets(sendHashes, sendPayloads)) {
                 player.dataPacket(missResponse);
-                if (flow != null && flow.epoch() != epoch) {
-                    return true;
-                }
+                if (flow != null && flow.blobEpoch() != epoch) return true;
             }
             for (int i = 0; i < sendable; i++) {
                 state.resolve(hashes.getLong(i));
             }
         }
-        if (sendable < hashes.size()) {
-            long[] leftover = new long[hashes.size() - sendable];
-            for (int i = sendable; i < hashes.size(); i++) {
-                leftover[i - sendable] = hashes.getLong(i);
-            }
-            if (flow == null || !flow.tryDeferMissBatch(leftover)) {
-                // 无流量状态（mock 等）或积压超限：直接释放，客户端经重新请求重试
-                // / No flow state (mocks) or backlog over cap: release right away;
-                // the client retries via re-requests
-                for (long hash : leftover) {
-                    state.resolve(hash);
-                }
-                return true;
-            }
-            return false;
-        }
+        if (sendable == hashes.size()) return true;
+        long[] leftover = Arrays.copyOfRange(hashes.elements(), sendable, hashes.size());
+        if (flow != null && flow.tryDeferMissBatch(leftover)) return false;
+
+        // 积压超限时解除固定，等待客户端重试。Release pins when the backlog is full and let the client retry.
+        for (long hash : leftover) state.resolve(hash);
         return true;
     }
 

@@ -106,10 +106,11 @@ class UsingItemReceiveTest {
     }
 
     @Test
-    void sameSlotMobEquipmentKeepsUsingOnlyForJavaClient() {
+    void sameSlotMobEquipmentKeepsUsingOnBothEditions() {
         assertFalse(UsingItemReceive.shouldClearUsingOnMobEquipment(true, true, 0, 0));
         assertTrue(UsingItemReceive.shouldClearUsingOnMobEquipment(true, true, 0, 1));
-        assertTrue(UsingItemReceive.shouldClearUsingOnMobEquipment(false, true, 0, 0));
+        assertFalse(UsingItemReceive.shouldClearUsingOnMobEquipment(false, true, 0, 0));
+        assertTrue(UsingItemReceive.shouldClearUsingOnMobEquipment(false, true, 0, 1));
         assertFalse(UsingItemReceive.shouldClearUsingOnMobEquipment(true, false, 0, 1));
     }
 

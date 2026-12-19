@@ -541,6 +541,7 @@ public class Utils {
             case ProtocolInfo.v1_26_50_27 -> "1.26.50.27";
             case ProtocolInfo.v1_26_50 -> "1.26.50";
             case ProtocolInfo.v1_26_60 -> "1.26.60";
+            case ProtocolInfo.v1_26_70 -> "1.26.70";
             //TODO Multiversion 添加新版本支持时修改这里
             default -> throw new IllegalStateException("Invalid protocol: " + protocol);
         };
@@ -645,6 +646,9 @@ public class Utils {
      */
 
     public static List<String> fastSplit(String delimiter, String str, int limit) {
+        if (delimiter.isEmpty()) {
+            throw new IllegalArgumentException("Delimiter must not be empty");
+        }
         var tmp = str;
         var results = new ArrayList<String>();
         var count = 1;
@@ -656,7 +660,7 @@ public class Utils {
             }
             results.add(tmp.substring(0, j));
             count++;
-            tmp = tmp.substring(j + 1);
+            tmp = tmp.substring(j + delimiter.length());
             if (count == limit || tmp.isEmpty()) {
                 results.add(tmp);
                 break;

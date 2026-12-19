@@ -36,6 +36,7 @@ public class BlockPalette {
     private final Int2IntOpenHashMap legacyToRuntimeId = new Int2IntOpenHashMap();
     private final Int2IntOpenHashMap runtimeIdToLegacy = new Int2IntOpenHashMap();
     private final Int2IntOpenHashMap stateHashToLegacy = new Int2IntOpenHashMap();
+    private final Int2IntOpenHashMap stateHashToRuntime = new Int2IntOpenHashMap();
     private final Int2IntOpenHashMap legacyToHashId = new Int2IntOpenHashMap();
 
     private final Cache<Integer, Integer> legacyToRuntimeIdCache = CacheBuilder.newBuilder()
@@ -71,6 +72,7 @@ public class BlockPalette {
         legacyToRuntimeId.defaultReturnValue(-1);
         runtimeIdToLegacy.defaultReturnValue(-1);
         stateHashToLegacy.defaultReturnValue(-1);
+        stateHashToRuntime.defaultReturnValue(-1);
         legacyToHashId.defaultReturnValue(-1);
 
         loadBlockStates(paletteFor(protocol));
@@ -164,6 +166,9 @@ public class BlockPalette {
         int data = state.getShort("data");
         int runtimeId = state.getInt("runtimeId");
         boolean stateOverload = state.getBoolean("stateOverload");
+        // alias 只补全完整 NBT 查找，不得覆盖共享 legacy id/meta 的默认出站状态。
+        // Aliases extend full-NBT lookup without replacing the canonical legacy outbound state.
+        boolean stateAlias = state.getBoolean("stateAlias");
 
         if (stateOverload && !force) {
             return false;
@@ -173,8 +178,9 @@ public class BlockPalette {
                 .remove("id")
                 .remove("data")
                 .remove("runtimeId")
-                .remove("stateOverload");
-        this.registerState(id, data, runtimeId, vanillaState);
+                .remove("stateOverload")
+                .remove("stateAlias");
+        this.registerState(id, data, runtimeId, vanillaState, stateAlias);
         return true;
     }
 
@@ -201,6 +207,7 @@ public class BlockPalette {
         this.legacyToRuntimeId.clear();
         this.runtimeIdToLegacy.clear();
         this.stateHashToLegacy.clear();
+        this.stateHashToRuntime.clear();
         this.legacyToHashId.clear();
         this.legacyToRuntimeIdCache.invalidateAll();
     }
@@ -228,6 +235,13 @@ public class BlockPalette {
             }
             remappedRuntimeToLegacy.put(replacement, entry.getIntValue());
         }
+        Int2IntOpenHashMap remappedStateHashToRuntime = new Int2IntOpenHashMap(this.stateHashToRuntime.size());
+        for (Int2IntMap.Entry entry : this.stateHashToRuntime.int2IntEntrySet()) {
+            int runtimeId = entry.getIntValue();
+            if (runtimeId >= 0 && runtimeId < vanillaStateCount) {
+                remappedStateHashToRuntime.put(entry.getIntKey(), remapRuntimeId(runtimeIdMapping, runtimeId));
+            }
+        }
 
         this.networkMappingReady = false;
         this.locked = false;
@@ -235,6 +249,8 @@ public class BlockPalette {
         this.legacyToRuntimeId.putAll(remappedLegacyToRuntime);
         this.runtimeIdToLegacy.clear();
         this.runtimeIdToLegacy.putAll(remappedRuntimeToLegacy);
+        this.stateHashToRuntime.clear();
+        this.stateHashToRuntime.putAll(remappedStateHashToRuntime);
         this.legacyToRuntimeIdCache.invalidateAll();
     }
 
@@ -248,6 +264,10 @@ public class BlockPalette {
     }
 
     public synchronized void registerState(int blockId, int data, int runtimeId, CompoundTag blockState) {
+        this.registerState(blockId, data, runtimeId, blockState, false);
+    }
+
+    private void registerState(int blockId, int data, int runtimeId, CompoundTag blockState, boolean alias) {
         if (this.locked) {
             throw new IllegalStateException("Block palette is already locked!");
         }
@@ -255,11 +275,16 @@ public class BlockPalette {
         Block.registerKnownState(blockId, data);
 
         int legacyId = blockId << Block.DATA_BITS | data;
-        this.legacyToRuntimeId.put(legacyId, runtimeId);
+        if (!alias) {
+            this.legacyToRuntimeId.put(legacyId, runtimeId);
+        }
         this.runtimeIdToLegacy.putIfAbsent(runtimeId, legacyId);
         int stateHash = Hash.hashBlock(blockState);
         this.stateHashToLegacy.putIfAbsent(stateHash, legacyId);
-        this.legacyToHashId.putIfAbsent(legacyId, stateHash);
+        this.stateHashToRuntime.putIfAbsent(stateHash, runtimeId);
+        if (!alias) {
+            this.legacyToHashId.putIfAbsent(legacyId, stateHash);
+        }
     }
 
     /**
@@ -309,6 +334,7 @@ public class BlockPalette {
         this.legacyToRuntimeId.trim();
         this.runtimeIdToLegacy.trim();
         this.stateHashToLegacy.trim();
+        this.stateHashToRuntime.trim();
         this.legacyToHashId.trim();
         this.networkVersion++;
         this.networkMappingReady = true;
@@ -363,6 +389,10 @@ public class BlockPalette {
         return stateHashToLegacy.get(Hash.hashBlock(blockState));
     }
 
+    public int getRuntimeId(CompoundTag blockState) {
+        return stateHashToRuntime.get(Hash.hashBlock(blockState));
+    }
+
     /**
      * 先按状态哈希精确匹配；新版本改过属性集时退回同名方块中状态最接近的一档。
      * <p>
@@ -371,7 +401,8 @@ public class BlockPalette {
      */
     public int getLegacyFullIdWithFallback(CompoundTag blockState) {
         int direct = this.getLegacyFullId(blockState);
-        if (direct >= 0) {
+        // The palette index is a 32-bit hash, so a hit may be a collision with a different state.
+        if (direct >= 0 && this.matchesLegacyFullId(direct, blockState)) {
             return direct;
         }
         String name = blockState.getString("name");
@@ -393,6 +424,31 @@ public class BlockPalette {
             }
         }
         return best;
+    }
+
+    /**
+     * Whether a legacy full id really carries {@code blockState}; the state index is a 32-bit hash
+     * and different states can collide, so a hit has to be verified before it is trusted.
+     * <p>
+     * 校验某个 legacy full id 是否确实对应给定状态；状态索引是 32 位哈希，不同状态可能碰撞。
+     */
+    public boolean matchesLegacyFullId(int legacyFullId, CompoundTag blockState) {
+        CompoundTag actual = this.getBlockStateTag(legacyFullId);
+        if (actual == null || !actual.getString("name").equals(blockState.getString("name"))) {
+            return false;
+        }
+        CompoundTag actualStates = actual.getCompound("states");
+        CompoundTag wanted = blockState.getCompound("states");
+        if (actualStates.getTags().size() != wanted.getTags().size()) {
+            return false;
+        }
+        for (Map.Entry<String, Tag> entry : actualStates.getTags().entrySet()) {
+            Tag wantedValue = wanted.get(entry.getKey());
+            if (wantedValue == null || !sameStateValue(entry.getValue(), wantedValue)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static int matchingStates(CompoundTag candidate, CompoundTag wanted) {
@@ -426,6 +482,11 @@ public class BlockPalette {
                     for (Map.Entry<Integer, CompoundTag> entry : this.legacyStateTags().entrySet()) {
                         String name = entry.getValue().getString("name");
                         index.computeIfAbsent(name, key -> new ArrayList<>()).add(entry);
+                    }
+                    // Stable order: an ambiguous fallback must always pick the same state, and the
+                    // lowest legacy id is the block's Bedrock default state.
+                    for (List<Map.Entry<Integer, CompoundTag>> candidates : index.values()) {
+                        candidates.sort(Map.Entry.comparingByKey());
                     }
                     this.stateTagsByName = index;
                 }
@@ -464,6 +525,9 @@ public class BlockPalette {
         // When a legacy id has both canonical and overload entries, keep the canonical one.
         Map<Integer, Boolean> canonical = new HashMap<>();
         for (CompoundTag state : paletteFor(this.protocol).getAll()) {
+            if (state.getBoolean("stateAlias")) {
+                continue;
+            }
             int legacyId = state.getInt("id") << Block.DATA_BITS | state.getShort("data");
             boolean overload = state.getBoolean("stateOverload");
             Boolean existingCanonical = canonical.get(legacyId);
@@ -474,7 +538,8 @@ public class BlockPalette {
                     .remove("id")
                     .remove("data")
                     .remove("runtimeId")
-                    .remove("stateOverload");
+                    .remove("stateOverload")
+                    .remove("stateAlias");
             tags.put(legacyId, copy);
             canonical.put(legacyId, !overload);
         }

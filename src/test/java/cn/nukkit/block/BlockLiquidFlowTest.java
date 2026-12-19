@@ -227,6 +227,52 @@ class BlockLiquidFlowTest {
         assertEquals(initiallyBlocked ? Block.WATER : Block.STONE, f.get(1, FlowDirectionsFixture.Y, 0, 0).getId());
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void nonWaterloggableBaseExpelsWaterOnlyFromItsSourceLayer(int layer) {
+        FlowDirectionsFixture f = new FlowDirectionsFixture(false);
+        f.source.layer = layer;
+        f.put(0, FlowDirectionsFixture.Y, 0, layer, f.source);
+        f.put(0, FlowDirectionsFixture.Y, 0, 0, new BlockStone());
+
+        f.source.onUpdate(Level.BLOCK_UPDATE_NORMAL);
+
+        assertEquals(List.of(new Flow(new Pos(0, FlowDirectionsFixture.Y, 0, layer), Block.AIR, 0)), f.writes);
+        assertEquals(Block.STONE, f.get(0, FlowDirectionsFixture.Y, 0, 0).getId());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void returningWaterToAirClearsItsSourceLayerFirst(int layer) {
+        Level level = mock(Level.class);
+        BlockWater water = new BlockWater();
+        water.level = level;
+        water.layer = layer;
+        when(level.getBlock(water, BlockLayer.NORMAL)).thenReturn(Block.get(Block.AIR));
+        when(level.setBlock(any(Vector3.class), any(BlockLayer.class), any(Block.class), anyBoolean(), anyBoolean()))
+                .thenCallRealMethod();
+
+        water.onUpdate(Level.BLOCK_UPDATE_NORMAL);
+
+        var order = inOrder(level);
+        order.verify(level).setBlock(same(water), eq(layer), isA(BlockAir.class), eq(false), eq(false));
+        order.verify(level).setBlock(same(water), eq(0), same(water), eq(false), eq(false));
+        verify(level, times(2)).setBlock(any(Vector3.class), anyInt(), any(Block.class), anyBoolean(), anyBoolean());
+    }
+
+    @Test
+    void decayingWaterOnLegacyLayerClearsOnlyItsOwnLayer() {
+        FlowDirectionsFixture f = new FlowDirectionsFixture(false, 1);
+        f.source.layer = 2;
+        f.put(0, FlowDirectionsFixture.Y, 0, 2, f.source);
+        f.put(0, FlowDirectionsFixture.Y, 0, 0, new BlockLever());
+
+        f.tick();
+
+        assertEquals(List.of(new Flow(new Pos(0, FlowDirectionsFixture.Y, 0, 2), Block.AIR, 0)), f.writes);
+        assertEquals(Block.LEVER, f.get(0, FlowDirectionsFixture.Y, 0, 0).getId());
+    }
+
     @Test
     void cancelledSourceDecayStillUsesTheOriginalSideFlowSequence() {
         FlowDirectionsFixture f = new FlowDirectionsFixture(false, 1);
@@ -278,6 +324,7 @@ class BlockLiquidFlowTest {
                 block.z = bz;
                 return block;
             });
+            when(level.getBlock(any(Vector3.class), any(BlockLayer.class))).thenCallRealMethod();
             when(level.getBlock(any(Vector3.class), anyInt())).thenAnswer(invocation -> {
                 Vector3 position = invocation.getArgument(0);
                 reads.add(position.getFloorX() + ":" + position.getFloorY() + ":"
@@ -389,10 +436,13 @@ class BlockLiquidFlowTest {
                     get(i.getArgument(0), i.getArgument(1), i.getArgument(2), 0));
             when(level.getBlock(anyInt(), anyInt(), anyInt(), anyInt())).thenAnswer(i ->
                     get(i.getArgument(0), i.getArgument(1), i.getArgument(2), i.getArgument(3)));
+            when(level.getBlock(any(Vector3.class), any(BlockLayer.class))).thenCallRealMethod();
             when(level.getBlock(any(Vector3.class), anyInt())).thenAnswer(i -> {
                 Vector3 p = i.getArgument(0);
                 return get(p.getFloorX(), p.getFloorY(), p.getFloorZ(), i.getArgument(1));
             });
+            when(level.setBlock(any(Vector3.class), any(BlockLayer.class), any(Block.class), anyBoolean(), anyBoolean()))
+                    .thenCallRealMethod();
             when(level.setBlock(any(Vector3.class), anyInt(), any(Block.class), anyBoolean(), anyBoolean()))
                     .thenAnswer(i -> {
                         Pos pos = Pos.at(i.getArgument(0), i.getArgument(1));

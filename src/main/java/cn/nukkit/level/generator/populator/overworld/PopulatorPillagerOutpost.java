@@ -8,10 +8,10 @@ import cn.nukkit.level.ChunkManager;
 import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.generic.BaseFullChunk;
-import cn.nukkit.level.generator.Generator;
 import cn.nukkit.level.generator.block.BlockTypes;
 import cn.nukkit.level.generator.loot.PillagerOutpostChest;
 import cn.nukkit.level.generator.populator.type.Populator;
+import cn.nukkit.level.generator.structure.data.JigsawTemplates;
 import cn.nukkit.level.generator.task.ActorSpawnTask;
 import cn.nukkit.level.generator.task.CallbackableChunkGenerationTask;
 import cn.nukkit.level.generator.task.LootSpawnTask;
@@ -24,21 +24,20 @@ import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.ListTag;
 import cn.nukkit.plugin.InternalPlugin;
-import cn.nukkit.utils.Utils;
 
 import java.util.function.Consumer;
 
 public class PopulatorPillagerOutpost extends Populator {
-    protected static final ReadableStructureTemplate WATCHTOWER = new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/pillageroutpost/watchtower.nbt"));
-    protected static final ReadableStructureTemplate WATCHTOWER_OVERGROWN = new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/pillageroutpost/watchtower_overgrown.nbt"));
+    protected static final ReadableStructureTemplate WATCHTOWER = new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("pillager_outpost/watchtower"));
+    protected static final ReadableStructureTemplate WATCHTOWER_OVERGROWN = new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("pillager_outpost/watchtower_overgrown"));
 
     protected static final ReadableStructureTemplate[] FEATURES = new ReadableStructureTemplate[]{
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/pillageroutpost/feature_cage1.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/pillageroutpost/feature_cage2.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/pillageroutpost/feature_logs.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/pillageroutpost/feature_tent1.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/pillageroutpost/feature_tent2.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/pillageroutpost/feature_targets.nbt"))
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("pillager_outpost/feature_cage1")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("pillager_outpost/feature_cage2")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("pillager_outpost/feature_logs")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("pillager_outpost/feature_tent1")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("pillager_outpost/feature_tent2")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("pillager_outpost/feature_targets"))
     };
 
     protected static final int SPACING = 32;
@@ -98,7 +97,7 @@ public class PopulatorPillagerOutpost extends Populator {
             random.setSeed((chunkX >> 4 ^ chunkZ >> 4 << 4) ^ level.getSeed());
             random.nextInt();
 
-            if (Utils.rand(1, 4) == 3) {
+            if (random.nextBoundedInt(4) == 2) {
                 final ReadableStructureTemplate template = WATCHTOWER;
                 int y = chunk.getHighestBlockAt(0, 0);
 

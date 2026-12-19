@@ -12,13 +12,8 @@ import cn.nukkit.item.enchantment.Enchantment;
 import cn.nukkit.level.Sound;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.network.protocol.LevelEventPacket;
-import cn.nukkit.network.protocol.types.inventory.ContainerSlotType;
-import cn.nukkit.network.protocol.types.inventory.FullContainerName;
-import cn.nukkit.network.protocol.types.inventory.itemstack.request.ItemStackRequest;
 import cn.nukkit.network.protocol.types.inventory.itemstack.request.action.CraftRecipeOptionalAction;
 import cn.nukkit.network.protocol.types.inventory.itemstack.request.action.ItemStackRequestActionType;
-import cn.nukkit.network.protocol.types.inventory.itemstack.response.ItemStackResponseContainer;
-import cn.nukkit.network.protocol.types.inventory.itemstack.response.ItemStackResponseSlot;
 import lombok.extern.log4j.Log4j2;
 
 import java.util.*;
@@ -44,36 +39,25 @@ public class CraftRecipeOptionalProcessor implements ItemStackRequestActionProce
 
     @Override
     public ActionResponse handle(CraftRecipeOptionalAction action, Player player, ItemStackRequestContext context) {
-        Optional<Inventory> topWindow = player.getTopWindow();
-        if (topWindow.isEmpty()) {
+        Inventory inventory = player.getTopWindow().orElse(null);
+        if (inventory == null || !CraftRecipeActionProcessor.reserveRecipe(context, action)) {
             return context.error();
         }
-        Inventory inventory = topWindow.get();
-        context.put(ANVIL_FILTER_INDEX_KEY, action.getFilteredStringIndex());
-
-        ItemStackRequest request = context.getItemStackRequest();
-        String filterString = null;
-        String[] filterStrings = request.getFilterStrings();
-        if (filterStrings != null && filterStrings.length > 0) {
-            int index = action.getFilteredStringIndex();
-            if (index >= 0 && index < filterStrings.length) {
-                String candidate = filterStrings[index];
-                if (candidate != null && !candidate.isBlank()) {
-                    if (candidate.length() > 64) {
-                        return context.error();
-                    }
-                    filterString = candidate;
-                }
-            }
+        int index = action.getFilteredStringIndex();
+        context.put(ANVIL_FILTER_INDEX_KEY, index);
+        String[] filters = context.getItemStackRequest().getFilterStrings();
+        String filterString = filters != null && index >= 0 && index < filters.length ? filters[index] : null;
+        if (filterString != null && filterString.isBlank()) {
+            filterString = null;
+        }
+        if (filterString != null && filterString.length() > 64) {
+            return context.error();
         }
 
         Item result;
         int levelCost = 0;
         List<Item> expectedConsumes = new ArrayList<>(2);
         if (inventory instanceof AnvilInventory anvilInventory) {
-            if (!CraftRecipeActionProcessor.reserveWorkstationRecipe(context)) {
-                return context.error();
-            }
             AnvilResult pair = updateAnvilResult(player, anvilInventory, filterString);
             if (pair == null || pair.result.isNull()) {
                 return context.error();
@@ -127,21 +111,7 @@ public class CraftRecipeOptionalProcessor implements ItemStackRequestActionProce
             return context.error();
         }
 
-        result.autoAssignStackNetworkId();
-        player.getUIInventory().setItem(PlayerUIComponent.CREATED_ITEM_OUTPUT_UI_SLOT, result, false);
-
-        ItemStackResponseSlot responseSlot = new ItemStackResponseSlot(
-                PlayerUIComponent.CREATED_ITEM_OUTPUT_UI_SLOT,
-                PlayerUIComponent.CREATED_ITEM_OUTPUT_UI_SLOT,
-                result.getCount(), result.getStackNetId(),
-                result.hasCustomName() ? result.getCustomName() : "",
-                ItemStackRequestActionProcessor.durabilityCorrection(result), ""
-        );
-        return context.success(List.of(new ItemStackResponseContainer(
-                ContainerSlotType.CREATED_OUTPUT,
-                List.of(responseSlot),
-                new FullContainerName(ContainerSlotType.CREATED_OUTPUT, null)
-        )));
+        return CraftRecipeActionProcessor.stageOutput(player, result, context);
     }
 
     private record AnvilResult(Item result, int levelCost, int materialCost) {}

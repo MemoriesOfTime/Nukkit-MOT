@@ -171,6 +171,22 @@ public class LevelDBChunkSection implements ChunkSection {
         return storage == null ? BlockID.AIR : storage.getBlockState(x, y, z).getLegacyId();
     }
 
+    /** Layer zero only. Null asks the caller to use the normal per-block level reads. */
+    @Nullable
+    public Boolean tryHasNonAirInColumn(int x, int z, int low, int high) {
+        if (getClass() != LevelDBChunkSection.class || (x | z | low | high) >>> 4 != 0 || low > high) {
+            return null;
+        }
+        StateBlockStorage storage = this.storageForLayer(0);
+        Boolean result = storage == null ? Boolean.FALSE : storage.tryHasNonAirInColumn(x, z, low, high);
+        return this.storageForLayer(0) == storage ? result : null;
+    }
+
+    public boolean mayContainBlockId(int legacyId) {
+        StateBlockStorage storage = this.storageForLayer(0);
+        return storage != null && storage.paletteMayContain(legacyId);
+    }
+
     @Override
     public void setBlockId(int x, int y, int z, int id) {
         this.setBlockId(x, y, z, 0, id);

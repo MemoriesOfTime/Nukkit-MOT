@@ -13,23 +13,14 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
-import static cn.nukkit.command.selector.SelectorType.NEAREST_PLAYER;
-import static cn.nukkit.command.selector.SelectorType.NPC_INITIATOR;
-import static cn.nukkit.command.selector.SelectorType.RANDOM_PLAYER;
-import static cn.nukkit.command.selector.SelectorType.SELF;
-import static cn.nukkit.command.selector.SelectorType.parseSelectorType;
+import static cn.nukkit.command.selector.SelectorType.*;
 
 /**
  * 目标选择器API<p/>
@@ -84,6 +75,7 @@ public class EntitySelectorAPI {
         API.registerArgument(new RY());
         API.registerArgument(new RYM());
         API.registerArgument(new Scores());
+        API.registerArgument(new HasItem());
     }
 
     /**
@@ -241,29 +233,23 @@ public class EntitySelectorAPI {
     }
 
     protected List<String> separateArguments(String inputArguments) {
-        boolean go_on = false;
         List<String> result = new ArrayList<>();
+        int depth = 0;
         int start = 0;
-
         for (int i = 0; i < inputArguments.length(); i++) {
-            if (inputArguments.charAt(i) == ',' && !go_on) {
-                result.add(inputArguments.substring(start, i));
-                start = i + 1;
-            }
-            if (inputArguments.charAt(i) == '{') {
-                go_on = true;
-            }
-            if (inputArguments.charAt(i) == '}') {
-                go_on = false;
-                i++;
-                result.add(inputArguments.substring(start, i));
+            char ch = inputArguments.charAt(i);
+            if (ch == '{' || ch == '[') {
+                depth++;
+            } else if (ch == '}' || ch == ']') {
+                depth--;
+            } else if (ch == ',' && depth == 0) {
+                if (i > start) result.add(inputArguments.substring(start, i).trim());
                 start = i + 1;
             }
         }
-
-        if (start < inputArguments.length())
-            result.add(inputArguments.substring(start));
-
-        return result.stream().filter(s -> !s.isEmpty()).collect(Collectors.toList());
+        if (start < inputArguments.length()) {
+            result.add(inputArguments.substring(start).trim());
+        }
+        return result;
     }
 }

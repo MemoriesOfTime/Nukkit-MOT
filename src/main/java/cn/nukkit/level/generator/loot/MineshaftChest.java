@@ -10,7 +10,7 @@ public class MineshaftChest extends RandomizableContainer {
     private static final MineshaftChest INSTANCE = new MineshaftChest();
 
     private MineshaftChest() {
-        super(Maps.newHashMap(), InventoryType.CHEST.getDefaultSize());
+        super(Maps.newLinkedHashMap(), InventoryType.CHEST.getDefaultSize());
 
         final PoolBuilder pool1 = new PoolBuilder()
             .register(new ItemEntry(Item.GOLDEN_APPLE, 20))

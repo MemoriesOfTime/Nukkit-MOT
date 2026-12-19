@@ -160,6 +160,16 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
         return false;
     }
 
+    /**
+     * 使用该物品是否会放置方块（水桶、打火石、火焰弹），用于允许/拒绝方块保护检查。
+     * <p>
+     * Whether using this item places a block (bucket, flint and steel, fire charge); used by
+     * the allow/deny block protection check.
+     */
+    public boolean placesBlockOnActivate() {
+        return false;
+    }
+
     public static void init() {
         if (list == null) {
             list = new Class[65535];
@@ -529,6 +539,8 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
             registerNamespacedIdItem(ItemHorseArmorNetherite.class);
             registerNamespacedIdItem(ItemRecordTears.class);
             registerNamespacedIdItem(ItemRecordLavaChicken.class);
+            registerNamespacedIdItem(ItemRecordBounce.class);
+            registerNamespacedIdItem(ItemRecordFlurry.class);
             registerNamespacedIdItem(ItemSpearWood.class);
             registerNamespacedIdItem(ItemSpearStone.class);
             registerNamespacedIdItem(ItemSpearIron.class);
@@ -541,6 +553,23 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
             registerNamespacedIdItem(ItemNautilusArmorGold.class);
             registerNamespacedIdItem(ItemNautilusArmorDiamond.class);
             registerNamespacedIdItem(ItemNautilusArmorNetherite.class);
+            registerNamespacedIdItem(ItemSulfurCubeBucket.class);
+            registerNamespacedIdItem(ItemCushionWhite.class);
+            registerNamespacedIdItem(ItemCushionLightGray.class);
+            registerNamespacedIdItem(ItemCushionGray.class);
+            registerNamespacedIdItem(ItemCushionBlack.class);
+            registerNamespacedIdItem(ItemCushionBrown.class);
+            registerNamespacedIdItem(ItemCushionRed.class);
+            registerNamespacedIdItem(ItemCushionOrange.class);
+            registerNamespacedIdItem(ItemCushionYellow.class);
+            registerNamespacedIdItem(ItemCushionLime.class);
+            registerNamespacedIdItem(ItemCushionGreen.class);
+            registerNamespacedIdItem(ItemCushionCyan.class);
+            registerNamespacedIdItem(ItemCushionLightBlue.class);
+            registerNamespacedIdItem(ItemCushionBlue.class);
+            registerNamespacedIdItem(ItemCushionPurple.class);
+            registerNamespacedIdItem(ItemCushionMagenta.class);
+            registerNamespacedIdItem(ItemCushionPink.class);
 
             registerNamespacedIdItem(ItemSwordCopper.class);
             registerNamespacedIdItem(ItemAxeCopper.class);
@@ -588,6 +617,8 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
             registerNamespacedIdItem(ItemBundleMagenta.class);
             registerNamespacedIdItem(ItemBundlePink.class);
 
+            registerNamespacedIdItem(ItemIceBall.class);
+
             // 添加原版物品到NAMESPACED_ID_ITEM
             // Add vanilla items to NAMESPACED_ID_ITEM
             RuntimeItemMapping mapping = RuntimeItems.getMapping(GameVersion.getLastVersion());
@@ -621,7 +652,7 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
         clearCreativeItems();
 
         // Only load the latest version; runtime filtering via isSupportedOn per protocol
-        registerCreativeItemsNew(GameVersion.V1_26_60, GameVersion.V1_26_60, CREATIVE_ITEMS);
+        registerCreativeItemsNew(GameVersion.V1_26_70, GameVersion.V1_26_70, CREATIVE_ITEMS);
 
         isInitializingCreativeItems = false;
         creativeItemsInitialized = true;
@@ -1117,6 +1148,15 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
     }
 
     /**
+     * 方块 ID 对应的物品 ID：高于 255 的方块在物品注册表里用负的旧版别名。
+     * <p>
+     * Item id of a block: block ids above 255 use the negative legacy alias in the item registry.
+     */
+    public static int getBlockItemId(int blockId) {
+        return blockId > 255 ? 255 - blockId : blockId;
+    }
+
+    /**
      * Creates the item form of a block ID with metadata and count.
      *
      * @param blockId the block ID
@@ -1125,8 +1165,7 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
      * @return the item form of the block
      */
     public static Item getBlockItem(int blockId, Integer meta, int count) {
-        int itemId = blockId > 255 ? 255 - blockId : blockId;
-        return get(itemId, meta, count);
+        return get(getBlockItemId(blockId), meta, count);
     }
 
     public static Item get(int id, Integer meta, int count, byte[] tags) {
@@ -1215,6 +1254,9 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
     }
 
     public static Item fromString(String str) {
+        if (str == null) {
+            return AIR_ITEM.clone();
+        }
         String normalized = str.trim().replace(' ', '_').toLowerCase(Locale.ROOT);
         Matcher matcher = ITEM_STRING_PATTERN.matcher(normalized);
         if (!matcher.matches()) {
@@ -1230,7 +1272,11 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
             metaGroup = matcher.group(5);
         }
         if (metaGroup != null) {
-            meta = OptionalInt.of(Short.parseShort(metaGroup));
+            try {
+                meta = OptionalInt.of(Short.parseShort(metaGroup));
+            } catch (NumberFormatException ignored) {
+                return AIR_ITEM.clone();
+            }
         }
 
         String numericIdGroup = matcher.group(4);
@@ -1280,7 +1326,12 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
                 return Item.AIR_ITEM.clone();
             }
         } else if (numericIdGroup != null) {
-            int id = Integer.parseInt(numericIdGroup);
+            final int id;
+            try {
+                id = Integer.parseInt(numericIdGroup);
+            } catch (NumberFormatException ignored) {
+                return AIR_ITEM.clone();
+            }
             return get(id, meta.orElse(0));
         }
 
@@ -1474,7 +1525,13 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
             return null;
         }
 
-        for (CompoundTag entry : this.getNamedTag().getList("ench", CompoundTag.class).getAll()) {
+        ListTag<CompoundTag> enchantments = this.getNamedTag().getList("ench", CompoundTag.class);
+        CompoundTag singleEntry = singleEnchantmentEntry(enchantments);
+        if (singleEntry != null) {
+            return findEnchantment(singleEntry, id);
+        }
+
+        for (CompoundTag entry : enchantments.getAll()) {
             if (entry.getShort("id") == id) {
                 Enchantment e = Enchantment.getEnchantment(entry.getShort("id"));
                 if (e != null) {
@@ -1485,6 +1542,32 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
         }
 
         return null;
+    }
+
+    private static CompoundTag singleEnchantmentEntry(ListTag<CompoundTag> enchantments) {
+        if (enchantments.getClass() == ListTag.class) {
+            List<CompoundTag> entries = enchantments.getAllUnsafe();
+            if (entries.getClass() == ArrayList.class && entries.size() == 1) {
+                // The sole reference is the whole snapshot, even if a custom tag mutates the list during lookup.
+                try {
+                    return entries.get(0);
+                } catch (IndexOutOfBoundsException ignored) {
+                    // A retained list may have been cleared. Re-read through the normal snapshot path.
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Enchantment findEnchantment(CompoundTag entry, short id) {
+        if (entry.getShort("id") != id) {
+            return null;
+        }
+        Enchantment enchantment = Enchantment.getEnchantment(entry.getShort("id"));
+        if (enchantment != null) {
+            enchantment.setLevel(entry.getShort("lvl"), Server.getInstance().forcedSafetyEnchant);
+        }
+        return enchantment;
     }
 
     public void addEnchantment(Enchantment... enchantments) {
@@ -2249,15 +2332,39 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
      * @return 是否支持 whether supported
      */
     public boolean isSupportedOn(GameVersion version) {
-        int id = this.getId();
-        if (version.getProtocol() < ProtocolInfo.v1_2_0) {
-            boolean legacy113Item = id == AIR || (id > 0 && id != STRING_IDENTIFIED_ITEM
-                    && (id <= 463 || id == 466 || (id >= 500 && id <= 511)));
-            if (!legacy113Item) {
-                return false;
-            }
+        if (version.getProtocol() < ProtocolInfo.v1_2_0 && !isLegacy113ItemId(this.getId())) {
+            return false;
         }
         return this.isSupportedOnMapping(version);
+    }
+
+    /**
+     * 1.1.5 物品表的基础范围；带具体物品类的版本限制由对应类覆盖。
+     * 这里只排除没有物品类可挂载的 1.1.5 空洞 id（包括 Education/中国版物品与未使用编号）。
+     * <p>
+     * Base ID range for the 1.1.5 item table; version gates for typed items live in their
+     * own classes. Only class-less holes in the 1.1.5 table are excluded here.
+     */
+    private static boolean isLegacy113ItemId(int id) {
+        if (id == AIR) {
+            return true;
+        }
+        if (id <= 0 || id == STRING_IDENTIFIED_ITEM) {
+            return false;
+        }
+        if (id == 466) {
+            return true;
+        }
+        if (id > 463) {
+            return false;
+        }
+        if (id == 435 || id == 436 || id == 439 || id == 440 || id == 442) {
+            return false;
+        }
+        if (id >= 447 && id <= 453) {
+            return id == 450 || id == 452;
+        }
+        return true;
     }
 
     private boolean isSupportedOnMapping(GameVersion protocolId) {
