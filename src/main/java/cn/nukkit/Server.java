@@ -436,9 +436,14 @@ public class Server {
      */
     public boolean explosionBreakBlocks;
     /**
-     * Boss bars enabled for wither and ender dragon.
+     * Boss 血条始终使用绑定实体的原生方式，不再从配置读取。
+     * <p>
+     * Boss bars always use the native entity-bound bar and are no longer read from config.
+     *
+     * @deprecated kept for plugin source and binary compatibility; setting it has no effect.
      */
-    public boolean vanillaBossBar;
+    @Deprecated(forRemoval = true)
+    public boolean vanillaBossBar = true;
     /**
      * Stop command allowed in game.
      */
@@ -4290,7 +4295,6 @@ public class Server {
         this.explosionBreakBlocks = config.gameFeatureSettings().explosionBreakBlocks();
         this.dropSpawners = config.gameFeatureSettings().dropSpawners();
         this.anvilsEnabled = config.gameFeatureSettings().anvilsEnabled();
-        this.vanillaBossBar = config.gameFeatureSettings().vanillaBossbars();
         this.useClientSpectator = config.gameFeatureSettings().useClientSpectator();
         this.enableExperimentMode = config.gameFeatureSettings().enableExperimentMode();
         this.minimumProtocol = config.gameFeatureSettings().multiversionMinProtocol();

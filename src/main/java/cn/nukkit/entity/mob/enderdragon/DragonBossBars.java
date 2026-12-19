@@ -1,13 +1,13 @@
 package cn.nukkit.entity.mob.enderdragon;
 
 import cn.nukkit.Player;
+import cn.nukkit.entity.EntityBoss;
 import cn.nukkit.entity.mob.EntityEnderDragon;
 import cn.nukkit.network.protocol.BossEventPacket;
-import cn.nukkit.utils.DummyBossBar;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.IdentityHashMap;
-import java.util.Map;
 import java.util.Set;
 
 /**
@@ -18,41 +18,26 @@ import java.util.Set;
 public final class DragonBossBars {
 
     // 原生血条绑定龙本身，不需要额外实体。 / Native bars use the dragon itself and need no dummy.
-    private final Map<Player, DummyBossBar> viewers = new IdentityHashMap<>();
+    private final Set<Player> viewers = Collections.newSetFromMap(new IdentityHashMap<>());
     private float lastPercent = -1;
 
-    void updateViewers(Set<Player> players, EntityEnderDragon dragon, boolean vanilla) {
-        for (Player viewer : new ArrayList<>(this.viewers.keySet())) {
+    void updateViewers(Set<Player> players, EntityEnderDragon dragon) {
+        for (Player viewer : new ArrayList<>(this.viewers)) {
             if (!players.contains(viewer)) {
                 this.hide(viewer, dragon.getId());
             }
         }
         for (Player player : players) {
-            if (!this.hasBar(player, vanilla)) {
-                this.show(player, dragon, vanilla);
+            if (!this.viewers.contains(player)) {
+                this.show(player, dragon);
             }
         }
     }
 
-    private boolean hasBar(Player player, boolean vanilla) {
-        return this.viewers.containsKey(player) && (this.viewers.get(player) == null) == vanilla;
-    }
-
-    public void show(Player player, EntityEnderDragon dragon, boolean vanilla) {
-        if (!this.hasBar(player, vanilla)) {
-            this.hide(player, dragon.getId());
-        } else if (!vanilla) {
-            return;
-        }
-        float percent = healthPercent(dragon);
-        if (vanilla) {
-            this.viewers.put(player, null);
-            player.dataPacket(packet(dragon, BossEventPacket.TYPE_SHOW, percent));
-        } else {
-            DummyBossBar bar = new DummyBossBar.Builder(player).text(dragon.getName()).length(percent * 100).build();
-            this.viewers.put(player, bar);
-            player.createBossBar(bar);
-        }
+    public void show(Player player, EntityEnderDragon dragon) {
+        this.viewers.add(player);
+        BossEventPacket show = packet(dragon, BossEventPacket.TYPE_SHOW, healthPercent(dragon));
+        EntityBoss.sendBossBar(player, show, dragon.getMaxHealth());
     }
 
     public void updateHealth(EntityEnderDragon dragon) {
@@ -61,39 +46,30 @@ public final class DragonBossBars {
             return;
         }
         this.lastPercent = percent;
-        for (Player player : new ArrayList<>(this.viewers.keySet())) {
-            if (!this.viewers.containsKey(player)) {
-                continue;
-            }
-            DummyBossBar bar = this.viewers.get(player);
-            if (bar == null) {
-                player.dataPacket(packet(dragon, BossEventPacket.TYPE_HEALTH_PERCENT, percent));
-            } else {
-                bar.setLength(percent * 100);
+        BossEventPacket update = packet(dragon, BossEventPacket.TYPE_HEALTH_PERCENT, percent);
+        int maxHealth = dragon.getMaxHealth();
+        for (Player player : new ArrayList<>(this.viewers)) {
+            if (this.viewers.contains(player)) {
+                EntityBoss.sendBossBar(player, update, maxHealth);
             }
         }
     }
 
     public void hide(Player player, long dragonId) {
-        if (!this.viewers.containsKey(player)) {
+        if (!this.viewers.remove(player)) {
             return;
         }
-        DummyBossBar bar = this.viewers.remove(player);
-        if (bar != null) {
-            player.removeBossBar(bar.getBossBarId());
-        } else {
-            BossEventPacket packet = new BossEventPacket();
-            packet.bossEid = dragonId;
-            packet.type = BossEventPacket.TYPE_HIDE;
-            player.dataPacket(packet);
-        }
+        BossEventPacket packet = new BossEventPacket();
+        packet.bossEid = dragonId;
+        packet.type = BossEventPacket.TYPE_HIDE;
+        player.dataPacket(packet);
     }
 
     public void hideAll(long dragonId) {
         if (this.viewers.isEmpty()) {
             return;
         }
-        for (Player viewer : new ArrayList<>(this.viewers.keySet())) {
+        for (Player viewer : new ArrayList<>(this.viewers)) {
             this.hide(viewer, dragonId);
         }
         this.lastPercent = -1;

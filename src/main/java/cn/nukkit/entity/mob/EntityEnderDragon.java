@@ -874,7 +874,7 @@ public class EntityEnderDragon extends EntityFlyingMob implements EntityBoss {
         if (this.standaloneBars == null) {
             this.standaloneBars = new DragonBossBars();
         }
-        this.standaloneBars.show(player, this, this.server.vanillaBossBar);
+        this.standaloneBars.show(player, this);
     }
 
     @Override

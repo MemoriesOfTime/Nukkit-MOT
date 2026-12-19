@@ -32,7 +32,6 @@ import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.network.protocol.*;
 import cn.nukkit.potion.Effect;
-import cn.nukkit.utils.DummyBossBar;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -785,24 +784,19 @@ class EnderDragonTest {
     void standaloneBarIsRemovedBeforeTheFightTakesOver() {
         Player viewer = mock(Player.class);
         viewer.protocol = ProtocolInfo.CURRENT_PROTOCOL;
-        dragon.getViewers().put(1, viewer);
-        boolean previous = MockServer.get().vanillaBossBar;
-        MockServer.get().vanillaBossBar = false;
-        try {
-            dragon.sendBossBarShow(viewer);
-            dragon.sendBossBarShow(viewer);
-            var captor = ArgumentCaptor.forClass(DummyBossBar.class);
-            verify(viewer).createBossBar(captor.capture());
-            DummyBossBar bar = captor.getValue();
-            dragon.setHealth(100);
-            assertEquals(50, bar.getLength());
-            dragon.setFight(mock(EnderDragonFight.class));
-            verify(viewer).removeBossBar(bar.getBossBarId());
-            dragon.sendBossBarHide(viewer);
-            verify(viewer, times(1)).removeBossBar(anyLong());
-        } finally {
-            MockServer.get().vanillaBossBar = previous;
-        }
+        dragon.sendBossBarShow(viewer);
+        dragon.sendBossBarShow(viewer);
+        verify(viewer, times(2)).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar
+                && bar.type == BossEventPacket.TYPE_SHOW && bar.filteredTitle.equals(bar.title)));
+        dragon.setHealth(100);
+        verify(viewer).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar
+                && bar.type == BossEventPacket.TYPE_HEALTH_PERCENT && bar.healthPercent == 0.5f));
+        dragon.setFight(mock(EnderDragonFight.class));
+        verify(viewer).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar
+                && bar.type == BossEventPacket.TYPE_HIDE));
+        dragon.sendBossBarHide(viewer);
+        verify(viewer, times(1)).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar
+                && bar.type == BossEventPacket.TYPE_HIDE));
     }
 
     @Test
@@ -814,14 +808,8 @@ class EnderDragonTest {
         standalone.onUpdate(1);
         verify(level, never()).getHighestBlockAt(anyInt(), anyInt());
         Player viewer = mock(Player.class);
-        boolean previous = MockServer.get().vanillaBossBar;
-        MockServer.get().vanillaBossBar = true;
-        try {
-            standalone.sendBossBarShow(viewer);
-            verify(viewer).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar && bar.type == BossEventPacket.TYPE_SHOW));
-        } finally {
-            MockServer.get().vanillaBossBar = previous;
-        }
+        standalone.sendBossBarShow(viewer);
+        verify(viewer).dataPacket(argThat(packet -> packet instanceof BossEventPacket bar && bar.type == BossEventPacket.TYPE_SHOW));
         standalone.setHealth(0);
         for (int tick = 2; tick <= 201; tick++) {
             standalone.onUpdate(tick);

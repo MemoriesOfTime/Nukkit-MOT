@@ -19,13 +19,15 @@ import cn.nukkit.nbt.tag.DoubleTag;
 import cn.nukkit.nbt.tag.FloatTag;
 import cn.nukkit.nbt.tag.ListTag;
 import cn.nukkit.network.protocol.AddEntityPacket;
+import cn.nukkit.network.protocol.BossEventPacket;
 import cn.nukkit.network.protocol.DataPacket;
 import cn.nukkit.potion.Effect;
-import cn.nukkit.utils.DummyBossBar;
 import cn.nukkit.utils.Utils;
 import org.apache.commons.math3.util.FastMath;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
 
 public class EntityWither extends EntityFlyingMob implements EntityBoss, EntitySmite {
 
@@ -38,7 +40,8 @@ public class EntityWither extends EntityFlyingMob implements EntityBoss, EntityS
     protected boolean wasExplosion;
     protected int invul;
 
-    private HashMap<UUID, DummyBossBar> dummyBossBars;
+    private float lastBossBarPercent = -1;
+    private boolean bossBarHidden;
 
     public EntityWither(FullChunk chunk, CompoundTag nbt) {
         super(chunk, nbt);
@@ -75,8 +78,6 @@ public class EntityWither extends EntityFlyingMob implements EntityBoss, EntityS
         } else {
             this.invul = 200;
         }
-
-        this.dummyBossBars = new HashMap<>();
 
         this.fireProof = true;
         this.setDamage(new int[]{0, 2, 4, 6});
@@ -267,38 +268,62 @@ public class EntityWither extends EntityFlyingMob implements EntityBoss, EntityS
         return r;
     }
 
-    private void updateBossBars() {
-        float progress;
-        if (this.invul > 0) {
-            progress = (200 - this.invul) / 2f;
-        } else {
-            progress = (this.health / this.getMaxHealth()) * 100;
+    @Override
+    public void setHealth(float health) {
+        super.setHealth(health);
+        if (this.bossBarHidden && this.isAlive()) {
+            this.bossBarHidden = false;
+            this.lastBossBarPercent = this.bossBarPercent();
+            this.getViewers().values().forEach(this::sendBossBarShow);
         }
+    }
 
-        if (this.isAlive()) {
-            this.getViewers().forEach((id, player) -> {
-                DummyBossBar bossBar = this.dummyBossBars.get(player.getUniqueId());
-                if (bossBar == null) {
-                    bossBar = new DummyBossBar.Builder(player)
-                            .text(this.getName())
-                            .length(progress)
-                            .build();
-                    player.createBossBar(bossBar);
-                    this.dummyBossBars.put(player.getUniqueId(), bossBar);
-                }
-                if (bossBar.getLength() != progress) {
-                    bossBar.setLength(progress);
-                }
-            });
-        } else {
-            this.getViewers().forEach((id, player) -> {
-                DummyBossBar bossBar = this.dummyBossBars.get(player.getUniqueId());
-                if (bossBar != null) {
-                    player.removeBossBar(bossBar.getBossBarId());
-                    this.dummyBossBars.remove(player.getUniqueId());
-                }
-            });
+    private void updateBossBars() {
+        if (!this.isAlive()) {
+            if (this.bossBarHidden) {
+                return;
+            }
+            this.bossBarHidden = true;
+            Server.broadcastPacket(this.getViewers().values(),
+                    this.bossBarPacket(BossEventPacket.TYPE_HIDE, 0));
+            return;
         }
+        float percent = this.bossBarPercent();
+        if (percent == this.lastBossBarPercent) {
+            return;
+        }
+        this.lastBossBarPercent = percent;
+        BossEventPacket packet = this.bossBarPacket(BossEventPacket.TYPE_HEALTH_PERCENT, percent);
+        int maxHealth = this.getMaxHealth();
+        for (Player viewer : this.getViewers().values()) {
+            EntityBoss.sendBossBar(viewer, packet, maxHealth);
+        }
+    }
+
+    @Override
+    protected void sendBossBarShow(Player player) {
+        if (this.isAlive()) {
+            BossEventPacket show = this.bossBarPacket(BossEventPacket.TYPE_SHOW, this.bossBarPercent());
+            EntityBoss.sendBossBar(player, show, this.getMaxHealth());
+        }
+    }
+
+    private float bossBarPercent() {
+        if (this.invul > 0) {
+            return (200 - this.invul) / 200f;
+        }
+        int maxHealth = this.getMaxHealth();
+        return maxHealth <= 0 ? 0 : this.health / maxHealth;
+    }
+
+    private BossEventPacket bossBarPacket(int type, float percent) {
+        BossEventPacket packet = new BossEventPacket();
+        packet.bossEid = this.getId();
+        packet.type = type;
+        packet.title = this.getName();
+        packet.filteredTitle = packet.title;
+        packet.healthPercent = percent;
+        return packet;
     }
 
     private int witherMaxHealth() {
@@ -339,31 +364,6 @@ public class EntityWither extends EntityFlyingMob implements EntityBoss, EntityS
     @Override
     public boolean canTarget(Entity entity) {
         return entity.canBeFollowed();
-    }
-
-    @Override
-    public void spawnTo(Player player) {
-        super.spawnTo(player);
-
-        if (!this.dummyBossBars.containsKey(player.getUniqueId())) {
-            DummyBossBar dummyBossBar = new DummyBossBar.Builder(player)
-                    .text(this.getName())
-                    .length((this.health / this.getMaxHealth()) * 100)
-                    .build();
-            player.createBossBar(dummyBossBar);
-
-            this.dummyBossBars.put(player.getUniqueId(), dummyBossBar);
-        }
-    }
-
-    @Override
-    public void despawnFrom(Player player) {
-        super.despawnFrom(player);
-        DummyBossBar dummyBossBar = this.dummyBossBars.get(player.getUniqueId());
-        if (dummyBossBar != null) {
-            player.removeBossBar(dummyBossBar.getBossBarId());
-            this.dummyBossBars.remove(player.getUniqueId());
-        }
     }
 
     @Override
