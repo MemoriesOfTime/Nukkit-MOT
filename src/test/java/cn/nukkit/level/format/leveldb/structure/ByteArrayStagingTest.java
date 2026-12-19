@@ -3,7 +3,6 @@ package cn.nukkit.level.format.leveldb.structure;
 import cn.nukkit.level.DimensionData;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.ChunkSection;
-import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.format.leveldb.LevelDBKey;
 import cn.nukkit.level.format.leveldb.LevelDBProvider;
 import cn.nukkit.level.format.leveldb.serializer.ChunkSerializerV3;
@@ -11,6 +10,8 @@ import cn.nukkit.level.format.leveldb.serializer.Data3dSerializer;
 import cn.nukkit.level.util.BitArray;
 import cn.nukkit.level.util.BitArrayVersion;
 import cn.nukkit.level.util.PalettedBlockStorage;
+import cn.nukkit.nbt.tag.CompoundTag;
+import cn.nukkit.utils.AdaptiveMagazineWait;
 import cn.nukkit.utils.BlockUpdateEntry;
 import io.netty.buffer.AdaptiveByteBufAllocator;
 import io.netty.buffer.ByteBufAllocator;
@@ -26,7 +27,8 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.nio.file.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
@@ -248,6 +250,7 @@ public class ByteArrayStagingTest {
             Level level = mock(Level.class); when(level.getDimension()).thenReturn(0); when(level.getDimensionData()).thenReturn(DIM);
             field(provider.getClass(), "level").set(provider, level);
             chunk = mock(LevelDBChunk.class); when(chunk.getProvider()).thenReturn(provider);
+            when(chunk.saveStructureState()).thenReturn(new CompoundTag());
             when(chunk.getState()).thenReturn(ChunkState.FINISHED); when(chunk.getX()).thenReturn(X); when(chunk.getZ()).thenReturn(Z);
             when(level.getPendingBlockUpdates(chunk)).thenReturn(nonempty ? Set.of(mock(BlockUpdateEntry.class)) : Set.of());
             field(provider.getClass(), "db").set(provider, database);
@@ -282,10 +285,10 @@ public class ByteArrayStagingTest {
             directField.set(global, freshDirect);
             future = executor.submit(() -> { started.countDown(); operation.run(); });
             assertTrue(started.await(5, TimeUnit.SECONDS));
-            try { future.get(200, TimeUnit.MILLISECONDS); completed = true; }
-            catch (TimeoutException expectedOnBaseline) {
+            completed = AdaptiveMagazineWait.awaitCompletion(future, worker.get());
+            if (!completed) {
                 StackTraceElement[] stack = worker.get().getStackTrace();
-                adaptiveStack = Arrays.stream(stack).anyMatch(frame -> frame.getClassName().equals("io.netty.buffer.AdaptivePoolingAllocator$Magazine") && frame.getMethodName().equals("free"));
+                adaptiveStack = AdaptiveMagazineWait.isMagazineRetirement(stack);
                 System.out.println("WAIT_STACK " + name + " " + Arrays.toString(stack));
             }
         } finally {

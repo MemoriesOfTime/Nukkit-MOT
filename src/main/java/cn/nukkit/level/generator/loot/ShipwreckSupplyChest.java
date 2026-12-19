@@ -9,7 +9,7 @@ public class ShipwreckSupplyChest extends RandomizableContainer {
     private static final ShipwreckSupplyChest INSTANCE = new ShipwreckSupplyChest();
 
     private ShipwreckSupplyChest() {
-        super(Maps.newHashMap(), InventoryType.CHEST.getDefaultSize());
+        super(Maps.newLinkedHashMap(), InventoryType.CHEST.getDefaultSize());
 
         final PoolBuilder pool1 = new PoolBuilder()
             .register(new ItemEntry(Item.PAPER, 0, 12, 8))

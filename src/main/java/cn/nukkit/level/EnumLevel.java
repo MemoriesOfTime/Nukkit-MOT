@@ -1,9 +1,11 @@
 package cn.nukkit.level;
 
 import cn.nukkit.Server;
+import cn.nukkit.level.generator.End;
 import cn.nukkit.level.generator.Generator;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.utils.serverconfig.category.WorldEntry;
+import org.jetbrains.annotations.ApiStatus;
 
 import java.util.HashMap;
 import java.util.List;
@@ -18,20 +20,58 @@ public enum EnumLevel {
     NETHER,
     THE_END;
 
-    Level level;
+    private volatile Level level;
 
     /**
-     * Get Level
-     *
-     * @return Level or null if the dimension is not enabled
+     * 获取该维度当前注册的世界，未启用或未加载时为 null。
+     * <p>
+     * Get the level registered for this dimension, or null when absent.
      */
     public Level getLevel() {
         return level;
     }
 
     /**
-     * Internal: Initialize default overworld, nether and the end Levels
+     * 世界注册时回填其所属维度槽位。
+     * <p>
+     * Internal: bind the slot of the dimension this level belongs to.
      */
+    @ApiStatus.Internal
+    public static void onLevelRegistered(Server server, Level level) {
+        String folder = level.getFolderName();
+        // 不能合并为 else-if：level-name 与维度同名时两个槽位都指向同一世界。
+        // No else-if: a level-name equal to a dimension name binds both slots.
+        if (server.netherEnabled && folder.equalsIgnoreCase("nether")) {
+            NETHER.level = level;
+        }
+        if (server.endEnabled && folder.equalsIgnoreCase("the_end")) {
+            THE_END.level = level;
+        }
+    }
+
+    /**
+     * 只清理仍指向该实例的槽位，同名新世界不受旧实例关闭影响。
+     * <p>
+     * Internal: clear only slots still referring to this instance, so a replacement survives a late close.
+     */
+    @ApiStatus.Internal
+    public static void onLevelClosed(Level closedLevel) {
+        if (closedLevel == null) {
+            return;
+        }
+        for (EnumLevel dimension : values()) {
+            if (dimension.level == closedLevel) {
+                dimension.level = null;
+            }
+        }
+    }
+
+    /**
+     * 确保默认维度世界存在并加载；nether/end 槽位由世界注册回填。
+     * <p>
+     * Internal: load the default dimension levels; nether/end slots are bound at registration.
+     */
+    @ApiStatus.Internal
     public static void initLevels() {
         Server server = Server.getInstance();
         OVERWORLD.level = server.getDefaultLevel();
@@ -40,7 +80,6 @@ public enum EnumLevel {
                 server.generateLevel("nether", System.currentTimeMillis(), Generator.getGenerator(Generator.TYPE_NETHER));
                 server.loadLevel("nether");
             }
-            NETHER.level = server.getLevelByName("nether");
             List<String> multiNetherList = server.getServerConfig().worldSettings().multiNetherWorlds();
             if (!multiNetherList.isEmpty()) {
                 Map<String, WorldEntry> worlds = server.getServerConfig().worldSettings().worlds();
@@ -70,9 +109,10 @@ public enum EnumLevel {
             if (server.getLevelByName("the_end") == null) {
                 server.generateLevel("the_end", System.currentTimeMillis(), Generator.getGenerator(Generator.TYPE_THE_END));
                 server.loadLevel("the_end");
-                server.getLevelByName("the_end").setSpawnLocation(new Vector3(100.5, 49, 0.5));
+                Vector3 endSpawn = End.spawnPoint();
+                server.getLevelByName("the_end").setSpawnLocation(
+                        new Vector3(endSpawn.getX() + 0.5, endSpawn.getY() - 1, endSpawn.getZ() + 0.5));
             }
-            THE_END.level = server.getLevelByName("the_end");
         }
     }
 }

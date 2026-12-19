@@ -1,7 +1,9 @@
 package cn.nukkit.item;
 
+import cn.nukkit.GameVersion;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.ListTag;
+import cn.nukkit.network.protocol.ProtocolInfo;
 import com.google.common.base.Preconditions;
 
 import java.util.List;
@@ -22,6 +24,11 @@ public abstract class ItemBookWritable extends Item {
 
     protected ItemBookWritable(int id, Integer meta, int count, String name) {
         super(id, meta, count, name);
+    }
+
+    @Override
+    public boolean isSupportedOn(GameVersion protocolId) {
+        return protocolId.getProtocol() >= ProtocolInfo.v1_2_0;
     }
 
     /**

@@ -1,6 +1,5 @@
 package cn.nukkit.level.generator;
 
-import cn.nukkit.Server;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.level.ChunkManager;
@@ -13,10 +12,10 @@ import cn.nukkit.level.generator.noise.nukkit.OpenSimplex2S;
 import cn.nukkit.level.generator.noise.nukkit.f.SimplexF;
 import cn.nukkit.level.generator.object.ore.OreType;
 import cn.nukkit.level.generator.populator.impl.*;
+import cn.nukkit.level.generator.populator.nether.PopulatorBastion;
 import cn.nukkit.level.generator.populator.nether.PopulatorGlowStone;
 import cn.nukkit.level.generator.populator.nether.PopulatorNetherFortress;
 import cn.nukkit.level.generator.populator.type.Populator;
-import cn.nukkit.level.generator.task.ChunkPopulationTask;
 import cn.nukkit.math.NukkitRandom;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.utils.Utils;
@@ -53,9 +52,6 @@ public class Nether extends Generator {
         new PopulatorNetherWart(),
         new PopulatorNetherFire(FIRE, NETHERRACK)
     );
-    private final List<Populator> structurePopulators = ImmutableList.of(
-        new PopulatorNetherFortress()
-    );
     private final SimplexF[] noiseGen = new SimplexF[3];
     private ChunkManager level;
     private NukkitRandom nukkitRandom;
@@ -68,6 +64,11 @@ public class Nether extends Generator {
     }
 
     public Nether(final Map<String, Object> options) {
+        this.structurePopulators.addAll(List.of(
+                new PopulatorNetherFortress(),
+                new PopulatorBastion(),
+                new PopulatorRuinedPortal()
+        ));
     }
 
     @Override
@@ -99,10 +100,7 @@ public class Nether extends Generator {
 
     @Override
     public void populateStructure(final int chunkX, final int chunkZ) {
-        final BaseFullChunk chunk = level.getChunk(chunkX, chunkZ);
-        for (final Populator populator : structurePopulators) {
-            Server.getInstance().computeThreadPool.submit(new ChunkPopulationTask(level, chunk, populator));
-        }
+        this.runStructurePopulators(this.level, this.structurePopulators, chunkX, chunkZ);
     }
 
     @Override
@@ -157,6 +155,8 @@ public class Nether extends Generator {
         for (final Populator populator : populators) {
             populator.populate(level, chunkX, chunkZ, nukkitRandom, chunk);
         }
+
+        this.populateStructure(chunkX, chunkZ);
 
         biome.populateChunk(level, chunkX, chunkZ, nukkitRandom);
     }

@@ -32,6 +32,22 @@ public class PGZIPOutputStream extends FilterOutputStream {
 
     private IntList blockSizes = new IntArrayList();
 
+    private static final ClassValue<Boolean> USES_DEFAULT_DEFLATER = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> type) {
+            for (Class<?> current = type; current != null && current != PGZIPOutputStream.class; current = current.getSuperclass()) {
+                try {
+                    current.getDeclaredMethod("newDeflater");
+                    return Boolean.FALSE;
+                } catch (SecurityException denied) {
+                    return Boolean.FALSE;
+                } catch (NoSuchMethodException ignored) {
+                }
+            }
+            return Boolean.TRUE;
+        }
+    };
+
     private int level = Deflater.BEST_SPEED;
     private int strategy = Deflater.DEFAULT_STRATEGY;
 
@@ -39,6 +55,18 @@ public class PGZIPOutputStream extends FilterOutputStream {
         Deflater def = new Deflater(level, true);
         def.setStrategy(strategy);
         return def;
+    }
+
+    int getLevel() {
+        return level;
+    }
+
+    int getStrategy() {
+        return strategy;
+    }
+
+    boolean usesDefaultDeflater() {
+        return getClass() == PGZIPOutputStream.class || USES_DEFAULT_DEFLATER.get(getClass());
     }
 
     public void setStrategy(int strategy) {
@@ -224,7 +252,12 @@ public class PGZIPOutputStream extends FilterOutputStream {
         if (bytesWritten >= 0) {
             flush();
 
-            newDeflaterOutputStream(out, newDeflater()).finish();
+            Deflater finisher = newDeflater();
+            try {
+                newDeflaterOutputStream(out, finisher).finish();
+            } finally {
+                finisher.end();
+            }
 
             ByteBuffer buf = ByteBuffer.allocate(8);
             buf.order(ByteOrder.LITTLE_ENDIAN);
