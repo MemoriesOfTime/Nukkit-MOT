@@ -2,8 +2,10 @@ package cn.nukkit.level;
 
 import cn.nukkit.MockServer;
 import cn.nukkit.Server;
+import cn.nukkit.entity.mob.enderdragon.EnderDragonFight;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseFullChunk;
+import cn.nukkit.level.format.leveldb.LevelDBProvider;
 import cn.nukkit.utils.MainLogger;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
@@ -19,6 +21,63 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class LevelClosePendingReadTest {
+    @Test
+    void dragonFightWriteFailureAllowsWorldSaveAndRetriesOnNextSave() throws Exception {
+        MockServer.init();
+        Level level = mock(Level.class, CALLS_REAL_METHODS);
+        Server server = mock(Server.class);
+        when(server.getLogger()).thenReturn(mock(MainLogger.class));
+        doReturn(MockServer.get().getPluginManager()).when(server).getPluginManager();
+        LevelDBProvider provider = mock(LevelDBProvider.class);
+        var failure = new IllegalStateException("world key write failed");
+        doThrow(failure).doNothing().when(provider).writeWorldKey(any(), any());
+        set(level, "server", server);
+        set(level, "provider", provider);
+        set(level, "autoSave", true);
+        set(level, "enderDragonFight", new EnderDragonFight(level));
+
+        assertFalse(level.save());
+        verify(server.getLogger()).error(anyString(), same(failure));
+        verify(provider).saveChunks();
+        verify(provider).saveLevelData();
+
+        assertTrue(level.save());
+        verify(provider, times(2)).writeWorldKey(any(), any());
+        verify(provider, times(2)).saveChunks();
+        verify(provider, times(2)).saveLevelData();
+    }
+
+    @Test
+    void dragonFightWriteFailureStillDrainsSavesAndClosesWorld() throws Exception {
+        MockServer.init();
+        Level level = mock(Level.class, CALLS_REAL_METHODS);
+        Server server = mock(Server.class);
+        when(server.getLogger()).thenReturn(mock(MainLogger.class));
+        doReturn(MockServer.get().getPluginManager()).when(server).getPluginManager();
+        var levels = new HashMap<Integer, Level>();
+        levels.put(level.getId(), level);
+        when(server.getLevels()).thenReturn(levels);
+        LevelDBProvider provider = mock(LevelDBProvider.class);
+        doThrow(new IllegalStateException("world key write failed")).when(provider).writeWorldKey(any(), any());
+        set(level, "server", server);
+        set(level, "provider", provider);
+        set(level, "providerLock", new ReentrantReadWriteLock());
+        set(level, "pendingChunkLoads", new ConcurrentHashMap<>());
+        set(level, "generators", new HashMap<>());
+        set(level, "autoSave", true);
+        set(level, "enderDragonFight", new EnderDragonFight(level));
+
+        level.close();
+
+        verify(provider).writeWorldKey(any(), any());
+        verify(level).drainAsyncChunkLoads();
+        verify(provider).saveChunks();
+        verify(provider).saveLevelData();
+        verify(provider).close();
+        assertNull(level.getProvider());
+        assertTrue(levels.isEmpty());
+    }
+
     @Test
     void skipsQueuedReadsButDrainsActiveReadBeforeSavingAndClosing() throws Exception {
         MockServer.init();

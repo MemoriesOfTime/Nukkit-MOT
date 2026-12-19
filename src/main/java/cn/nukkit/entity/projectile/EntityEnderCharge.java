@@ -1,7 +1,16 @@
 package cn.nukkit.entity.projectile;
 
 import cn.nukkit.entity.Entity;
+import cn.nukkit.entity.EntityLiving;
+import cn.nukkit.entity.item.EntityAreaEffectCloud;
+import cn.nukkit.event.entity.ProjectileHitEvent;
+import cn.nukkit.level.MovingObjectPosition;
+import cn.nukkit.level.Position;
+import cn.nukkit.level.Sound;
 import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.level.particle.GenericParticle;
+import cn.nukkit.level.particle.Particle;
+import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
 
 public class EntityEnderCharge extends EntityProjectile {
@@ -23,32 +32,77 @@ public class EntityEnderCharge extends EntityProjectile {
 
     @Override
     public float getWidth() {
-        return 0.25f;
+        return 0.31f;
     }
 
     @Override
     public float getLength() {
-        return 0.25f;
+        return 0.31f;
     }
 
     @Override
     public float getHeight() {
-        return 0.25f;
+        return 0.31f;
     }
 
     @Override
     public float getGravity() {
-        return 0.001f;
+        return 0;
     }
 
     @Override
     public float getDrag() {
-        return 0.01f;
+        return 0;
     }
 
     @Override
     protected double getBaseDamage() {
-        return 5;
+        return 0;
+    }
+
+    @Override
+    public boolean canCollideWith(Entity entity) {
+        return entity != this.shootingEntity && super.canCollideWith(entity);
+    }
+
+    @Override
+    public void onCollideWithEntity(Entity entity) {
+        if (this.closed || entity == this.shootingEntity) {
+            return;
+        }
+        ProjectileHitEvent event = new ProjectileHitEvent(this, MovingObjectPosition.fromEntity(entity));
+        this.server.getPluginManager().callEvent(event);
+        if (!event.isCancelled()) {
+            Vector3 hit = this.getEntityImpactPosition(entity);
+            this.splash(hit == null ? this : hit);
+        }
+    }
+
+    @Override
+    protected void onHitGround(Vector3 position) {
+        this.splash(this);
+    }
+
+    private void splash(Vector3 impact) {
+        if (this.closed) {
+            return;
+        }
+        Vector3 center = impact;
+        double nearest = 16;
+        for (Entity entity : this.level.getNearbyEntities(this.boundingBox.grow(5, 5, 5), this)) {
+            if (entity instanceof EntityLiving && entity != this.shootingEntity && entity.isAlive()) {
+                double distance = impact.distanceSquared(entity);
+                if (distance < nearest) {
+                    nearest = distance;
+                    center = entity;
+                }
+            }
+        }
+        if (EntityAreaEffectCloud.spawnDragonBreath(Position.fromObject(center, this.level), this.shootingEntity, true) != null) {
+            this.level.addSound(impact, Sound.RANDOM_EXPLODE);
+            this.level.addParticle(new GenericParticle(impact, Particle.TYPE_DRAGONS_BREATH));
+        }
+        this.close();
     }
 
     @Override

@@ -2,8 +2,10 @@ package cn.nukkit.event.entity;
 
 import cn.nukkit.entity.Entity;
 import cn.nukkit.item.enchantment.Enchantment;
+import cn.nukkit.math.Vector3;
 import cn.nukkit.potion.Effect;
 import org.jetbrains.annotations.ApiStatus;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.Map;
 
@@ -14,6 +16,17 @@ import java.util.Map;
 public class EntityDamageByEntityEvent extends EntityDamageEvent {
 
     private final Entity damager;
+    private Vector3 hitPosition;
+
+    /** 投射物的世界坐标或客户端报告的近战命中点，可能缺失。<p>Optional world-space projectile impact or client-reported melee hit. */
+    @Nullable
+    public Vector3 getHitPosition() {
+        return hitPosition;
+    }
+
+    public void setHitPosition(@Nullable Vector3 hitPosition) {
+        this.hitPosition = hitPosition;
+    }
 
     private float knockBack;
 

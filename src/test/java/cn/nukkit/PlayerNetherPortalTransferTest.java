@@ -9,10 +9,12 @@ import cn.nukkit.event.player.PlayerTeleportEvent.TeleportCause;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.Location;
 import cn.nukkit.level.Position;
+import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.vibration.VibrationManager;
 import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.math.Vector3;
+import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.plugin.InternalPlugin;
 import cn.nukkit.plugin.PluginManager;
 import cn.nukkit.scheduler.AsyncTask;
@@ -81,6 +83,79 @@ class PlayerNetherPortalTransferTest {
         if (portals != null) {
             portals.close();
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ready", "left", "spectator", "teleport", "immediate"})
+    void pendingEndTransferRequiresContinuousPortalContact(String state) {
+        Level end = prepareEndPortal(true, false);
+        when(end.populateChunk(anyInt(), anyInt(), eq(true))).thenReturn(false, true);
+        player.checkBlockCollision();
+        verify(player, never()).teleport(any(Position.class), eq(TeleportCause.END_PORTAL));
+        switch (state) {
+            case "left" -> when(collisions.getCollisionBlocks()).thenReturn(new Block[0]);
+            case "spectator" -> when(player.isSpectator()).thenReturn(true);
+            case "teleport", "immediate" -> {
+                enableRealTeleports();
+                teleportAway(state.equals("immediate"), TeleportCause.PLUGIN);
+            }
+        }
+        player.checkBlockCollision();
+        verify(player, times(state.equals("ready") ? 1 : 0)).teleport(any(Position.class), eq(TeleportCause.END_PORTAL));
+        verify(player.getServer().getPluginManager()).callEvent(isA(EntityPortalEnterEvent.class));
+        verify(player.getServer().getScheduler(), never()).scheduleDelayedTask(any(), any(Runnable.class), anyInt());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,false", "true,true", "true,false"})
+    void endPlatformRequiresArrivalAtOriginalDestination(boolean accepted, boolean redirected) {
+        Level end = prepareEndPortal(accepted, redirected);
+        player.checkBlockCollision();
+        verify(player).teleport(any(Position.class), eq(TeleportCause.END_PORTAL));
+        verify(end, times(accepted && !redirected ? 100 : 0)).setBlockAt(anyInt(), anyInt(), anyInt(), anyInt());
+        assertEquals(accepted && !redirected, player.namedTag.getBoolean("HasEnteredEnd"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void returningPlayerKeepsPlatformEvenWithoutAchievements(boolean legacyAchievement) {
+        Level origin = player.level;
+        Level end = prepareEndPortal(true, false);
+        when(player.hasAchievement("theEnd")).thenReturn(legacyAchievement);
+        player.checkBlockCollision();
+        verify(end, times(legacyAchievement ? 0 : 100)).setBlockAt(anyInt(), anyInt(), anyInt(), anyInt());
+
+        leavePortal();
+        player.level = origin;
+        player.namedTag = player.namedTag.clone();
+        when(player.hasAchievement("theEnd")).thenReturn(false);
+        when(collisions.getCollisionBlocks()).thenReturn(new Block[]{Block.get(Block.END_PORTAL)});
+        player.checkBlockCollision();
+        verify(player, times(2)).teleport(any(Position.class), eq(TeleportCause.END_PORTAL));
+        verify(end, times(legacyAchievement ? 0 : 100)).setBlockAt(anyInt(), anyInt(), anyInt(), anyInt());
+    }
+
+    private Level prepareEndPortal(boolean accepted, boolean redirected) {
+        player.namedTag = new CompoundTag();
+        Server server = player.getServer();
+        server.endEnabled = true;
+        when(player.getLevel()).thenAnswer(call -> player.level);
+        Level end = mock(Level.class);
+        when(server.getLevelByName("the_end")).thenReturn(end);
+        when(end.getProvider()).thenReturn(mock(LevelProvider.class));
+        when(end.populateChunk(anyInt(), anyInt(), eq(true))).thenReturn(true);
+        when(collisions.getCollisionBlocks()).thenReturn(new Block[]{Block.get(Block.END_PORTAL)});
+        when(player.teleport(any(Position.class), eq(TeleportCause.END_PORTAL))).thenAnswer(call -> {
+            Position destination = call.getArgument(0);
+            if (accepted) {
+                player.level = end;
+                player.x = redirected ? 500 : destination.x;
+                player.y = destination.y + 0.00001;
+                player.z = destination.z;
+            }
+            return accepted;
+        });
+        return end;
     }
 
     @ParameterizedTest
