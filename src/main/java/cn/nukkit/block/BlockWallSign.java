@@ -35,6 +35,12 @@ public class BlockWallSign extends BlockSignPost {
     }
 
     @Override
+    protected double[] getFrontNormal() {
+        BlockFace face = BlockFace.fromIndex(this.getDamage() & 0x07);
+        return new double[]{face.getXOffset(), face.getZOffset()};
+    }
+
+    @Override
     public int onUpdate(int type) {
         if (type == Level.BLOCK_UPDATE_NORMAL) {
             if (this.getDamage() >= 2 && this.getDamage() <= 5) {

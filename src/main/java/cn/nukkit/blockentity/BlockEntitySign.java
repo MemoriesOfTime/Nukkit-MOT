@@ -31,6 +31,8 @@ public class BlockEntitySign extends BlockEntitySpawnable {
 
     private String[] frontText;
     private String[] backText;
+    /** Which side is currently being edited (only meaningful for >=1.19.80). */
+    private boolean editingFront = true;
 
     public BlockEntitySign(FullChunk chunk, CompoundTag nbt) {
         super(chunk, nbt);
@@ -136,8 +138,24 @@ public class BlockEntitySign extends BlockEntitySpawnable {
         super.saveNBT();
         this.namedTag.remove("Creator");
         this.namedTag.putBoolean(TAG_LEGACY_BUG_RESOLVE, true)
-                .putByte(TAG_WAXED, 0)
+                .putByte(TAG_WAXED, isWaxed() ? 1 : 0)
                 .putLong(TAG_LOCKED_FOR_EDITING_BY, getEditorEntityRuntimeId());
+    }
+
+    public boolean isWaxed() {
+        return this.namedTag.getBoolean(TAG_WAXED);
+    }
+
+    public void setWaxed(boolean waxed) {
+        this.namedTag.putByte(TAG_WAXED, waxed ? 1 : 0);
+    }
+
+    public boolean isEditingFront() {
+        return editingFront;
+    }
+
+    public void setEditingFront(boolean editingFront) {
+        this.editingFront = editingFront;
     }
 
     @Override
@@ -162,11 +180,16 @@ public class BlockEntitySign extends BlockEntitySpawnable {
     }
 
     public boolean setText(String... lines) {
+        return setText(true, lines);
+    }
+
+    public boolean setText(boolean front, String... lines) {
+        String[] target = front ? frontText : backText;
         for (int i = 0; i < 4; i++) {
-            frontText[i] = i < lines.length && lines[i] != null ? lines[i] : "";
+            target[i] = i < lines.length && lines[i] != null ? lines[i] : "";
         }
 
-        this.namedTag.getCompound(TAG_FRONT_TEXT).putString(TAG_TEXT_BLOB, String.join("\n", frontText));
+        this.namedTag.getCompound(front ? TAG_FRONT_TEXT : TAG_BACK_TEXT).putString(TAG_TEXT_BLOB, String.join("\n", target));
         this.spawnToAll();
 
         if (this.chunk != null) {
@@ -178,6 +201,10 @@ public class BlockEntitySign extends BlockEntitySpawnable {
 
     public String[] getText() {
         return frontText;
+    }
+
+    public String[] getText(boolean front) {
+        return front ? frontText : backText;
     }
 
     public BlockColor getColor() {
@@ -234,17 +261,21 @@ public class BlockEntitySign extends BlockEntitySpawnable {
         if (!id.equals(BlockEntity.SIGN) && !id.equals(BlockEntity.HANGING_SIGN)) {
             return false;
         }
+        if (this.isWaxed()) {
+            return false;
+        }
+        final boolean front = player.protocol < ProtocolInfo.v1_19_80 || this.editingFront;
         String[] lines = new String[4];
         Arrays.fill(lines, "");
         String[] splitLines;
-        if (player.protocol >= ProtocolInfo.v1_19_80) { //1.19.80 =+ 开始支持双面文本，这里读取正面文本
-            splitLines = nbt.getCompound(TAG_FRONT_TEXT).getString(TAG_TEXT_BLOB).split("\n", 4);
+        if (player.protocol >= ProtocolInfo.v1_19_80) { //1.19.80 =+ 开始支持双面文本，按正在编辑的一面读取
+            splitLines = nbt.getCompound(front ? TAG_FRONT_TEXT : TAG_BACK_TEXT).getString(TAG_TEXT_BLOB).split("\n", 4);
         } else if (player.protocol < ProtocolInfo.v1_2_0) {
             splitLines = readLegacyLines(nbt);
         } else {
             splitLines = nbt.getString(TAG_TEXT_BLOB).split("\n", 4);
         }
-        System.arraycopy(splitLines, 0, lines, 0, splitLines.length);
+        System.arraycopy(splitLines, 0, lines, 0, Math.min(splitLines.length, 4));
 
         sanitizeText(lines);
 
@@ -263,9 +294,12 @@ public class BlockEntitySign extends BlockEntitySpawnable {
         this.server.getPluginManager().callEvent(signChangeEvent);
 
         if (!signChangeEvent.isCancelled()) {
-            this.setText(signChangeEvent.getLines());
-            //低版本任何改动都会触发updateCompoundTag，暂时不用把他设置为null
-            //this.setEditorEntityRuntimeId(null);
+            this.setText(front, signChangeEvent.getLines());
+            //低版本任何改动都会触发updateCompoundTag，所以仅 >=1.19.80 提交后才清除编辑者
+            if (player.protocol >= ProtocolInfo.v1_19_80) {
+                this.setEditorEntityRuntimeId(null);
+                this.editingFront = true;
+            }
             return true;
         }
 
@@ -291,7 +325,7 @@ public class BlockEntitySign extends BlockEntitySpawnable {
             return tag;
         }
 
-        tag.putByte(TAG_WAXED, 0)
+        tag.putByte(TAG_WAXED, isWaxed() ? 1 : 0)
                 .putLong(TAG_LOCKED_FOR_EDITING_BY, getEditorEntityRuntimeId());
 
         if (protocol >= ProtocolInfo.v1_19_80) {

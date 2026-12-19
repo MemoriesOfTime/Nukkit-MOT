@@ -243,6 +243,51 @@ public class BlockSignPost extends BlockTransparentMeta implements Faceable, Blo
 
             return true;
         }
-        return false;
+
+        return openEditor(player);
+    }
+
+    /**
+     * 再次右键告示牌时打开编辑器（仅 >=1.19.80 客户端；已涂蜡则不打开）。
+     * Re-open the sign editor on right click (>=1.19.80 clients only; waxed signs are not editable).
+     */
+    protected boolean openEditor(Player player) {
+        if (player == null || player.isSneaking() || player.protocol < ProtocolInfo.v1_19_80) {
+            return false;
+        }
+        if (!(this.level.getBlockEntity(this) instanceof BlockEntitySign sign)) {
+            return false;
+        }
+        if (sign.isWaxed()) {
+            return false;
+        }
+
+        boolean front = isFrontSide(player);
+        sign.setEditorEntityRuntimeId(player.getId());
+        sign.setEditingFront(front);
+        sign.spawnTo(player);
+
+        OpenSignPacket packet = new OpenSignPacket();
+        packet.setPosition(this.asBlockVector3());
+        packet.setFrontSide(front);
+        player.dataPacket(packet);
+        return true;
+    }
+
+    /**
+     * 告示牌正面朝向的水平法线 (x, z)。
+     * Horizontal normal (x, z) of the sign's front face.
+     */
+    protected double[] getFrontNormal() {
+        // 站立式：meta 0-15 对应 22.5° 步进，0 = +Z
+        double angle = Math.toRadians((this.getDamage() & 0x0f) * 22.5);
+        return new double[]{-Math.sin(angle), Math.cos(angle)};
+    }
+
+    protected boolean isFrontSide(Player player) {
+        double[] n = getFrontNormal();
+        double dx = player.x - (this.x + 0.5);
+        double dz = player.z - (this.z + 0.5);
+        return n[0] * dx + n[1] * dz > 0;
     }
 }

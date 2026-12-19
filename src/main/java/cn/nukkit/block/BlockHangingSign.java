@@ -164,6 +164,16 @@ public abstract class BlockHangingSign extends BlockSignPost {
     }
 
     @Override
+    protected double[] getFrontNormal() {
+        if (isAttached()) {
+            double angle = Math.toRadians(getAttachedDirection() * 22.5);
+            return new double[]{-Math.sin(angle), Math.cos(angle)};
+        }
+        BlockFace face = getBlockFace();
+        return new double[]{face.getXOffset(), face.getZOffset()};
+    }
+
+    @Override
     public BlockFace getBlockFace() {
         return BlockFace.fromIndex(getFacingDirection());
     }
