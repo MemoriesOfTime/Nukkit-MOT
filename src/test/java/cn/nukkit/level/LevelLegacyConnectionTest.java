@@ -63,6 +63,7 @@ class LevelLegacyConnectionTest {
         // faces east (meta=3), so its panel axis is north-south
         chunk.setBlockAtLayer(FENCE_LOCAL_X, Y, FENCE_LOCAL_Z, 0, BlockID.FENCE, 0);
         chunk.setBlockAtLayer(FENCE_LOCAL_X, Y, FENCE_LOCAL_Z + 1, 0, BlockID.FENCE_GATE_OAK, 3);
+        chunk.setPopulated();
         chunk.setNeedsLegacyConnectionFix(true);
 
         Assertions.assertEquals(BlockID.FENCE, chunk.getBlockId(FENCE_LOCAL_X, Y, FENCE_LOCAL_Z));
@@ -117,6 +118,7 @@ class LevelLegacyConnectionTest {
         Assertions.assertEquals(BlockFence.FLAG_CONNECTION_SOUTH,
                 chunk.getBlockData(FENCE_LOCAL_X, Y, FENCE_LOCAL_Z) & BlockFence.CONNECTION_FLAGS,
                 "write-back must land in the chunk");
+        Assertions.assertFalse(chunk.isStructureProtected(), "rebuilding connections is a terrain update");
         Assertions.assertFalse(chunk.isNeedsLegacyConnectionFix(), "flag clears after a successful scan");
     }
 

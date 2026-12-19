@@ -7,6 +7,7 @@ import cn.nukkit.Server;
 import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.level.DimensionData;
 import cn.nukkit.level.Level;
+import cn.nukkit.level.PlayerChunkTransfer;
 import cn.nukkit.level.PlayerSubChunkRequestState;
 import cn.nukkit.level.format.ChunkSection;
 import cn.nukkit.level.format.generic.BaseChunk;
@@ -67,6 +68,7 @@ import java.util.function.Consumer;
 public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkRequestPacket> {
 
     public static final SubChunkRequestProcessor INSTANCE = new SubChunkRequestProcessor();
+    private static final short[] EMPTY_HEIGHT_MAP = new short[256];
 
     // 单个响应包的序列化字节预算，超出拆分为多个包（条目自描述，分批应答合法）
     // Serialization byte budget per response packet; larger responses split into multiple
@@ -108,6 +110,11 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
             return;
         }
         PlayerSubChunkRequestState.dedupeRequestOffsets(pk);
+        // 只有客户端请求能确认列头，服务端排队的补发不能触发下一次补发。
+        // Only incoming requests confirm a shell. Deferred server fills must not trigger another fill.
+        if (state.hasPullChunks()) {
+            player.onClientSubChunkRequest(pk.dimension, pk.subChunkPosition, subChunkRequestOffsets(pk));
+        }
         int tick = player.getServer().getTick();
         if (state.hasDeferred() || state.hasCompletions() || state.responseBytesExceeded(tick)
                 || state.remainingEntryBudget(tick, subChunkEntriesPerTickBudget(player)) <= 0
@@ -359,7 +366,7 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
         Player player = playerHandle.player;
         DimensionData dimensionData = level.getDimensionData();
         int minSectionY = dimensionData.getMinSectionY();
-        int maxSectionIndex = (dimensionData.getHeight() >> 4) - 1;
+        int minIndex = DimensionData.networkMinSectionY(dimensionData) - minSectionY;
         GameVersion gameVersion = playerHandle.getGameVersion();
         boolean antiXray = level.antiXrayEnabled();
 
@@ -371,7 +378,7 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
             int chunkZ = pk.subChunkPosition.z + offset.z;
             int subIndex = pk.subChunkPosition.y + offset.y - minSectionY;
 
-            if (subIndex < 0 || subIndex > maxSectionIndex) {
+            if (subIndex < minIndex || subIndex >= minIndex + (dimensionData.getHeight() >> 4)) {
                 data[i] = SubChunkOffsetData.cheap(offset, subIndex, SubChunkRequestResult.INDEX_OUT_OF_BOUNDS);
                 continue;
             }
@@ -383,7 +390,11 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
             BaseFullChunk chunk = inView && issued
                     ? level.getChunkIfLoaded(chunkX, chunkZ) : null;
             if (!(chunk instanceof BaseChunk baseChunk)) {
-                data[i] = SubChunkOffsetData.cheap(offset, subIndex, SubChunkRequestResult.CHUNK_NOT_FOUND);
+                // 临时空列也会触发拉取，回应失败会让客户端反复重试且保留旧碰撞。
+                // A temporary empty shell also triggers pulls. Failure makes the client retry and retain collisions.
+                data[i] = !inView && player.needsPullChunkReplacement(chunkHash) && PlayerChunkTransfer.clearsOverlappingColumns(gameVersion)
+                        ? SubChunkOffsetData.allAir(offset, subIndex, EMPTY_HEIGHT_MAP)
+                        : SubChunkOffsetData.cheap(offset, subIndex, SubChunkRequestResult.CHUNK_NOT_FOUND);
                 continue;
             }
             short[] heights = chunk.getHeightMapArray().clone();
@@ -614,7 +625,9 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
                             && packet.centerPosition.z == answer.request.subChunkPosition.z
                             && (sentEntry.result == SubChunkRequestResult.SUCCESS || sentEntry.result == SubChunkRequestResult.SUCCESS_ALL_AIR);
                     if (accepted && successful[i] && unchanged) {
-                        state.completeOutstandingOffsets(column, 1, sectionY);
+                        if (state.hasPullChunk(column) || sentEntry.result == SubChunkRequestResult.SUCCESS && player.usedChunks.containsKey(column)) {
+                            state.completeOutstandingOffsets(column, 1, sectionY);
+                        }
                         delivered[index] = true;
                     } else {
                         releaseUndelivered(state, answer, sourceLevel, offset);
@@ -738,8 +751,8 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
         int sectionY = answer.request.subChunkPosition.y + offset.y;
         DimensionData dimension = level.getDimensionData();
         // Invalid vertical probes have no terrain obligation; only valid sections retain missing markers.
-        if (dimension != null && sectionY >= dimension.getMinSectionY()
-                && sectionY < dimension.getMinSectionY() + (dimension.getHeight() >> 4)) {
+        if (dimension != null && sectionY >= DimensionData.networkMinSectionY(dimension)
+                && sectionY < DimensionData.networkMinSectionY(dimension) + (dimension.getHeight() >> 4)) {
             state.releaseOutstandingOffsets(columnHashOf(answer.request, offset), 1, sectionY);
         } else {
             state.releaseOutstandingOffsets(columnHashOf(answer.request, offset), 1);

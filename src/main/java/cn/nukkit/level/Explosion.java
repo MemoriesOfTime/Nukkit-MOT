@@ -2,6 +2,7 @@ package cn.nukkit.level;
 
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
+import cn.nukkit.block.BlockLayer;
 import cn.nukkit.block.BlockTNT;
 import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.blockentity.BlockEntityShulkerBox;
@@ -11,8 +12,11 @@ import cn.nukkit.entity.item.EntityItem;
 import cn.nukkit.entity.item.EntityXPOrb;
 import cn.nukkit.event.block.BlockExplodeEvent;
 import cn.nukkit.event.block.BlockUpdateEvent;
-import cn.nukkit.event.entity.*;
+import cn.nukkit.event.entity.EntityDamageByBlockEvent;
+import cn.nukkit.event.entity.EntityDamageByEntityEvent;
+import cn.nukkit.event.entity.EntityDamageEvent;
 import cn.nukkit.event.entity.EntityDamageEvent.DamageCause;
+import cn.nukkit.event.entity.EntityExplodeEvent;
 import cn.nukkit.inventory.InventoryHolder;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemBlock;
@@ -26,7 +30,10 @@ import cn.nukkit.utils.Hash;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 
 public class Explosion {
@@ -145,7 +152,7 @@ public class Explosion {
             Entity entity = entitySource.entity();
             if (entity instanceof EntityExplosive) {
                 int blockLayer0 = level.getBlockIdAt(entity.getFloorX(), entity.getFloorY(), entity.getFloorZ());
-                int blockLayer1 = level.getBlockIdAt(entity.getFloorX(), entity.getFloorY(), entity.getFloorZ(), 1);
+                int blockLayer1 = level.getBlockIdAt(entity.getFloorX(), entity.getFloorY(), entity.getFloorZ(), BlockLayer.WATERLOGGED);
                 if (Block.isWater(blockLayer0) || Block.isWater(blockLayer1)) {
                     this.doesDamage = false;
                     return true;
@@ -211,7 +218,7 @@ public class Explosion {
                             } else {
                                 Block block = this.level.getBlock(vBlock);
                                 if (!block.isAir()) {
-                                    Block layer1 = block.getLevelBlockAtLayer(1);
+                                    Block layer1 = block.getLevelBlock(BlockLayer.WATERLOGGED);
                                     double resistance = Math.max(block.getResistance(), layer1.getResistance());
                                     blastForce -= (resistance / 5 + 0.3d) * STEP_LEN;
                                     if (blastForce > 0) {
@@ -364,7 +371,7 @@ public class Explosion {
                     long index = Hash.hashBlock(sideBlock.getFloorX(), sideBlock.getFloorY(), sideBlock.getFloorZ());
                     if (!this.affectedBlocks.contains(sideBlock) && (updateBlocks == null || !updateBlocks.contains(index))) {
                         this.processBlockUpdate(sideBlock);
-                        Block layer1 = this.level.getBlock(sideBlock, 1);
+                        Block layer1 = this.level.getBlock(sideBlock, BlockLayer.WATERLOGGED);
                         if (!layer1.isAir()) {
                             this.processBlockUpdate(layer1);
                         }

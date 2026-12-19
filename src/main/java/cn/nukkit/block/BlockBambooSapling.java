@@ -76,7 +76,7 @@ public class BlockBambooSapling extends BlockFlowable {
             return false;
         }
 
-        if (this.getLevelBlock() instanceof BlockLiquid || this.getLevelBlockAtLayer(1) instanceof BlockLiquid) {
+        if (this.getLevelBlock() instanceof BlockLiquid || this.getLevelBlock(BlockLayer.WATERLOGGED) instanceof BlockLiquid) {
             return false;
         }
 

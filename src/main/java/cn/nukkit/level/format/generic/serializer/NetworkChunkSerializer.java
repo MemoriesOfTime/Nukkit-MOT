@@ -143,7 +143,7 @@ public class NetworkChunkSerializer {
                     }
                     stream.put(PAD_256);
                 }
-                stream.put(chunk.getBiomeIdArray());
+                write2DBiomes(stream, chunk);
             }
             int borderStart = stream.getCount();
             chunk.writeBorderBlocks(stream);
@@ -231,6 +231,27 @@ public class NetworkChunkSerializer {
 
         chunkData.setChunkSections(writtenSections);
         return biomePalettes;
+    }
+
+    public static byte[] serializePullPayload(BaseChunk chunk, GameVersion version, int sections) {
+        BinaryStream stream = new BinaryStream();
+        write3DBiomes(stream, chunk, version, sections);
+        chunk.writeBorderBlocks(stream);
+        return stream.getBuffer();
+    }
+
+    private static void write2DBiomes(BinaryStream stream, BaseFullChunk chunk) {
+        if (!chunk.has3dBiomes()) {
+            stream.put(chunk.getBiomeIdArray());
+            return;
+        }
+        // 三维群系区块不维护二维数组。旧协议按 Z 行、X 列写入每列的群系。
+        // 3D chunks do not maintain a 2D array. Legacy columns use X as the fast axis.
+        for (int z = 0; z < 16; z++) {
+            for (int x = 0; x < 16; x++) {
+                stream.putByte(chunk.getBiomeId(x, z));
+            }
+        }
     }
 
     private static void write3DBiomes(BinaryStream stream, BaseFullChunk chunk, GameVersion protocolId, int maxDimensionSections) {

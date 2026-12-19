@@ -7,10 +7,10 @@ import cn.nukkit.entity.passive.EntityVillager;
 import cn.nukkit.level.ChunkManager;
 import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.format.FullChunk;
-import cn.nukkit.level.generator.Generator;
 import cn.nukkit.level.generator.block.BlockTypes;
 import cn.nukkit.level.generator.loot.IglooChest;
 import cn.nukkit.level.generator.populator.type.Populator;
+import cn.nukkit.level.generator.structure.data.JigsawTemplates;
 import cn.nukkit.level.generator.task.ActorSpawnTask;
 import cn.nukkit.level.generator.task.LootSpawnTask;
 import cn.nukkit.level.generator.template.ReadOnlyLegacyStructureTemplate;
@@ -26,11 +26,11 @@ import cn.nukkit.plugin.InternalPlugin;
 import java.util.function.Consumer;
 
 public class PopulatorIgloo extends Populator {
-    protected static final ReadableStructureTemplate IGLOO = new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/igloo/igloo_top_no_trapdoor.nbt"));
-    protected static final ReadableStructureTemplate IGLOO_WITH_TRAPDOOR = new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/igloo/igloo_top_trapdoor.nbt"));
+    protected static final ReadableStructureTemplate IGLOO = new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("igloo/top_no_trapdoor"));
+    protected static final ReadableStructureTemplate IGLOO_WITH_TRAPDOOR = new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("igloo/top_trapdoor"));
 
-    protected static final ReadableStructureTemplate LADDER = new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/igloo/igloo_middle.nbt"));
-    protected static final ReadableStructureTemplate LABORATORY = new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/igloo/igloo_bottom.nbt"));
+    protected static final ReadableStructureTemplate LADDER = new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("igloo/middle"));
+    protected static final ReadableStructureTemplate LABORATORY = new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("igloo/bottom"));
 
     protected static final StructurePlaceSettings SETTINGS_LADDER = new StructurePlaceSettings().setIgnoreAir(true);
 

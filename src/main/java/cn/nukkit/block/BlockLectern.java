@@ -1,5 +1,6 @@
 package cn.nukkit.block;
 
+import cn.nukkit.GameVersion;
 import cn.nukkit.Player;
 import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.blockentity.BlockEntityLectern;
@@ -36,6 +37,11 @@ public class BlockLectern extends BlockTransparentMeta implements Faceable, Bloc
     @Override
     public int getId() {
         return LECTERN;
+    }
+
+    @Override
+    public boolean isStateSupportedOn(GameVersion version) {
+        return version.getProtocol() >= ProtocolInfo.v1_10_0;
     }
 
     @NotNull

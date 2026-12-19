@@ -9,7 +9,7 @@ public class DungeonChest extends RandomizableContainer {
     private static final DungeonChest INSTANCE = new DungeonChest();
 
     private DungeonChest() {
-        super(Maps.newHashMap(), InventoryType.CHEST.getDefaultSize());
+        super(Maps.newLinkedHashMap(), InventoryType.CHEST.getDefaultSize());
 
         final PoolBuilder pool1 = new PoolBuilder()
             .register(new ItemEntry(Item.SADDLE, 20))

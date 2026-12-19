@@ -17,6 +17,7 @@ import cn.nukkit.level.GameRule;
 import cn.nukkit.level.GlobalBlockPalette;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.particle.DestroyBlockParticle;
 import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.Vector3;
@@ -221,14 +222,14 @@ public class EntityFallingBlock extends Entity {
                         EntityBlockChangeEvent event = new EntityBlockChangeEvent(this, landingBlock, Block.get(Block.SNOW_LAYER, 0x7));
                         this.server.getPluginManager().callEvent(event);
                         if (!event.isCancelled()) {
-                            this.level.setBlock(landingBlock, event.getTo(), true);
+                            settleBlock(landingBlock, event.getTo());
                             Vector3 abovePos = landingBlock.up();
                             Block aboveBlock = this.level.getBlock(abovePos);
                             if (aboveBlock.getId() == Block.AIR) {
                                 EntityBlockChangeEvent event2 = new EntityBlockChangeEvent(this, aboveBlock, Block.get(Block.SNOW_LAYER, mergedHeight - 9)); // -8-1
                                 this.server.getPluginManager().callEvent(event2);
                                 if (!event2.isCancelled()) {
-                                    this.level.setBlock(abovePos, event2.getTo(), true);
+                                    settleBlock(abovePos, event2.getTo());
                                 }
                             }
                         }
@@ -236,7 +237,7 @@ public class EntityFallingBlock extends Entity {
                         EntityBlockChangeEvent event = new EntityBlockChangeEvent(this, landingBlock, Block.get(Block.SNOW_LAYER, mergedHeight - 1));
                         this.server.getPluginManager().callEvent(event);
                         if (!event.isCancelled()) {
-                            this.level.setBlock(landingBlock, event.getTo(), true);
+                            settleBlock(landingBlock, event.getTo());
                         }
                     }
                 } else if (shouldDropOnLanding(landingBlock, this.getBlock())) {
@@ -254,7 +255,7 @@ public class EntityFallingBlock extends Entity {
                                 this.level.dropItem(this, settledBlock.toItem());
                             }
                         } else {
-                            this.level.setBlock(landingBlock, settledBlock, true, true);
+                            settleBlock(landingBlock, settledBlock);
                             this.level.scheduleUpdate(this.level.getBlock(landingBlock), 1);
                         }
 
@@ -283,6 +284,10 @@ public class EntityFallingBlock extends Entity {
         }
 
         return hasUpdate || !this.onGround || Math.abs(motionX) > 0.00001 || Math.abs(motionY) > 0.00001 || Math.abs(motionZ) > 0.00001;
+    }
+
+    private void settleBlock(Vector3 position, Block block) {
+        BaseFullChunk.runNaturalUpdate(() -> this.level.setBlock(position, block, true, true));
     }
 
     public int getBlock() {

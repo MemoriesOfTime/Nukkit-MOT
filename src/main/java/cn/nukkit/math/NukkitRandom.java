@@ -2,6 +2,7 @@ package cn.nukkit.math;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.List;
 import java.util.zip.CRC32;
 
 /**
@@ -22,6 +23,18 @@ public class NukkitRandom {
         this.setSeed(seeds);
     }
 
+    /**
+     * 用 {@code seed} 播种；{@code -1} 也按普通种子处理，避免触发构造器的“取当前时间”语义。
+     * <p>
+     * Seeds a random with {@code seed}; {@code -1} is treated as a plain seed instead of triggering
+     * the constructor's "current time" behaviour.
+     */
+    public static NukkitRandom seeded(long seed) {
+        NukkitRandom random = new NukkitRandom(0L);
+        random.setSeed(seed);
+        return random;
+    }
+
     public void setSeed(long seeds) {
         CRC32 crc32 = new CRC32();
         ByteBuffer buffer = ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN);
@@ -32,6 +45,13 @@ public class NukkitRandom {
 
     public final long getSeed() {
         return seed;
+    }
+
+    /** 恢复已消费过随机数的状态，避免 setSeed 再次计算 CRC。<p>Restore a stream without hashing its state again. */
+    public static NukkitRandom fromState(long state) {
+        NukkitRandom random = new NukkitRandom(0L);
+        random.seed = state;
+        return random;
     }
 
     public int nextSignedInt() {
@@ -78,5 +98,19 @@ public class NukkitRandom {
 
     public int nextBoundedInt(int bound) {
         return bound == 0 ? 0 : this.nextInt() % bound;
+    }
+
+    /**
+     * Fisher-Yates 洗牌，随机源固定时结果可复现。
+     * <p>
+     * Fisher-Yates shuffle, reproducible for a fixed random source.
+     */
+    public <T> void shuffle(List<T> list) {
+        for (int i = list.size() - 1; i > 0; i--) {
+            int j = this.nextBoundedInt(i + 1);
+            T value = list.get(i);
+            list.set(i, list.get(j));
+            list.set(j, value);
+        }
     }
 }

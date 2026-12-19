@@ -1,16 +1,13 @@
 package cn.nukkit.level.format.generic;
 
+import cn.nukkit.Player;
 import cn.nukkit.entity.Entity;
+import cn.nukkit.entity.EntityRideable;
+import cn.nukkit.level.format.EntityPresenceIndex;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap;
 
-import java.util.AbstractCollection;
-import java.util.AbstractMap;
-import java.util.AbstractSet;
-import java.util.Collection;
-import java.util.Iterator;
-import java.util.Map;
-import java.util.Set;
+import java.util.*;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -18,49 +15,171 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * Typed presence cache over a chunk's existing entity map. Membership mutations invalidate the
  * cache, including the public Map API and mutable views. Iteration remains the backing map's
- * weakly consistent order; neither a second entity map nor a reordered typed snapshot is kept.
+ * weakly consistent order. The player target snapshot retains that exact backing-map order
+ * and is invalidated even by non-player writes that can rehash the backing map.
  */
-final class PickupEntityIndex extends AbstractMap<Long, Entity> implements ConcurrentMap<Long, Entity> {
+final class PickupEntityIndex extends AbstractMap<Long, Entity> implements ConcurrentMap<Long, Entity>, EntityPresenceIndex {
+    private static final int KIND_ITEM = 1;
+    private static final int KIND_PICKUP_OTHER = 2;
+    private static final int KIND_ANY_PICKUP = KIND_ITEM | KIND_PICKUP_OTHER;
+    private static final int KIND_RIDEABLE = 4;
+    private static final int KIND_ANY = 8;
+    private static final int ALL_KINDS = KIND_ANY_PICKUP | KIND_RIDEABLE | KIND_ANY;
+
     private final Long2ObjectNonBlockingMap<Entity> backing;
-    private final AtomicLong revision = new AtomicLong();
+    private final AtomicLong delegatedRevision;
+    private final boolean cacheable;
+    private final Long2ObjectNonBlockingMap<Entity>.ValueIndex rideables;
     private final AtomicInteger writers = new AtomicInteger();
     private record Presence(long revision, int kinds) { }
 
-    private volatile Presence cached = new Presence(-1, 0);
+    private volatile Presence cached;
+    private record Players(long revision, List<Player> values) { }
+    private volatile Players cachedPlayers;
+    private volatile Collection<Entity> valuesView;
+    private volatile Set<Long> keySetView;
+    private volatile Set<Entry<Long, Entity>> entrySetView;
 
     PickupEntityIndex(Long2ObjectNonBlockingMap<Entity> backing) {
         this.backing = backing;
+        if (backing.getClass() == Long2ObjectNonBlockingMap.class) {
+            this.cacheable = backing.trackModifications();
+            this.delegatedRevision = null;
+        } else {
+            // 子类可能委托给其他存储，只能检测经本视图的写入，不能跨查询复用缓存。
+            this.cacheable = false;
+            this.delegatedRevision = new AtomicLong(1);
+        }
+        this.rideables = cacheable ? backing.new ValueIndex(EntityRideable.class) : null;
     }
 
     Long2ObjectNonBlockingMap<Entity> backing() {
         return backing;
     }
 
-    boolean hasPickupEntities(boolean itemsOnly) {
-        long stamp = revision.get();
-        if (writers.get() != 0) return true;
+    private long stableVersion() {
+        if (writers.get() != 0) return 0;
+        return delegatedRevision == null ? backing.getModificationVersion() : delegatedRevision.get();
+    }
+
+    @Override
+    public List<Player> playersInIterationOrder() {
+        Players players = cachedPlayers;
+        long stamp = stableVersion();
+        if (stamp == 0) return null;
+        if (players != null && players.revision == stamp) return players.values;
+        ArrayList<Player> found = null;
+        for (Entity entity : backing.values()) {
+            if (entity instanceof Player player) {
+                if (found == null) found = new ArrayList<>();
+                found.add(player);
+            }
+        }
+        List<Player> values = found == null ? List.of() : List.copyOf(found);
+        if (!cacheable) return stableVersion() == stamp ? values : null;
+        Players snapshot = new Players(stamp, values);
+        cachedPlayers = snapshot;
+        if (stableVersion() != stamp) {
+            if (cachedPlayers == snapshot) cachedPlayers = null;
+            return null;
+        }
+        return values;
+    }
+
+    @Override
+    public boolean hasAnyEntities() {
+        return hasKind(KIND_ANY);
+    }
+
+    @Override
+    public boolean hasPickupEntities(boolean itemsOnly) {
+        return hasKind(itemsOnly ? KIND_ITEM : KIND_ANY_PICKUP);
+    }
+
+    @Override
+    public boolean hasRideableEntities() {
+        return hasKind(KIND_RIDEABLE);
+    }
+
+    void scheduleUpdates() {
+        if (!hasAnyEntities()) return;
+        if (delegatedRevision == null) {
+            backing.values().forEach(Entity::scheduleUpdate);
+        } else {
+            for (Entity entity : backing.values()) entity.scheduleUpdate();
+        }
+    }
+
+    Iterator<Entity> readOnlyNativeIterator() {
+        if (delegatedRevision != null) return null;
         Presence present = cached;
-        if (present.revision == stamp) return (present.kinds & (itemsOnly ? 1 : 3)) != 0;
+        long stamp = backing.getModificationVersion();
+        if (present != null && present.kinds == 0 && present.revision == stamp) return Collections.emptyIterator();
+        Iterator<Entity> entities = backing.readOnlyValueIterator();
+        if (!entities.hasNext() && cacheable && stamp != 0 && stableVersion() == stamp) {
+            cached = new Presence(stamp, 0);
+        }
+        return entities;
+    }
+
+    Iterator<Entity> rideableCandidates() {
+        return rideables == null ? values().iterator() : rideables.candidates();
+    }
+
+    private boolean hasKind(int mask) {
+        Presence present = cached;
+        long stamp = stableVersion();
+        if (stamp == 0) return true;
+        if (present != null && present.revision == stamp) return (present.kinds & mask) != 0;
+        // 并发写入时计数可能滞后，非零可跳过分类，零仍需核对实际内容。
+        if (mask == KIND_ANY && !backing.isEmpty()) return true;
         int kinds = 0;
         for (Entity entity : backing.values()) {
-            if (FullChunk.isPickupEntity(entity, true)) kinds |= 1;
-            else if (FullChunk.isPickupEntity(entity, false)) kinds |= 2;
-            if (kinds == 3) break;
+            kinds |= KIND_ANY;
+            if (FullChunk.isPickupEntity(entity, true)) kinds |= KIND_ITEM;
+            else if (FullChunk.isPickupEntity(entity, false)) kinds |= KIND_PICKUP_OTHER;
+            if (entity instanceof EntityRideable) kinds |= KIND_RIDEABLE;
+            if (kinds == ALL_KINDS) break;
         }
         // A concurrent insertion may have been missed by the weakly consistent iterator.
         // In-flight/changing membership means "possibly present", never a false empty result.
-        if (writers.get() != 0 || revision.get() != stamp) return true;
-        cached = new Presence(stamp, kinds);
-        return (kinds & (itemsOnly ? 1 : 3)) != 0;
+        if (stableVersion() != stamp) return true;
+        if (cacheable) cached = new Presence(stamp, kinds);
+        return (kinds & mask) != 0;
     }
 
     private void beginWrite() {
-        writers.incrementAndGet();
+        // 原生映射已经跟踪单次写入，包括直接修改底层映射的情况。
+        if (delegatedRevision != null) writers.incrementAndGet();
     }
 
     private void endWrite() {
-        revision.incrementAndGet();
-        writers.decrementAndGet();
+        if (delegatedRevision != null) {
+            delegatedRevision.incrementAndGet();
+            writers.decrementAndGet();
+        }
+        // Release snapshots holding departing players even if nobody searches this chunk again.
+        Players players = cachedPlayers;
+        if (players != null && !players.values.isEmpty()) cachedPlayers = null;
+    }
+
+    void addEntity(Entity entity) {
+        long id = entity.getId();
+        if (delegatedRevision != null) {
+            put(id, entity);
+            return;
+        }
+        try { backing.put(id, entity); }
+        finally { endWrite(); }
+    }
+
+    void removeEntity(long id) {
+        if (delegatedRevision != null) {
+            remove(id);
+            return;
+        }
+        try { backing.remove(id); }
+        finally { endWrite(); }
     }
 
     @Override
@@ -94,9 +213,14 @@ final class PickupEntityIndex extends AbstractMap<Long, Entity> implements Concu
 
     @Override
     public void putAll(Map<? extends Long, ? extends Entity> map) {
-        beginWrite();
+        // 遍历来源映射时插件可能重入，此时底层尚未开始单次写入。
+        // Source iteration may call back into the index between individual native writes.
+        writers.incrementAndGet();
         try { backing.putAll(map); }
-        finally { endWrite(); }
+        finally {
+            if (delegatedRevision == null) writers.decrementAndGet();
+            endWrite();
+        }
     }
 
     @Override
@@ -148,28 +272,46 @@ final class PickupEntityIndex extends AbstractMap<Long, Entity> implements Concu
 
     @Override
     public Collection<Entity> values() {
-        return new AbstractCollection<>() {
+        Collection<Entity> view = this.valuesView;
+        if (view != null) {
+            return view;
+        }
+        return this.valuesView = new AbstractCollection<>() {
             @Override public int size() { return backing.size(); }
             @Override public boolean contains(Object value) { return backing.containsValue(value); }
             @Override public void clear() { PickupEntityIndex.this.clear(); }
-            @Override public Iterator<Entity> iterator() { return trackedIterator(backing.values().iterator()); }
+            @Override public Iterator<Entity> iterator() {
+                if (!hasAnyEntities()) return Collections.emptyIterator();
+                return trackedIterator(backing.values().iterator());
+            }
         };
     }
 
     @Override
     public Set<Long> keySet() {
-        return new AbstractSet<>() {
+        Set<Long> view = this.keySetView;
+        if (view != null) {
+            return view;
+        }
+        return this.keySetView = new AbstractSet<>() {
             @Override public int size() { return backing.size(); }
             @Override public boolean contains(Object key) { return backing.containsKey(key); }
             @Override public void clear() { PickupEntityIndex.this.clear(); }
             @Override public boolean remove(Object key) { return PickupEntityIndex.this.remove(key) != null; }
-            @Override public Iterator<Long> iterator() { return trackedIterator(backing.keySet().iterator()); }
+            @Override public Iterator<Long> iterator() {
+                if (!hasAnyEntities()) return Collections.emptyIterator();
+                return trackedIterator(backing.keySet().iterator());
+            }
         };
     }
 
     @Override
     public Set<Entry<Long, Entity>> entrySet() {
-        return new AbstractSet<>() {
+        Set<Entry<Long, Entity>> view = this.entrySetView;
+        if (view != null) {
+            return view;
+        }
+        return this.entrySetView = new AbstractSet<>() {
             @Override public int size() { return backing.size(); }
             @Override public void clear() { PickupEntityIndex.this.clear(); }
             @Override public boolean contains(Object object) { return backing.entrySet().contains(object); }
@@ -178,6 +320,7 @@ final class PickupEntityIndex extends AbstractMap<Long, Entity> implements Concu
                         && PickupEntityIndex.this.remove(entry.getKey(), entry.getValue());
             }
             @Override public Iterator<Entry<Long, Entity>> iterator() {
+                if (!hasAnyEntities()) return Collections.emptyIterator();
                 Iterator<Entry<Long, Entity>> iterator = trackedIterator(backing.entrySet().iterator());
                 return new Iterator<>() {
                     @Override public boolean hasNext() { return iterator.hasNext(); }
