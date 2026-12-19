@@ -8,12 +8,12 @@ import cn.nukkit.event.inventory.InventoryTransactionEvent;
 import cn.nukkit.inventory.Inventory;
 import cn.nukkit.inventory.PlayerInventory;
 import cn.nukkit.inventory.ShulkerBoxInventory;
-import cn.nukkit.inventory.transaction.action.InventoryAction;
-import cn.nukkit.inventory.transaction.action.SlotChangeAction;
+import cn.nukkit.inventory.transaction.action.*;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemDye;
 import cn.nukkit.item.enchantment.Enchantment;
 import cn.nukkit.network.protocol.ProtocolInfo;
+import cn.nukkit.network.protocol.types.NetworkInventoryAction;
 
 import java.util.*;
 import java.util.regex.Pattern;
@@ -152,24 +152,110 @@ public class InventoryTransaction {
      * Replaces every executable occurrence of a pre-event workstation output.
      * Events are fired after the network action list is built, so changing only
      * the event item would otherwise leave the old clone to be delivered.
+     * <p>
+     * Handles exact delivery, split delivery across multiple destination slots,
+     * and safe merges into stack-compatible slots. When an event-modified output
+     * cannot merge safely into an existing stack or cannot be accounted for
+     * unambiguously across delivery actions, leaves all actions untouched and
+     * returns {@code null} so the caller rejects and resynchronizes the client.
      *
-     * @return a detached authoritative output, or {@code null} for an invalid event output
+     * @return a detached authoritative output, or {@code null} when the event
+     *         output is invalid or cannot be applied safely
      */
     protected final Item applyEventOutputToActions(Item originalOutput, Item eventOutput) {
-        if (originalOutput == null || eventOutput == null || eventOutput.isNull()) {
+        if (originalOutput == null || originalOutput.isNull()
+                || eventOutput == null || eventOutput.isNull()) {
+            return null;
+        }
+        Item authoritativeOutput = eventOutput.clone();
+        int eventCount = authoritativeOutput.getCount();
+        // 同一格的动作可能已合并。跨堆批次即使未经插件修改，也要逐格检查。
+        // Actions for one slot can coalesce. Check every destination for batches larger than one stack.
+        if (eventCount <= authoritativeOutput.getMaxStackSize() && authoritativeOutput.equalsExact(originalOutput)) {
+            return authoritativeOutput;
+        }
+
+        int originalCount = originalOutput.getCount();
+        boolean countChanged = eventCount != originalCount;
+
+        List<InventoryAction> outputSources = new ArrayList<>();
+        List<InventoryAction> deliveryActions = new ArrayList<>();
+        List<Item> deliveryTargets = new ArrayList<>();
+        int deliveredUnits = 0;
+
+        for (InventoryAction action : this.actions) {
+            if (isOutputSourceAction(action, originalOutput)) {
+                outputSources.add(action);
+                continue;
+            }
+            if (!(action instanceof SlotChangeAction || action instanceof DropItemAction)) {
+                continue;
+            }
+            Item target = action.getTargetItem();
+            if (target == null || target.isNull() || !target.equals(originalOutput, true, true)) {
+                continue;
+            }
+            Item source = action.getSourceItem();
+            boolean sourceMatchesOriginal = source != null && !source.isNull()
+                    && source.equals(originalOutput, true, true);
+            int existing = sourceMatchesOriginal ? source.getCount() : 0;
+            int delta = target.getCount() - existing;
+            if (delta <= 0) {
+                continue;
+            }
+            if (sourceMatchesOriginal && !source.equals(authoritativeOutput, true, true)) {
+                return null;
+            }
+            int added = countChanged ? eventCount : delta;
+            if (added > authoritativeOutput.getMaxStackSize() - existing) {
+                return null;
+            }
+            Item rewrittenTarget = authoritativeOutput.clone();
+            rewrittenTarget.setCount(existing + added);
+            deliveryActions.add(action);
+            deliveryTargets.add(rewrittenTarget);
+            deliveredUnits += delta;
+        }
+
+        if (countChanged && deliveryActions.size() != 1) {
+            return null;
+        }
+        if (deliveredUnits != originalCount) {
             return null;
         }
 
-        Item authoritativeOutput = eventOutput.clone();
-        for (InventoryAction action : this.actions) {
-            if (action.getSourceItem().equalsExact(originalOutput)) {
-                action.setSourceItem(authoritativeOutput.clone());
-            }
-            if (action.getTargetItem().equalsExact(originalOutput)) {
-                action.setTargetItem(authoritativeOutput.clone());
-            }
+        for (InventoryAction sourceAction : outputSources) {
+            sourceAction.setSourceItem(authoritativeOutput.clone());
+        }
+        for (int i = 0; i < deliveryActions.size(); i++) {
+            deliveryActions.get(i).setTargetItem(deliveryTargets.get(i));
         }
         return authoritativeOutput;
+    }
+
+    private static boolean isOutputSourceAction(InventoryAction action, Item originalOutput) {
+        Item source = action.getSourceItem();
+        if (source == null || source.isNull() || !source.equalsExact(originalOutput)) {
+            return false;
+        }
+        if (action instanceof CraftingTakeResultAction) {
+            return true;
+        }
+        if (action instanceof RepairItemAction repairAction) {
+            return repairAction.getType() == NetworkInventoryAction.SOURCE_TYPE_ANVIL_RESULT;
+        }
+        if (action instanceof GrindstoneItemAction grindstoneAction) {
+            return grindstoneAction.getType() == NetworkInventoryAction.SOURCE_TYPE_ANVIL_RESULT;
+        }
+        if (action instanceof EnchantingAction enchantingAction) {
+            return enchantingAction.getType() == NetworkInventoryAction.SOURCE_TYPE_ENCHANT_OUTPUT;
+        }
+        if (action instanceof SmithingItemAction smithingAction) {
+            return smithingAction.getType() == 2;
+        }
+        return action instanceof CreativeInventoryAction creativeAction
+                && creativeAction.getActionType() == CreativeInventoryAction.TYPE_CREATE_ITEM
+                && (action.getTargetItem() == null || action.getTargetItem().isNull());
     }
 
     private static final Pattern SHARED_TRIM_PATTERN = Pattern.compile("^minecraft:[a-z_]+_smithing_template$");
