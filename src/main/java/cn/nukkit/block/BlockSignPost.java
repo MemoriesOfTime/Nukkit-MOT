@@ -177,6 +177,26 @@ public class BlockSignPost extends BlockTransparentMeta implements Faceable, Blo
 
     @Override
     public boolean onActivate(Item item, Player player) {
+        // 蜜脾涂蜡 / 斧头去蜡 (Honeycomb waxes, axe scrapes wax off)
+        if (item.getId() == Item.HONEYCOMB || (item.isAxe() && player != null && !player.isSneaking())) {
+            if (this.level.getBlockEntity(this) instanceof BlockEntitySign sign
+                    && (item.getId() == Item.HONEYCOMB || sign.isWaxed())) {
+                boolean wax = item.getId() == Item.HONEYCOMB;
+                if (sign.isWaxed() == wax) {
+                    return false;
+                }
+                sign.setWaxed(wax);
+                sign.setEditorEntityRuntimeId(null);
+                sign.spawnToAll();
+                this.level.addLevelEvent(this.add(0.5, 0.5, 0.5),
+                        wax ? LevelEventPacket.EVENT_PARTICLE_WAX_ON : LevelEventPacket.EVENT_PARTICLE_WAX_OFF);
+                if (wax && player != null && !player.isCreative()) {
+                    item.count--;
+                }
+                return true;
+            }
+            return false;
+        }
         if (item.getId() == Item.DYE) {
             BlockEntity blockEntity = this.level.getBlockEntity(this);
             if (!(blockEntity instanceof BlockEntitySign)) {
