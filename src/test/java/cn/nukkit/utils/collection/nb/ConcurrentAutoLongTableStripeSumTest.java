@@ -6,8 +6,8 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
-import java.io.ObjectStreamClass;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -17,6 +17,27 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ConcurrentAutoLongTableStripeSumTest {
+
+    @Test
+    void readsBothStripesFromLegacyTable() throws Exception {
+        // 5867f40f0 wrote -11 at index 0 and 37 at index 8, independent of the test JVM's thread hashes.
+        byte[] bytes = Base64.getMimeDecoder().decode("""
+                rO0ABXNyADVjbi5udWtraXQudXRpbHMuY29sbGVjdGlvbi5uYi5Db25jdXJyZW50QXV0b0xvbmdUYWJsZZqke0JltiMLAgAB
+                TAAEX2NhdHQAO0xjbi9udWtraXQvdXRpbHMvY29sbGVjdGlvbi9uYi9Db25jdXJyZW50QXV0b0xvbmdUYWJsZSRDQVQ7eHBz
+                cgA5Y24ubnVra2l0LnV0aWxzLmNvbGxlY3Rpb24ubmIuQ29uY3VycmVudEF1dG9Mb25nVGFibGUkQ0FUGuOjRRaglbsCAARK
+                ABBfZnV6enlfc3VtX2NhY2hlSgALX2Z1enp5X3RpbWVMAAVfbmV4dHEAfgABWwACX3R0AAJbSnhwAAAAAAAAAAAAAAAAAAAA
+                AHB1cgACW0p4IAS1ErF1kwIAAHhwAAAAEP/////////1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+                AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+                AAAAAAAAAAAA
+                """);
+        try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(bytes))) {
+            var counter = (ConcurrentAutoLongTable) in.readObject();
+            assertEquals(16, counter.internal_size());
+            assertEquals(26L, counter.get());
+            counter.increment();
+            assertEquals(27L, counter.get());
+        }
+    }
 
     @Test
     void stripedUpdatesSetResetAndSerializationPreserveExactSum() throws Exception {
@@ -75,7 +96,5 @@ class ConcurrentAutoLongTableStripeSumTest {
             restored.increment();
             assertEquals(Long.MIN_VALUE, restored.get());
         }
-
-        assertTrue(ObjectStreamClass.lookup(ConcurrentAutoLongTable.class).getSerialVersionUID() != 0L);
     }
 }

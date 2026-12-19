@@ -3,7 +3,6 @@ package cn.nukkit.utils.collection.nb;
 import java.io.Serializable;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
-import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 
 
@@ -144,23 +143,11 @@ public class ConcurrentAutoLongTable implements Serializable {
         private volatile long _fuzzy_time;
         private static final int MAX_SPIN = 1;
         private final long[] _t;     // Power-of-2 array of longs
-        // -1 = untouched (all zeroes), >= 0 = single active stripe index, -2 = multi-stripe
-        private transient volatile int _singleIdx;
-        // Older streams have no stripe hint. A writer may also have been active
-        // during serialization, so always resume with a full scan.
-        private void readObject(java.io.ObjectInputStream in) throws java.io.IOException, ClassNotFoundException {
-            in.defaultReadObject();
-            _singleIdx = -2;
-        }
-
-        private static final AtomicIntegerFieldUpdater<CAT> _singleIdxUpdater =
-                AtomicIntegerFieldUpdater.newUpdater(CAT.class, "_singleIdx");
 
         CAT(CAT next, int sz, long init) {
             _next = next;
             _t = new long[sz];
             _t[0] = init;
-            _singleIdx = init == 0L ? -1 : 0;
         }
 
         // Only add 'x' to some slot in table, hinted at by 'hash'.  The sum can
@@ -169,12 +156,6 @@ public class ConcurrentAutoLongTable implements Serializable {
         public long add_if(long x, int hash, ConcurrentAutoLongTable master) {
             final long[] t = _t;
             final int idx = hash & (t.length - 1);
-            int s = this._singleIdx;
-            if (s != idx && s != -2) {
-                if (s != -1 || !_singleIdxUpdater.compareAndSet(this, -1, idx)) {
-                    this._singleIdx = -2;
-                }
-            }
             // Peel loop; try once fast
             long old = t[idx];
             final boolean ok = CAS(t, idx, old, old + x);
@@ -217,17 +198,14 @@ public class ConcurrentAutoLongTable implements Serializable {
         // Return the current sum of all things in the table.  Writers can be
         // updating the table furiously, so the sum is only locally accurate.
         public long sum() {
-            long sum = _next == null ? 0 : _next.sum(); // Recursively get cached sum
-            final int s = this._singleIdx;
-            if (s == -1) {
-                return sum;
-            }
+            long sum = _next == null ? 0 : _next.sum();
             final long[] t = _t;
-            if (s >= 0) {
-                return sum + t[s];
-            }
             // hash() leaves the padding cells untouched.
-            for (int index = 0; index < t.length; index += 1 << STRIPE_SHIFT) {
+            final int stride = 1 << STRIPE_SHIFT;
+            if (t.length == 2 * stride) {
+                return sum + t[0] + t[stride];
+            }
+            for (int index = 0; index < t.length; index += stride) {
                 sum += t[index];
             }
             return sum;
