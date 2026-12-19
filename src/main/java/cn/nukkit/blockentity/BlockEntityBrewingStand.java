@@ -93,10 +93,7 @@ public class BlockEntityBrewingStand extends BlockEntitySpawnable implements Inv
 
     @Override
     public void onBreak() {
-        for (Item content : inventory.getContents().values()) {
-            level.dropItem(this, content);
-        }
-        inventory.clearAll();
+        ContainerBreakDropHelper.dropAcceptedContents(this.level, this, this.inventory);
     }
 
     @Override
