@@ -1410,6 +1410,13 @@ public class BinaryStream {
 
     public void putSlot(GameVersion gameVersion, Item item, boolean crafting) {
         int protocolId = gameVersion.getProtocol();
+        if (protocolId < ProtocolInfo.v1_2_13 && item != null && item.getId() < 0) {
+            // Pre-1.2.13 clients have no runtime item/block mapping for the
+            // negative legacy aliases used by later block IDs. Drop them the
+            // same way putSlotV113 drops unsupported 1.1 items.
+            this.putVarInt(0);
+            return;
+        }
         if (protocolId >= ProtocolInfo.v1_16_220) {
             this.putSlotNew(gameVersion, item, crafting);
             return;
