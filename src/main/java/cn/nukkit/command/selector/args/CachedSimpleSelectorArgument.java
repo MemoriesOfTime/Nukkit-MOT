@@ -28,10 +28,15 @@ public abstract class CachedSimpleSelectorArgument implements ISelectorArgument 
 
     @Override
     public Predicate<Entity> getPredicate(SelectorType selectorType, CommandSender sender, Location basePos, String... arguments) throws SelectorSyntaxException {
-        var value = cache.getIfPresent(Sets.newHashSet(arguments));
+        var key = Sets.newHashSet(arguments);
+        // 避免去重后的缓存键绕过重复参数校验。
+        if (key.size() != arguments.length) {
+            return cache(selectorType, sender, basePos, arguments);
+        }
+        var value = cache.getIfPresent(key);
         if (value == null) {
             value = cache(selectorType, sender, basePos, arguments);
-            cache.put(Sets.newHashSet(arguments), value);
+            cache.put(key, value);
         }
         return value;
     }

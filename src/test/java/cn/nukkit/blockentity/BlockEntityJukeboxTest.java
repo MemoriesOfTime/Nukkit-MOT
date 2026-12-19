@@ -14,6 +14,10 @@ public class BlockEntityJukeboxTest {
                 BlockEntityJukebox.getRecordSoundEvent(new ItemRecordTears()));
         assertEquals(LevelSoundEventPacket.SOUND_RECORD_LAVA_CHICKEN,
                 BlockEntityJukebox.getRecordSoundEvent(new ItemRecordLavaChicken()));
+        assertEquals(LevelSoundEventPacket.SOUND_RECORD_BOUNCE,
+                BlockEntityJukebox.getRecordSoundEvent(new ItemRecordBounce()));
+        assertEquals(LevelSoundEventPacket.SOUND_RECORD_FLURRY,
+                BlockEntityJukebox.getRecordSoundEvent(new ItemRecordFlurry()));
     }
 
     @Test
@@ -23,6 +27,8 @@ public class BlockEntityJukeboxTest {
         assertEquals(13, BlockEntityJukebox.getRecordComparatorSignal(new ItemRecordPrecipice()));
         assertEquals(15, BlockEntityJukebox.getRecordComparatorSignal(new ItemRecordTears()));
         assertEquals(15, BlockEntityJukebox.getRecordComparatorSignal(new ItemRecordLavaChicken()));
+        assertEquals(8, BlockEntityJukebox.getRecordComparatorSignal(new ItemRecordBounce()));
+        assertEquals(7, BlockEntityJukebox.getRecordComparatorSignal(new ItemRecordFlurry()));
     }
 
     @Test

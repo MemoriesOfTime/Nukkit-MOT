@@ -121,6 +121,7 @@ public class CraftingManager {
     private static BatchPacket packet2168;
     private static BatchPacket packet2193;
     private static BatchPacket packet2225;
+    private static BatchPacket packet2259;
 
     private static BatchPacket packet_netease_630;
     private static BatchPacket packet_netease_686;
@@ -946,8 +947,7 @@ public class CraftingManager {
                             }
                         }
                     }
-                    if (isSupported && !legacy113FireworkRecipe(gameVersion, shapedRecipe.getAllResults())
-                            && !legacy113TippedArrowRecipe(gameVersion, shapedRecipe.getAllResults())) {
+                    if (isSupported && !legacy113TippedArrowRecipe(gameVersion, shapedRecipe.getAllResults())) {
                         pk.addShapedRecipe(shapedRecipe);
                     }
                 } else if (recipe instanceof ShapelessRecipe shapelessRecipe) {
@@ -963,8 +963,7 @@ public class CraftingManager {
                             }
                         }
                     }
-                    if (isSupported && !legacy113FireworkRecipe(gameVersion, java.util.Collections.singletonList(shapelessRecipe.getResult()))
-                            && !legacy113TippedArrowRecipe(gameVersion, java.util.Collections.singletonList(shapelessRecipe.getResult()))) {
+                    if (isSupported && !legacy113TippedArrowRecipe(gameVersion, Collections.singletonList(shapelessRecipe.getResult()))) {
                         pk.addShapelessRecipe(shapelessRecipe);
                     }
                 }
@@ -1017,22 +1016,6 @@ public class CraftingManager {
         pk.cleanRecipes = protocol >= ProtocolInfo.v1_2_0;
         pk.tryEncode();
         return pk.compress(Deflater.BEST_COMPRESSION);
-    }
-
-    /**
-     * 1.1.5 渲染烟花结果时读取 Fireworks NBT，配方结果没有 NBT 会崩，旧协议不下发。
-     * 1.1.5 reads Fireworks NBT when rendering results, which recipe results lack; skip on legacy.
-     */
-    private static boolean legacy113FireworkRecipe(GameVersion gameVersion, Collection<Item> results) {
-        if (gameVersion.getProtocol() >= ProtocolInfo.v1_2_0) {
-            return false;
-        }
-        for (Item item : results) {
-            if (item != null && (item.getId() == Item.FIREWORKS || item.getId() == Item.FIREWORKSCHARGE)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /**
@@ -1100,6 +1083,7 @@ public class CraftingManager {
 
     public void rebuildPacket() {
         //TODO Multiversion 添加新版本支持时修改这里
+        packet2259 = null;
         packet2225 = null;
         packet2193 = null;
         packet2168 = null;
@@ -1215,7 +1199,12 @@ public class CraftingManager {
             }
         }
 
-        if (protocol >= GameVersion.V1_26_60.getProtocol()) {
+        if (protocol >= GameVersion.V1_26_70.getProtocol()) {
+            if (packet2259 == null) {
+                packet2259 = packetFor(GameVersion.V1_26_70);
+            }
+            return packet2259;
+        } else if (protocol >= GameVersion.V1_26_60.getProtocol()) {
             if (packet2225 == null) {
                 packet2225 = packetFor(GameVersion.V1_26_60);
             }

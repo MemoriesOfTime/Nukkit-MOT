@@ -2,19 +2,16 @@ package cn.nukkit.scheduler;
 
 import cn.nukkit.block.Block;
 import cn.nukkit.level.Level;
+import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.math.AxisAlignedBB;
-import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.math.NukkitMath;
+import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.utils.BlockUpdateEntry;
 import cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 
-import java.util.Collections;
-import java.util.HashSet;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.Set;
+import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class BlockUpdateScheduler {
@@ -88,7 +85,7 @@ public class BlockUpdateScheduler {
                         Block block = level.getBlock(entry.pos, entry.block.layer);
 
                         if (Block.equals(block, entry.block, false)) {
-                            block.onUpdate(Level.BLOCK_UPDATE_SCHEDULED);
+                            BaseFullChunk.runNaturalUpdate(() -> block.onUpdate(Level.BLOCK_UPDATE_SCHEDULED));
                         }
                     } else {
                         level.scheduleUpdate(entry.block, entry.pos, 0);

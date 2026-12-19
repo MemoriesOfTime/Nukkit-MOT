@@ -47,6 +47,18 @@ public interface LevelProvider {
 
     String getPath();
 
+    /**
+     * Directory that holds {@code region/} (and, for Java Edition 1.18+, sibling storage folders).
+     * Defaults to {@link #getPath()}; the modern anvil provider points it at
+     * {@code dimensions/minecraft/overworld/} for 26.1+ vanilla worlds.
+     * <p>
+     * 存放 {@code region/}（以及 1.18+ 同级存储目录）的目录。默认等于 {@link #getPath()}；
+     * modern anvil 对 26.1+ 原版世界指向 {@code dimensions/minecraft/overworld/}。
+     */
+    default String getRegionPath() {
+        return getPath();
+    }
+
     String getGenerator();
 
     Map<String, Object> getGeneratorOptions();

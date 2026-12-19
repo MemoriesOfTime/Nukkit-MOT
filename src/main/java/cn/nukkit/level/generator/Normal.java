@@ -1,6 +1,5 @@
 package cn.nukkit.level.generator;
 
-import cn.nukkit.Server;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.block.BlockStone;
@@ -14,7 +13,6 @@ import cn.nukkit.level.generator.object.ore.OreType;
 import cn.nukkit.level.generator.populator.impl.*;
 import cn.nukkit.level.generator.populator.overworld.*;
 import cn.nukkit.level.generator.populator.type.Populator;
-import cn.nukkit.level.generator.task.ChunkPopulationTask;
 import cn.nukkit.math.MathHelper;
 import cn.nukkit.math.NukkitRandom;
 import cn.nukkit.math.Vector3;
@@ -76,24 +74,13 @@ public class Normal extends Generator {
                     new OreType(Block.get(BlockID.DEEPSLATE_DIAMOND_ORE), 4, 5, -64, 8, BlockID.DEEPSLATE)
             }),
             new PopulatorCaves(BEDROCK_LAYER),
+            // 紫水晶洞跨区块写入，必须放在 population 阶段：生成阶段写入会被随后生成的邻块整列覆盖
+            // A geode writes across chunks, so it runs in the population pass; writing it during
+            // generation lets the later neighbour-generation overwrite the columns
+            new PopulatorAmethystGeode(),
             new PopulatorSpring(BlockID.WATER, BlockID.STONE, 15, 8, 255),
             new PopulatorSpring(BlockID.LAVA, BlockID.STONE, 10, 16, 255),
             new PopulatorBedrock(BEDROCK_LAYER)
-    );
-    private List<Populator> structurePopulators = ImmutableList.of(
-            new PopulatorFossil(),
-            new PopulatorShipwreck(),
-            new PopulatorSwampHut(),
-            new PopulatorDesertPyramid(),
-            new PopulatorJungleTemple(),
-            new PopulatorIgloo(),
-            new PopulatorPillagerOutpost(),
-            new PopulatorOceanRuin(),
-            new PopulatorVillage(),
-            new PopulatorStronghold(),
-            new PopulatorMineshaft(),
-            new PopulatorDesertWell(),
-            new PopulatorDungeon()
     );
     public static final int seaHeight = 64; // should be 62
     public NoiseGeneratorOctavesF scaleNoise;
@@ -117,6 +104,28 @@ public class Normal extends Generator {
     }
 
     public Normal(Map<String, Object> options) {
+        this.structurePopulators.addAll(List.of(
+                new PopulatorFossil(),
+                new PopulatorShipwreck(),
+                new PopulatorSwampHut(),
+                new PopulatorDesertPyramid(),
+                new PopulatorJungleTemple(),
+                new PopulatorIgloo(),
+                new PopulatorPillagerOutpost(),
+                new PopulatorOceanRuin(),
+                new PopulatorVillage(),
+                new PopulatorStronghold(),
+                new PopulatorMineshaft(),
+                new PopulatorDesertWell(),
+                new PopulatorBuriedTreasure(),
+                new PopulatorDungeon(),
+                new PopulatorRuinedPortal(),
+                new PopulatorWoodlandMansion(),
+                new PopulatorAncientCity(),
+                new PopulatorTrialChambers(),
+                new PopulatorTrailRuins(),
+                new PopulatorAbandonedCamp()
+        ));
     }
 
     @Override
@@ -153,6 +162,8 @@ public class Normal extends Generator {
         this.localSeed2 = random1.nextLong();
         this.nukkitRandom.setSeed(this.level.getSeed());
         this.selector = new BiomeSelector(this.nukkitRandom);
+        this.structurePopulators.removeIf(PopulatorOceanMonument.class::isInstance);
+        this.structurePopulators.add(new PopulatorOceanMonument(this.selector));
 
         this.minLimitPerlinNoise = new NoiseGeneratorOctavesF(random, 16);
         this.maxLimitPerlinNoise = new NoiseGeneratorOctavesF(random, 16);
@@ -163,10 +174,7 @@ public class Normal extends Generator {
 
     @Override
     public void populateStructure(final int chunkX, final int chunkZ) {
-        final BaseFullChunk chunk = level.getChunk(chunkX, chunkZ);
-        for (final Populator populator : structurePopulators) {
-            Server.getInstance().computeThreadPool.submit(new ChunkPopulationTask(level, chunk, populator));
-        }
+        this.runStructurePopulators(this.level, this.structurePopulators, chunkX, chunkZ);
     }
 
     @Override
@@ -345,6 +353,8 @@ public class Normal extends Generator {
         for (Populator populator : this.populators) {
             populator.populate(this.level, chunkX, chunkZ, this.nukkitRandom, level.getChunk(chunkX, chunkZ));
         }
+
+        this.populateStructure(chunkX, chunkZ);
 
         Biome biome = EnumBiome.getBiome(level.getChunk(chunkX, chunkZ).getBiomeId(7, 7));
         biome.populateChunk(this.level, chunkX, chunkZ, this.nukkitRandom);

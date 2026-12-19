@@ -5,6 +5,7 @@ import cn.nukkit.Server;
 import cn.nukkit.network.CompressionProvider;
 import cn.nukkit.network.encryption.EncryptionUtils;
 import cn.nukkit.network.protocol.ProtocolInfo;
+import cn.nukkit.utils.AdaptiveMagazineWait;
 import io.netty.buffer.AdaptiveByteBufAllocator;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
@@ -43,7 +44,6 @@ import java.util.*;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -174,7 +174,8 @@ public class RakNetDirectStagingTest {
             io.submit(()->{try{assertTrue(FastThreadLocalThread.currentThreadWillCleanupFastThreadLocals());assertSame(io,ThreadExecutorMap.currentExecutor());fixture.send(data(4096)).release();}catch(Exception e){throw new RuntimeException(e);}}).get(5,TimeUnit.SECONDS);
             System.out.println("RAK_SMALL_CONTROL completedBeforeUnlock=true");
             CountDownLatch started=new CountDownLatch(1);future=io.submit(()->{worker.set(Thread.currentThread());started.countDown();try{ByteBuf frame=fixture.send(data(65536));try{fixture.verify(data(65536),frame);}finally{frame.release();}}catch(Exception e){throw new RuntimeException(e);}});
-            assertTrue(started.await(5,TimeUnit.SECONDS));try{future.get(200,TimeUnit.MILLISECONDS);completed=true;}catch(TimeoutException expected){StackTraceElement[] stack=worker.get().getStackTrace();nativeStack=Arrays.stream(stack).anyMatch(f->f.getClassName().equals("io.netty.buffer.AdaptivePoolingAllocator$Magazine")&&f.getMethodName().equals("free"));System.out.println("RAK_WAIT_STACK "+Arrays.toString(stack));}
+            assertTrue(started.await(5,TimeUnit.SECONDS));completed=AdaptiveMagazineWait.awaitCompletion(future,worker.get());
+            if(!completed){StackTraceElement[] stack=worker.get().getStackTrace();nativeStack=AdaptiveMagazineWait.isMagazineRetirement(stack);System.out.println("RAK_WAIT_STACK "+Arrays.toString(stack));}
         }finally{if(stamp!=0)lock.unlockWrite(stamp);try{if(future!=null)future.get(5,TimeUnit.SECONDS);}finally{direct.set(global,saved);loops.shutdownGracefully(0,2,TimeUnit.SECONDS).syncUninterruptibly();List<Object> groups=new ArrayList<>(Arrays.asList((Object[])field(replacement.getClass(),"sizeClassedMagazineGroups").get(replacement)));groups.add(group);for(Object value:groups)method(value.getClass(),"free").invoke(value);assertEquals(0,fresh.usedDirectMemory());}}
         System.out.println("RAK_IO_WAIT completedBeforeUnlock="+completed+" nativeRetirementStack="+nativeStack);if(!completed)assertTrue(nativeStack);assertTrue(completed,"RakNet final copy must not wait for unrelated shared-direct magazine");
     }
