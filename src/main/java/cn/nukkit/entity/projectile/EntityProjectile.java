@@ -8,6 +8,7 @@ import cn.nukkit.entity.item.EntityBoat;
 import cn.nukkit.entity.item.EntityEndCrystal;
 import cn.nukkit.entity.item.EntityMinecartAbstract;
 import cn.nukkit.entity.mob.EntityBlaze;
+import cn.nukkit.entity.mob.EntityEnderDragon;
 import cn.nukkit.event.entity.*;
 import cn.nukkit.event.entity.EntityDamageEvent.DamageCause;
 import cn.nukkit.level.MovingObjectPosition;
@@ -49,6 +50,16 @@ public abstract class EntityProjectile extends Entity {
                 ? this.entityCollision.hitVector : null;
     }
 
+    final void dispatchEntityCollision(MovingObjectPosition collision) {
+        MovingObjectPosition previous = this.entityCollision;
+        this.entityCollision = collision;
+        try {
+            this.onCollideWithEntity(collision.entityHit);
+        } finally {
+            this.entityCollision = previous;
+        }
+    }
+
     public int piercing;
 
     @Getter
@@ -83,6 +94,14 @@ public abstract class EntityProjectile extends Entity {
         return source.getCause() == DamageCause.VOID && super.attack(source);
     }
 
+    final EntityDamageByEntityEvent createProjectileDamageEvent(Entity entity, float damage) {
+        EntityDamageByEntityEvent event = this.shootingEntity == null
+                ? new EntityDamageByEntityEvent(this, entity, DamageCause.PROJECTILE, damage)
+                : new EntityDamageByChildEntityEvent(this.shootingEntity, this, entity, DamageCause.PROJECTILE, damage);
+        event.setHitPosition(this.getEntityImpactPosition(entity));
+        return event;
+    }
+
     public void onCollideWithEntity(Entity entity) {
         ProjectileHitEvent hitEvent = new ProjectileHitEvent(this, MovingObjectPosition.fromEntity(entity));
         this.server.getPluginManager().callEvent(hitEvent);
@@ -92,14 +111,7 @@ public abstract class EntityProjectile extends Entity {
 
         float damage = this instanceof EntitySnowball && entity instanceof EntityBlaze ? 3 : this.getResultDamage();
 
-        EntityDamageEvent ev;
-        if (this.shootingEntity == null) {
-            ev = new EntityDamageByEntityEvent(this, entity, DamageCause.PROJECTILE, damage);
-        } else {
-            ev = new EntityDamageByChildEntityEvent(this.shootingEntity, this, entity, DamageCause.PROJECTILE, damage);
-        }
-
-        if (entity.attack(ev)) {
+        if (entity.attack(this.createProjectileDamageEvent(entity, damage))) {
             this.hadCollision = true;
 
             this.onHit();
@@ -111,6 +123,9 @@ public abstract class EntityProjectile extends Entity {
                     entity.setOnFire(event.getDuration());
                 }
             }
+        } else if (this instanceof EntityArrow && entity instanceof EntityEnderDragon dragon && dragon.getPhase().isSitting()) {
+            this.setMotion(this.getMotion().multiply(-0.1));
+            return;
         }
 
         this.close();
@@ -199,13 +214,7 @@ public abstract class EntityProjectile extends Entity {
             }
 
             if (movingObjectPosition != null && movingObjectPosition.entityHit != null) {
-                MovingObjectPosition previousCollision = this.entityCollision;
-                this.entityCollision = movingObjectPosition;
-                try {
-                    onCollideWithEntity(movingObjectPosition.entityHit);
-                } finally {
-                    this.entityCollision = previousCollision;
-                }
+                this.dispatchEntityCollision(movingObjectPosition);
                 hasUpdate = true;
                 if (this.closed) {
                     return false;

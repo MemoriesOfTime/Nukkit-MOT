@@ -60,6 +60,7 @@ import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.generator.End;
 import cn.nukkit.level.generator.Flat;
+import cn.nukkit.level.generator.populator.impl.PopulatorEndPlatform;
 import cn.nukkit.level.generator.populator.type.PopulatorJigsawStructure;
 import cn.nukkit.level.particle.ItemBreakParticle;
 import cn.nukkit.level.particle.PunchBlockParticle;
@@ -287,6 +288,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     private int deniedCreativeBreakExpiresAtTick;
 
     protected Location teleportPosition = null;
+    private Level pendingEndPortalOrigin;
 
     protected int lastTeleportTick = -1;
 
@@ -3111,6 +3113,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     @Override
     protected void checkBlockCollision() {
         if (this.isSpectator()) {
+            this.tickEndPortal(false);
             if (this.blocksAround == null) {
                 this.blocksAround = new ArrayList<>();
             }
@@ -3156,54 +3159,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
         this.setDataFlag(DATA_FLAGS_EXTENDED, DATA_FLAG_OVER_SCAFFOLDING, !scaffoldingUnder.isEmpty());
 
-        if (endPortal) {
-            inEndPortalTicks++;
-        } else {
-            this.inEndPortalTicks = 0;
-        }
-
-        if (server.endEnabled && inEndPortalTicks == 1) {
-            EntityPortalEnterEvent ev = new EntityPortalEnterEvent(this, EntityPortalEnterEvent.PortalType.END);
-            this.getServer().getPluginManager().callEvent(ev);
-
-            if (!ev.isCancelled()) {
-                int oldDimension = this.getLevel().getDimension();
-                if (oldDimension == Level.DIMENSION_THE_END) {
-                    if (server.vanillaPortals && this.getSpawn().getLevel().getDimension() == Level.DIMENSION_OVERWORLD) {
-                        this.teleport(this.getSpawn(), TeleportCause.END_PORTAL);
-                    } else {
-                        this.teleport(this.getServer().getDefaultLevel().getSafeSpawn(), TeleportCause.END_PORTAL);
-                    }
-                } else {
-                    Level end = this.getServer().getLevelByName("the_end");
-                    if (end != null) {
-                        Vector3 endSpawn = End.spawnPoint();
-                        Position pos = new Position(endSpawn.getX() + 0.5, endSpawn.getY() - 1, endSpawn.getZ() + 0.5, end);
-
-                        FullChunk chunk = end.getChunk(pos.getChunkX(), pos.getChunkZ(), false);
-                        if (chunk == null || !(chunk.isGenerated() || chunk.isPopulated())) {
-                            end.populateChunk(pos.getChunkX(), pos.getChunkZ(), true);
-
-                            int x = pos.getFloorX();
-                            int y = pos.getFloorY();
-                            int z = pos.getFloorZ();
-                            for (int xx = x - 2; xx < x + 3; xx++) {
-                                for (int zz = z - 2; zz < z + 3; zz++)  {
-                                    end.setBlockAt(xx, y - 1, zz, BlockID.OBSIDIAN);
-                                    for (int yy = y; yy < y + 4; yy++) {
-                                        end.setBlockAt(xx, yy, zz, BlockID.AIR);
-                                    }
-                                }
-                            }
-                        }
-
-                        if (this.teleport(pos, TeleportCause.END_PORTAL) && oldDimension == Level.DIMENSION_OVERWORLD) {
-                            this.awardAchievement("theEnd");
-                        }
-                    }
-                }
-            }
-        }
+        this.tickEndPortal(endPortal);
 
         if (netherPortal) {
             this.inPortalTicks++;
@@ -4647,6 +4603,73 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
         Vector2 dV = this.getDirectionPlane();
         return (dV.dot(new Vector2(pos.x, pos.z)) - dV.dot(new Vector2(this.x, this.z))) >= -maxDiff;
+    }
+
+    private void tickEndPortal(boolean touching) {
+        if (!touching || !this.server.endEnabled) {
+            this.inEndPortalTicks = 0;
+            this.pendingEndPortalOrigin = null;
+            return;
+        }
+        if (++this.inEndPortalTicks == 1) {
+            this.pendingEndPortalOrigin = this.level;
+            EntityPortalEnterEvent event = new EntityPortalEnterEvent(this, EntityPortalEnterEvent.PortalType.END);
+            this.server.getPluginManager().callEvent(event);
+            if (event.isCancelled()) {
+                this.pendingEndPortalOrigin = null;
+            }
+        }
+        if (this.pendingEndPortalOrigin == null) {
+            return;
+        }
+        if (this.pendingEndPortalOrigin != this.level || !this.isOnline() || !this.isAlive() || this.isSpectator()) {
+            this.pendingEndPortalOrigin = null;
+            return;
+        }
+        if (this.level.getDimension() == Level.DIMENSION_THE_END) {
+            this.pendingEndPortalOrigin = null;
+            if (this.server.vanillaPortals && this.getSpawn().getLevel().getDimension() == Level.DIMENSION_OVERWORLD) {
+                this.teleport(this.getSpawn(), TeleportCause.END_PORTAL);
+            } else {
+                this.teleport(this.server.getDefaultLevel().getSafeSpawn(), TeleportCause.END_PORTAL);
+            }
+            return;
+        }
+        this.enterEnd(this.level);
+    }
+
+    private void enterEnd(Level origin) {
+        Level end = this.server.getLevelByName("the_end");
+        if (end == null || end.getProvider() == null) {
+            this.pendingEndPortalOrigin = null;
+            return;
+        }
+        Vector3 spawn = End.spawnPoint();
+        int x = spawn.getFloorX();
+        int z = spawn.getFloorZ();
+        for (int cx = (x - 2) >> 4; cx <= (x + 2) >> 4; cx++) {
+            for (int cz = (z - 2) >> 4; cz <= (z + 2) >> 4; cz++) {
+                if (!end.populateChunk(cx, cz, true) || this.pendingEndPortalOrigin != origin) {
+                    return;
+                }
+            }
+        }
+        this.pendingEndPortalOrigin = null;
+        Position destination = new Position(x + 0.5, spawn.y - 1, z + 0.5, end);
+        if (!this.teleport(destination, TeleportCause.END_PORTAL) || this.level != end
+                || this.x != destination.x || this.z != destination.z || Math.abs(this.y - destination.y) > 0.0001) {
+            return;
+        }
+        if (!this.namedTag.getBoolean("HasEnteredEnd")) {
+            // 旧存档可能只有成就记录。 / Older saves may only have the achievement.
+            if (!this.hasAchievement("theEnd")) {
+                new PopulatorEndPlatform().place(end);
+            }
+            this.namedTag.putBoolean("HasEnteredEnd", true);
+        }
+        if (origin.getDimension() == Level.DIMENSION_OVERWORLD) {
+            this.awardAchievement("theEnd");
+        }
     }
 
     private boolean canInteractEntity(Vector3 pos, double maxDistance) {
@@ -7328,6 +7351,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                             }
 
                             EntityDamageByEntityEvent entityDamageByEntityEvent = new EntityDamageByEntityEvent(this, target, DamageCause.ENTITY_ATTACK, damage, knockBack, enchantments);
+                            entityDamageByEntityEvent.setHitPosition(useItemOnEntityData.clickPos);
                             entityDamageByEntityEvent.setBreakShield(item.canBreakShield());
                             if (this.isSpectator()) {
                                 entityDamageByEntityEvent.setCancelled();
@@ -9417,6 +9441,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     private void cancelPendingPortalTransfer() {
+        this.pendingEndPortalOrigin = null;
         // 已完成的传送已清空目标，保留其计时以避免在出口立即回传。
         // Completed transfers have no target; preserve their timer to prevent an immediate return trip.
         if (this.portalPos != null) {

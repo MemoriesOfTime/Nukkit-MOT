@@ -15,7 +15,9 @@ import cn.nukkit.entity.custom.EntityDefinition;
 import cn.nukkit.entity.custom.EntityManager;
 import cn.nukkit.entity.item.EntityItem;
 import cn.nukkit.entity.item.EntityXPOrb;
+import cn.nukkit.entity.mob.EntityEnderDragon;
 import cn.nukkit.entity.mob.EntitySnowGolem;
+import cn.nukkit.entity.mob.enderdragon.EnderDragonFight;
 import cn.nukkit.entity.passive.EntityIronGolem;
 import cn.nukkit.entity.projectile.EntityArrow;
 import cn.nukkit.entity.weather.EntityLightning;
@@ -320,6 +322,7 @@ public class Level implements ChunkManager, Metadatable {
     private final int levelId;
 
     private LevelProvider provider;
+    private EnderDragonFight enderDragonFight;
     /**
      * 防止读取provider时卸载世界导致空指针
      */
@@ -794,6 +797,13 @@ public class Level implements ChunkManager, Metadatable {
             this.dimensionData = DimensionData.LEGACY_DIMENSION;
         }
         this.gameRules = this.requireProvider().getGamerules();
+        if (this.dimensionData.getDimensionId() == DIMENSION_THE_END) {
+            this.enderDragonFight = new EnderDragonFight(this);
+        }
+    }
+
+    public EnderDragonFight getEnderDragonFight() {
+        return this.enderDragonFight;
     }
 
     public Generator getGenerator() {
@@ -864,6 +874,13 @@ public class Level implements ChunkManager, Metadatable {
 
     public void close() {
         boolean interrupted = false;
+        if (this.enderDragonFight != null) {
+            try {
+                this.enderDragonFight.close();
+            } catch (Exception e) {
+                this.server.getLogger().error("Error closing Ender Dragon fight for level: " + this.getFolderName(), e);
+            }
+        }
         this.chunkLoadsClosing = true;
         for (PendingChunkLoad pending : this.pendingChunkLoads.values()) {
             pending.invalidated = true;
@@ -871,23 +888,8 @@ public class Level implements ChunkManager, Metadatable {
         this.providerLock.writeLock().lock();
         try {
             interrupted = this.drainAsyncChunkLoads();
-            LevelProvider levelProvider = this.provider;
-            if (levelProvider != null) {
-                if (this.autoSave) {
-                    try {
-                        this.save(true);
-                    } catch (Exception e) {
-                        this.server.getLogger().error("Error saving level before close: " + this.getName(), e);
-                    }
-                }
-                try {
-                    levelProvider.close();
-                } catch (Exception e) {
-                    // Log error but don't propagate exception to ensure cleanup continues
-                    this.server.getLogger().error("Error closing level provider for: " + this.getName() + ", some resources may leak", e);
-                }
-            }
-
+            this.closeProvider();
+            this.enderDragonFight = null;
             this.provider = null;
             PopulatorJigsawStructure.onLevelClosed(this);
             this.blockMetadata = null;
@@ -900,6 +902,26 @@ public class Level implements ChunkManager, Metadatable {
             if (interrupted) {
                 Thread.currentThread().interrupt();
             }
+        }
+    }
+
+    private void closeProvider() {
+        LevelProvider levelProvider = this.provider;
+        if (levelProvider == null) {
+            return;
+        }
+        if (this.autoSave) {
+            try {
+                this.save(true);
+            } catch (Exception e) {
+                this.server.getLogger().error("Error saving level before close: " + this.getName(), e);
+            }
+        }
+        try {
+            levelProvider.close();
+        } catch (Exception e) {
+            // Log error but don't propagate exception to ensure cleanup continues
+            this.server.getLogger().error("Error closing level provider for: " + this.getName() + ", some resources may leak", e);
         }
     }
 
@@ -1524,6 +1546,9 @@ public class Level implements ChunkManager, Metadatable {
         }
 
         this.tickEntities(currentTick);
+        if (this.enderDragonFight != null) {
+            this.enderDragonFight.tick();
+        }
 
         var updateBlockEntities = this.updateBlockEntities.iterator();
         while (updateBlockEntities.hasNext()) {
@@ -2120,10 +2145,19 @@ public class Level implements ChunkManager, Metadatable {
         levelProvider.setThunderTime(this.thunderTime);
         levelProvider.setCurrentTick(this.levelCurrentTick);
         levelProvider.setGameRules(this.gameRules);
+        boolean fightSaved = true;
+        if (this.enderDragonFight != null) {
+            try {
+                this.enderDragonFight.saveForLevel();
+            } catch (RuntimeException e) {
+                fightSaved = false;
+                this.server.getLogger().error("Error saving Ender Dragon fight for level: " + this.getFolderName(), e);
+            }
+        }
         this.saveChunks();
         levelProvider.saveLevelData();
 
-        return true;
+        return fightSaved;
     }
 
     public void saveChunks() {
@@ -4472,6 +4506,9 @@ public class Level implements ChunkManager, Metadatable {
                 this.setChunk(x, z, chunk, false);
                 chunk = this.getChunk(x, z, false);
                 if (chunk != null && (oldChunk == null || !isPopulated) && chunk.isPopulated() && chunk.getProvider() != null) {
+                    if (this.enderDragonFight != null) {
+                        this.enderDragonFight.beforeChunkPopulateEvent(chunk);
+                    }
                     this.server.getPluginManager().callEvent(new ChunkPopulateEvent(chunk));
 
                     for (ChunkLoader loader : this.getChunkLoaders(x, z)) {
@@ -6718,12 +6755,13 @@ public class Level implements ChunkManager, Metadatable {
             pk2.pitchDelta = (float) pitch;
             pk2.flags |= MoveEntityDeltaPacket.FLAG_HAS_PITCH;
         }
+        double yawOffset = entity instanceof EntityEnderDragon ? EntityEnderDragon.MODEL_YAW_OFFSET : 0;
         if (entity.lastYaw != yaw) {
-            pk2.yawDelta = (float) yaw;
+            pk2.yawDelta = (float) (yaw + yawOffset);
             pk2.flags |= MoveEntityDeltaPacket.FLAG_HAS_YAW;
         }
         if (entity.lastHeadYaw != headYaw) {
-            pk2.headYawDelta = (float) headYaw;
+            pk2.headYawDelta = (float) (headYaw + yawOffset);
             pk2.flags |= MoveEntityDeltaPacket.FLAG_HAS_HEAD_YAW;
         }
         if (entity.onGround) {
@@ -6739,8 +6777,8 @@ public class Level implements ChunkManager, Metadatable {
                     pk.x = x;
                     pk.y = y;
                     pk.z = z;
-                    pk.yaw = yaw;
-                    pk.headYaw = headYaw;
+                    pk.yaw = yaw + yawOffset;
+                    pk.headYaw = headYaw + yawOffset;
                     pk.pitch = pitch;
                     pk.onGround = entity.onGround;
                 }

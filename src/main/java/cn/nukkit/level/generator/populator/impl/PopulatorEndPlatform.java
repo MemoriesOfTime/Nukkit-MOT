@@ -12,7 +12,7 @@ public class PopulatorEndPlatform extends Populator {
     @Override
     public void populate(ChunkManager level, int chunkX, int chunkZ, NukkitRandom random, FullChunk chunk) {
         Vector3 spawn = End.spawnPoint();
-        if (spawn.getFloorX() >> 4 != chunkX || spawn.getFloorZ() != chunkZ) {
+        if (spawn.getFloorX() >> 4 != chunkX || spawn.getFloorZ() >> 4 != chunkZ) {
             return;
         }
 

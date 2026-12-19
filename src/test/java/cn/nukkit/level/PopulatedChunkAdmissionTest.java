@@ -2,6 +2,7 @@ package cn.nukkit.level;
 
 import cn.nukkit.Server;
 import cn.nukkit.block.BlockID;
+import cn.nukkit.entity.mob.enderdragon.EnderDragonFight;
 import cn.nukkit.event.level.ChunkPopulateEvent;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseFullChunk;
@@ -332,6 +333,21 @@ class PopulatedChunkAdmissionTest {
         ArgumentCaptor<AsyncTask> rearmed = ArgumentCaptor.forClass(AsyncTask.class);
         verify(scheduler, times(4)).scheduleAsyncTask(eq(InternalPlugin.INSTANCE), rearmed.capture());
         assertInstanceOf(LightPopulationTask.class, rearmed.getValue());
+    }
+
+    @Test
+    void endFightSeesTheMountedChunkBeforePopulateListeners() throws Exception {
+        PopulationFixture fixture = new PopulationFixture();
+        EnderDragonFight fight = mock(EnderDragonFight.class);
+        field(fixture.level, "enderDragonFight", fight);
+        LightPopulationTask task = fixture.startLightRecovery(3, 5);
+        task.onRun();
+        task.onCompletion(fixture.server);
+
+        var plugins = fixture.server.getPluginManager();
+        var order = inOrder(fight, plugins);
+        order.verify(fight).beforeChunkPopulateEvent(fixture.chunk(3, 5));
+        order.verify(plugins).callEvent(isA(ChunkPopulateEvent.class));
     }
 
     @Test

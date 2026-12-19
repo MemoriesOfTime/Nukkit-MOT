@@ -11,7 +11,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.Mockito.*;
 
 class EntityProjectileZeroMotionScanTest {
@@ -72,9 +73,18 @@ class EntityProjectileZeroMotionScanTest {
         EntityLiving target = mock(EntityLiving.class);
         target.boundingBox = new SimpleAxisAlignedBB(0.5, 63.5, -0.2, 0.75, 64.5, 0.2);
         projectile.motionX = 1;
+        doCallRealMethod().when(projectile).dispatchEntityCollision(any());
+        when(projectile.getEntityImpactPosition(target)).thenCallRealMethod();
+        when(projectile.createProjectileDamageEvent(same(target), anyFloat())).thenCallRealMethod();
+        doAnswer(call -> {
+            var event = projectile.createProjectileDamageEvent(target, 1);
+            assertEquals(new Vector3(0.2, 64, 0), event.getHitPosition());
+            return null;
+        }).when(projectile).onCollideWithEntity(target);
         when(level.getCollidingEntities(any(AxisAlignedBB.class), same(projectile))).thenReturn(new Entity[]{target});
         projectile.onUpdate(1);
         verify(projectile).onCollideWithEntity(target);
+        assertNull(projectile.getEntityImpactPosition(target));
     }
 
     @Test

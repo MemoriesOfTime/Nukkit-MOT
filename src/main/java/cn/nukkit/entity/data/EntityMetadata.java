@@ -2,6 +2,7 @@ package cn.nukkit.entity.data;
 
 import cn.nukkit.entity.Entity;
 import cn.nukkit.item.Item;
+import cn.nukkit.math.BlockVector3;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.math.Vector3f;
 import cn.nukkit.nbt.tag.CompoundTag;
@@ -152,7 +153,8 @@ public class EntityMetadata {
     }
 
     public Vector3 getPosition(int id) {
-        return (Vector3) this.getOrDefault(id, new IntPositionEntityData(id, new Vector3())).getData();
+        Object value = this.getOrDefault(id, new IntPositionEntityData(id, new Vector3())).getData();
+        return value instanceof BlockVector3 pos ? pos.asVector3() : (Vector3) value;
     }
 
     public Vector3f getFloatPosition(int id) {
