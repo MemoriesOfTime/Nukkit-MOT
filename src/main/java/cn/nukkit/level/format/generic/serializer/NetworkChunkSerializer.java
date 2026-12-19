@@ -124,7 +124,7 @@ public class NetworkChunkSerializer {
                 }
 
                 for (int i = offset; i < subChunkCount + offset; i++) {
-                    if (protocolId < ProtocolInfo.v1_13_0) {
+                    if (protocolId < ProtocolInfo.v1_2_13) {
                         stream.putByte((byte) 0);
                         stream.put(sections[i].getBytes(gameVersion));
                     } else {
