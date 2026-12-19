@@ -3,25 +3,18 @@ package cn.nukkit.inventory.request;
 import cn.nukkit.Player;
 import cn.nukkit.Server;
 import cn.nukkit.event.inventory.LoomItemEvent;
-import cn.nukkit.inventory.Inventory;
 import cn.nukkit.inventory.LoomInventory;
-import cn.nukkit.inventory.PlayerUIComponent;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemBanner;
 import cn.nukkit.item.ItemDye;
-import cn.nukkit.network.protocol.types.inventory.ContainerSlotType;
-import cn.nukkit.network.protocol.types.inventory.FullContainerName;
 import cn.nukkit.network.protocol.types.inventory.itemstack.request.action.CraftLoomAction;
 import cn.nukkit.network.protocol.types.inventory.itemstack.request.action.ItemStackRequestActionType;
-import cn.nukkit.network.protocol.types.inventory.itemstack.response.ItemStackResponseContainer;
-import cn.nukkit.network.protocol.types.inventory.itemstack.response.ItemStackResponseSlot;
 import cn.nukkit.utils.BannerPattern;
 import cn.nukkit.utils.DyeColor;
 import lombok.extern.log4j.Log4j2;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 
 /**
  * Loom pattern/color application. Replicates LoomTransaction's logic: takes the
@@ -60,8 +53,8 @@ public class CraftLoomActionProcessor implements ItemStackRequestActionProcessor
         context.put(LOOM_PATTERN_KEY, action.getPatternId());
         context.put(LOOM_TIMES_KEY, action.getTimesCrafted());
 
-        Optional<Inventory> topWindow = player.getTopWindow();
-        if (topWindow.isEmpty() || !(topWindow.get() instanceof LoomInventory loomInventory)) {
+        if (!(player.getTopWindow().orElse(null) instanceof LoomInventory loomInventory)
+                || !CraftRecipeActionProcessor.reserveRecipe(context, action)) {
             return context.error();
         }
 
@@ -88,9 +81,7 @@ public class CraftLoomActionProcessor implements ItemStackRequestActionProcessor
             }
         }
 
-        // Vanilla: applying a new pattern requires the banner has < 6 patterns.
-        // Pure dye operations (no patternType) only repaint the base and are
-        // unaffected by the limit.
+        // Recoloring the base does not consume a pattern layer.
         if (patternType != null && bannerItem.getPatternsSize() >= MAX_BANNER_PATTERNS) {
             return context.error();
         }
@@ -136,21 +127,7 @@ public class CraftLoomActionProcessor implements ItemStackRequestActionProcessor
             return context.error();
         }
 
-        result.autoAssignStackNetworkId();
-        player.getUIInventory().setItem(PlayerUIComponent.CREATED_ITEM_OUTPUT_UI_SLOT, result, false);
-
-        ItemStackResponseSlot responseSlot = new ItemStackResponseSlot(
-                PlayerUIComponent.CREATED_ITEM_OUTPUT_UI_SLOT,
-                PlayerUIComponent.CREATED_ITEM_OUTPUT_UI_SLOT,
-                result.getCount(), result.getStackNetId(),
-                result.hasCustomName() ? result.getCustomName() : "",
-                ItemStackRequestActionProcessor.durabilityCorrection(result), ""
-        );
-        return context.success(List.of(new ItemStackResponseContainer(
-                ContainerSlotType.CREATED_OUTPUT,
-                List.of(responseSlot),
-                new FullContainerName(ContainerSlotType.CREATED_OUTPUT, null)
-        )));
+        return CraftRecipeActionProcessor.stageOutput(player, result, context);
     }
 
     private static boolean requiresPatternItem(BannerPattern.Type type) {

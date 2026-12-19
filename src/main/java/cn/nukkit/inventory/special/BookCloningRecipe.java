@@ -2,8 +2,8 @@ package cn.nukkit.inventory.special;
 
 import cn.nukkit.Player;
 import cn.nukkit.inventory.MultiRecipe;
-import cn.nukkit.inventory.Recipe;
 import cn.nukkit.item.Item;
+import cn.nukkit.item.ItemBookWritten;
 
 import java.util.List;
 import java.util.UUID;
@@ -16,14 +16,21 @@ public class BookCloningRecipe extends MultiRecipe {
 
     @Override
     public boolean canExecute(Player player, Item outputItem, List<Item> inputs) {
-        // Processing the checks about the inputs and outputItem
-        if (inputs.size() == 2) {
-            Item item1 = inputs.get(0);
-            Item item2 = inputs.get(1);
-            if (item1.getId() == Item.WRITTEN_BOOK && item2.getId() == Item.BOOK_AND_QUILL) {
-                return true;
-            } else return item1.getId() == Item.BOOK_AND_QUILL && item2.getId() == Item.WRITTEN_BOOK;
+        if (inputs.size() != 2 || outputItem.getId() != Item.WRITTEN_BOOK || outputItem.getCount() != 1) {
+            return false;
         }
-        return false;
+        int index = inputs.get(0) instanceof ItemBookWritten ? 0 : 1;
+        Item blank = inputs.get(1 - index);
+        if (!(inputs.get(index) instanceof ItemBookWritten original) || original.getCount() != 1
+                || blank.getId() != Item.BOOK_AND_QUILL || blank.getCount() != 1) {
+            return false;
+        }
+        int generation = original.getGeneration();
+        if (generation < ItemBookWritten.GENERATION_ORIGINAL || generation >= ItemBookWritten.GENERATION_COPY_OF_COPY) {
+            return false;
+        }
+        ItemBookWritten copy = (ItemBookWritten) original.clone();
+        copy.setGeneration(generation + 1);
+        return copy.equalsExact(outputItem);
     }
 }
