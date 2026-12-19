@@ -107,7 +107,7 @@ public class PlayerPacketRegressionTest extends AbstractPacketRegressionTest {
     }
 
     @Test
-    void testPlayerListPacketAddPre223DoesNotWriteUuid() {
+    void testPlayerListPacketAddPre223WritesUuid() {
         var nukkitPacket = new PlayerListPacket();
         nukkitPacket.protocol = ProtocolInfo.v1_2_10;
         nukkitPacket.gameVersion = cn.nukkit.GameVersion.byProtocol(ProtocolInfo.v1_2_10, false);
@@ -128,12 +128,13 @@ public class PlayerPacketRegressionTest extends AbstractPacketRegressionTest {
         stream.getShort(); // sender sub-client id + target sub-client id
         assertEquals(PlayerListPacket.TYPE_ADD, stream.getByte());
         assertEquals(1, stream.getUnsignedVarInt());
+        assertEquals(UUID.fromString("12345678-1234-1234-1234-123456789abc"), stream.getUUID());
         assertEquals(42, stream.getVarLong());
         assertEquals("TestPlayer", stream.getString());
     }
 
     @Test
-    void testPlayerListPacketRemovePre223DoesNotWriteUuid() {
+    void testPlayerListPacketRemovePre223WritesUuid() {
         var nukkitPacket = new PlayerListPacket();
         nukkitPacket.protocol = ProtocolInfo.v1_2_10;
         nukkitPacket.gameVersion = cn.nukkit.GameVersion.byProtocol(ProtocolInfo.v1_2_10, false);
@@ -148,6 +149,7 @@ public class PlayerPacketRegressionTest extends AbstractPacketRegressionTest {
         stream.getShort(); // sender sub-client id + target sub-client id
         assertEquals(PlayerListPacket.TYPE_REMOVE, stream.getByte());
         assertEquals(1, stream.getUnsignedVarInt());
+        assertEquals(UUID.fromString("12345678-1234-1234-1234-123456789abc"), stream.getUUID());
         assertEquals(0, stream.readableBytes());
     }
 
