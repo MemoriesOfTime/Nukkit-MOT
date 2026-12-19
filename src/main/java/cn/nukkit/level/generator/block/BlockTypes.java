@@ -4,7 +4,7 @@ import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
 
 public final class BlockTypes {
-    public static final boolean[] isPlant = new boolean[512];
+    public static final boolean[] isPlant = new boolean[Block.MAX_BLOCK_ID];
     public static final boolean[] isPlantOrFluid = isPlant.clone();
 
     static {
