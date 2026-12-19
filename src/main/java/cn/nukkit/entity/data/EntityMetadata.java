@@ -198,6 +198,11 @@ public class EntityMetadata {
 
         for (int id = 0; id < 64; id++) {
             if ((currentFlags & (1L << id)) != 0) {
+                // CAN_DASH was added in 1.19.50, after the dataVersions path.
+                // Dropping it keeps bit 46 available for LINGER in older protocols.
+                if (id == Entity.DATA_FLAG_CAN_DASH) {
+                    continue;
+                }
                 int id291 = id > 46 ? id - 1 : id;
                 int id223 = id291 > 30 ? id291 - 1 : id291;
                 int id137 = (id223 >= 23 && id223 < 43) || id223 >= 46 ? id223 - 1 : id223;
