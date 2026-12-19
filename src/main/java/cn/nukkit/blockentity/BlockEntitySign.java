@@ -51,7 +51,7 @@ public class BlockEntitySign extends BlockEntitySpawnable {
                     this.frontText[i] = "";
             }
         } else {
-            this.frontText[0] = "";
+            Arrays.fill(this.frontText, "");
             this.namedTag.putCompound(new CompoundTag(TAG_FRONT_TEXT).putString(TAG_TEXT_BLOB, String.join("\n", new String[]{""})));
         }
 
@@ -117,7 +117,7 @@ public class BlockEntitySign extends BlockEntitySpawnable {
                     count++;
                 }
             }
-            if (count == 4) {
+            if (count > 0) {
                 this.namedTag.getCompound(TAG_FRONT_TEXT).putString(TAG_TEXT_BLOB, String.join("\n", frontText));
             }
         }
@@ -163,10 +163,7 @@ public class BlockEntitySign extends BlockEntitySpawnable {
 
     public boolean setText(String... lines) {
         for (int i = 0; i < 4; i++) {
-            if (i < lines.length)
-                frontText[i] = lines[i];
-            else
-                frontText[i] = "";
+            frontText[i] = i < lines.length && lines[i] != null ? lines[i] : "";
         }
 
         this.namedTag.getCompound(TAG_FRONT_TEXT).putString(TAG_TEXT_BLOB, String.join("\n", frontText));
@@ -242,6 +239,8 @@ public class BlockEntitySign extends BlockEntitySpawnable {
         String[] splitLines;
         if (player.protocol >= ProtocolInfo.v1_19_80) { //1.19.80 =+ 开始支持双面文本，这里读取正面文本
             splitLines = nbt.getCompound(TAG_FRONT_TEXT).getString(TAG_TEXT_BLOB).split("\n", 4);
+        } else if (player.protocol < ProtocolInfo.v1_2_0) {
+            splitLines = readLegacyLines(nbt);
         } else {
             splitLines = nbt.getString(TAG_TEXT_BLOB).split("\n", 4);
         }
@@ -283,8 +282,16 @@ public class BlockEntitySign extends BlockEntitySpawnable {
         CompoundTag tag = new CompoundTag()
                 .putString("id", BlockEntity.SIGN).putInt("x", (int) this.x)
                 .putInt("y", (int) this.y)
-                .putInt("z", (int) this.z)
-                .putByte(TAG_WAXED, 0)
+                .putInt("z", (int) this.z);
+
+        if (protocol < ProtocolInfo.v1_2_0) {
+            for (int i = 0; i < frontText.length; i++) {
+                tag.putString(TAG_TEXT_BLOB + (i + 1), frontText[i]);
+            }
+            return tag;
+        }
+
+        tag.putByte(TAG_WAXED, 0)
                 .putLong(TAG_LOCKED_FOR_EDITING_BY, getEditorEntityRuntimeId());
 
         if (protocol >= ProtocolInfo.v1_19_80) {
@@ -307,6 +314,14 @@ public class BlockEntitySign extends BlockEntitySpawnable {
         }
 
         return tag;
+    }
+
+    private static String[] readLegacyLines(CompoundTag nbt) {
+        String[] lines = new String[4];
+        for (int i = 0; i < lines.length; i++) {
+            lines[i] = nbt.getString(TAG_TEXT_BLOB + (i + 1));
+        }
+        return lines;
     }
 
     private static void sanitizeText(String[] lines) {
