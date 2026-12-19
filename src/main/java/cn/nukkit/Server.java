@@ -35,8 +35,10 @@ import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.LevelProviderManager;
 import cn.nukkit.level.format.anvil.Anvil;
 import cn.nukkit.level.format.leveldb.LevelDBProvider;
+import cn.nukkit.level.format.modernanvil.ModernAnvil;
 import cn.nukkit.level.generator.*;
 import cn.nukkit.level.generator.Void;
+import cn.nukkit.level.generator.populator.overworld.PopulatorStronghold;
 import cn.nukkit.level.tickingarea.manager.SimpleTickingAreaManager;
 import cn.nukkit.level.tickingarea.manager.TickingAreaManager;
 import cn.nukkit.level.tickingarea.storage.JSONTickingAreaStorage;
@@ -239,28 +241,7 @@ public class Server {
 
     private static final Pattern uuidPattern = Pattern.compile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}.dat$");
 
-    private final Map<Integer, Level> levels = new ConcurrentHashMap<>() {
-        @Override
-        public Level put(@NotNull Integer key, @NotNull Level value) {
-            Level result = super.put(key, value);
-            levelArray = levels.values().toArray(new Level[0]);
-            return result;
-        }
-
-        @Override
-        public boolean remove(Object key, Object value) {
-            boolean result = super.remove(key, value);
-            levelArray = levels.values().toArray(new Level[0]);
-            return result;
-        }
-
-        @Override
-        public Level remove(@NotNull Object key) {
-            Level result = super.remove(key);
-            levelArray = levels.values().toArray(new Level[0]);
-            return result;
-        }
-    };
+    private final LevelRegistry levels = new LevelRegistry(this);
 
     private Level[] levelArray = new Level[0];
     private final ServiceManager serviceManager = new NKServiceManager();
@@ -978,6 +959,7 @@ public class Server {
         }
 
         LevelProviderManager.addProvider(this, Anvil.class);
+        LevelProviderManager.addProvider(this, ModernAnvil.class);
         LevelProviderManager.addProvider(this, LevelDBProvider.class);
 
         Generator.addGenerator(Flat.class, "flat", Generator.TYPE_FLAT);
@@ -1021,6 +1003,10 @@ public class Server {
             this.forceShutdown();
             return;
         }
+
+        // 要塞坐标依赖默认世界种子，且必须早于 spawn 区块的结构生成
+        // Stronghold positions depend on the default level seed and must be ready before spawn chunks populate
+        PopulatorStronghold.init();
 
         for (Map.Entry<Integer, Level> entry : this.getLevels().entrySet()) {
             Level level = entry.getValue();
@@ -2985,6 +2971,15 @@ public class Server {
     }
 
     /**
+     * 重建世界数组快照，由 {@link LevelRegistry} 在增删后调用。
+     * <p>
+     * Rebuilds the level snapshot after every registry mutation.
+     */
+    void onLevelsChanged() {
+        this.levelArray = this.levels.values().toArray(new Level[0]);
+    }
+
+    /**
      * Get default level
      *
      * @return default level
@@ -3250,7 +3245,8 @@ public class Server {
             return "leveldb folder present but provider rejected it";
         }
         File region = new File(dir, "region");
-        if (!region.isDirectory()) {
+        File dimensions = new File(dir, "dimensions/minecraft/overworld/region");
+        if (!region.isDirectory() && !dimensions.isDirectory()) {
             return "missing db/ or region/ data folder";
         }
         return "region folder present but no valid .mca files";
@@ -3333,6 +3329,13 @@ public class Server {
         File resolved = this.resolveLevelFile(name);
         String path = resolved.getPath() + '/';
         String folderName = resolved.getName();
+
+        // A Java Edition 26.1+ world is not a Nukkit world, but it shares level.dat. Never write a
+        // fresh LevelDB world over it when provider detection failed for any reason.
+        if (new File(resolved, "dimensions/minecraft/overworld/region").isDirectory()) {
+            log.error("Refusing to generate a new world over Java Edition world data at {}", path);
+            return false;
+        }
 
         Level level;
         try {
@@ -3863,6 +3866,7 @@ public class Server {
         Entity.registerEntity("Egg", EntityEgg.class);
         Entity.registerEntity("SmallFireBall", EntitySmallFireBall.class);
         Entity.registerEntity("IceBomb", EntityIceBomb.class);
+        Entity.registerEntity("IceBall", EntityIceBall.class);
         // 和原版名称不一样，已弃用
         // The name is different from the vanilla version and has been deprecated
         Entity.registerEntity("BlazeFireBall", EntityBlazeFireBall.class);
@@ -3919,6 +3923,7 @@ public class Server {
         Entity.registerEntity("Creaking", EntityCreaking.class);
         Entity.registerEntity("Parched", EntityParched.class);
         Entity.registerEntity("ZombieNautilus", EntityZombieNautilus.class);
+        Entity.registerEntity("Frostbite", EntityFrostbite.class);
         Entity.registerEntity("ElderGuardianGhost", EntityElderGuardianGhost.class);
         //Passive
         Entity.registerEntity("Bat", EntityBat.class);
@@ -4037,6 +4042,9 @@ public class Server {
         BlockEntity.registerBlockEntity(BlockEntity.POTENT_SULFUR, BlockEntityPotentSulfur.class);
         BlockEntity.registerBlockEntity(BlockEntity.CHISELED_BOOKSHELF, BlockEntityChiseledBookshelf.class);
         BlockEntity.registerBlockEntity(BlockEntity.CRAFTER, BlockEntityCrafter.class);
+        BlockEntity.registerBlockEntity(BlockEntity.JIGSAW, BlockEntityJigsaw.class);
+        BlockEntity.registerBlockEntity(BlockEntity.TRIAL_SPAWNER, BlockEntityTrialSpawner.class);
+        BlockEntity.registerBlockEntity(BlockEntity.VAULT, BlockEntityVault.class);
         BlockEntity.registerBlockEntity(BlockEntity.SHELF, BlockEntityShelf.class);
         BlockEntity.registerBlockEntity(BlockEntity.COPPER_GOLEM_STATUE, BlockEntityCopperGolemStatue.class);
         BlockEntity.registerBlockEntity(BlockEntity.CREAKING_HEART, BlockEntityCreakingHeart.class);
@@ -4417,6 +4425,63 @@ public class Server {
             put("server-authoritative-movement", "server-auth");
             put("server-authoritative-block-breaking", true);
             put("server-authoritative-inventory", true);
+        }
+    }
+
+    /**
+     * 世界注册表：put/remove 后刷新世界数组并同步 {@link EnumLevel} 维度槽位。
+     * <p>
+     * Level registry: refreshes the level array and the {@link EnumLevel} slots on mutation.
+     * <p>
+     * 只拦截 put/remove；{@link #values()}、{@link #entrySet()}、{@link #clear()} 不触发同步，勿用其增删世界。
+     * <p>
+     * Only put/remove are intercepted; bulk views and {@link #clear()} bypass the sync.
+     */
+    static final class LevelRegistry extends ConcurrentHashMap<Integer, Level> {
+
+        private final Server server;
+
+        LevelRegistry(Server server) {
+            this.server = server;
+        }
+
+        @Override
+        public Level put(@NotNull Integer key, @NotNull Level value) {
+            Level previous = super.put(key, value);
+            server.onLevelsChanged();
+            EnumLevel.onLevelRegistered(server, value);
+            return previous;
+        }
+
+        @Override
+        public boolean remove(Object key, Object value) {
+            boolean removed = super.remove(key, value);
+            server.onLevelsChanged();
+            if (removed && value instanceof Level level) {
+                EnumLevel.onLevelClosed(level);
+                clearDefaultLevel(level);
+            }
+            return removed;
+        }
+
+        @Override
+        public Level remove(@NotNull Object key) {
+            Level removed = super.remove(key);
+            server.onLevelsChanged();
+            EnumLevel.onLevelClosed(removed);
+            clearDefaultLevel(removed);
+            return removed;
+        }
+
+        /**
+         * 不经 {@code Level.unload()} 直接 close() 的世界也要清掉默认世界指针。
+         * <p>
+         * A level closed via {@code close()} alone must not stay as the default level.
+         */
+        private void clearDefaultLevel(Level removed) {
+            if (removed != null && removed == server.getDefaultLevel()) {
+                server.setDefaultLevel(null);
+            }
         }
     }
 

@@ -6,11 +6,11 @@ import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.level.ChunkManager;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.generic.BaseFullChunk;
-import cn.nukkit.level.generator.Generator;
 import cn.nukkit.level.generator.block.BlockTypes;
 import cn.nukkit.level.generator.loot.RuinBigChest;
 import cn.nukkit.level.generator.loot.RuinSmallChest;
 import cn.nukkit.level.generator.populator.type.Populator;
+import cn.nukkit.level.generator.structure.data.JigsawTemplates;
 import cn.nukkit.level.generator.task.BlockActorSpawnTask;
 import cn.nukkit.level.generator.task.CallbackableChunkGenerationTask;
 import cn.nukkit.level.generator.template.ReadOnlyLegacyStructureTemplate;
@@ -41,68 +41,68 @@ public class PopulatorOceanRuin extends Populator {
     protected static final int SPACING = 20;
     protected static final int SEPARATION = 8;
     protected static final ReadableStructureTemplate[] WARM_RUINS = {
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin_warm1.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin_warm2.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin_warm3.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin_warm4.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin_warm5.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin_warm6.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin_warm7.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin_warm8.nbt"))
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/warm_1")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/warm_2")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/warm_3")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/warm_4")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/warm_5")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/warm_6")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/warm_7")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/warm_8"))
     };
     protected static final ReadableStructureTemplate[] RUINS_BRICK = {
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin1_brick.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin2_brick.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin3_brick.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin4_brick.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin5_brick.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin6_brick.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin7_brick.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin8_brick.nbt"))
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/brick_1")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/brick_2")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/brick_3")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/brick_4")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/brick_5")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/brick_6")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/brick_7")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/brick_8"))
     };
     protected static final ReadableStructureTemplate[] RUINS_CRACKED = { //70
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin1_cracked.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin2_cracked.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin3_cracked.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin4_cracked.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin5_cracked.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin6_cracked.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin7_cracked.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin8_cracked.nbt"))
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/cracked_1")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/cracked_2")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/cracked_3")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/cracked_4")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/cracked_5")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/cracked_6")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/cracked_7")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/cracked_8"))
     };
     protected static final ReadableStructureTemplate[] RUINS_MOSSY = { //50
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin1_mossy.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin2_mossy.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin3_mossy.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin4_mossy.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin5_mossy.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin6_mossy.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin7_mossy.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/ruin8_mossy.nbt"))
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/mossy_1")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/mossy_2")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/mossy_3")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/mossy_4")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/mossy_5")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/mossy_6")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/mossy_7")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/mossy_8"))
     };
     protected static final ReadableStructureTemplate[] BIG_WARM_RUINS = {
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/big_ruin_warm4.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/big_ruin_warm5.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/big_ruin_warm6.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/big_ruin_warm7.nbt"))
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/big_warm_4")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/big_warm_5")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/big_warm_6")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/big_warm_7"))
     };
     protected static final ReadableStructureTemplate[] BIG_RUINS_BRICK = {
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/big_ruin1_brick.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/big_ruin2_brick.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/big_ruin3_brick.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/big_ruin8_brick.nbt"))
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/big_brick_1")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/big_brick_2")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/big_brick_3")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/big_brick_8"))
     };
     protected static final ReadableStructureTemplate[] BIG_RUINS_MOSSY = {
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/big_ruin1_cracked.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/big_ruin2_cracked.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/big_ruin3_cracked.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/big_ruin8_cracked.nbt"))
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/big_mossy_1")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/big_mossy_2")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/big_mossy_3")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/big_mossy_8"))
     };
     protected static final ReadableStructureTemplate[] BIG_RUINS_CRACKED = {
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/big_ruin1_mossy.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/big_ruin2_mossy.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/big_ruin3_mossy.nbt")),
-        new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/ruin/big_ruin8_mossy.nbt"))
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/big_cracked_1")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/big_cracked_2")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/big_cracked_3")),
+        new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("underwater_ruin/big_cracked_8"))
     };
 
     protected static Consumer<CompoundTag> getSmallRuinProcessor(final FullChunk chunk, final NukkitRandom random) {
@@ -185,7 +185,7 @@ public class PopulatorOceanRuin extends Populator {
             index = -1;
         } else {
             index = random.nextBoundedInt(RUINS_BRICK.length);
-            template = RUINS_BRICK[random.nextBoundedInt(RUINS_BRICK.length)];
+            template = RUINS_BRICK[index];
         }
 
         final int seed = random.nextInt();

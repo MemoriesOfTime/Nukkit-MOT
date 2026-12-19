@@ -109,7 +109,7 @@ public abstract class SimpleChunkManager implements ChunkManager {
 
     @Override
     public void setBlockDataAt(int x, int y, int z, int data) {
-        setBlockDataAt(x, y, z, data, 0);
+        setBlockDataAt(x, y, z, 0, data);
     }
 
     @Override

@@ -178,6 +178,7 @@ public class Chunk extends BaseChunk {
         this.terrainPopulated = nbt.getBoolean("TerrainPopulated");
         this.terrainGenerated = nbt.getBoolean("TerrainGenerated");
         this.lightPopulated = nbt.getBoolean("LightPopulated");
+        this.loadStructureState(nbt.getCompound("NukkitStructureState"));
     }
 
     @Override
@@ -254,6 +255,7 @@ public class Chunk extends BaseChunk {
 
         tag.put("TerrainGenerated", new ByteTag("TerrainGenerated", (byte) (isGenerated() ? 1 : 0)));
         tag.put("TerrainPopulated", new ByteTag("TerrainPopulated", (byte) (isPopulated() ? 1 : 0)));
+        tag.putCompound("NukkitStructureState", this.saveStructureState());
 
         return tag;
     }

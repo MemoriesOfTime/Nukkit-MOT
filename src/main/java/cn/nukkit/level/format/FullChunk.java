@@ -2,12 +2,14 @@ package cn.nukkit.level.format;
 
 import cn.nukkit.GameVersion;
 import cn.nukkit.block.Block;
+import cn.nukkit.block.BlockLayer;
 import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.item.EntityItem;
 import cn.nukkit.entity.item.EntityXPOrb;
 import cn.nukkit.entity.projectile.EntityArrow;
 import cn.nukkit.entity.projectile.EntityThrownTrident;
+import cn.nukkit.level.BlockLayerWriter;
 import cn.nukkit.level.GlobalBlockPalette;
 import cn.nukkit.level.util.PalettedBlockStorage;
 
@@ -18,7 +20,7 @@ import java.util.Map;
  * @author MagicDroidX
  * Nukkit Project
  */
-public interface FullChunk extends Cloneable {
+public interface FullChunk extends Cloneable, BlockLayerWriter {
 
     int getX();
 
@@ -40,8 +42,12 @@ public interface FullChunk extends Cloneable {
     void setProvider(LevelProvider provider);
 
     int getFullBlock(int x, int y, int z);
-    
+
     int getFullBlock(int x, int y, int z, int layer);
+
+    default int getFullBlock(int x, int y, int z, BlockLayer layer) {
+        return getFullBlock(x, y, z, layer.ordinal());
+    }
 
     @Deprecated
     default int getBlockRuntimeId(int protocolId, int x, int y, int z) {
@@ -61,6 +67,10 @@ public interface FullChunk extends Cloneable {
         return GlobalBlockPalette.getOrCreateRuntimeId(protocolId, this.getBlockId(x, y, z, layer), this.getBlockData(x, y, z, layer));
     }
 
+    default int getBlockRuntimeId(GameVersion protocolId, int x, int y, int z, BlockLayer layer) {
+        return getBlockRuntimeId(protocolId, x, y, z, layer.ordinal());
+    }
+
     default int[] getBlockState(int x, int y, int z) {
         return getBlockState(x, y, z, 0);
     }
@@ -70,9 +80,17 @@ public interface FullChunk extends Cloneable {
         return new int[] { full >> Block.DATA_BITS, full & Block.DATA_MASK };
     }
 
+    default int[] getBlockState(int x, int y, int z, BlockLayer layer) {
+        return getBlockState(x, y, z, layer.ordinal());
+    }
+
     Block getAndSetBlock(int x, int y, int z, Block block);
 
     Block getAndSetBlock(int x, int y, int z, int layer, Block block);
+
+    default Block getAndSetBlock(int x, int y, int z, BlockLayer layer, Block block) {
+        return getAndSetBlock(x, y, z, layer.ordinal(), block);
+    }
 
     default boolean setFullBlockId(int x, int y, int z, int fullId) {
         return setFullBlockId(x, y, z, 0, fullId >> Block.DATA_BITS);
@@ -82,29 +100,51 @@ public interface FullChunk extends Cloneable {
         return setBlockAtLayer(x, y, z, layer, fullId >> Block.DATA_BITS, fullId & Block.DATA_MASK);
     }
 
+    default boolean setFullBlockId(int x, int y, int z, BlockLayer layer, int fullId) {
+        return setFullBlockId(x, y, z, layer.ordinal(), fullId);
+    }
+
     boolean setBlock(int x, int y, int z, int blockId);
 
+    @Override
     boolean setBlockAtLayer(int x, int y, int z, int layer, int  blockId);
 
     boolean setBlock(int x, int y, int z, int  blockId, int  meta);
 
+    @Override
     boolean setBlockAtLayer(int x, int y, int z, int layer, int blockId, int  meta);
 
     int getBlockId(int x, int y, int z);
 
     int getBlockId(int x, int y, int z, int layer);
 
+    default int getBlockId(int x, int y, int z, BlockLayer layer) {
+        return getBlockId(x, y, z, layer.ordinal());
+    }
+
     void setBlockId(int x, int y, int z, int id);
 
     void setBlockId(int x, int y, int z, int layer, int id);
+
+    default void setBlockId(int x, int y, int z, BlockLayer layer, int id) {
+        setBlockId(x, y, z, layer.ordinal(), id);
+    }
 
     int getBlockData(int x, int y, int z);
 
     int getBlockData(int x, int y, int z, int layer);
 
+    default int getBlockData(int x, int y, int z, BlockLayer layer) {
+        return getBlockData(x, y, z, layer.ordinal());
+    }
+
     void setBlockData(int x, int y, int z, int data);
 
     void setBlockData(int x, int y, int z, int layer, int data);
+
+    default void setBlockData(int x, int y, int z, BlockLayer layer, int data) {
+        setBlockData(x, y, z, layer.ordinal(), data);
+    }
 
     int getBlockExtraData(int x, int y, int z);
 
@@ -209,8 +249,23 @@ public interface FullChunk extends Cloneable {
 
     /** Conservative fallback for chunk implementations without a pickup-presence index. */
     default boolean hasPickupEntities(boolean itemsOnly) {
-        for (Entity entity : getEntities().values()) {
+        Map<Long, Entity> map = getEntities();
+        if (map instanceof EntityPresenceIndex indexed) {
+            return indexed.hasPickupEntities(itemsOnly);
+        }
+        for (Entity entity : map.values()) {
             if (isPickupEntity(entity, itemsOnly)) return true;
+        }
+        return false;
+    }
+
+    default boolean hasRideableEntities() {
+        Map<Long, Entity> map = getEntities();
+        if (map instanceof EntityPresenceIndex indexed) {
+            return indexed.hasRideableEntities();
+        }
+        for (Entity entity : map.values()) {
+            if (entity instanceof cn.nukkit.entity.EntityRideable) return true;
         }
         return false;
     }

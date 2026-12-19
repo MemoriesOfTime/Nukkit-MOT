@@ -59,7 +59,7 @@ public class PopulationTask extends AsyncTask {
 
     private void syncGen(int i) {
         if (i == chunks.length) {
-            generationTask();
+            BaseFullChunk.runNaturalUpdate(this::generationTask);
         } else {
             BaseFullChunk chunk = chunks[i];
             if (chunk != null) {

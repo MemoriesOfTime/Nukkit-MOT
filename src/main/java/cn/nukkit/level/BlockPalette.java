@@ -401,7 +401,8 @@ public class BlockPalette {
      */
     public int getLegacyFullIdWithFallback(CompoundTag blockState) {
         int direct = this.getLegacyFullId(blockState);
-        if (direct >= 0) {
+        // The palette index is a 32-bit hash, so a hit may be a collision with a different state.
+        if (direct >= 0 && this.matchesLegacyFullId(direct, blockState)) {
             return direct;
         }
         String name = blockState.getString("name");
@@ -423,6 +424,31 @@ public class BlockPalette {
             }
         }
         return best;
+    }
+
+    /**
+     * Whether a legacy full id really carries {@code blockState}; the state index is a 32-bit hash
+     * and different states can collide, so a hit has to be verified before it is trusted.
+     * <p>
+     * 校验某个 legacy full id 是否确实对应给定状态；状态索引是 32 位哈希，不同状态可能碰撞。
+     */
+    public boolean matchesLegacyFullId(int legacyFullId, CompoundTag blockState) {
+        CompoundTag actual = this.getBlockStateTag(legacyFullId);
+        if (actual == null || !actual.getString("name").equals(blockState.getString("name"))) {
+            return false;
+        }
+        CompoundTag actualStates = actual.getCompound("states");
+        CompoundTag wanted = blockState.getCompound("states");
+        if (actualStates.getTags().size() != wanted.getTags().size()) {
+            return false;
+        }
+        for (Map.Entry<String, Tag> entry : actualStates.getTags().entrySet()) {
+            Tag wantedValue = wanted.get(entry.getKey());
+            if (wantedValue == null || !sameStateValue(entry.getValue(), wantedValue)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static int matchingStates(CompoundTag candidate, CompoundTag wanted) {
@@ -456,6 +482,11 @@ public class BlockPalette {
                     for (Map.Entry<Integer, CompoundTag> entry : this.legacyStateTags().entrySet()) {
                         String name = entry.getValue().getString("name");
                         index.computeIfAbsent(name, key -> new ArrayList<>()).add(entry);
+                    }
+                    // Stable order: an ambiguous fallback must always pick the same state, and the
+                    // lowest legacy id is the block's Bedrock default state.
+                    for (List<Map.Entry<Integer, CompoundTag>> candidates : index.values()) {
+                        candidates.sort(Map.Entry.comparingByKey());
                     }
                     this.stateTagsByName = index;
                 }

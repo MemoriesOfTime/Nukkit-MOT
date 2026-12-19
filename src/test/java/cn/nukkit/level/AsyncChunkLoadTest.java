@@ -5,7 +5,15 @@ import cn.nukkit.Server;
 import cn.nukkit.event.level.ChunkLoadEvent;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseFullChunk;
+import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
+import cn.nukkit.level.generator.Normal;
+import cn.nukkit.level.generator.PopChunkManager;
+import cn.nukkit.level.generator.populator.overworld.PopulatorTrialChambers;
+import cn.nukkit.level.generator.populator.type.PopulatorJigsawStructure;
+import cn.nukkit.math.NukkitRandom;
+import cn.nukkit.plugin.InternalPlugin;
 import cn.nukkit.plugin.PluginManager;
+import cn.nukkit.scheduler.ServerScheduler;
 import cn.nukkit.utils.MainLogger;
 import cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap;
 import com.google.common.util.concurrent.MoreExecutors;
@@ -233,6 +241,38 @@ public class AsyncChunkLoadTest {
         Mockito.verify(chunk).replayDeferredBlockUpdates();
         Mockito.verify(chunk, Mockito.never()).initChunk();
         Mockito.verify(this.pluginManager, Mockito.never()).callEvent(Mockito.any());
+    }
+
+    @Test
+    void cachedStartResumesOnceWithoutAPopulationWindow() throws Exception {
+        Level level = newLevel(MoreExecutors.newDirectExecutorService());
+        Mockito.when(this.provider.getLevel()).thenReturn(level);
+        Mockito.when(this.provider.getSeed()).thenReturn(1234L);
+        Mockito.when(this.provider.getMinBlockY()).thenReturn(-64);
+        Mockito.when(this.provider.getMaxBlockY()).thenReturn(319);
+        Mockito.doReturn(DimensionEnum.OVERWORLD.getDimensionData()).when(level).getDimensionData();
+        Normal generator = new Normal();
+        generator.init(new PopChunkManager(1234L, level::getDimensionData), NukkitRandom.seeded(1234L));
+        Mockito.doReturn(generator).when(level).getGenerator();
+        ServerScheduler scheduler = Mockito.mock(ServerScheduler.class);
+        Mockito.when(MockServer.get().getScheduler()).thenReturn(scheduler);
+        BaseFullChunk saved = LevelDBChunk.getEmptyChunk(10, 1, this.provider);
+        saved.addPendingStructure(PopulatorTrialChambers.class.getSimpleName(), 0);
+        BaseFullChunk loaded = LevelDBChunk.getEmptyChunk(10, 1, this.provider);
+        loaded.setPopulated();
+        loaded.loadStructureState(saved.saveStructureState());
+        Mockito.when(this.provider.getLoadedChunk(Level.chunkHash(10, 1))).thenReturn(loaded);
+
+        try {
+            Assertions.assertSame(loaded, level.getChunk(10, 1));
+            Assertions.assertSame(loaded, level.getChunk(10, 1));
+            Assertions.assertTrue(PopulatorJigsawStructure.isPending(level, 10, 1));
+            Mockito.verify(scheduler).scheduleDelayedTask(Mockito.eq(InternalPlugin.INSTANCE),
+                    Mockito.any(Runnable.class), Mockito.eq(5));
+        } finally {
+            PopulatorJigsawStructure.onLevelClosed(level);
+            Mockito.when(MockServer.get().getScheduler()).thenReturn((ServerScheduler) null);
+        }
     }
 
     @Test

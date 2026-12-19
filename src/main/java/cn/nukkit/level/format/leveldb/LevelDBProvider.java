@@ -13,6 +13,7 @@ import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.format.generic.serializer.NetworkChunkSerializer;
 import cn.nukkit.level.format.leveldb.serializer.*;
 import cn.nukkit.level.format.leveldb.structure.*;
+import cn.nukkit.level.generator.Flat;
 import cn.nukkit.level.generator.Generator;
 import cn.nukkit.math.BlockVector3;
 import cn.nukkit.math.Vector3;
@@ -168,6 +169,17 @@ public class LevelDBProvider implements LevelProvider {
             this.levelData.putString("generatorOptions", "");
         }
 
+        // 接管数据库前校验，避免生成区块时反复失败。
+        // Validate before taking ownership of the DB to prevent repeated chunk generation failures.
+        if ("flat".equalsIgnoreCase(getGenerator())) {
+            int surfaceY = new Flat(getGeneratorOptions()).getSpawn().getFloorY();
+            // 基岩版用 32767 表示自动选高。只解析运行时坐标，保留存档标记。
+            // Bedrock uses 32767 for automatic height. Keep the marker on disk.
+            if (!levelData.contains("SpawnY") || levelData.getInt("SpawnY") == Short.MAX_VALUE) {
+                this.spawn = new Vector3(levelData.getInt("SpawnX"), surfaceY, levelData.getInt("SpawnZ"));
+            }
+        }
+
         try {
             this.db = prepared == null ? openDB(dirPath.resolve("db").toFile()) : prepared.borrow();
         } catch (IOException e) {
@@ -274,7 +286,10 @@ public class LevelDBProvider implements LevelProvider {
     }
 
     public static boolean isValid(String path) {
-        return new File(path + "/level.dat").exists() && new File(path + "/db").isDirectory();
+        // A 26.1+ Java world also has level.dat; never claim it as LevelDB even if a stale db/ exists.
+        return new File(path + "/level.dat").exists()
+                && new File(path + "/db").isDirectory()
+                && !new File(path, "dimensions/minecraft/overworld/region").isDirectory();
     }
 
     @SuppressWarnings("unused")
@@ -285,25 +300,47 @@ public class LevelDBProvider implements LevelProvider {
     public static void generate(String path, String name, long seed, Class<? extends Generator> generator, Map<String, String> options) throws IOException {
         Path dirPath = Paths.get(path);
         Path dbPath = dirPath.resolve("db");
-        Files.createDirectories(dbPath);
-
-        int generatorType = Integer.parseInt(options.getOrDefault("Generator", Generator.TYPE_INFINITE + ""));
-        Vector3 spawnPosition = new Vector3(128, 70, 128);//options.getSpawnPosition();
+        boolean flat = generator == Flat.class;
+        int generatorType = flat ? Generator.TYPE_FLAT
+                : Integer.parseInt(options.getOrDefault("Generator", Generator.TYPE_INFINITE + ""));
+        String preset = options.getOrDefault("preset", "");
+        int spawnY = 70;
 
         CompoundTag levelData = new CompoundTag();
-        updateLevelData(levelData);
+        if (flat) {
+            String layers = options.getOrDefault("FlatWorldLayers", "");
+            String stripped = preset.stripLeading();
+            if (layers.isBlank() && (stripped.startsWith("{") || stripped.startsWith("["))) {
+                layers = preset;
+            }
+            if (layers.isBlank()) {
+                levelData.putString("generatorName", "flat");
+                if (preset.isBlank()) {
+                    preset = Flat.DEFAULT_PRESET;
+                }
+                layers = Flat.toFlatWorldLayers(preset);
+            } else {
+                // Native JSON uses the numeric generator alone to distinguish it from MOT's old placeholder.
+                preset = "";
+            }
+            levelData.putString("FlatWorldLayers", layers);
+            spawnY = new Flat(Map.of("FlatWorldLayers", layers)).getSpawn().getFloorY();
+        } else {
+            levelData.putString("generatorName", Generator.getGeneratorName(generator));
+        }
         levelData
                 .putInt("Generator", generatorType)
-                .putString("generatorName", Generator.getGeneratorName(generator))
-                .putString("generatorOptions", options.getOrDefault("preset", ""))
+                .putString("generatorOptions", preset)
                 .putString("LevelName", name)
                 .putLong("RandomSeed", seed)
-                .putInt("SpawnX", spawnPosition.getFloorX())
-                .putInt("SpawnY", spawnPosition.getFloorY())
-                .putInt("SpawnZ", spawnPosition.getFloorZ());
+                .putInt("SpawnX", 128)
+                .putInt("SpawnY", spawnY)
+                .putInt("SpawnZ", 128);
 
+        updateLevelData(levelData);
         GameRules.getDefault().writeBedrockNBT(levelData);
 
+        Files.createDirectories(dbPath);
         try (OutputStream stream = Files.newOutputStream(dirPath.resolve("level.dat"))) {
             byte[] data = NBTIO.write(levelData, ByteOrder.LITTLE_ENDIAN);
             stream.write(Binary.writeLInt(CURRENT_STORAGE_VERSION));
@@ -464,14 +501,17 @@ public class LevelDBProvider implements LevelProvider {
     }
 
     public static void updateLevelData(CompoundTag levelData) {
+        boolean flat = levelData.getInt("Generator") == Generator.TYPE_FLAT;
         levelData.putLong("LastPlayed", System.currentTimeMillis() / 1000)
                 .putString("baseGameVersion", "*")
                 .putString("InventoryVersion", Utils.getVersionByProtocol(PALETTE_VERSION))
                 .putInt("NetworkVersion", PALETTE_VERSION)
                 .putList(new ListTag<>("MinimumCompatibleClientVersion", CURRENT_LEVEL_VERSION))
                 .putList(new ListTag<>("lastOpenedWithVersion", LAST_OPENED_LEVEL_VERSION))
-                .putInt("StorageVersion", CURRENT_STORAGE_VERSION)
-                .putInt("WorldVersion", 1);
+                .putInt("StorageVersion", CURRENT_STORAGE_VERSION);
+        if (!flat || !levelData.contains("WorldVersion")) {
+            levelData.putInt("WorldVersion", 1);
+        }
 
         if (!levelData.contains("DayCycleStopTime")) {
             levelData.putInt("DayCycleStopTime", -1);
@@ -529,7 +569,10 @@ public class LevelDBProvider implements LevelProvider {
         levelData.putByteIfAbsent("isCreatedInEditor", 0);
         levelData.putByteIfAbsent("isExportedFromEditor", 0);
         levelData.putStringIfAbsent("BiomeOverride", "");
-        levelData.putStringIfAbsent("FlatWorldLayers", DEFAULT_FLAT_WORLD_LAYERS);
+        if (!levelData.contains("FlatWorldLayers")) {
+            levelData.putString("FlatWorldLayers", flat
+                    ? Flat.toFlatWorldLayers(levelData.getString("generatorOptions")) : DEFAULT_FLAT_WORLD_LAYERS);
+        }
         levelData.putCompoundIfAbsent("world_policies", new CompoundTag(Collections.emptyMap()));
         levelData.putCompoundIfAbsent("experiments", new CompoundTag()
                 .putByte("experiments_ever_used", 0)
@@ -671,7 +714,21 @@ public class LevelDBProvider implements LevelProvider {
     @Override
     public Map<String, Object> getGeneratorOptions() {
         Map<String, Object> options = new Object2ObjectOpenHashMap<>();
-        options.put("preset", levelData.getString("generatorOptions"));
+        String preset = levelData.getString("generatorOptions");
+        options.put("preset", preset);
+        if (!"flat".equalsIgnoreCase(getGenerator())) {
+            return options;
+        }
+        String layers = levelData.getString("FlatWorldLayers");
+        // Old MOT could also write Generator=2, but always stored its name and the placeholder together.
+        if ("flat".equalsIgnoreCase(levelData.getString("generatorName")) && DEFAULT_FLAT_WORLD_LAYERS.equals(layers.trim())) {
+            return options;
+        }
+        if (!preset.isBlank()) {
+            options.put("Generator", levelData.getInt("Generator"));
+        } else {
+            options.put("FlatWorldLayers", layers);
+        }
         return options;
     }
 
@@ -814,6 +871,7 @@ public class LevelDBProvider implements LevelProvider {
         }
 
         LevelDBChunk chunk = chunkBuilder.build();
+        loadStructureState(db, chunk, this.level.getDimensionData().getDimensionId());
         chunk.preserveTerrainBlending();
 
         if (chunkVersion <= 2) {
@@ -1285,9 +1343,25 @@ public class LevelDBProvider implements LevelProvider {
     private record CapturedBatch(WriteBatch batch, EntitySerializer.Cleanup cleanup,
                                  List<LevelDBChunkSection.SaveToken> sections) {}
 
+    private static void loadStructureState(DB db, LevelDBChunk chunk, int dimension) {
+        byte[] data = db.get(LevelDBKey.NUKKIT_STRUCTURE_STATE.getKey(chunk.getX(), chunk.getZ(), dimension));
+        try {
+            chunk.loadStructureState(data == null ? new CompoundTag() : NBTIO.read(data, ByteOrder.LITTLE_ENDIAN));
+        } catch (IOException e) {
+            throw new UncheckedIOException("Cannot read structure state for " + chunk.getX() + ", " + chunk.getZ(), e);
+        }
+    }
+
     private CapturedBatch save0(int chunkX, int chunkZ, LevelDBChunk chunk) {
         chunk.prepareStorageSave();
+        byte[] structures;
+        try {
+            structures = NBTIO.write(chunk.saveStructureState(), ByteOrder.LITTLE_ENDIAN);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Cannot save structure state for " + chunkX + ", " + chunkZ, e);
+        }
         WriteBatch writeBatch = this.db.createWriteBatch();
+        writeBatch.put(LevelDBKey.NUKKIT_STRUCTURE_STATE.getKey(chunkX, chunkZ, this.level.getDimensionData().getDimensionId()), structures);
         List<LevelDBChunkSection.SaveToken> sections = new ArrayList<>();
 
         if (chunk.isSubChunksDirty()) {
@@ -1548,6 +1622,7 @@ public class LevelDBProvider implements LevelProvider {
         }
 
         LevelDBChunk chunk = chunkBuilder.build();
+        loadStructureState(db, chunk, levelSnapshot.getDimensionData().getDimensionId());
         chunk.preserveTerrainBlending();
 
         if (chunkVersion <= 2) {
@@ -1580,6 +1655,41 @@ public class LevelDBProvider implements LevelProvider {
 
     public DB getDatabase() {
         return db;
+    }
+
+    /**
+     * 读取世界级键的原始值；读锁与 DB 关闭互斥，关闭后抛 {@link DBException}。
+     * <p>
+     * Reads a world-level key under the lock that excludes DB close; throws {@link DBException} when closed.
+     */
+    @Nullable
+    public byte[] readWorldKey(byte[] key) {
+        this.dbReadCloseLock.readLock().lock();
+        try {
+            if (this.closed) {
+                throw new DBException("LevelDB is closed for: " + this.getName());
+            }
+            return this.db.get(key);
+        } finally {
+            this.dbReadCloseLock.readLock().unlock();
+        }
+    }
+
+    /**
+     * 写入世界级键；读锁与 DB 关闭互斥，关闭后抛 {@link DBException}。
+     * <p>
+     * Writes a world-level key under the lock that excludes DB close; throws {@link DBException} when closed.
+     */
+    public void writeWorldKey(byte[] key, byte[] value) {
+        this.dbReadCloseLock.readLock().lock();
+        try {
+            if (this.closed) {
+                throw new DBException("LevelDB is closed for: " + this.getName());
+            }
+            this.db.put(key, value);
+        } finally {
+            this.dbReadCloseLock.readLock().unlock();
+        }
     }
 
     @Override
@@ -1795,7 +1905,8 @@ public class LevelDBProvider implements LevelProvider {
 
     @Override
     public String getGenerator() {
-        return this.levelData.getString("generatorName");
+        String name = this.levelData.getString("generatorName");
+        return name.isBlank() && levelData.getInt("Generator") == Generator.TYPE_FLAT ? "flat" : name;
     }
 
     public Server getServer() {
@@ -1896,9 +2007,9 @@ public class LevelDBProvider implements LevelProvider {
 
     @Override
     public void setSpawn(Vector3 pos) {
-        this.levelData.putInt("SpawnX", (int) pos.x);
-        this.levelData.putInt("SpawnY", (int) pos.y);
-        this.levelData.putInt("SpawnZ", (int) pos.z);
+        this.levelData.putInt("SpawnX", pos.getFloorX());
+        this.levelData.putInt("SpawnY", pos.getFloorY());
+        this.levelData.putInt("SpawnZ", pos.getFloorZ());
         this.spawn = pos;
     }
 
