@@ -20,6 +20,6 @@ public class ItemCampfire extends Item {
 
     @Override
     public boolean isSupportedOn(GameVersion protocolId) {
-        return protocolId.getProtocol() >= ProtocolInfo.v1_10_0;
+        return protocolId.getProtocol() >= ProtocolInfo.v1_11_0;
     }
 }
