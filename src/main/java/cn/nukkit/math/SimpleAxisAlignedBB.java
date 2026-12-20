@@ -27,9 +27,13 @@ public class SimpleAxisAlignedBB implements AxisAlignedBB {
         horizontalStamp = stamp;
     }
 
-    private void changedHorizontalBounds() {
+    private void changedHorizontalBounds(double before, double after) {
         HorizontalStamp current = horizontalStamp;
-        if (current != null && current.valid) current.valid = false;
+        // Exact intersection always reads the live box. Only the integer cells
+        // covered by each endpoint contribute to the broad phase.
+        if (current != null && current.valid && Math.floor(before) != Math.floor(after)) {
+            current.valid = false;
+        }
     }
 
     private double minX;
@@ -69,8 +73,9 @@ public class SimpleAxisAlignedBB implements AxisAlignedBB {
 
     @Override
     public void setMinX(double minX) {
+        double before = this.minX;
         this.minX = minX;
-        changedHorizontalBounds();
+        changedHorizontalBounds(before, minX);
     }
 
     @Override
@@ -90,8 +95,9 @@ public class SimpleAxisAlignedBB implements AxisAlignedBB {
 
     @Override
     public void setMinZ(double minZ) {
+        double before = this.minZ;
         this.minZ = minZ;
-        changedHorizontalBounds();
+        changedHorizontalBounds(before, minZ);
     }
 
     @Override
@@ -101,8 +107,9 @@ public class SimpleAxisAlignedBB implements AxisAlignedBB {
 
     @Override
     public void setMaxX(double maxX) {
+        double before = this.maxX;
         this.maxX = maxX;
-        changedHorizontalBounds();
+        changedHorizontalBounds(before, maxX);
     }
 
     @Override
@@ -122,8 +129,9 @@ public class SimpleAxisAlignedBB implements AxisAlignedBB {
 
     @Override
     public void setMaxZ(double maxZ) {
+        double before = this.maxZ;
         this.maxZ = maxZ;
-        changedHorizontalBounds();
+        changedHorizontalBounds(before, maxZ);
     }
 
     @Override

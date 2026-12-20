@@ -10,6 +10,7 @@ import java.util.Iterator;
 
 /** Ordered broad phase for small, repeated nearby queries on the primary thread. */
 final class DenseEntityScan {
+    static final int MASK_THRESHOLD = 128;
     private static final int DELAY = 16;
     private static final int MAX_DELAY = 2048;
     private final Entity[] order;
@@ -22,8 +23,10 @@ final class DenseEntityScan {
 
     private DenseEntityScan(Entity[] order) {
         this.order = order;
-        this.bounds = new SimpleAxisAlignedBB[order.length];
-        this.cells = new long[((order.length + 63) >>> 6) * 32];
+        // Below the mask threshold, an ordered array alone saves the cost of
+        // traversing empty hash slots. Never register bounds watchers there.
+        this.bounds = order.length < MASK_THRESHOLD ? null : new SimpleAxisAlignedBB[order.length];
+        this.cells = order.length < MASK_THRESHOLD ? null : new long[((order.length + 63) >>> 6) * 32];
     }
 
     static DenseEntityScan capture(Long2ObjectNonBlockingMap<Entity> map, int size) {
@@ -38,6 +41,7 @@ final class DenseEntityScan {
 
     /** Return the next free offset, or -1 to retry with the ordinary iterator. */
     int collect(SimpleAxisAlignedBB box, Entity except, Entity[] target, int offset) {
+        if (cells == null) return scanLive(box, except, target, offset);
         if (stamp != null && (!stamp.valid() || !sameBoxes())) {
             stamp = null;
             // Do not keep rebuilding the spatial filter in a moving crowd.
@@ -82,26 +86,41 @@ final class DenseEntityScan {
         return count;
     }
 
-    // Membership can be stable even when boxes move after every query. Reuse
-    // the iteration order, reading live bounds and deferring all custom callbacks.
+    static int collectCold(Long2ObjectNonBlockingMap<Entity> map, SimpleAxisAlignedBB box,
+                           Entity except, Entity[] target, int offset) {
+        Iterator<Entity> it = map.readOnlyValueIterator();
+        int count = offset;
+        while (it.hasNext()) {
+            count = appendLive(it.next(), box, except, target, offset, count);
+            if (count < 0) return -1;
+        }
+        return count;
+    }
+
+    // Membership can be stable even when boxes move after every query.
     private int scanLive(SimpleAxisAlignedBB box, Entity except, Entity[] target, int offset) {
         int count = offset;
         for (Entity e : order) {
-            if (e == except) continue;
-            AxisAlignedBB raw = e.boundingBox;
-            if (raw == null || raw.getClass() != SimpleAxisAlignedBB.class) {
-                Arrays.fill(target, offset, count, null);
-                return -1;
-            }
-            if (raw.intersectsWith(box)) {
-                if (count == target.length) {
-                    Arrays.fill(target, offset, count, null);
-                    return -1;
-                }
-                target[count++] = e;
-            }
+            count = appendLive(e, box, except, target, offset, count);
+            if (count < 0) return -1;
         }
         return count;
+    }
+
+    private static int appendLive(Entity e, SimpleAxisAlignedBB box, Entity except,
+                                  Entity[] target, int offset, int count) {
+        if (e == except) return count;
+        AxisAlignedBB raw = e.boundingBox;
+        if (raw != null && raw.getClass() == SimpleAxisAlignedBB.class) {
+            if (!raw.intersectsWith(box)) return count;
+            if (count < target.length) {
+                target[count] = e;
+                return count + 1;
+            }
+        }
+        // Retry overflow or a custom callback with the original traversal.
+        Arrays.fill(target, offset, count, null);
+        return -1;
     }
 
     private boolean sameBoxes() {
