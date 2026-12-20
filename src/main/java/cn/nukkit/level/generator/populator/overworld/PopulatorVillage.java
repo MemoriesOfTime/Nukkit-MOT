@@ -2,6 +2,7 @@ package cn.nukkit.level.generator.populator.overworld;
 
 import cn.nukkit.Server;
 import cn.nukkit.level.ChunkManager;
+import cn.nukkit.level.Level;
 import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.generic.BaseFullChunk;
@@ -14,7 +15,9 @@ import cn.nukkit.level.generator.task.CallbackableChunkGenerationTask;
 import cn.nukkit.math.NukkitRandom;
 import cn.nukkit.plugin.InternalPlugin;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class PopulatorVillage extends Populator {
     protected static final int SIZE = 0;
@@ -52,23 +55,46 @@ public class PopulatorVillage extends Populator {
         final int r2 = random.nextInt();
 
         final BoundingBox boundingBox = start.getBoundingBox();
+        final List<BaseFullChunk> pending = new ArrayList<>();
+        for (int cx = boundingBox.x0 >> 4; cx <= boundingBox.x1 >> 4; cx++) {
+            for (int cz = boundingBox.z0 >> 4; cz <= boundingBox.z1 >> 4; cz++) {
+                BaseFullChunk ck = level.getChunk(cx, cz);
+                if (ck == null) {
+                    ck = chunk.getProvider().getChunk(cx, cz, true);
+                }
+                if (!ck.isGenerated()) {
+                    pending.add(ck);
+                }
+            }
+        }
+
+        // 等全部村庄区块生成后再统一写入，避免早处理区块漏掉延迟落位的部件。
+        // Wait for every village chunk before placing, so chunks processed early never miss deferred pieces.
+        if (pending.isEmpty()) {
+            postProcessAllChunks(level, start, boundingBox, r1, r2, seed);
+            return;
+        }
+
+        final AtomicInteger remaining = new AtomicInteger(pending.size());
+        final Level world = chunk.getProvider().getLevel();
+        for (final BaseFullChunk ck : pending) {
+            Server.getInstance().getScheduler().scheduleAsyncTask(InternalPlugin.INSTANCE,
+                    new CallbackableChunkGenerationTask<>(world, ck, start, structure -> {
+                        if (remaining.decrementAndGet() == 0) {
+                            postProcessAllChunks(level, structure, boundingBox, r1, r2, seed);
+                        }
+                    }));
+        }
+    }
+
+    private static void postProcessAllChunks(final ChunkManager level, final StructureStart start,
+                                             final BoundingBox boundingBox, final int r1, final int r2, final long seed) {
         for (int cx = boundingBox.x0 >> 4; cx <= boundingBox.x1 >> 4; cx++) {
             for (int cz = boundingBox.z0 >> 4; cz <= boundingBox.z1 >> 4; cz++) {
                 final NukkitRandom rand = new NukkitRandom((long) cx * r1 ^ (long) cz * r2 ^ seed);
                 final int x = cx << 4;
                 final int z = cz << 4;
-                BaseFullChunk ck = level.getChunk(cx, cz);
-                if (ck == null) {
-                    ck = chunk.getProvider().getChunk(cx, cz, true);
-                }
-
-                if (ck.isGenerated()) {
-                    start.postProcess(level, rand, new BoundingBox(x, z, x + 15, z + 15), cx, cz);
-                } else {
-                    final int f_cx = cx;
-                    final int f_cz = cz;
-                    Server.getInstance().getScheduler().scheduleAsyncTask(InternalPlugin.INSTANCE, new CallbackableChunkGenerationTask<>(chunk.getProvider().getLevel(), ck, start, structure -> structure.postProcess(level, rand, new BoundingBox(x, z, x + 15, z + 15), f_cx, f_cz)));
-                }
+                start.postProcess(level, rand, new BoundingBox(x, z, x + 15, z + 15), cx, cz);
             }
         }
     }
