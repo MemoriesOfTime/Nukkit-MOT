@@ -13,23 +13,30 @@ import cn.nukkit.level.generator.populator.impl.tree.JungleTreePopulator;
  */
 public class JungleBiome extends GrassyBiome {
     public JungleBiome() {
-        super();
+        this(false);
+    }
 
+    JungleBiome(boolean sparse) {
         JungleTreePopulator trees = new JungleTreePopulator();
-        trees.setBaseAmount(10);
+        trees.setBaseAmount(sparse ? 2 : 10);
+        if (sparse) trees.setRandomAmount(1);
         this.addPopulator(trees);
 
-        JungleBigTreePopulator bigTrees = new JungleBigTreePopulator();
-        bigTrees.setBaseAmount(7);
-        this.addPopulator(bigTrees);
+        if (!sparse) {
+            JungleBigTreePopulator bigTrees = new JungleBigTreePopulator();
+            bigTrees.setBaseAmount(7);
+            this.addPopulator(bigTrees);
+        }
 
         PopulatorMelon melon = new PopulatorMelon();
-        melon.setRandomAmount(2);
+        melon.setRandomAmount(sparse ? 1 : 2);
         this.addPopulator(melon);
 
-        PopulatorBambooForest bamboo = new PopulatorBambooForest();
-        bamboo.setRandomAmount(2);
-        this.addPopulator(bamboo);
+        if (!sparse) {
+            PopulatorBambooForest bamboo = new PopulatorBambooForest();
+            bamboo.setRandomAmount(2);
+            this.addPopulator(bamboo);
+        }
 
         PopulatorFlower flower = new PopulatorFlower();
         flower.setRandomAmount(3);

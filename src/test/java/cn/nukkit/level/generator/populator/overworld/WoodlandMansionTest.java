@@ -406,6 +406,15 @@ class WoodlandMansionTest {
     }
 
     @Test
+    void includesPaleGardensButNotCherryGroves() {
+        BaseFullChunk chunk = LevelDBChunk.getEmptyChunk(0, 0, this.provider);
+        chunk.setBiomeId(7, 7, EnumBiome.PALE_GARDEN.id);
+        assertTrue(PopulatorWoodlandMansion.isRoofedForest(chunk));
+        chunk.setBiomeId(7, 7, EnumBiome.CHERRY_GROVE.id);
+        assertFalse(PopulatorWoodlandMansion.isRoofedForest(chunk));
+    }
+
+    @Test
     void clampsStartHeightToSixtyFour() {
         BaseFullChunk chunk = LevelDBChunk.getEmptyChunk(0, 0, this.provider);
         fillHeightMap(chunk, 40);

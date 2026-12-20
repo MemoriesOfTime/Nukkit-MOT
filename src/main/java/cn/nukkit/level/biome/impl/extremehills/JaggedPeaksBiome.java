@@ -25,6 +25,16 @@ public class JaggedPeaksBiome extends ExtremeHillsBiome {
     }
 
     @Override
+    public int getSurfaceId(int x, int y, int z) {
+        return SNOW_BLOCK << Block.DATA_BITS;
+    }
+
+    @Override
+    public int getGroundId(int x, int y, int z) {
+        return STONE << Block.DATA_BITS;
+    }
+
+    @Override
     public int getCoverId(int x, int z) {
         return SNOW_LAYER << Block.DATA_BITS;
     }

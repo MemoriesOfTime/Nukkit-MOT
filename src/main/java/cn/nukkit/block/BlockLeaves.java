@@ -100,6 +100,10 @@ public class BlockLeaves extends BlockTransparentMeta {
         return new ItemBlock(this, this.getDamage() & 0x3, 1);
     }
 
+    protected boolean isJungle() {
+        return this.getId() == LEAVES && (this.getDamage() & 0x03) == JUNGLE;
+    }
+
     @Override
     public Item[] getDrops(Item item) {
         if (item.isShears()) {
@@ -115,7 +119,7 @@ public class BlockLeaves extends BlockTransparentMeta {
             int appleOdds;
             int stickOdds;
             int saplingOdds;
-            boolean isJungle = (this.getDamage() & 0x03) == JUNGLE;
+            boolean isJungle = this.isJungle();
             switch (fortune) {
                 case 0 -> {
                     appleOdds = 200;
@@ -263,14 +267,15 @@ public class BlockLeaves extends BlockTransparentMeta {
     protected boolean isLeaves(int id) {
         return switch (id) {
             case LEAVES, LEAVES2, AZALEA_LEAVES, AZALEA_LEAVES_FLOWERED, MANGROVE_LEAVES, CHERRY_LEAVES,
-                    ORANGE_POPLAR_LEAVES, RED_POPLAR_LEAVES, YELLOW_POPLAR_LEAVES -> true;
+                    PALE_OAK_LEAVES, ORANGE_POPLAR_LEAVES, RED_POPLAR_LEAVES, YELLOW_POPLAR_LEAVES -> true;
             default -> false;
         };
     }
 
     protected boolean isLog(int id, int damage) {
         return switch (id) {
-            case LOG, LOG2, MANGROVE_LOG, CHERRY_LOG, MANGROVE_WOOD, CHERRY_WOOD,
+            case LOG, LOG2, MANGROVE_LOG, CHERRY_LOG, PALE_OAK_LOG, MANGROVE_WOOD, CHERRY_WOOD,
+                    PALE_OAK_WOOD, STRIPPED_PALE_OAK_LOG, STRIPPED_PALE_OAK_WOOD,
                     POPLAR_LOG, POPLAR_WOOD -> true;
             case WOOD_BARK -> (damage & BlockWoodBark.STRIPPED_BIT) == 0;
             default -> false;

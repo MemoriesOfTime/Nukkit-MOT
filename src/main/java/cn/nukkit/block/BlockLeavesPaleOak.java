@@ -28,6 +28,27 @@ public class BlockLeavesPaleOak extends BlockLeaves {
     }
 
     @Override
+    public boolean isPersistent() {
+        return (this.getDamage() & PERSISTENT_BIT) != 0;
+    }
+
+    @Override
+    public void setPersistent(boolean persistent) {
+        this.setDamage(persistent ? this.getDamage() | PERSISTENT_BIT | UPDATE_BIT
+                : this.getDamage() & ~(PERSISTENT_BIT | UPDATE_BIT));
+    }
+
+    @Override
+    public boolean isCheckDecay() {
+        return (this.getDamage() & UPDATE_BIT) != 0;
+    }
+
+    @Override
+    public void setCheckDecay(boolean checkDecay) {
+        this.setDamage(checkDecay ? this.getDamage() | UPDATE_BIT : this.getDamage() & ~UPDATE_BIT);
+    }
+
+    @Override
     protected Item getSapling() {
         return new ItemBlock(Block.get(PALE_OAK_SAPLING));
     }

@@ -184,6 +184,22 @@ class BuriedTreasureTest {
     }
 
     @Test
+    void shoreChecksUseSurfaceBiomeWithoutTruncatingPluginIds() {
+        final int[] candidate = firstCandidate(0, 0);
+        var custom = chunk(candidate[0], candidate[1], 256 + EnumBiome.BEACH.id);
+        custom.setBlock(9, 90, 9, BlockID.STONE);
+        run(candidate[0], candidate[1], custom);
+        assertTrue(this.scheduled.isEmpty());
+
+        var shore = chunk(candidate[0], candidate[1], EnumBiome.STONE_BEACH.id);
+        shore.setBiomeId(8, 63, 8, EnumBiome.LUSH_CAVES.id);
+        shore.setBlock(9, 90, 9, BlockID.STONE);
+        run(candidate[0], candidate[1], shore);
+        assertEquals(BlockID.CHEST, shore.getBlockId(9, 91, 9));
+        assertEquals(1, this.scheduled.size());
+    }
+
+    @Test
     void skipsChunksOutsideBeachBiomes() {
         final int[] candidate = firstCandidate(0, 0);
         final BaseFullChunk chunk = chunk(candidate[0], candidate[1], EnumBiome.OCEAN.id);

@@ -13,6 +13,7 @@ import cn.nukkit.event.entity.CreatureSpawnEvent;
 import cn.nukkit.level.GameRule;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.Position;
+import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.utils.spawners.*;
@@ -289,6 +290,9 @@ public class SpawnerTask implements Runnable {
      * @return spawned entity or null
      */
     public BaseEntity createEntity(Object type, Position pos) {
+        // 各刷怪器从地面或水面计算出的实际出生高度不同。
+        // Spawners offset their final positions differently from the ground or water surface.
+        if (pos.getLevel().getBiomeId(pos) == EnumBiome.DEEP_DARK.id) return null;
         BaseEntity entity = (BaseEntity) Entity.createEntity((String) type, pos);
         if (entity != null) {
             if (!entity.isInsideOfSolid()) {
@@ -340,62 +344,21 @@ public class SpawnerTask implements Runnable {
      * @return safe spawn y coordinate
      */
     static int getSafeYCoord(Level level, Position pos) {
-        int x = (int) pos.x;
-        int y = (int) pos.y;
-        int z = (int) pos.z;
-
+        int x = pos.getFloorX();
+        int y = pos.getFloorY();
+        int z = pos.getFloorZ();
+        int minY = level.getMinBlockY();
+        int maxY = level.getMaxBlockY();
+        if (y <= minY) return minY;
+        if (y > maxY) return maxY + 1;
         BaseFullChunk chunk = level.getChunk(x >> 4, z >> 4, true);
-        if (level.getBlockIdAt(chunk, x, y, z) == Block.AIR) {
-            while (true) {
-                y--;
-                if (y > level.getMaxBlockY()) {
-                    y = level.getMaxBlockY() + 1;
-                    break;
-                }
-                if (y < 1) {
-                    y = 0;
-                    break;
-                }
-                if (level.getBlockIdAt(chunk, x, y, z) != Block.AIR) {
-                    int checkNeedDegree = 3;
-                    int checkY = y;
-                    while (true) {
-                        checkY++;
-                        checkNeedDegree--;
-                        if (checkY > level.getMaxBlockY() || level.getBlockIdAt(chunk, x, checkY, z) != Block.AIR) {
-                            break;
-                        }
-                        if (checkNeedDegree <= 0) {
-                            return y;
-                        }
-                    }
-                }
-            }
-        } else {
-            while (true) {
-                y++;
-                if (y > level.getMaxBlockY()) {
-                    y = level.getMaxBlockY() + 1;
-                    break;
-                }
-                if (y < 1) {
-                    y = 0;
-                    break;
-                }
-                if (level.getBlockIdAt(chunk, x, y, z) != Block.AIR) {
-                    int checkNeedDegree = 3;
-                    int checkY = y;
-                    while (true) {
-                        checkY--;
-                        checkNeedDegree--;
-                        if (checkY < 1 || level.getBlockIdAt(chunk, x, checkY, z) != Block.AIR) {
-                            break;
-                        }
-                        if (checkNeedDegree <= 0) {
-                            return y;
-                        }
-                    }
-                }
+        int step = level.getBlockIdAt(chunk, x, y, z) == Block.AIR ? -1 : 1;
+        for (; y > minY && y <= maxY; y += step) {
+            if (y + 3 > maxY || level.getBlockIdAt(chunk, x, y, z) == Block.AIR) continue;
+            if (level.getBlockIdAt(chunk, x, y + 1, z) == Block.AIR
+                    && level.getBlockIdAt(chunk, x, y + 2, z) == Block.AIR
+                    && level.getBlockIdAt(chunk, x, y + 3, z) == Block.AIR) {
+                return y;
             }
         }
         return y;

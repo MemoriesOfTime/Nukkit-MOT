@@ -1,6 +1,7 @@
 package cn.nukkit.level.generator.populator.helper;
 
 import cn.nukkit.block.BlockID;
+import cn.nukkit.level.ChunkManager;
 import cn.nukkit.level.format.FullChunk;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.ints.IntSet;
@@ -29,6 +30,20 @@ public final class PopulatorHelpers implements BlockID {
     }
 
     private PopulatorHelpers() {
+    }
+
+    /**
+     * 同一群系的树木填充器由不同区块共用，查找地面时不能缓存当前世界。
+     * <p>
+     * Tree populators are shared across chunks, so ground lookup must not retain the current world.
+     */
+    public static int findTreeY(ChunkManager level, int x, int z) {
+        for (int y = level.getMaxBlockY(); y > 0; y--) {
+            int block = level.getBlockIdAt(x, y, z);
+            if (block == DIRT || block == GRASS || block == SNOW_BLOCK) return y + 1;
+            if (block != AIR && block != SNOW_LAYER) return -1;
+        }
+        return -1;
     }
 
     public static boolean canGrassStay(int x, int y, int z, FullChunk chunk) {

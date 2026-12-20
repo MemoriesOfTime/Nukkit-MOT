@@ -22,7 +22,10 @@ public class Data2dSerializer {
         }
         buffer.writeBytes(biomes);
 
-        db.put(LevelDBKey.DATA_2D.getKey(chunk.getX(), chunk.getZ(), chunk.getProvider().getLevel().getDimension()), data2d);
+        int dimension = chunk.getProvider().getLevel().getDimension();
+        db.put(LevelDBKey.DATA_2D.getKey(chunk.getX(), chunk.getZ(), dimension), data2d);
+        // 加载时优先读取三维数据，旧记录会覆盖插件写入的二维列。
+        db.delete(LevelDBKey.DATA_3D.getKey(chunk.getX(), chunk.getZ(), dimension));
     }
 
     public static void deserialize(DB dB, ChunkBuilder chunkBuilder) {

@@ -15,7 +15,7 @@ public class PhantomSpawner extends AbstractEntitySpawner {
 
     @Override
     public void spawn(Player player, Position pos, Level level) {
-        final int biomeId = level.getBiomeId((int) pos.x, (int) pos.z);
+        final int biomeId = level.getBiomeId(pos);
 
         if (level.isMobSpawningAllowedByTime()) {
             if (pos.y < 130 && pos.y > 0 && biomeId != 14 && biomeId != 15 && level.getBlockIdAt((int) pos.x, (int) pos.y, (int) pos.z) == 0 && level.getBlockLightAt((int) pos.x, (int) pos.y, (int) pos.z) == 0) { // "Phantoms spawn if the player's Y-coordinate is between 1 and 129" - Minecraft Wiki
