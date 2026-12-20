@@ -1,10 +1,36 @@
 package cn.nukkit.math;
 
+import org.jetbrains.annotations.ApiStatus;
+
 /**
  * auth||: MagicDroidX
  * Nukkit Project
  */
 public class SimpleAxisAlignedBB implements AxisAlignedBB {
+
+    // A stamp has no back-reference to the index, chunk or entity.
+    @ApiStatus.Internal
+    public static final class HorizontalStamp {
+        private volatile boolean valid = true;
+
+        public boolean valid() {
+            return valid;
+        }
+    }
+
+    private transient volatile HorizontalStamp horizontalStamp;
+
+    @ApiStatus.Internal
+    public final void watchHorizontalBounds(HorizontalStamp stamp) {
+        HorizontalStamp previous = horizontalStamp;
+        if (previous != null && previous != stamp) previous.valid = false;
+        horizontalStamp = stamp;
+    }
+
+    private void changedHorizontalBounds() {
+        HorizontalStamp current = horizontalStamp;
+        if (current != null && current.valid) current.valid = false;
+    }
 
     private double minX;
     private double minY;
@@ -44,6 +70,7 @@ public class SimpleAxisAlignedBB implements AxisAlignedBB {
     @Override
     public void setMinX(double minX) {
         this.minX = minX;
+        changedHorizontalBounds();
     }
 
     @Override
@@ -64,6 +91,7 @@ public class SimpleAxisAlignedBB implements AxisAlignedBB {
     @Override
     public void setMinZ(double minZ) {
         this.minZ = minZ;
+        changedHorizontalBounds();
     }
 
     @Override
@@ -74,6 +102,7 @@ public class SimpleAxisAlignedBB implements AxisAlignedBB {
     @Override
     public void setMaxX(double maxX) {
         this.maxX = maxX;
+        changedHorizontalBounds();
     }
 
     @Override
@@ -94,6 +123,7 @@ public class SimpleAxisAlignedBB implements AxisAlignedBB {
     @Override
     public void setMaxZ(double maxZ) {
         this.maxZ = maxZ;
+        changedHorizontalBounds();
     }
 
     @Override

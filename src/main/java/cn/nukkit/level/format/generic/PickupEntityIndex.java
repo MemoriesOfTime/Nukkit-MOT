@@ -1,12 +1,15 @@
 package cn.nukkit.level.format.generic;
 
 import cn.nukkit.Player;
+import cn.nukkit.Server;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.EntityRideable;
 import cn.nukkit.level.format.EntityPresenceIndex;
 import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap;
 
+import java.lang.ref.WeakReference;
 import java.util.*;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -19,6 +22,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * and is invalidated even by non-player writes that can rehash the backing map.
  */
 final class PickupEntityIndex extends AbstractMap<Long, Entity> implements ConcurrentMap<Long, Entity>, EntityPresenceIndex {
+    private static final int DENSE_THRESHOLD = 128;
+    private static final int MAX_DENSE_SIZE = 4096;
     private static final int KIND_ITEM = 1;
     private static final int KIND_PICKUP_OTHER = 2;
     private static final int KIND_ANY_PICKUP = KIND_ITEM | KIND_PICKUP_OTHER;
@@ -36,6 +41,9 @@ final class PickupEntityIndex extends AbstractMap<Long, Entity> implements Concu
     private volatile Presence cached;
     private record Players(long revision, List<Player> values) { }
     private volatile Players cachedPlayers;
+    private record Nearby(long revision, WeakReference<DenseEntityScan> scan) { }
+    private volatile Nearby cachedNearby;
+    private long lastNearbyProbe;
     private volatile Collection<Entity> valuesView;
     private volatile Set<Long> keySetView;
     private volatile Set<Entry<Long, Entity>> entrySetView;
@@ -110,6 +118,39 @@ final class PickupEntityIndex extends AbstractMap<Long, Entity> implements Concu
         }
     }
 
+    int collectNearby(SimpleAxisAlignedBB box, Entity except, Entity[] target, int offset) {
+        if (!cacheable) return -1;
+        long stamp = stableVersion();
+        // A map tracked since creation cannot contain more entries than completed writes.
+        if (stamp <= DENSE_THRESHOLD) return -1;
+        int size = backing.size();
+        if (size < DENSE_THRESHOLD || size > MAX_DENSE_SIZE) return -1;
+        Server server = Server.getInstance();
+        if (server == null || !server.isPrimaryThread()) return -1;
+        if (!(box.getMinX() <= box.getMaxX() && box.getMinZ() <= box.getMaxZ()
+                && box.getMaxX() - box.getMinX() <= 4 && box.getMaxZ() - box.getMinZ() <= 4)
+                || box.getMinX() < Integer.MIN_VALUE || box.getMaxX() > Integer.MAX_VALUE
+                || box.getMinZ() < Integer.MIN_VALUE || box.getMaxZ() > Integer.MAX_VALUE) return -1;
+        if (lastNearbyProbe != stamp) {
+            lastNearbyProbe = stamp;
+            return -1;
+        }
+        Nearby cached = cachedNearby;
+        DenseEntityScan scan = cached != null && cached.revision == stamp ? cached.scan.get() : null;
+        if (scan == null) {
+            scan = DenseEntityScan.capture(backing, size);
+            if (scan == null || stableVersion() != stamp) return -1;
+            // Direct writes to the backing map can bypass endWrite. Never pin departed entities.
+            cachedNearby = new Nearby(stamp, new WeakReference<>(scan));
+        }
+        int count = scan.collect(box, except, target, offset);
+        if (count >= offset && stableVersion() != stamp) {
+            Arrays.fill(target, offset, count, null);
+            return -1;
+        }
+        return count;
+    }
+
     Iterator<Entity> readOnlyNativeIterator() {
         if (delegatedRevision != null) return null;
         Presence present = cached;
@@ -158,6 +199,7 @@ final class PickupEntityIndex extends AbstractMap<Long, Entity> implements Concu
             delegatedRevision.incrementAndGet();
             writers.decrementAndGet();
         }
+        if (cachedNearby != null) cachedNearby = null;
         // Release snapshots holding departing players even if nobody searches this chunk again.
         Players players = cachedPlayers;
         if (players != null && !players.values.isEmpty()) cachedPlayers = null;
