@@ -196,6 +196,12 @@ public class Normal extends Generator {
 
     @Override
     public Vector3 getSpawn() {
-        return new Vector3(0.5, 256, 0.5);
+        // 初始化前没有气候采样器；子类保留旧的出生点契约。
+        // Before initialization there is no climate sampler; subclasses keep the legacy spawn contract.
+        if (this.selector == null || this.getClass() != Normal.class) {
+            return new Vector3(0.5, 256, 0.5);
+        }
+        Vector3 spawn = this.selector.findSpawn();
+        return new Vector3(spawn.x + 0.5, this.level.getMaxBlockY(), spawn.z + 0.5);
     }
 }

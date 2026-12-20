@@ -47,6 +47,7 @@ import cn.nukkit.level.format.leveldb.structure.LevelDBChunkSection;
 import cn.nukkit.level.format.modernanvil.ModernAnvil;
 import cn.nukkit.level.generator.Flat;
 import cn.nukkit.level.generator.Generator;
+import cn.nukkit.level.generator.Normal;
 import cn.nukkit.level.generator.PopChunkManager;
 import cn.nukkit.level.generator.populator.type.PopulatorJigsawStructure;
 import cn.nukkit.level.generator.task.GenerationTask;
@@ -6239,7 +6240,7 @@ public class Level implements ChunkManager, Metadatable {
             clearance = 1;
         }
         for (; groundY >= minY; --groundY) {
-            if (!blocksSpawn(chunk.getBlockState(x, groundY, z))) {
+            if (!blocksSpawn(chunk.getBlockState(x, groundY, z), pos, groundY)) {
                 clearance++;
             } else if (clearance >= requiredClearance || groundY == minY) {
                 break;
@@ -6255,18 +6256,27 @@ public class Level implements ChunkManager, Metadatable {
         // Players can stand above the highest block without reading past the chunk.
         int feetY = groundY + 1;
         for (int y = feetY; y <= maxY && y <= feetY + 1; y++) {
-            if (blocksSpawn(chunk.getBlockState(x, y, z))) {
+            if (blocksSpawn(chunk.getBlockState(x, y, z), pos, y)) {
                 feetY = y + 1;
             }
         }
         return feetY + 0.51;
     }
 
-    private boolean blocksSpawn(int[] state) {
+    private boolean blocksSpawn(int[] state, Vector3 pos, int y) {
         Block block = Block.get(state[0], state[1]);
-        // 水世界的整列水下都没有可呼吸的空间。
-        // Water World has no air pocket between the seabed and the surface.
-        return isFullBlock(block) || (block.isWater() && getGenerator() instanceof Flat);
+        if (!block.isWater()) {
+            return isFullBlock(block);
+        }
+        Generator generator = getGenerator();
+        if (generator != null && generator.getClass() == Normal.class) {
+            // 主世界出生点附近无陆地时，保留水面上方的落点。
+            // Keep a world spawn above the surface when there is no nearby dry land.
+            Vector3 spawn = requireProvider().getSpawn();
+            return pos.getFloorX() == spawn.getFloorX() && pos.getFloorZ() == spawn.getFloorZ()
+                    && y == Math.floor(spawn.y + 0.1) - 1;
+        }
+        return generator instanceof Flat;
     }
 
     public int getTime() {

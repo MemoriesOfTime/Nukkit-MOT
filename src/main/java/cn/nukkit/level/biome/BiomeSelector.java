@@ -7,6 +7,7 @@ import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.generator.Normal;
 import cn.nukkit.level.generator.noise.nukkit.f.SimplexF;
 import cn.nukkit.math.NukkitRandom;
+import cn.nukkit.math.Vector3;
 
 /**
  * @author DaPorkchop_
@@ -105,6 +106,15 @@ public class BiomeSelector {
         if (usesLegacyBiomes()) return null;
         EnumBiome cave = new Caves(this.climate.sample(x, z)).at(y);
         return cave == null ? null : cave.biome;
+    }
+
+    /**
+     * 原版 spawn target 搜索得到的出生方块，y 为 0；旧版二维群系没有气候，返回 null。
+     * <p>
+     * Spawn block (y = 0) found by the vanilla spawn-target search; null with legacy 2D biomes.
+     */
+    public Vector3 findSpawn() {
+        return usesLegacyBiomes() ? null : SpawnTargetSearch.find(climate::spawnFitness);
     }
 
     /**

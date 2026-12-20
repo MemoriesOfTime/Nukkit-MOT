@@ -3342,7 +3342,7 @@ public class Server {
             return false;
         }
 
-        Level level;
+        Level level = null;
         try {
             provider.getMethod("generate", String.class, String.class, long.class, Class.class, Map.class).invoke(null, path, folderName, seed, generator, options);
 
@@ -3350,15 +3350,29 @@ public class Server {
             this.levels.put(level.getId(), level);
 
             level.initLevel();
+            if (level.getGenerator() instanceof Normal normal && normal.getClass() == Normal.class) {
+                OverworldSpawn.initialize(normal, level.requireProvider());
+            }
 
             level.setTickRate(this.baseTickRate);
         } catch (Exception e) {
             log.error(this.baseLang.translateString("nukkit.level.generationError", new String[]{name, Utils.getExceptionMessage(e)}));
+            if (level != null) {
+                level.setAutoSave(false);
+                level.close();
+            }
             return false;
         }
 
         this.pluginManager.callEvent(new LevelInitEvent(level));
         this.pluginManager.callEvent(new LevelLoadEvent(level));
+        // 启动世界由后续出生区域流程准备，该流程在要塞坐标初始化后运行。
+        // Startup worlds are prepared by the later spawn-region pass, after stronghold positions exist.
+        if (this.defaultLevel != null && level.getProvider() != null
+                && level.getGenerator() instanceof Normal normal && normal.getClass() == Normal.class) {
+            Position spawn = level.getSpawnLocation();
+            level.populateChunk(spawn.getChunkX(), spawn.getChunkZ(), true);
+        }
         return true;
     }
 
