@@ -24,6 +24,8 @@ final class OverworldClimate {
     private static final double[] TEMPERATURE = {-0.45, -0.15, 0.2, 0.55};
     private static final double[] HUMIDITY = {-0.35, -0.1, 0.1, 0.3};
     private static final double[] EROSION = {-0.78, -0.375, -0.2225, 0.05, 0.45, 0.55};
+    // Quantized vanilla spawn-target ranges (x10000): continents start at inland, the rest span the full range.
+    private static final long FULL_MIN = -10_000, FULL_MAX = 10_000, INLAND_MIN = -1_100, RIVER_CLEARANCE = 1_600;
     private static final EnumBiome[] OCEANS = {NEW_FROZEN_OCEAN, COLD_OCEAN, OCEAN, LUKEWARM_OCEAN, WARM_OCEAN};
     private static final EnumBiome[] DEEP_OCEANS = {DEEP_FROZEN_OCEAN, DEEP_COLD_OCEAN, DEEP_OCEAN, DEEP_LUKEWARM_OCEAN, WARM_OCEAN};
     private static final EnumBiome[][] MIDDLE = {
@@ -78,6 +80,23 @@ final class OverworldClimate {
         return new Column(sx + 4 * shift.sample(sx, sz), sz + 4 * shift.sample(sz, -sx));
     }
 
+    long spawnFitness(long blockX, long blockZ) {
+        return sample((int) blockX & ~3, (int) blockZ & ~3).spawnFitness();
+    }
+
+    /**
+     * 原版 Climate.Parameter.distance 的平方，输入先按 Climate.quantizeCoord 量化。
+     * <p>
+     * Square of vanilla Climate.Parameter.distance; the value is quantized like Climate.quantizeCoord first.
+     */
+    static long spawnCost(double value, long min, long max) {
+        long quantized = (long) ((float) value * 10000.0F);
+        long above = quantized - max + 1;
+        long below = min - quantized;
+        long distance = above > 0 ? above : Math.max(below, 0);
+        return distance * distance;
+    }
+
     private static int band(double value, double[] boundaries) {
         int i = 0;
         while (i < boundaries.length && value >= boundaries[i]) {
@@ -116,6 +135,21 @@ final class OverworldClimate {
             // Vanilla selects variants by the upper bound of the entire valley interval.
             variant = weirdness > -0.05;
             surface = selectSurface();
+        }
+
+        /**
+         * 原版 spawn target 的偏差平方和：大陆性须进入 inland，weirdness 避开河谷带。
+         * <p>
+         * Squared deviation from the vanilla spawn target: inland continents, clear of the river band.
+         */
+        long spawnFitness() {
+            long river = Math.min(spawnCost(weirdness, FULL_MIN, -RIVER_CLEARANCE),
+                    spawnCost(weirdness, RIVER_CLEARANCE, FULL_MAX));
+            return spawnCost(temperature, FULL_MIN, FULL_MAX)
+                    + spawnCost(humidity, FULL_MIN, FULL_MAX)
+                    + spawnCost(continentalness, INLAND_MIN, FULL_MAX)
+                    + spawnCost(erosion, FULL_MIN, FULL_MAX)
+                    + river;
         }
 
         // 高度由连续气候决定，只有插件对默认高度的调整随群系叠加。
