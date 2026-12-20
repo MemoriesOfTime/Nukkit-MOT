@@ -93,6 +93,101 @@ class DenseEntityScanTest {
     }
 
     @Test
+    void firstDenseQueryUsesLiveOrderAndRollsBackBeforeCustomCallbacks() {
+        var backing = new Long2ObjectNonBlockingMap<Entity>();
+        var entities = new PickupEntityIndex(backing);
+        for (long i = 0; i < 150; i++) entities.put(i, entity(1, 1));
+        var query = new SimpleAxisAlignedBB(0, 63, 0, 4, 66, 4);
+        Entity[] out = new Entity[151];
+        Entity prefix = out[0] = entity(1, 1);
+        var server = mock(Server.class);
+        when(server.isPrimaryThread()).thenReturn(true);
+        try (var instance = mockStatic(Server.class)) {
+            instance.when(Server::getInstance).thenReturn(server);
+            assertEquals(151, entities.collectNearby(query, null, out, 1));
+            int slot = 1;
+            for (Entity e : entities.values()) assertSame(e, out[slot++]);
+            Arrays.fill(out, 1, out.length, null);
+            backing.put(1, entity(2, 2));
+            AxisAlignedBB custom = mock(AxisAlignedBB.class);
+            var order = backing.readOnlyValueIterator();
+            order.next();
+            order.next().boundingBox = custom;
+            assertEquals(-1, entities.collectNearby(query, null, out, 1));
+            verifyNoInteractions(custom);
+            assertSame(prefix, out[0]);
+            assertNull(out[1]);
+        }
+    }
+
+    @Test
+    void smallStableMapsReuseOnlyOrderAndReadLiveBoxes() {
+        var backing = new Long2ObjectNonBlockingMap<Entity>();
+        var entities = new PickupEntityIndex(backing);
+        for (long i = 0; i < 20; i++) entities.put(i, entity(1, 1));
+        var query = new SimpleAxisAlignedBB(0, 63, 0, 4, 66, 4);
+        Entity[] out = new Entity[32];
+        var server = mock(Server.class);
+        when(server.isPrimaryThread()).thenReturn(true);
+        try (var instance = mockStatic(Server.class)) {
+            instance.when(Server::getInstance).thenReturn(server);
+            for (int i = 0; i < 16; i++) {
+                assertEquals(-1, entities.collectNearby(query, null, out, 0));
+            }
+            assertEquals(20, entities.collectNearby(query, null, out, 0));
+            int slot = 0;
+            for (Entity e : entities.values()) assertSame(e, out[slot++]);
+            Entity neighbor = entities.get(0L);
+            neighbor.boundingBox.offset(8, 0, 0);
+            assertEquals(19, entities.collectNearby(query, null, out, 0));
+            neighbor.boundingBox = new SimpleAxisAlignedBB(1, 64, 1, 2, 65, 2);
+            assertEquals(20, entities.collectNearby(query, null, out, 0));
+            // An unwrapped write bypasses the index's explicit invalidation.
+            backing.put(0, entity(10, 10));
+            for (int i = 0; i < 16; i++) {
+                assertEquals(-1, entities.collectNearby(query, null, out, 0));
+            }
+            assertEquals(19, entities.collectNearby(query, null, out, 0));
+            for (int i = 0; i < 19; i++) assertNotSame(neighbor, out[i]);
+        }
+    }
+
+    @Test
+    void onlyCrossingHorizontalCellBoundariesInvalidatesMasks() {
+        var bounds = new SimpleAxisAlignedBB(-1.9, 64, 2.1, -1.3, 65, 2.7);
+        var stamp = new SimpleAxisAlignedBB.HorizontalStamp();
+        bounds.watchHorizontalBounds(stamp);
+        bounds.offset(0, 6, 0);
+        assertTrue(stamp.valid());
+        bounds.offset(.1, 0, .1);
+        assertTrue(stamp.valid());
+        bounds.setMinX(-2.01);
+        assertFalse(stamp.valid());
+        var zStamp = new SimpleAxisAlignedBB.HorizontalStamp();
+        bounds.watchHorizontalBounds(zStamp);
+        bounds.setMaxZ(3);
+        assertFalse(zStamp.valid());
+    }
+
+    @Test
+    void exactIntersectionTracksMotionWithinOneCell() {
+        var map = new Long2ObjectNonBlockingMap<Entity>();
+        Entity neighbor = entity(1, 1);
+        map.put(0, neighbor);
+        for (int i = 1; i < 150; i++) map.put(i, entity(12, 12));
+        DenseEntityScan scan = DenseEntityScan.capture(map, map.size());
+        assertNotNull(scan);
+        var query = new SimpleAxisAlignedBB(1.7, 64, 1, 2, 65, 2);
+        Entity[] out = new Entity[512];
+        for (int i = 0; i < 40; i++) assertEquals(0, scan.collect(query, null, out, 0));
+        neighbor.boundingBox.offset(.2, 0, 0);
+        assertEquals(1, scan.collect(query, null, out, 0));
+        assertSame(neighbor, out[0]);
+        neighbor.boundingBox.offset(0, 5, 0);
+        assertEquals(0, scan.collect(query, null, out, 0));
+    }
+
+    @Test
     void wideHitsRetryWithoutKeepingScratchReferencesOrOverwritingPreviousChunks() {
         var map = new Long2ObjectNonBlockingMap<Entity>();
         for (int i = 0; i < 513; i++) map.put(i, entity(2, 2));
