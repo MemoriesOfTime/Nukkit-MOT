@@ -337,9 +337,17 @@ class BlockPistonTest {
                 Vector3 pos = invocation.getArgument(0);
                 return pos.getFloorX() == 0 && pos.getFloorY() == 64 && pos.getFloorZ() == 0 ? arm : null;
             });
+            when(level.getBlockEntityIfLoaded(any(Vector3.class))).thenAnswer(invocation -> {
+                Vector3 pos = invocation.getArgument(0);
+                return pos.getFloorX() == 0 && pos.getFloorY() == 64 && pos.getFloorZ() == 0 ? arm : null;
+            });
             when(level.getBlock(anyInt(), anyInt(), anyInt(), anyInt())).thenAnswer(invocation ->
                     blockAt(invocation.getArgument(0), invocation.getArgument(1), invocation.getArgument(2)));
             when(level.getBlock(any(Vector3.class))).thenAnswer(invocation -> {
+                Vector3 pos = invocation.getArgument(0);
+                return blockAt(pos.getFloorX(), pos.getFloorY(), pos.getFloorZ());
+            });
+            when(level.getBlock(any(Vector3.class), anyInt(), eq(false))).thenAnswer(invocation -> {
                 Vector3 pos = invocation.getArgument(0);
                 return blockAt(pos.getFloorX(), pos.getFloorY(), pos.getFloorZ());
             });
@@ -352,7 +360,9 @@ class BlockPistonTest {
         private Block blockAt(int x, int y, int z) {
             reads.incrementAndGet();
             // Default piston faces DOWN; UP is an eligible input while DOWN stays empty for extension.
-            Block block = wirePowered && x == 0 && y == 65 && z == 0
+            Block block = x == 0 && y == 64 && z == 0
+                    ? piston.clone()
+                    : wirePowered && x == 0 && y == 65 && z == 0
                     ? new BlockRedstoneWire(15) : new BlockAir();
             block.position(new Position(x, y, z, level));
             block.level = level;
