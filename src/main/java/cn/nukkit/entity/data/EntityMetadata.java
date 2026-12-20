@@ -188,7 +188,7 @@ public class EntityMetadata {
      * @param currentFlags 当前版本的标志位值
      * @return long[3] = {protocol < 223, protocol 223~290, protocol 291+}
      */
-    private static long[] convertFlagsToDataVersions(long currentFlags) {
+    public static long[] convertFlagsToDataVersions(long currentFlags) {
         if (currentFlags == 0L) {
             return new long[]{0L, 0L, 0L};
         }

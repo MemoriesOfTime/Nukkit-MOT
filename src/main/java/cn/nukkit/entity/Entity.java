@@ -3689,29 +3689,7 @@ public abstract class Entity extends Location implements Metadatable {
                 long flags = longEntityData.getData() ^ 1L << id;
                 LongEntityData newLongEntityData = new LongEntityData(propertyId, flags);
                 if (propertyId == DATA_FLAGS) {
-                    long data291;
-                    long data223;
-                    long data137;
-
-                    int id291 = id > 46 ? id - 1 : id;
-                    int id223 = id291 > 30 ? id291 - 1 : id291;
-                    int id137 = (id223 >= 23 && id223 < 43) || (id223 >= 46) ? id223 - 1 : id223;
-
-                    if (longEntityData.dataVersions != null && longEntityData.dataVersions.length == 3) {
-                        data291 = longEntityData.dataVersions[2];
-                        data223 = longEntityData.dataVersions[1];
-                        data137 = longEntityData.dataVersions[0];
-                    } else {
-                        data291 = 0L;
-                        data223 = 0L;
-                        data137 = 0L;
-                    }
-
-                    newLongEntityData.dataVersions = new long[] {
-                            data137 ^ 1L << id137,
-                            data223 ^ 1L << id223,
-                            data291 ^ 1L << id291
-                    };
+                    newLongEntityData.dataVersions = EntityMetadata.convertFlagsToDataVersions(flags);
                 } else if (propertyId == DATA_FLAGS_EXTENDED) {
                     int id2 = id > 46 ? id - 1 : id;
                     flags = longEntityData.dataVersions != null && longEntityData.dataVersions.length == 1 ? longEntityData.dataVersions[0] : 0L;
@@ -3733,29 +3711,7 @@ public abstract class Entity extends Location implements Metadatable {
                 long flags = longEntityData.getData() ^ 1L << id;
                 LongEntityData newLongEntityData = new LongEntityData(propertyId, flags);
                 if (propertyId == DATA_FLAGS) {
-                    long data291;
-                    long data223;
-                    long data137;
-
-                    int id291 = id > 46 ? id - 1 : id;
-                    int id223 = id291 > 30 ? id291 - 1 : id291;
-                    int id137 = id223 >= 23 && id223 < 43 || id223 >= 46 ? id223 - 1 : id223;
-
-                    if (longEntityData.dataVersions != null && longEntityData.dataVersions.length == 3) {
-                        data291 = longEntityData.dataVersions[2];
-                        data223 = longEntityData.dataVersions[1];
-                        data137 = longEntityData.dataVersions[0];
-                    } else {
-                        data291 = 0L;
-                        data223 = 0L;
-                        data137 = 0L;
-                    }
-
-                    newLongEntityData.dataVersions = new long[] {
-                            data137 ^ 1L << id137,
-                            data223 ^ 1L << id223,
-                            data291 ^ 1L << id291
-                    };
+                    newLongEntityData.dataVersions = EntityMetadata.convertFlagsToDataVersions(flags);
                 } else if (propertyId == DATA_FLAGS_EXTENDED) {
                     int id2 = id > 46 ? id - 1 : id;
                     flags = longEntityData.dataVersions != null && longEntityData.dataVersions.length == 1 ? longEntityData.dataVersions[0] : 0L;

@@ -160,7 +160,7 @@ public class Binary {
 
         long dataFlagsOverride = 0L;
         boolean hasDataFlagsOverride = false;
-        if (protocol < ProtocolInfo.v1_2_0) {
+        if (protocol < ProtocolInfo.v1_2_13) {
             EntityData alwaysShowNametag = map.get(Entity.DATA_ALWAYS_SHOW_NAMETAG);
             EntityData dataFlags = map.get(Entity.DATA_FLAGS);
             if (alwaysShowNametag instanceof ByteEntityData byteData && byteData.getData() != 0
@@ -186,11 +186,11 @@ public class Binary {
                 continue;
             }
 
-            // Before 1.10.0 there was no HAS_NPC_COMPONENT field; its old
+            // Before 1.11.0 there was no HAS_NPC_COMPONENT field; its old
             // slot was DATA_INTERACTIVE_TAG (39, or 40 for 1.1-1.2.10).
-            boolean legacyInteractiveTag = protocol < ProtocolInfo.v1_10_0
+            boolean legacyInteractiveTag = protocol < ProtocolInfo.v1_11_0
                     && originalId == Entity.DATA_INTERACTIVE_TAG;
-            if (protocol < ProtocolInfo.v1_10_0
+            if (protocol < ProtocolInfo.v1_11_0
                     && originalId == Entity.DATA_HAS_NPC_COMPONENT) {
                 continue;
             }

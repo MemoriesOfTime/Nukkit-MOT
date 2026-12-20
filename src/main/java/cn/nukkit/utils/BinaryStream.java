@@ -677,10 +677,8 @@ public class BinaryStream {
             }
             int steveLen = steveSkinDecoded != null ? steveSkinDecoded.length : Skin.DOUBLE_SKIN_SIZE;
             size += (useSteve ? steveLen : skinLen) + 5L;
-            if (protocol >= ProtocolInfo.v1_2_13) {
-                SerializedImage cape = skin.getCapeData();
-                size += (cape != null && cape.data != null ? cape.data.length : 0) + 5L;
-            }
+            SerializedImage cape = skin.getCapeData();
+            size += (cape != null && cape.data != null ? cape.data.length : 0) + 5L;
             size += 36L + (useSteve ? Skin.STEVE_GEOMETRY_OLD.length() + 5L : estimatedStringBytes(skin.getGeometryData()));
             return saturatedCapacity(size);
         }
