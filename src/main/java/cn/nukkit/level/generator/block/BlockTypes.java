@@ -5,7 +5,7 @@ import cn.nukkit.block.BlockID;
 
 public final class BlockTypes {
     public static final boolean[] isPlant = new boolean[Block.MAX_BLOCK_ID];
-    public static final boolean[] isPlantOrFluid = isPlant.clone();
+    public static final boolean[] isPlantOrFluid;
 
     static {
         isPlant[BlockID.AIR] = true; //gap
@@ -30,9 +30,26 @@ public final class BlockTypes {
         isPlant[Block.LEAVES2] = true;
         isPlant[Block.LOG2] = true;
         isPlant[Block.DOUBLE_PLANT] = true;
-    }
+        isPlant[Block.BAMBOO] = true;
+        isPlant[Block.AZALEA_LEAVES] = true;
+        isPlant[Block.AZALEA_LEAVES_FLOWERED] = true;
+        isPlant[Block.MANGROVE_LOG] = true;
+        isPlant[Block.MANGROVE_LEAVES] = true;
+        isPlant[Block.MANGROVE_PROPAGULE] = true;
+        isPlant[Block.MANGROVE_ROOTS] = true;
+        isPlant[Block.CHERRY_LOG] = true;
+        isPlant[Block.CHERRY_LEAVES] = true;
+        isPlant[Block.PINK_PETALS] = true;
+        isPlant[Block.PALE_OAK_LOG] = true;
+        isPlant[Block.PALE_OAK_LEAVES] = true;
+        isPlant[Block.PALE_HANGING_MOSS] = true;
+        isPlant[Block.PALE_MOSS_CARPET] = true;
+        isPlant[Block.POPLAR_LOG] = true;
+        isPlant[Block.ORANGE_POPLAR_LEAVES] = true;
+        isPlant[Block.RED_POPLAR_LEAVES] = true;
+        isPlant[Block.YELLOW_POPLAR_LEAVES] = true;
 
-    static {
+        isPlantOrFluid = isPlant.clone();
         isPlantOrFluid[Block.WATER] = true;
         isPlantOrFluid[Block.STILL_WATER] = true;
         isPlantOrFluid[Block.LAVA] = true;

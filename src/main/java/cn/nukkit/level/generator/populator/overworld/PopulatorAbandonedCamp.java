@@ -70,19 +70,26 @@ public class PopulatorAbandonedCamp extends PopulatorJigsawStructure {
     private static final int BIRCH = 2;
     private static final int JUNGLE = 3;
     private static final int ACACIA = 4;
+    private static final int CHERRY = 5;
+    private static final int PALE_OAK = 6;
+    private static final int POPLAR = 7;
 
-    private static final int[] TRUNK_IDS = {BlockID.LOG, BlockID.LOG, BlockID.LOG, BlockID.LOG, BlockID.LOG2};
-    private static final int[] TRUNK_METAS = {0, 1, 2, 3, 0};
-    private static final int[] LEAF_IDS = {BlockID.LEAVES, BlockID.LEAVES, BlockID.LEAVES, BlockID.LEAVES, BlockID.LEAVES2};
-    private static final int[] LEAF_METAS = {0x4, 0x5, 0x6, 0x7, 0x4};
+    private static final int[] TRUNK_IDS = {
+            BlockID.LOG, BlockID.LOG, BlockID.LOG, BlockID.LOG, BlockID.LOG2,
+            BlockID.CHERRY_LOG, BlockID.PALE_OAK_LOG, BlockID.POPLAR_LOG
+    };
+    private static final int[] TRUNK_METAS = {0, 1, 2, 3, 0, 0, 0, 0};
+    private static final int[] LEAF_IDS = {
+            BlockID.LEAVES, BlockID.LEAVES, BlockID.LEAVES, BlockID.LEAVES, BlockID.LEAVES2,
+            BlockID.CHERRY_LEAVES, BlockID.PALE_OAK_LEAVES, BlockID.ORANGE_POPLAR_LEAVES
+    };
+    private static final int[] LEAF_METAS = {0x4, 0x5, 0x6, 0x7, 0x4, 0, 0, 0};
 
     private static final boolean[] CAMP_BIOMES = new boolean[256];
 
     static {
-        // 原版 has_structure/abandoned_camp 标签的 18 个群系；MOT 缺少 cherry_grove、
-        // pale_garden、dappled_forest，只能覆盖其余 15 个。
-        // The 18 biomes of the vanilla has_structure/abandoned_camp tag; MOT lacks cherry_grove,
-        // pale_garden and dappled_forest, so 15 are covered.
+        // 原版 has_structure/abandoned_camp 标签的 18 个群系齐全。
+        // Cover all 18 biomes of the vanilla has_structure/abandoned_camp tag.
         CAMP_BIOMES[EnumBiome.FOREST.id] = true;
         CAMP_BIOMES[EnumBiome.EXTREME_HILLS_PLUS.id] = true;
         CAMP_BIOMES[EnumBiome.FLOWER_FOREST.id] = true;
@@ -98,6 +105,9 @@ public class PopulatorAbandonedCamp extends PopulatorJigsawStructure {
         CAMP_BIOMES[EnumBiome.MESA_PLATEAU_F.id] = true;
         CAMP_BIOMES[EnumBiome.BAMBOO_JUNGLE.id] = true;
         CAMP_BIOMES[EnumBiome.MEADOW.id] = true;
+        CAMP_BIOMES[EnumBiome.CHERRY_GROVE.id] = true;
+        CAMP_BIOMES[EnumBiome.PALE_GARDEN.id] = true;
+        CAMP_BIOMES[EnumBiome.DAPPLED_FOREST.id] = true;
     }
 
     @Override
@@ -105,8 +115,8 @@ public class PopulatorAbandonedCamp extends PopulatorJigsawStructure {
         if (!isCandidateChunk(level.getSeed(), chunkX, chunkZ)) {
             return;
         }
-        final int biome = chunk.getBiomeId(BIOME_SAMPLE, BIOME_SAMPLE) & 0xff;
-        if (!CAMP_BIOMES[biome]) {
+        final int biome = chunk.getBiomeId(BIOME_SAMPLE, BIOME_SAMPLE);
+        if (biome < 0 || biome >= CAMP_BIOMES.length || !CAMP_BIOMES[biome]) {
             return;
         }
 
@@ -228,20 +238,34 @@ public class PopulatorAbandonedCamp extends PopulatorJigsawStructure {
         }
         final int minY = chunk.getProvider().getMinBlockY();
         int y = chunk.getHighestBlockAt(x, z);
-        while (y > minY && isVegetation(chunk.getBlockId(x, y, z))) {
-            --y;
+        if (isVegetation(chunk.getBlockId(x, y, z))) {
+            // 树冠边缘常见树叶下方是空气，需同时穿过植被和空气直到落地。
+            // Canopy edges often have leaves over air, so skip both vegetation and air down to solid ground.
+            while (y > minY) {
+                final int id = chunk.getBlockId(x, y, z);
+                if (!isVegetation(id) && id != BlockID.AIR) {
+                    break;
+                }
+                --y;
+            }
         }
         final int id = chunk.getBlockId(x, y, z);
         return id == BlockID.AIR || BlockTypes.isLiquid(id) ? NO_SURFACE : y;
     }
 
-    private static boolean isVegetation(int id) {
+    static boolean isVegetation(int id) {
         return id == BlockID.LEAVES || id == BlockID.LEAVES2 || id == BlockID.LOG || id == BlockID.LOG2
                 || id == BlockID.TALL_GRASS || id == BlockID.DOUBLE_PLANT || id == BlockID.FLOWER
                 || id == BlockID.SAPLING || id == BlockID.VINE || id == BlockID.SNOW_LAYER
                 || id == BlockID.COBWEB || id == BlockID.REEDS || id == BlockID.WATER_LILY
                 || id == BlockID.SEAGRASS || id == BlockID.BAMBOO || id == BlockID.CACTUS
-                || id == BlockID.DEAD_BUSH;
+                || id == BlockID.DEAD_BUSH
+                || id == BlockID.MANGROVE_LOG || id == BlockID.MANGROVE_LEAVES || id == BlockID.MANGROVE_PROPAGULE
+                || id == BlockID.CHERRY_LOG || id == BlockID.CHERRY_LEAVES || id == BlockID.CHERRY_SAPLING
+                || id == BlockID.PALE_OAK_LOG || id == BlockID.PALE_OAK_LEAVES || id == BlockID.PALE_OAK_SAPLING
+                || id == BlockID.POPLAR_LOG || id == BlockID.ORANGE_POPLAR_LEAVES
+                || id == BlockID.RED_POPLAR_LEAVES || id == BlockID.YELLOW_POPLAR_LEAVES
+                || id == BlockID.POPLAR_SAPLING;
     }
 
     /**
@@ -468,9 +492,11 @@ public class PopulatorAbandonedCamp extends PopulatorJigsawStructure {
 
         /**
          * 营地树：按群系选树干/树叶，5×5/3×3 圆冠；原版由 feature jigsaw 生成，这里用固定树冠近似。
+         * 斑驳森林原版以红/橙/黄白杨为主（另有云杉与倒木），固定取橙白杨近似。
          * <p>
          * Camp tree: biome-dependent trunk and leaves with 5x5/3x3 canopy layers; vanilla spawns it
-         * through feature jigsaws, so this is a fixed-canopy approximation.
+         * through feature jigsaws, so this is a fixed-canopy approximation. Dappled forest uses mixed
+         * poplars plus spruce and fallen logs in vanilla; this fixed canopy approximates it with orange poplar.
          */
         private void buildTree() {
             final int kind = treeKind(this.biome);
@@ -517,6 +543,15 @@ public class PopulatorAbandonedCamp extends PopulatorJigsawStructure {
             if (biome == EnumBiome.SAVANNA.id || biome == EnumBiome.SAVANNA_M.id
                     || biome == EnumBiome.SAVANNA_PLATEAU.id || biome == EnumBiome.SAVANNA_PLATEAU_M.id) {
                 return ACACIA;
+            }
+            if (biome == EnumBiome.CHERRY_GROVE.id) {
+                return CHERRY;
+            }
+            if (biome == EnumBiome.PALE_GARDEN.id) {
+                return PALE_OAK;
+            }
+            if (biome == EnumBiome.DAPPLED_FOREST.id) {
+                return POPLAR;
             }
             return OAK;
         }

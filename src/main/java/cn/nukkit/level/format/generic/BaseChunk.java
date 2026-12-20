@@ -4,6 +4,8 @@ import cn.nukkit.Server;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.blockentity.BlockEntity;
+import cn.nukkit.level.DimensionData;
+import cn.nukkit.level.Level;
 import cn.nukkit.level.format.Chunk;
 import cn.nukkit.level.format.ChunkSection;
 import cn.nukkit.level.format.LevelProvider;
@@ -27,6 +29,12 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
     public static final int CONTENT_VERSION = 1;
 
     protected ChunkSection[] sections;
+
+    /** 发送快照可能已脱离世界。<p>Sending snapshots may outlive their level provider. */
+    public DimensionData getChunkDimensionData() {
+        Level level = this.provider == null ? null : this.provider.getLevel();
+        return level == null ? DimensionData.LEGACY_DIMENSION : level.getDimensionData();
+    }
 
     /**
      * 256 位 border 列位图，索引 (x << 4) | z；null 表示尚未按当前方块数据构建。
@@ -58,6 +66,8 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
     @Override
     public BaseChunk cloneForChunkSending() {
         BaseChunk chunk = (BaseChunk) super.cloneForChunkSending();
+        if (this.biomes != null) chunk.biomes = this.biomes.clone();
+        if (this.has3dBiomes() && this.heightMap != null) chunk.heightMap = this.heightMap.clone();
         if (sections != null && sections[0] != null) {
             chunk.sections = new ChunkSection[sections.length];
             for (int i = 0; i < sections.length; i++) {

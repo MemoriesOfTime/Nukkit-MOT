@@ -174,6 +174,8 @@ class StructureParityTest {
         assertVillageType(level, EnumBiome.SAVANNA.id, PopulatorVillage.Type.SAVANNA);
         assertVillageType(level, EnumBiome.TAIGA.id, PopulatorVillage.Type.TAIGA);
         assertVillageType(level, EnumBiome.PLAINS.id, PopulatorVillage.Type.PLAINS);
+        assertVillageType(level, EnumBiome.MEADOW.id, PopulatorVillage.Type.PLAINS);
+        assertVillageType(level, EnumBiome.SUNFLOWER_PLAINS.id, PopulatorVillage.Type.PLAINS);
 
         verify(centre, never()).getBiomeId(anyInt(), anyInt());
     }

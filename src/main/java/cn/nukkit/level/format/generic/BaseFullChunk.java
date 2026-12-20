@@ -1105,7 +1105,13 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
 
     @Override
     public byte[] getBiomeIdArray() {
-        return this.biomes;
+        if (!this.has3dBiomes()) return this.biomes;
+        byte[] surface = new byte[256];
+        for (int i = 0; i < surface.length; i++) {
+            int id = getBiomeId(i >> 4, i & 15);
+            surface[i] = id >= 0 && id <= 255 ? (byte) id : 0;
+        }
+        return surface;
     }
 
     @Override

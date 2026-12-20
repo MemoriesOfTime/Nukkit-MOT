@@ -72,6 +72,21 @@ public class PopulatorStronghold extends Populator {
         VALID_BIOMES[EnumBiome.MESA_PLATEAU_M.id] = true;
         VALID_BIOMES[168] = true; //BAMBOO_JUNGLE
         VALID_BIOMES[169] = true; //BAMBOO_JUNGLE_HILLS
+        VALID_BIOMES[EnumBiome.JAGGED_PEAKS.id] = true;
+        VALID_BIOMES[EnumBiome.FROZEN_PEAKS.id] = true;
+        VALID_BIOMES[EnumBiome.SNOWY_SLOPES.id] = true;
+        VALID_BIOMES[EnumBiome.GROVE.id] = true;
+        VALID_BIOMES[EnumBiome.MEADOW.id] = true;
+        VALID_BIOMES[EnumBiome.LUSH_CAVES.id] = true;
+        VALID_BIOMES[EnumBiome.DRIPSTONE_CAVES.id] = true;
+        VALID_BIOMES[EnumBiome.STONY_PEAKS.id] = true;
+        VALID_BIOMES[EnumBiome.DEEP_DARK.id] = true;
+        VALID_BIOMES[EnumBiome.MANGROVE_SWAMP.id] = true;
+        VALID_BIOMES[EnumBiome.CHERRY_GROVE.id] = true;
+        VALID_BIOMES[EnumBiome.PALE_GARDEN.id] = true;
+        VALID_BIOMES[EnumBiome.SULFUR_CAVES.id] = true;
+        VALID_BIOMES[EnumBiome.DAPPLED_FOREST.id] = true;
+        VALID_BIOMES[EnumBiome.ICE_CAVES.id] = true;
     }
 
     public static void init() {
@@ -101,10 +116,14 @@ public class PopulatorStronghold extends Populator {
         }
     }
 
+    private static boolean isValidBiome(int biome) {
+        return biome >= 0 && biome < VALID_BIOMES.length && VALID_BIOMES[biome];
+    }
+
     @Override
     public void populate(final ChunkManager level, final int chunkX, final int chunkZ, final NukkitRandom random, final FullChunk chunk) {
         //\\ StrongholdFeature::isFeatureChunk(BiomeSource const &,Random &,ChunkPos const &,uint)
-        if (VALID_BIOMES[chunk.getBiomeId(7, 7)]) {
+        if (isValidBiome(chunk.getBiomeId(7, 7))) {
             final long hash = Level.chunkHash(chunkX, chunkZ);
             for (final long chunkPos : strongholdPos) {
                 if (hash == chunkPos) {

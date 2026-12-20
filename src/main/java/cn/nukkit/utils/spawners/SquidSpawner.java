@@ -23,7 +23,7 @@ public class SquidSpawner extends AbstractEntitySpawner {
         }
         final int blockId = level.getBlockIdAt((int) pos.x, (int) pos.y, (int) pos.z);
         if (blockId == Block.WATER || blockId == Block.STILL_WATER) {
-            final int biomeId = level.getBiomeId((int) pos.x, (int) pos.z);
+            final int biomeId = level.getBiomeId(pos.down());
             if (biomeId == 0 || biomeId == 7 || biomeId == 10 || biomeId == 24 || (biomeId >= 40 && biomeId <= 47)) {
                 final int b = level.getBlockIdAt((int) pos.x, (int) (pos.y - 1), (int) pos.z);
                 if (b == Block.WATER || b == Block.STILL_WATER) {

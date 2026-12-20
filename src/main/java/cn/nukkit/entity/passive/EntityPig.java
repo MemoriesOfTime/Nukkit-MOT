@@ -64,7 +64,7 @@ public class EntityPig extends EntityWalkingAnimal implements EntityRideable, En
         if (namedTag.contains("variant")) {
             setVariant(Variant.get(namedTag.getString("variant")));
         } else {
-            setVariant(getBiomeVariant(getLevel().getBiomeId(getFloorX(), getFloorZ())));
+            setVariant(getBiomeVariant(getLevel().getBiomeId(this)));
         }
 
         if (this.namedTag.contains("Saddle")) {

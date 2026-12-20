@@ -143,7 +143,7 @@ public class NetworkChunkSerializer {
                     }
                     stream.put(PAD_256);
                 }
-                write2DBiomes(stream, chunk);
+                write2DBiomes(stream, chunk, gameVersion);
             }
             int borderStart = stream.getCount();
             chunk.writeBorderBlocks(stream);
@@ -188,7 +188,7 @@ public class NetworkChunkSerializer {
         }
 
         int biomeStart = stream.getCount();
-        write3DBiomes(stream, chunk, chunkData.getGameVersion(), maxDimensionSections);
+        new BiomePayload(chunkData.getGameVersion(), dimensionData, maxDimensionSections).writeTo(stream, chunk);
         byte[] biomePalettes = blobSink != null
                 ? Arrays.copyOfRange(stream.getBufferUnsafe(), biomeStart, stream.getCount())
                 : null;
@@ -224,7 +224,7 @@ public class NetworkChunkSerializer {
         }
 
         int biomeStart = stream.getCount();
-        write3DBiomes(stream, chunk, chunkData.getGameVersion(), 25);
+        new BiomePayload(chunkData.getGameVersion(), dimensionData, 25).writeTo(stream, chunk);
         byte[] biomePalettes = blobSink != null
                 ? Arrays.copyOfRange(stream.getBufferUnsafe(), biomeStart, stream.getCount())
                 : null;
@@ -235,35 +235,60 @@ public class NetworkChunkSerializer {
 
     public static byte[] serializePullPayload(BaseChunk chunk, GameVersion version, int sections) {
         BinaryStream stream = new BinaryStream();
-        write3DBiomes(stream, chunk, version, sections);
+        new BiomePayload(version, chunk.getChunkDimensionData(), sections).writeTo(stream, chunk);
         chunk.writeBorderBlocks(stream);
         return stream.getBuffer();
     }
 
-    private static void write2DBiomes(BinaryStream stream, BaseFullChunk chunk) {
-        if (!chunk.has3dBiomes()) {
-            stream.put(chunk.getBiomeIdArray());
-            return;
-        }
-        // 三维群系区块不维护二维数组。旧协议按 Z 行、X 列写入每列的群系。
-        // 3D chunks do not maintain a 2D array. Legacy columns use X as the fast axis.
+    private static void write2DBiomes(BinaryStream stream, BaseFullChunk chunk, GameVersion protocolId) {
+        // 旧协议按 Z 行、X 列写入地表群系。
+        // Legacy columns use X as the fast axis and only carry the surface.
         for (int z = 0; z < 16; z++) {
             for (int x = 0; x < 16; x++) {
-                stream.putByte(chunk.getBiomeId(x, z));
+                stream.putByte((byte) Biome.getBiomeIdOrCorrect(protocolId, chunk.getBiomeId(x, z)));
             }
         }
     }
 
-    private static void write3DBiomes(BinaryStream stream, BaseFullChunk chunk, GameVersion protocolId, int maxDimensionSections) {
-        if (chunk.has3dBiomes()) {
-            for (int y = 0; y < maxDimensionSections; y++) {
-                PalettedBlockStorage storage = chunk.getBiomeStorage(y);
-                storage.writeTo(stream, id -> Biome.getBiomeIdOrCorrect(protocolId, id));
+    private record BiomePayload(GameVersion version, DimensionData dimension, int sections) {
+        void writeTo(BinaryStream stream, BaseChunk chunk) {
+            if (!chunk.has3dBiomes()) {
+                writeColumns(stream, chunk);
+                return;
             }
-        } else {
-            // In 1.18 3D biome palettes were introduced. However, current world format
-            // used internally doesn't support them, so we need to convert from legacy 2D
-            writeConverted2DBiomesTo3D(stream, protocolId, chunk, maxDimensionSections);
+            int first = DimensionData.networkMinSectionY(dimension);
+            int min = -chunk.getSectionOffset();
+            int max = Math.min(min + chunk.getSections().length - 1, dimension.getMaxSectionY());
+            // 旧存档下方的空层和旧客户端额外请求的顶层复用最近的有效调色板。
+            // Pad below legacy storage and above the dimension with the nearest valid palette.
+            for (int i = 0; i < sections; i++) {
+                int y = Math.max(min, Math.min(first + i, max));
+                chunk.getBiomeStorage(y).writeTo(stream, id -> Biome.getBiomeIdOrCorrect(version, id));
+            }
+        }
+
+        private void writeColumns(BinaryStream stream, BaseChunk chunk) {
+            if (sections <= 0) return;
+            // 插件可能按坐标计算群系，底层数组未必包含这些值。
+            // Plugins may compute biomes in the accessor without populating the backing array.
+            byte[] columns = new byte[256];
+            for (int i = 0; i < columns.length; i++) {
+                columns[i] = (byte) Biome.getBiomeIdOrCorrect(version, chunk.getBiomeId(i >> 4, i & 15));
+            }
+            PalettedBlockStorage palette = PalettedBlockStorage.fromBiomeColumns(columns);
+            int firstStart = stream.getCount();
+            palette.writeTo(stream);
+            int sectionBytes = stream.getCount() - firstStart;
+            if (sections > 1 && sectionBytes > 0) {
+                stream.reserve(Math.multiplyExact(sectionBytes, sections - 1));
+                byte[] buffer = stream.getBufferUnsafe();
+                int pos = stream.getCount();
+                for (int i = 1; i < sections; i++) {
+                    System.arraycopy(buffer, firstStart, buffer, pos, sectionBytes);
+                    pos += sectionBytes;
+                }
+                stream.setCount(pos);
+            }
         }
     }
 
@@ -307,39 +332,6 @@ public class NetworkChunkSerializer {
             return NBTIO.write(tagList, ByteOrder.LITTLE_ENDIAN, true);
         } catch (IOException e) {
             throw new RuntimeException(e);
-        }
-    }
-
-    private static void writeConverted2DBiomesTo3D(BinaryStream stream, GameVersion protocolId, BaseFullChunk chunk, int sections) {
-        if (sections <= 0) {
-            return;
-        }
-        int defaultBiome = chunk.getBiomeId(0, 0);
-        PalettedBlockStorage palette = PalettedBlockStorage.createWithDefaultState(Biome.getBiomeIdOrCorrect(protocolId, defaultBiome));
-        for (int x = 0; x < 16; x++) {
-            for (int z = 0; z < 16; z++) {
-                int biome = chunk.getBiomeId(x, z);
-                if (biome != defaultBiome) {
-                    int corrected = Biome.getBiomeIdOrCorrect(protocolId, biome);
-                    for (int y = 0; y < 16; y++) {
-                        palette.setBlock(x, y, z, corrected);
-                    }
-                }
-            }
-        }
-
-        int firstStart = stream.getCount();
-        palette.writeTo(stream, id -> Biome.getBiomeIdOrCorrect(protocolId, id));
-        int sectionBytes = stream.getCount() - firstStart;
-        if (sections > 1 && sectionBytes > 0) {
-            stream.reserve(Math.multiplyExact(sectionBytes, sections - 1));
-            byte[] buffer = stream.getBufferUnsafe();
-            int pos = stream.getCount();
-            for (int i = 1; i < sections; i++) {
-                System.arraycopy(buffer, firstStart, buffer, pos, sectionBytes);
-                pos += sectionBytes;
-            }
-            stream.setCount(pos);
         }
     }
 

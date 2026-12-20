@@ -9,7 +9,10 @@ import cn.nukkit.level.generator.populator.type.Populator;
 import cn.nukkit.math.NukkitRandom;
 import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.CompoundTag;
+import cn.nukkit.nbt.tag.ListTag;
+import cn.nukkit.nbt.tag.StringTag;
 import cn.nukkit.network.protocol.ProtocolInfo;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
@@ -34,7 +37,7 @@ public abstract class Biome implements BlockID {
     public static final Biome[] biomes = new Biome[MAX_BIOMES];
     public static final List<Biome> unorderedBiomes = new ObjectArrayList<>();
     private static final Int2ObjectMap<String> runtimeId2Identifier = new Int2ObjectOpenHashMap<>();
-    private static CompoundTag biomeDefinitions;
+    private static final CompoundTag biomeDefinitions;
 
     private final ArrayList<Populator> populators = new ArrayList<>();
     private int id;
@@ -61,9 +64,45 @@ public abstract class Biome implements BlockID {
             if (stream == null) {
                 throw new AssertionError("Unable to locate block biome_definitions_786");
             }
-            biomeDefinitions = (CompoundTag) NBTIO.readTag(new BufferedInputStream(stream), ByteOrder.BIG_ENDIAN, true);
+            biomeDefinitions = (CompoundTag) NBTIO.readTag(new BufferedInputStream(stream), ByteOrder.LITTLE_ENDIAN, true);
         } catch (IOException e) {
             throw new AssertionError("Unable to locate block biome_definitions_786", e);
+        }
+
+        loadMissingBiomeDefinitions();
+    }
+
+    /**
+     * 读取 1.26.70 群系定义，补齐 786.dat 缺失的 194–196（降雨、标签与基础标量）。
+     * <p>
+     * Loads the 1.26.70 biome definitions to fill 194-196 missing from 786.dat (rain, tags and basic scalars).
+     */
+    private static void loadMissingBiomeDefinitions() {
+        try (InputStream stream = Biome.class.getClassLoader().getResourceAsStream("biome/stripped_biome_definitions_2259.json")) {
+            if (stream == null) {
+                throw new AssertionError("Unable to locate biome/stripped_biome_definitions_2259.json");
+            }
+            JsonObject json = JsonParser.parseReader(new InputStreamReader(stream)).getAsJsonObject();
+            for (String key : json.keySet()) {
+                String identifier = key.startsWith("minecraft:") ? key.substring("minecraft:".length()) : key;
+                if (biomeDefinitions.contains(identifier)) continue;
+                JsonObject data = json.getAsJsonObject(key);
+                ListTag<StringTag> tags = new ListTag<>("tags");
+                for (JsonElement tag : data.getAsJsonArray("tags")) {
+                    tags.add(new StringTag("", tag.getAsString()));
+                }
+                float scale = data.get("scale").getAsFloat();
+                biomeDefinitions.putCompound(new CompoundTag(identifier)
+                        .putBoolean("rain", data.get("rain").getAsBoolean())
+                        .putList(tags)
+                        .putFloat("temperature", data.get("temperature").getAsFloat())
+                        .putFloat("downfall", data.get("downfall").getAsFloat())
+                        .putFloat("depth", data.get("depth").getAsFloat())
+                        .putFloat("height", scale)
+                        .putFloat("scale", scale));
+            }
+        } catch (IOException e) {
+            throw new AssertionError("Unable to locate biome/stripped_biome_definitions_2259.json", e);
         }
     }
 
@@ -76,10 +115,24 @@ public abstract class Biome implements BlockID {
     }
 
     public static int getBiomeIdOrCorrect(GameVersion protocol, int biomeId) {
-        if (runtimeId2Identifier.containsKey(biomeId)) {
+        if (runtimeId2Identifier.containsKey(biomeId) && (protocol == null || isBiomeSupported(protocol, biomeId))) {
             return biomeId;
         }
         return EnumBiome.OCEAN.id;
+    }
+
+    private static boolean isBiomeSupported(GameVersion protocol, int biomeId) {
+        return switch (biomeId) {
+            case 182, 183, 184, 185, 186, 187, 188, 189 -> protocol.getProtocol() >= ProtocolInfo.v1_18_0;
+            // 与 Level.getChunkProtocol 使用同一调色板边界，避免重发时改变群系。
+            case 190, 191 -> protocol.getProtocol() >= ProtocolInfo.v1_19_0_29;
+            case 192 -> protocol.getProtocol() >= ProtocolInfo.v1_20_0_23;
+            case 193 -> protocol.getProtocol() >= ProtocolInfo.v1_21_50_26;
+            case 194 -> protocol.getProtocol() >= ProtocolInfo.v1_26_20_26;
+            case 195 -> protocol.getProtocol() >= ProtocolInfo.v1_26_40;
+            case 196 -> protocol.getProtocol() >= ProtocolInfo.v1_26_70;
+            default -> true;
+        };
     }
 
     public static CompoundTag getBiomeDefinitions(int biomeId) {
@@ -97,7 +150,7 @@ public abstract class Biome implements BlockID {
     }
 
     public static Biome getBiome(int id) {
-        Biome biome = biomes[id];
+        Biome biome = id >= 0 && id < biomes.length ? biomes[id] : null;
         return biome != null ? biome : EnumBiome.OCEAN.biome;
     }
 

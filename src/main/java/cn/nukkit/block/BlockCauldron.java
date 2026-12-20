@@ -424,7 +424,7 @@ public class BlockCauldron extends BlockSolidMeta implements BlockEntityHolder<B
     public int onUpdate(int type) {
         if (type == Level.BLOCK_UPDATE_RANDOM && level.isRaining() && !this.isFull()) {
             if (freezing < 1) {
-                freezing = Biome.getBiome(level.getBiomeId((int) this.x, (int) this.z)).isFreezing() ? (byte) 2 : (byte) 1;
+                freezing = Biome.getBiome(level.getBiomeId(this)).isFreezing() ? (byte) 2 : (byte) 1;
             }
             if (freezing == 1 && ThreadLocalRandom.current().nextInt(20) == 0 && level.canBlockSeeSky(this)) {
                 this.setFillLevel(this.getFillLevel() + 1);

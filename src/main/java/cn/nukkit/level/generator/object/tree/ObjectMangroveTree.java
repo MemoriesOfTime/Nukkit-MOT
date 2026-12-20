@@ -1,12 +1,14 @@
 package cn.nukkit.level.generator.object.tree;
 
 import cn.nukkit.block.Block;
+import cn.nukkit.block.BlockLayer;
 import cn.nukkit.block.BlockMangrovePropagule;
 import cn.nukkit.level.ChunkManager;
 import cn.nukkit.math.NukkitRandom;
 import cn.nukkit.math.Vector3;
 
 public class ObjectMangroveTree extends TreeGenerator {
+    public static final int ROOT_HEIGHT = 3;
     private static final Block LOG = Block.get(Block.MANGROVE_LOG);
     private static final Block ROOTS = Block.get(Block.MANGROVE_ROOTS);
     private static final Block LEAVES = Block.get(Block.MANGROVE_LEAVES);
@@ -21,21 +23,21 @@ public class ObjectMangroveTree extends TreeGenerator {
 
         int i2 = k + i;
 
-        if (k >= -63 && k + i + 2 < 320) {
+        if (k > level.getMinBlockY() && k + i + 2 <= level.getMaxBlockY()) {
             for (int il = 0; il < i + 1; il++) {
-                if (il > 2) {
+                if (il >= ROOT_HEIGHT) {
                     placeLogAt(level, j, il + k, l);
                 } else {
-                    placeRootAt(level, j + 1, il + k, l);
-                    placeRootAt(level, j - 1, il + k, l);
-                    placeRootAt(level, j, il + k, l + 1);
-                    placeRootAt(level, j, il + k, l - 1);
+                    placeRootAt(level, new Vector3(j + 1, il + k, l));
+                    placeRootAt(level, new Vector3(j - 1, il + k, l));
+                    placeRootAt(level, new Vector3(j, il + k, l + 1));
+                    placeRootAt(level, new Vector3(j, il + k, l - 1));
                 }
             }
-            placeRootAt(level, j + 2, k, l);
-            placeRootAt(level, j - 2, k, l);
-            placeRootAt(level, j, k, l + 2);
-            placeRootAt(level, j, k, l - 2);
+            placeRootAt(level, new Vector3(j + 2, k, l));
+            placeRootAt(level, new Vector3(j - 2, k, l));
+            placeRootAt(level, new Vector3(j, k, l + 2));
+            placeRootAt(level, new Vector3(j, k, l - 2));
             for (int i3 = -2; i3 <= 1; ++i3) {
                 for (int l3 = -2; l3 <= 1; ++l3) {
                     int k4 = 1;
@@ -85,12 +87,16 @@ public class ObjectMangroveTree extends TreeGenerator {
         }
     }
 
-    private void placeRootAt(ChunkManager worldIn, int x, int y, int z) {
-        Vector3 blockpos = new Vector3(x, y, z);
-        int bid = worldIn.getBlockIdAt(blockpos.getFloorX(), blockpos.getFloorY(), blockpos.getFloorZ());
-        if (bid == Block.AIR || bid == Block.MANGROVE_LEAVES || bid == Block.MANGROVE_PROPAGULE) {
-            this.setBlockAndNotifyAdequately(worldIn, blockpos, ROOTS);
+    private void placeRootAt(ChunkManager worldIn, Vector3 pos) {
+        int x = pos.getFloorX(), y = pos.getFloorY(), z = pos.getFloorZ();
+        int bid = worldIn.getBlockIdAt(x, y, z);
+        if (bid == Block.WATER || bid == Block.STILL_WATER) {
+            int data = worldIn.getBlockDataAt(x, y, z);
+            if (!worldIn.setBlockAtLayer(x, y, z, BlockLayer.WATERLOGGED, bid, data)) return;
+        } else if (bid != Block.AIR && bid != Block.MANGROVE_LEAVES && bid != Block.MANGROVE_PROPAGULE) {
+            return;
         }
+        this.setBlockAndNotifyAdequately(worldIn, pos, ROOTS);
     }
 
     private void placeLeafAt(ChunkManager worldIn, int x, int y, int z, NukkitRandom random) {

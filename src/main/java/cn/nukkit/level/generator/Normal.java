@@ -13,7 +13,6 @@ import cn.nukkit.level.generator.object.ore.OreType;
 import cn.nukkit.level.generator.populator.impl.*;
 import cn.nukkit.level.generator.populator.overworld.*;
 import cn.nukkit.level.generator.populator.type.Populator;
-import cn.nukkit.math.MathHelper;
 import cn.nukkit.math.NukkitRandom;
 import cn.nukkit.math.Vector3;
 import com.google.common.collect.ImmutableList;
@@ -33,16 +32,6 @@ import java.util.SplittableRandom;
  */
 public class Normal extends Generator {
     public static final int BEDROCK_LAYER = -64;
-
-    private static final float[] biomeWeights = new float[25];
-
-    static {
-        for (int i = -2; i <= 2; ++i) {
-            for (int j = -2; j <= 2; ++j) {
-                biomeWeights[i + 2 + (j + 2) * 5] = (float) (10.0F / Math.sqrt((float) (i * i + j * j) + 0.2F));
-            }
-        }
-    }
 
     private List<Populator> generationPopulators = ImmutableList.of(
             new PopulatorDeepslate(BEDROCK_LAYER),
@@ -90,14 +79,7 @@ public class Normal extends Generator {
     private long localSeed1;
     private long localSeed2;
     private BiomeSelector selector;
-    private ThreadLocal<float[]> depthRegion = ThreadLocal.withInitial(() -> null);
-    private ThreadLocal<float[]> mainNoiseRegion = ThreadLocal.withInitial(() -> null);
-    private ThreadLocal<float[]> minLimitRegion = ThreadLocal.withInitial(() -> null);
-    private ThreadLocal<float[]> maxLimitRegion = ThreadLocal.withInitial(() -> null);
-    private ThreadLocal<float[]> heightMap = ThreadLocal.withInitial(() -> new float[825]);
-    private NoiseGeneratorOctavesF minLimitPerlinNoise;
-    private NoiseGeneratorOctavesF maxLimitPerlinNoise;
-    private NoiseGeneratorOctavesF mainPerlinNoise;
+    private OverworldTerrain terrain;
 
     public Normal() {
         this(Collections.emptyMap());
@@ -161,15 +143,24 @@ public class Normal extends Generator {
         this.localSeed1 = random1.nextLong();
         this.localSeed2 = random1.nextLong();
         this.nukkitRandom.setSeed(this.level.getSeed());
-        this.selector = new BiomeSelector(this.nukkitRandom);
+        this.selector = new BiomeSelector(this.nukkitRandom, level.getSeed());
         this.structurePopulators.removeIf(PopulatorOceanMonument.class::isInstance);
         this.structurePopulators.add(new PopulatorOceanMonument(this.selector));
 
-        this.minLimitPerlinNoise = new NoiseGeneratorOctavesF(random, 16);
-        this.maxLimitPerlinNoise = new NoiseGeneratorOctavesF(random, 16);
-        this.mainPerlinNoise = new NoiseGeneratorOctavesF(random, 8);
+        this.terrain = new OverworldTerrain(random, usesDefaultBiomePicker()
+                ? selector::sampleTerrain : (x, z) -> new BiomeSelector.Terrain(pickBiome(x, z)));
         this.scaleNoise = new NoiseGeneratorOctavesF(random, 10);
         this.depthNoise = new NoiseGeneratorOctavesF(random, 16);
+    }
+
+    // 仅覆写 pickBiome 的插件接管高度。群系对象相同也不能据此判断是否覆写。
+    // Only an override of pickBiome controls height. An override may return the same biome as the climate.
+    private boolean usesDefaultBiomePicker() {
+        try {
+            return getClass().getMethod("pickBiome", int.class, int.class).getDeclaringClass() == Normal.class;
+        } catch (NoSuchMethodException e) {
+            throw new AssertionError(e);
+        }
     }
 
     @Override
@@ -179,167 +170,11 @@ public class Normal extends Generator {
 
     @Override
     public void generateChunk(final int chunkX, final int chunkZ) {
-        int baseX = chunkX << 4;
-        int baseZ = chunkZ << 4;
         this.nukkitRandom.setSeed(chunkX * localSeed1 ^ chunkZ * localSeed2 ^ this.level.getSeed());
 
         BaseFullChunk chunk = level.getChunk(chunkX, chunkZ);
-
-        //generate base noise values
-        float[] depthRegion = this.depthNoise.generateNoiseOctaves(this.depthRegion.get(), chunkX << 2, chunkZ << 2, 5, 5, 200f, 200f, 0.5f);
-        this.depthRegion.set(depthRegion);
-        float[] mainNoiseRegion = this.mainPerlinNoise.generateNoiseOctaves(this.mainNoiseRegion.get(), chunkX << 2, 0, chunkZ << 2, 5, 33, 5, 11.406866f, 4.277575f, 11.406866f);
-        this.mainNoiseRegion.set(mainNoiseRegion);
-        float[] minLimitRegion = this.minLimitPerlinNoise.generateNoiseOctaves(this.minLimitRegion.get(), chunkX << 2, 0, chunkZ << 2, 5, 33, 5, 684.412f, 684.412f, 684.412f);
-        this.minLimitRegion.set(minLimitRegion);
-        float[] maxLimitRegion = this.maxLimitPerlinNoise.generateNoiseOctaves(this.maxLimitRegion.get(), chunkX << 2, 0, chunkZ << 2, 5, 33, 5, 684.412f, 684.412f, 684.412f);
-        this.maxLimitRegion.set(maxLimitRegion);
-        float[] heightMap = this.heightMap.get();
-
-        //generate heightmap and smooth biome heights
-        int horizCounter = 0;
-        int vertCounter = 0;
-        for (int xSeg = 0; xSeg < 5; ++xSeg) {
-            for (int zSeg = 0; zSeg < 5; ++zSeg) {
-                float heightVariationSum = 0.0F;
-                float baseHeightSum = 0.0F;
-                float biomeWeightSum = 0.0F;
-                Biome biome = pickBiome(baseX + (xSeg << 2), baseZ + (zSeg << 2));
-
-                for (int xSmooth = -2; xSmooth <= 2; ++xSmooth) {
-                    for (int zSmooth = -2; zSmooth <= 2; ++zSmooth) {
-                        Biome biome1 = pickBiome(baseX + (xSeg << 2) + xSmooth, baseZ + (zSeg << 2) + zSmooth);
-                        float baseHeight = biome1.getBaseHeight();
-                        float heightVariation = biome1.getHeightVariation();
-
-                        float scaledWeight = biomeWeights[xSmooth + 2 + (zSmooth + 2) * 5] / (baseHeight + 2.0F);
-
-                        if (biome1.getBaseHeight() > biome.getBaseHeight()) {
-                            scaledWeight /= 2.0F;
-                        }
-
-                        heightVariationSum += heightVariation * scaledWeight;
-                        baseHeightSum += baseHeight * scaledWeight;
-                        biomeWeightSum += scaledWeight;
-                    }
-                }
-
-                heightVariationSum = heightVariationSum / biomeWeightSum;
-                baseHeightSum = baseHeightSum / biomeWeightSum;
-                heightVariationSum = heightVariationSum * 0.9F + 0.1F;
-                baseHeightSum = (baseHeightSum * 4.0F - 1.0F) / 8.0F;
-                float depthNoise = depthRegion[vertCounter] / 8000.0f;
-
-                if (depthNoise < 0.0f) {
-                    depthNoise = -depthNoise * 0.3f;
-                }
-
-                depthNoise = depthNoise * 3.0f - 2.0f;
-
-                if (depthNoise < 0.0f) {
-                    depthNoise = depthNoise / 2.0f;
-
-                    if (depthNoise < -1.0f) {
-                        depthNoise = -1.0f;
-                    }
-
-                    depthNoise = depthNoise / 1.4f;
-                    depthNoise = depthNoise / 2.0f;
-                } else {
-                    if (depthNoise > 1.0f) {
-                        depthNoise = 1.0f;
-                    }
-
-                    depthNoise = depthNoise / 8.0f;
-                }
-
-                ++vertCounter;
-                float baseHeightClone = baseHeightSum;
-                float heightVariationClone = heightVariationSum;
-                baseHeightClone = baseHeightClone + depthNoise * 0.2f;
-                baseHeightClone = baseHeightClone * 8.5f / 8.0f;
-                float baseHeightFactor = 8.5f + baseHeightClone * 4.0f;
-
-                for (int ySeg = 0; ySeg < 33; ++ySeg) {
-                    float baseScale = ((float) ySeg - baseHeightFactor) * 12f * 128.0f / 256.0f / heightVariationClone;
-
-                    if (baseScale < 0.0f) {
-                        baseScale *= 4.0f;
-                    }
-
-                    float minScaled = minLimitRegion[horizCounter] / 512f;
-                    float maxScaled = maxLimitRegion[horizCounter] / 512f;
-                    float noiseScaled = (mainNoiseRegion[horizCounter] / 10.0f + 1.0f) / 2.0f;
-                    float clamp = MathHelper.denormalizeClamp(minScaled, maxScaled, noiseScaled) - baseScale;
-
-                    if (ySeg > 29) {
-                        float yScaled = ((float) (ySeg - 29) / 3.0F);
-                        clamp = clamp * (1.0f - yScaled) + -10.0f * yScaled;
-                    }
-
-                    heightMap[horizCounter] = clamp;
-                    ++horizCounter;
-                }
-            }
-        }
-
-        //place blocks
-        for (int xSeg = 0; xSeg < 4; ++xSeg) {
-            int xScale = xSeg * 5;
-            int xScaleEnd = (xSeg + 1) * 5;
-
-            for (int zSeg = 0; zSeg < 4; ++zSeg) {
-                int zScale1 = (xScale + zSeg) * 33;
-                int zScaleEnd1 = (xScale + zSeg + 1) * 33;
-                int zScale2 = (xScaleEnd + zSeg) * 33;
-                int zScaleEnd2 = (xScaleEnd + zSeg + 1) * 33;
-
-                for (int ySeg = 0; ySeg < 32; ++ySeg) {
-                    double height1 = heightMap[zScale1 + ySeg];
-                    double height2 = heightMap[zScaleEnd1 + ySeg];
-                    double height3 = heightMap[zScale2 + ySeg];
-                    double height4 = heightMap[zScaleEnd2 + ySeg];
-                    double height5 = (heightMap[zScale1 + ySeg + 1] - height1) * 0.125f;
-                    double height6 = (heightMap[zScaleEnd1 + ySeg + 1] - height2) * 0.125f;
-                    double height7 = (heightMap[zScale2 + ySeg + 1] - height3) * 0.125f;
-                    double height8 = (heightMap[zScaleEnd2 + ySeg + 1] - height4) * 0.125f;
-
-                    for (int yIn = 0; yIn < 8; ++yIn) {
-                        double baseIncr = height1;
-                        double baseIncr2 = height2;
-                        double scaleY = (height3 - height1) * 0.25f;
-                        double scaleY2 = (height4 - height2) * 0.25f;
-
-                        for (int zIn = 0; zIn < 4; ++zIn) {
-                            double scaleZ = (baseIncr2 - baseIncr) * 0.25f;
-                            double scaleZ2 = baseIncr - scaleZ;
-
-                            for (int xIn = 0; xIn < 4; ++xIn) {
-                                if ((scaleZ2 += scaleZ) > 0.0f) {
-                                    chunk.setBlockId((xSeg << 2) + zIn, (ySeg << 3) + yIn, (zSeg << 2) + xIn, STONE);
-                                } else if ((ySeg << 3) + yIn <= seaHeight) {
-                                    chunk.setBlockId((xSeg << 2) + zIn, (ySeg << 3) + yIn, (zSeg << 2) + xIn, STILL_WATER);
-                                }
-                            }
-
-                            baseIncr += scaleY;
-                            baseIncr2 += scaleY2;
-                        }
-
-                        height1 += height5;
-                        height2 += height6;
-                        height3 += height7;
-                        height4 += height8;
-                    }
-                }
-            }
-        }
-
-        for (int x = 0; x < 16; x++) {
-            for (int z = 0; z < 16; z++) {
-                chunk.setBiome(x, z, selector.pickBiome(baseX | x, baseZ | z));
-            }
-        }
+        this.terrain.generate(chunk, this.depthNoise);
+        this.selector.fillBiomes(chunk, this.level.getMinBlockY());
 
         //populate chunk
         for (Populator populator : this.generationPopulators) {
@@ -356,8 +191,7 @@ public class Normal extends Generator {
 
         this.populateStructure(chunkX, chunkZ);
 
-        Biome biome = EnumBiome.getBiome(level.getChunk(chunkX, chunkZ).getBiomeId(7, 7));
-        biome.populateChunk(this.level, chunkX, chunkZ, this.nukkitRandom);
+        EnumBiome.populateOverworld(level, level.getChunk(chunkX, chunkZ), nukkitRandom);
     }
 
     @Override

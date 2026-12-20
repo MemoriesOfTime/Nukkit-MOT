@@ -9,6 +9,8 @@ import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
+import cn.nukkit.level.generator.Normal;
+import cn.nukkit.level.generator.PopChunkManager;
 import cn.nukkit.level.generator.SimpleChunkManager;
 import cn.nukkit.level.generator.loot.AncientCityChest;
 import cn.nukkit.level.generator.structure.AncientCityStructure;
@@ -290,6 +292,31 @@ class AncientCityTest {
     }
 
     @Test
+    void generatedDeepDarkBelowPeaksQualifiesAtTheCityAnchor() {
+        int x = -23, z = 440;
+        PopChunkManager manager = new PopChunkManager(0L, DimensionEnum.OVERWORLD::getDimensionData);
+        Normal generator = new Normal();
+        generator.init(manager, NukkitRandom.seeded(0L));
+        LevelDBChunk chunk = LevelDBChunk.getEmptyChunk(x, z, provider);
+        manager.setChunk(x, z, chunk);
+        generator.generateChunk(x, z);
+
+        assertTrue(PopulatorAncientCity.isStartChunk(manager.getSeed(), x, z));
+        assertEquals(EnumBiome.FROZEN_PEAKS.id, chunk.getBiomeId(7, 7));
+        assertTrue(chunk.getHighestBlockAt(7, 7, false) > 128);
+        assertEquals(EnumBiome.DEEP_DARK.id, chunk.getBiomeId(7, AncientCityStructure.START_Y, 7));
+        assertTrue(PopulatorAncientCity.isDeepDarkStart(chunk, AncientCityStructure.START_Y));
+
+        manager.cleanChunks(0L);
+        var river = LevelDBChunk.getEmptyChunk(-233, -159, provider);
+        manager.setChunk(-233, -159, river);
+        generator.generateChunk(-233, -159);
+        assertTrue(PopulatorAncientCity.isStartChunk(manager.getSeed(), -233, -159));
+        assertEquals(EnumBiome.RIVER.id, river.getBiomeId(7, 7));
+        assertFalse(PopulatorAncientCity.isDeepDarkStart(river, AncientCityStructure.START_Y));
+    }
+
+    @Test
     void cityRequiresDeepDarkAtTheStartEvenWhenNearbyColumnsQualify() {
         TestChunkManager world = new TestChunkManager(1234L);
         BaseFullChunk chunk = world.getChunk(9, 4);
@@ -302,16 +329,23 @@ class AncientCityTest {
     }
 
     @Test
-    void uniformMountainColumnCanHostACityButPlainsCannot() {
+    void onlyLegacyTwoDimensionalChunksUseTheHighlandFallback() {
         TestChunkManager world = new TestChunkManager(1234L);
         BaseFullChunk chunk = world.getChunk(9, 4);
         PopulatorAncientCity city = new PopulatorAncientCity();
-        chunk.setBiomeId(7, 7, EnumBiome.PLAINS.id);
+        byte[] columns = new byte[256];
+        columns[(7 << 4) | 7] = (byte) EnumBiome.PLAINS.id;
+        chunk.setBiomeIdArray(columns);
         city.populate(world, 9, 4, NukkitRandom.seeded(1234L), chunk);
         assertEquals(0, world.writes);
-        chunk.setBiomeId(7, 7, EnumBiome.EXTREME_HILLS.id);
+        columns[(7 << 4) | 7] = (byte) EnumBiome.EXTREME_HILLS.id;
+        chunk.setBiomeIdArray(columns);
+        assertFalse(chunk.has3dBiomes());
         city.populate(world, 9, 4, NukkitRandom.seeded(1234L), chunk);
         assertTrue(world.writes > 0);
+        chunk.setBiomeId(7, 7, EnumBiome.EXTREME_HILLS.id);
+        assertTrue(chunk.has3dBiomes());
+        assertFalse(PopulatorAncientCity.isDeepDarkStart(chunk, AncientCityStructure.START_Y));
     }
 
     private static int countChestBlocks(TestChunkManager manager, JigsawLayout layout) {

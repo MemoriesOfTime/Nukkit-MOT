@@ -88,10 +88,20 @@ public class PopulatorPillagerOutpost extends Populator {
         };
     }
 
+    static boolean isValidBiome(int biome) {
+        return PopulatorVillage.isValidBiome(biome)
+                || biome == EnumBiome.TAIGA_HILLS.id || biome == EnumBiome.COLD_TAIGA_HILLS.id
+                || biome == EnumBiome.TAIGA_M.id
+                || biome == EnumBiome.JAGGED_PEAKS.id || biome == EnumBiome.FROZEN_PEAKS.id
+                || biome == EnumBiome.SNOWY_SLOPES.id || biome == EnumBiome.GROVE.id
+                || biome == EnumBiome.STONY_PEAKS.id
+                || biome == EnumBiome.CHERRY_GROVE.id;
+    }
+
     @Override
     public void populate(final ChunkManager level, final int chunkX, final int chunkZ, final NukkitRandom random, final FullChunk chunk) {
         final int biome = chunk.getBiomeId(7, 7);
-        if ((biome == EnumBiome.PLAINS.id || biome == EnumBiome.DESERT.id || biome == EnumBiome.BEACH.id || biome == EnumBiome.TAIGA.id || biome == EnumBiome.ICE_PLAINS.id || biome == EnumBiome.SAVANNA.id || biome == EnumBiome.TAIGA_M.id || biome == EnumBiome.FOREST.id || biome == EnumBiome.BIRCH_FOREST.id || biome == EnumBiome.EXTREME_HILLS_PLUS.id)
+        if (isValidBiome(biome)
             && chunkX == (chunkX < 0 ? chunkX - SPACING + 1 : chunkX) / SPACING * SPACING + random.nextBoundedInt(SPACING - SEPARATION)
             && chunkZ == (chunkZ < 0 ? chunkZ - SPACING + 1 : chunkZ) / SPACING * SPACING + random.nextBoundedInt(SPACING - SEPARATION)) {
             random.setSeed((chunkX >> 4 ^ chunkZ >> 4 << 4) ^ level.getSeed());

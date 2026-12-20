@@ -3,12 +3,14 @@ package cn.nukkit.level.generator.populator.impl;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockBamboo;
 import cn.nukkit.level.ChunkManager;
+import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.generator.populator.helper.EnsureBelow;
 import cn.nukkit.level.generator.populator.helper.EnsureCover;
 import cn.nukkit.level.generator.populator.helper.EnsureGrassBelow;
 import cn.nukkit.level.generator.populator.helper.PopulatorHelpers;
 import cn.nukkit.level.generator.populator.type.PopulatorCount;
+import cn.nukkit.math.BlockVector3;
 import cn.nukkit.math.NukkitRandom;
 
 /**
@@ -40,8 +42,6 @@ public class PopulatorBambooForest extends PopulatorCount {
      */
     private double podzolProbability = 0.6;
 
-    private ChunkManager level;
-
     private boolean canStay(int x, int y, int z, FullChunk chunk) {
         return EnsureCover.ensureCover(x, y, z, chunk) && (EnsureGrassBelow.ensureGrassBelow(x, y, z, chunk) || EnsureBelow.ensureBelow(x, y, z, DIRT, chunk) || EnsureBelow.ensureBelow(x, y, z, PODZOL, chunk));
     }
@@ -66,18 +66,13 @@ public class PopulatorBambooForest extends PopulatorCount {
         }
     }
 
-    private void generatePodzol(ChunkManager level, int x, int y, int z, NukkitRandom random) {
-        int radius = random.nextBoundedInt(4) + 1;
-
-        for (int podzolX = x - radius; podzolX <= x + radius; podzolX++) {
-            for (int podzolZ = z - radius; podzolZ <= z + radius; podzolZ++) {
-                if ((podzolX - x) * (podzolX - x) + (podzolZ - z) * (podzolZ - z) <= radius * radius) {
-                    int checkId = level.getBlockIdAt(x, y - 1, z);
-
-                    if (checkId == GRASS || checkId == DIRT) {
-                        level.setBlockAt(podzolX, y - 1, podzolZ, PODZOL);
-                    }
-                }
+    private void generatePodzol(ChunkManager level, BlockVector3 ground, int radius) {
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dz = -radius; dz <= radius; dz++) {
+                if (dx * dx + dz * dz > radius * radius) continue;
+                int x = ground.x + dx, z = ground.z + dz;
+                int id = level.getBlockIdAt(x, ground.y, z);
+                if (id == GRASS || id == DIRT) level.setBlockAt(x, ground.y, z, PODZOL);
             }
         }
     }
@@ -111,6 +106,7 @@ public class PopulatorBambooForest extends PopulatorCount {
     protected void populateCount(ChunkManager level, int chunkX, int chunkZ, NukkitRandom random, FullChunk chunk) {
         int x = random.nextBoundedInt(16);
         int z = random.nextBoundedInt(16);
+        if (!EnumBiome.canPlant(this, chunk.getBiomeId(x, z), level)) return;
         int y = getHighestWorkableBlock(level, x, z, chunk);
 
         if (y > 0 && canStay(x, y, z, chunk)) {
@@ -118,7 +114,7 @@ public class PopulatorBambooForest extends PopulatorCount {
             z += (chunkZ << 4);
 
             if (random.nextDouble() < this.podzolProbability) {
-                generatePodzol(level, x, y, z, random);
+                generatePodzol(level, new BlockVector3(x, y - 1, z), random.nextBoundedInt(4) + 1);
             }
 
             generateBamboo(level, x, y, z, random);

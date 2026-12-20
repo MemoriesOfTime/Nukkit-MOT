@@ -23,7 +23,7 @@ public class HorseSpawner extends AbstractEntitySpawner {
         }
         int blockId = level.getBlockIdAt((int) pos.x, (int) pos.y, (int) pos.z);
         if (blockId == Block.GRASS || blockId == Block.SNOW_LAYER) {
-            final int biomeId = level.getBiomeId((int) pos.x, (int) pos.z);
+            final int biomeId = level.getBiomeId(pos.up());
             if (biomeId == 1 || biomeId == 35 || biomeId == 128 || biomeId == 129) {
                 if (level.isAnimalSpawningAllowedByTime()) {
                     for (int i = 0; i < Utils.rand(2, 6); i++) {

@@ -121,6 +121,6 @@ public class PopulatorTrailRuins extends PopulatorJigsawStructure {
      * Biome gate for the vanilla {@code has_structure_trail_ruins} taiga/jungle/birch families.
      */
     static boolean isTrailRuinsBiome(int biome) {
-        return TRAIL_RUINS_BIOMES[biome & 0xff];
+        return biome >= 0 && biome < TRAIL_RUINS_BIOMES.length && TRAIL_RUINS_BIOMES[biome];
     }
 }

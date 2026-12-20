@@ -1,5 +1,6 @@
 package cn.nukkit.level.generator.noise.vanilla.d;
 
+import cn.nukkit.level.generator.noise.nukkit.d.NoiseD;
 import cn.nukkit.math.NukkitRandom;
 
 public class NoiseGeneratorImprovedD {
@@ -49,6 +50,34 @@ public class NoiseGeneratorImprovedD {
     public final double grad(int p_76310_1_, double p_76310_2_, double p_76310_4_, double p_76310_6_) {
         int i = p_76310_1_ & 15;
         return GRAD_X[i] * p_76310_2_ + GRAD_Y[i] * p_76310_4_ + GRAD_Z[i] * p_76310_6_;
+    }
+
+    /**
+     * 气候噪声在固定 Y 上仍需保留三维梯度。
+     * <p>
+     * Climate noise needs the full three-dimensional gradient even at fixed Y.
+     */
+    public double sampleXZ(double x, double z) {
+        x += xCoord;
+        z += zCoord;
+        int ix = (int) Math.floor(x), iy = (int) Math.floor(yCoord), iz = (int) Math.floor(z);
+        x -= ix;
+        double y = yCoord - iy;
+        z -= iz;
+        int a = permutations[ix & 255] + (iy & 255);
+        int b = permutations[(ix & 255) + 1] + (iy & 255);
+        int aa = permutations[a] + (iz & 255);
+        int ab = permutations[a + 1] + (iz & 255);
+        int ba = permutations[b] + (iz & 255);
+        int bb = permutations[b + 1] + (iz & 255);
+        double u = NoiseD.fade(x), v = NoiseD.fade(y), w = NoiseD.fade(z);
+        double near = lerp(v,
+                lerp(u, grad(permutations[aa], x, y, z), grad(permutations[ba], x - 1, y, z)),
+                lerp(u, grad(permutations[ab], x, y - 1, z), grad(permutations[bb], x - 1, y - 1, z)));
+        double far = lerp(v,
+                lerp(u, grad(permutations[aa + 1], x, y, z - 1), grad(permutations[ba + 1], x - 1, y, z - 1)),
+                lerp(u, grad(permutations[ab + 1], x, y - 1, z - 1), grad(permutations[bb + 1], x - 1, y - 1, z - 1)));
+        return lerp(w, near, far);
     }
 
     /*
