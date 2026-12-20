@@ -92,6 +92,32 @@ class AnvilChunkDimensionTest {
     }
 
     @Test
+    void negativeBiomeEditsSurviveWithoutAnyBlockSections() throws Exception {
+        LevelProvider provider = mock(LevelProvider.class);
+        Level level = mock(Level.class);
+        when(provider.getLevel()).thenReturn(level);
+        when(level.getDimensionData()).thenReturn(DimensionEnum.OVERWORLD.getDimensionData());
+        Chunk chunk = new Chunk(provider);
+        chunk.setBiomeId(2, 6, EnumBiome.PLAINS.id);
+        chunk.setBiome(2, -64, 6, EnumBiome.DEEP_DARK.biome);
+        chunk.setBiomeId(2, -14, 6, (byte) EnumBiome.ICE_CAVES.id);
+        chunk.setBiomeId(2, 0, 6, EnumBiome.LUSH_CAVES.id);
+        chunk.setBiomeId(2, 319, 6, EnumBiome.GROVE.id);
+        Chunk snapshot = chunk.cloneForChunkSending();
+        snapshot.setProvider(null);
+        assertEquals(EnumBiome.DEEP_DARK.id, snapshot.getBiomeId(2, -64, 6));
+        assertEquals(EnumBiome.GROVE.id, snapshot.getBiomeId(2, 319, 6));
+        Chunk decoded = Chunk.fromFastBinary(chunk.toFastBinary(), provider);
+        assertNotNull(decoded);
+        assertEquals(EnumBiome.PLAINS.id, decoded.getBiomeId(2, 6));
+        assertEquals(EnumBiome.DEEP_DARK.id, decoded.getBiomeId(2, -64, 6));
+        assertEquals(EnumBiome.ICE_CAVES.id, decoded.getBiomeId(2, -14, 6));
+        assertEquals(EnumBiome.PLAINS.id, decoded.getBiomeId(2, -13, 6));
+        assertEquals(EnumBiome.LUSH_CAVES.id, decoded.getBiomeId(2, 0, 6));
+        assertEquals(EnumBiome.GROVE.id, decoded.getBiomeId(2, 319, 6));
+    }
+
+    @Test
     void surfaceBiomeSamplingUsesTheColumnHeightNotItsTranspose() throws Exception {
         LevelProvider provider = mock(LevelProvider.class);
         Level level = mock(Level.class);

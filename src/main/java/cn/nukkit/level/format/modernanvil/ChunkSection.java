@@ -8,6 +8,8 @@ import cn.nukkit.level.format.generic.EmptyChunkSection;
 import cn.nukkit.level.format.leveldb.structure.StateBlockStorage;
 import cn.nukkit.level.format.modernanvil.mapping.*;
 import cn.nukkit.level.format.modernanvil.util.BitStorage;
+import cn.nukkit.level.util.BitArrayVersion;
+import cn.nukkit.level.util.PalettedBlockStorage;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.ListTag;
 import cn.nukkit.nbt.tag.StringTag;
@@ -42,7 +44,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 @Log4j2
 public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
 
-    /** Number of biomes in a Java Edition section (4x4x4). */
+    /** Java 版每段的噪声群系格数。<p>Noise biome cells per Java section (4×4×4). */
     public static final int BIOME_CELLS = 64;
     /** Number of biomes in a 26.4 Java Edition section (16x16x16). */
     private static final int DENSE_BIOME_CELLS = 4096;
@@ -111,6 +113,8 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
 
     private CompoundTag denseBiomes;
     private CompoundTag noiseBiomes;
+    private PalettedBlockStorage biomeStorage;
+    private BitSet biomeEdits;
 
     protected byte[] blockLight;
     protected byte[] skyLight;
@@ -482,12 +486,16 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
     private static CompoundTag expandBiomes(String[] cells) {
         String[] names = new String[DENSE_BIOME_CELLS];
         for (int i = 0; i < names.length; i++) {
-            int x = (i & 15) >> 2;
-            int z = ((i >> 4) & 15) >> 2;
-            int y = i >> 10;
-            names[i] = cells[(y << 4) | (z << 2) | x];
+            names[i] = cells[noiseCell(i)];
         }
         return packBiomePalette(names, names.length);
+    }
+
+    private static int noiseCell(int index) {
+        int x = (index & 15) >> 2;
+        int z = ((index >> 4) & 15) >> 2;
+        int y = index >> 10;
+        return (y << 4) | (z << 2) | x;
     }
 
     private static String biomeName(int[] biomes, int cell) {
@@ -905,6 +913,100 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
         this.noiseBiomes = writeBiomes(cells);
     }
 
+    // 旧 MOT 只把每个 4×4 区域的中心写入 Java 调色板。两份调色板都吻合时才采用精确列。
+    // Old MOT sampled 4×4 centres. Only replace matching projections, preserving imported Java caves.
+    void restoreLegacyBiomeColumns(byte[] columns) {
+        if (this.noiseBiomes == null || this.denseBiomes == null) return;
+        String[] noise = unpackBiomeNames(this.noiseBiomes, BIOME_CELLS);
+        for (int i = 0; i < noise.length; i++) {
+            int id = columns[biomeColumn(centerCellIndex(i))] & 255;
+            // 旧版缺少这些 ID 的 Java 名，写出时统一替换成平原。
+            // Older writers substituted plains for these missing Java names.
+            if (id >= 192 && id <= 196 && noise[i].equals("minecraft:plains")) continue;
+            if (!noise[i].equals(biomeName(id))) return;
+        }
+        String[] dense = unpackBiomeNames(this.denseBiomes, DENSE_BIOME_CELLS);
+        for (int i = 0; i < dense.length; i++) {
+            if (!dense[i].equals(noise[noiseCell(i)])) return;
+        }
+        this.noiseBiomes = null;
+        this.denseBiomes = null;
+        this.biomeStorage = null;
+    }
+
+    boolean hasBiomeData() {
+        return this.biomeStorage != null || this.noiseBiomes != null;
+    }
+
+    PalettedBlockStorage biomeStorage(byte[] columns) {
+        if (this.biomeStorage == null) {
+            CompoundTag source = this.denseBiomes != null ? this.denseBiomes : this.noiseBiomes;
+            this.biomeStorage = source == null ? PalettedBlockStorage.fromBiomeColumns(columns) : decodeBiomes(source);
+        }
+        return this.biomeStorage;
+    }
+
+    private static PalettedBlockStorage decodeBiomes(CompoundTag source) {
+        int size = biomeSize(source);
+        int[] ids = new int[size];
+        readBiomeContainer(source, ids);
+        PalettedBlockStorage palette = PalettedBlockStorage.createWithDefaultState(BitArrayVersion.V0, ids[0]);
+        for (int i = 0; i < DENSE_BIOME_CELLS; i++) {
+            int cell = size == BIOME_CELLS ? noiseCell(i) : i;
+            if (ids[cell] != ids[0]) {
+                palette.setBlock(storageIndex(i), ids[cell]);
+            }
+        }
+        return palette;
+    }
+
+    // Java 的 X 最快变化，基岩版则为 Y。/ Java uses X as the fast axis, Bedrock uses Y.
+    private static int storageIndex(int index) {
+        return ((index & 15) << 8) | (index & 240) | (index >> 8);
+    }
+
+    void setBiomeCell(int index, int id, byte[] columns) {
+        biomeStorage(columns).setBlock(index, id);
+        if (this.biomeEdits == null) this.biomeEdits = new BitSet(DENSE_BIOME_CELLS);
+        this.biomeEdits.set(index);
+    }
+
+    // Java 名无法区分部分基岩版群系。只保存有损区间的起点、终点（不含）和原 ID。
+    // Some Bedrock IDs share a Java name. Store only lossy runs as start, exclusive end, ID.
+    int[] collectUnmappedBiomes(byte[] columns) {
+        if (this.noiseBiomes != null && this.biomeEdits == null) return EMPTY_LAYER;
+        var ranges = new it.unimi.dsi.fastutil.ints.IntArrayList();
+        int step = this.biomeStorage == null ? 16 : 1;
+        for (int start = 0; start < DENSE_BIOME_CELLS;) {
+            int id = biomeIdAt(start, columns);
+            int end = start + step;
+            while (end < DENSE_BIOME_CELLS && biomeIdAt(end, columns) == id) end += step;
+            if (biomeId(biomeName(id)) != id) {
+                ranges.add(start);
+                ranges.add(end);
+                ranges.add(id);
+            }
+            start = end;
+        }
+        return ranges.toIntArray();
+    }
+
+    private int biomeIdAt(int index, byte[] columns) {
+        return this.biomeStorage == null ? columns[index >> 4] & 255 : this.biomeStorage.getBlock(index);
+    }
+
+    void restoreUnmappedBiomes(int[] ranges, byte[] columns) {
+        int lastEnd = 0;
+        for (int i = 0; i + 2 < ranges.length; i += 3) {
+            int start = ranges[i], end = ranges[i + 1];
+            if (start < lastEnd || start >= end || end > DENSE_BIOME_CELLS) continue;
+            for (int cell = start; cell < end; cell++) {
+                setBiomeCell(cell, ranges[i + 2], columns);
+            }
+            lastEnd = end;
+        }
+    }
+
     static String[] changedBiomes(byte[] columns, byte[] original) {
         if (original == null || Arrays.equals(columns, original)) {
             return null;
@@ -928,22 +1030,33 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
                 cells[i] = columns[biomeColumn(centerCellIndex(i))] & 255;
             }
             noise = writeBiomes(cells);
-            dense = writeDenseBiomes(cells);
+            String[] names = new String[DENSE_BIOME_CELLS];
+            for (int i = 0; i < 256; i++) {
+                names[i] = biomeName(columns[biomeColumn(i)] & 255);
+            }
+            for (int i = 256; i < names.length; i += 256) {
+                System.arraycopy(names, 0, names, i, 256);
+            }
+            dense = packBiomePalette(names, names.length);
         } else if (dense == null) {
             dense = expandBiomes(unpackBiomeNames(noise, BIOME_CELLS));
         }
-        if (changes != null) {
+        if (changes != null || this.biomeEdits != null) {
             dense = updateBiomes(dense, DENSE_BIOME_CELLS, changes);
             noise = updateBiomes(noise, BIOME_CELLS, changes);
         }
         tag.putCompound("noise_biomes", noise).putCompound("biomes", dense);
     }
 
-    private static CompoundTag updateBiomes(CompoundTag container, int count, String[] changes) {
+    private CompoundTag updateBiomes(CompoundTag container, int count, String[] changes) {
         String[] names = unpackBiomeNames(container, count);
         for (int i = 0; i < count; i++) {
-            int column = biomeColumn(count == BIOME_CELLS ? centerCellIndex(i) : i);
-            if (changes[column] != null) {
+            int cell = count == BIOME_CELLS ? centerCellIndex(i) : i;
+            int index = storageIndex(cell);
+            int column = biomeColumn(cell);
+            if (this.biomeEdits != null && this.biomeEdits.get(index)) {
+                names[i] = biomeName(this.biomeStorage.getBlock(index));
+            } else if (changes != null && changes[column] != null) {
                 names[i] = changes[column];
             }
         }
@@ -983,9 +1096,9 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
         int bits = BitStorage.bitsFor(palette.size(), 1);
         int size = biomeSize(container);
         BitStorage storage = new BitStorage(bits, size, container.getLongArray("data"));
-        boolean dense = size == DENSE_BIOME_CELLS;
-        for (int cell = 0; cell < BIOME_CELLS; cell++) {
-            int entry = storage.get(dense ? centerCellIndex(cell) : cell);
+        boolean sampleCenters = size == DENSE_BIOME_CELLS && out.length == BIOME_CELLS;
+        for (int cell = 0; cell < Math.min(size, out.length); cell++) {
+            int entry = storage.get(sampleCenters ? centerCellIndex(cell) : cell);
             out[cell] = entry >= 0 && entry < ids.length ? ids[entry] : 1;
         }
     }
@@ -1003,11 +1116,7 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
         return id < 0 ? 1 : id;
     }
 
-    /**
-     * A 16³ palette is sampled at the centre of the 4×4×4 block group that one Nukkit cell covers.
-     * <p>
-     * 16³ 调色板取每个 Nukkit 格子（4×4×4 方块）中心处的值。
-     */
+    /** 每个噪声格取 4³ 方块的中心。<p>Sample the centre of each 4³ group for the noise palette. */
     private static int centerCellIndex(int cell) {
         int x = ((cell & 3) << 2) + 2;
         int z = (((cell >> 2) & 3) << 2) + 2;
@@ -1479,6 +1588,8 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
                         this.hasBlockLight, this.hasSkyLight);
                 result.denseBiomes = this.denseBiomes;
                 result.noiseBiomes = this.noiseBiomes;
+                result.biomeStorage = this.biomeStorage == null ? null : this.biomeStorage.copy();
+                result.biomeEdits = this.biomeEdits == null ? null : (BitSet) this.biomeEdits.clone();
                 return result;
             } finally {
                 this.skyLightLock.unlock();

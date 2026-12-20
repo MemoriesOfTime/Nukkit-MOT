@@ -1,10 +1,13 @@
 package cn.nukkit.block;
 
+import cn.nukkit.Server;
+import cn.nukkit.event.block.BlockGrowEvent;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.generator.populator.impl.tree.SpruceBigTreePopulator;
 import cn.nukkit.level.generator.populator.impl.tree.SpruceMegaTreePopulator;
 import cn.nukkit.math.NukkitRandom;
 import cn.nukkit.math.Vector3;
+import cn.nukkit.plugin.PluginManager;
 import cn.nukkit.utils.Utils;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -209,6 +212,74 @@ class BlockSaplingTest {
             assertTrue(restored.direct);
             assertFalse(restored.update);
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {-20, 64, 280})
+    void paleOakRandomTickGrowsWithinModernWorldBounds(int y) {
+        SquareWorld world = new SquareWorld(y);
+        when(world.level.getMinBlockY()).thenReturn(-64);
+        when(world.level.getMaxBlockY()).thenReturn(319);
+        when(world.level.getFullLight(any(Vector3.class))).thenReturn(15);
+        world.paleOakSquare();
+        world.block(1, y, 1).onUpdate(Level.BLOCK_UPDATE_RANDOM);
+        for (int i = 0; i < 4; i++) {
+            assertEquals(Block.PALE_OAK_LOG, world.block(i >> 1, y, i & 1).getId());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1, 2, 3})
+    void blockedPaleOakRestoresEachSaplingFromEveryTrigger(int corner) {
+        SquareWorld world = new SquareWorld(64);
+        for (int i = 0; i < 4; i++) {
+            world.put(i >> 1, world.y, i & 1, Block.PALE_OAK_SAPLING, i == corner ? 1 : 0);
+        }
+        world.put(0, world.y + 1, 0, Block.STONE, 0);
+        Map<Cell, State> before = Map.copyOf(world.cells);
+        Block source = world.block(corner >> 1, world.y, corner & 1);
+        Cell original = cell(source);
+        when(world.level.getFullLight(any(Vector3.class))).thenReturn(15);
+        source.onUpdate(Level.BLOCK_UPDATE_RANDOM);
+        assertEquals(8, world.writes.size());
+        assertEquals(before, world.cells);
+        assertEquals(original, cell(source));
+    }
+
+    @Test
+    void paleOakDoesNotGrowPastTheWorldCeiling() {
+        SquareWorld world = new SquareWorld(315);
+        when(world.level.getMinBlockY()).thenReturn(-64);
+        when(world.level.getMaxBlockY()).thenReturn(319);
+        world.paleOakSquare();
+        Map<Cell, State> before = Map.copyOf(world.cells);
+        assertTrue(((BlockSapling) world.block(0, world.y, 1)).grow());
+        assertEquals(before, world.cells);
+    }
+
+    @Test
+    void pluginCanCancelPaleOakBeforeTheFirstBlockChange() {
+        SquareWorld world = new SquareWorld(64);
+        world.paleOakSquare();
+        BlockSapling source = (BlockSapling) world.block(1, world.y, 1);
+        Map<Cell, State> before = Map.copyOf(world.cells);
+        Server server = mock(Server.class);
+        PluginManager plugins = mock(PluginManager.class);
+        when(server.getPluginManager()).thenReturn(plugins);
+        doAnswer(call -> {
+            BlockGrowEvent event = call.getArgument(0);
+            assertSame(source, event.getBlock());
+            assertEquals(Block.PALE_OAK_LOG, event.getNewState().getId());
+            event.setCancelled(true);
+            return null;
+        }).when(plugins).callEvent(any(BlockGrowEvent.class));
+        try (var instance = mockStatic(Server.class)) {
+            instance.when(Server::getInstance).thenReturn(server);
+            assertFalse(source.grow());
+        }
+        verify(plugins).callEvent(any(BlockGrowEvent.class));
+        assertTrue(world.writes.isEmpty());
+        assertEquals(before, world.cells);
     }
 
     static Stream<Arguments> successfulSquares() {
@@ -498,6 +569,12 @@ class BlockSaplingTest {
         void square(int species) {
             for (int x = 0; x < 2; x++) for (int z = 0; z < 2; z++) {
                 put(x, y, z, Block.SAPLING, species);
+            }
+        }
+
+        void paleOakSquare() {
+            for (int i = 0; i < 4; i++) {
+                put(i >> 1, y, i & 1, Block.PALE_OAK_SAPLING, 1);
             }
         }
 

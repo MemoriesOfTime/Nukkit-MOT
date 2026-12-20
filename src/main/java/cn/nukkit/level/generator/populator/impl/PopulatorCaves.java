@@ -7,9 +7,12 @@ import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.biome.type.CoveredBiome;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.generator.populator.type.Populator;
+import cn.nukkit.math.BlockVector3;
 import cn.nukkit.math.MathHelper;
 import cn.nukkit.math.NukkitRandom;
+import cn.nukkit.math.Vector3;
 
+import java.util.Map;
 import java.util.Random;
 
 /**
@@ -17,6 +20,13 @@ import java.util.Random;
  * Nukkit Project
  */
 public class PopulatorCaves extends Populator {
+    private static final Map<Biome, Integer> CAVE_FLOORS = Map.of(
+            EnumBiome.LUSH_CAVES.biome, Block.MOSS_BLOCK,
+            EnumBiome.DRIPSTONE_CAVES.biome, Block.DRIPSTONE_BLOCK,
+            EnumBiome.DEEP_DARK.biome, Block.SCULK,
+            EnumBiome.SULFUR_CAVES.biome, Block.SULFUR,
+            EnumBiome.ICE_CAVES.biome, Block.PACKED_ICE);
+
     private final int bedrockLayer;
 
     public PopulatorCaves(int bedrockLayer) {
@@ -137,97 +147,75 @@ public class PopulatorCaves extends Populator {
             if ((x < realX - 16.0D - offsetXZ * 2.0D) || (z < realZ - 16.0D - offsetXZ * 2.0D) || (x > realX + 16.0D + offsetXZ * 2.0D) || (z > realZ + 16.0D + offsetXZ * 2.0D))
                 continue;
 
+            Vector3 center = new Vector3(x - (chunkX << 4), y, z - (chunkZ << 4));
+            if (carve(chunk, center, new Vector3(offsetXZ, offsetY, offsetXZ)) && isLargeCave) break;
+        }
+    }
 
-            int xFrom = MathHelper.floor(x - offsetXZ) - (chunkX << 4) - 1;
-            int xTo = MathHelper.floor(x + offsetXZ) - (chunkX << 4) + 1;
+    private boolean carve(FullChunk chunk, Vector3 center, Vector3 radius) {
+        BlockVector3 min = new BlockVector3(
+                Math.max(0, MathHelper.floor(center.x - radius.x) - 1),
+                Math.max(bedrockLayer + 1, MathHelper.floor(center.y - radius.y) - 1),
+                Math.max(0, MathHelper.floor(center.z - radius.z) - 1));
+        BlockVector3 max = new BlockVector3(
+                Math.min(16, MathHelper.floor(center.x + radius.x) + 1),
+                Math.min(worldHeightCap - 8, MathHelper.floor(center.y + radius.y) + 1),
+                Math.min(16, MathHelper.floor(center.z + radius.z) + 1));
+        if (min.x >= max.x || min.z >= max.z) return true;
+        if (touchesWater(chunk, min, max)) return false;
 
-            int yFrom = MathHelper.floor(y - offsetY) - 1;
-            int yTo = MathHelper.floor(y + offsetY) + 1;
-
-            int zFrom = MathHelper.floor(z - offsetXZ) - (chunkZ << 4) - 1;
-            int zTo = MathHelper.floor(z + offsetXZ) - (chunkZ << 4) + 1;
-
-            if (xFrom < 0)
-                xFrom = 0;
-            if (xTo > 16)
-                xTo = 16;
-
-            if (yFrom < bedrockLayer + 1)
-                yFrom = bedrockLayer + 1;
-            if (yTo > this.worldHeightCap - 8) {
-                yTo = this.worldHeightCap - 8;
+        int depth = max.z - min.z;
+        int columns = (max.x - min.x) * depth;
+        for (int i = 0; i < columns; i++) {
+            int x = min.x + i / depth, z = min.z + i % depth;
+            double dx = (x + 0.5 - center.x) / radius.x;
+            double dz = (z + 0.5 - center.z) / radius.z;
+            if (dx * dx + dz * dz >= 1) continue;
+            int floorY = bedrockLayer;
+            boolean grassFound = false;
+            for (int y = max.y; y > min.y; y--) {
+                double dy = (y - 0.5 - center.y) / radius.y;
+                if (dy <= -0.7 || dx * dx + dy * dy + dz * dz >= 1) continue;
+                Biome biome = EnumBiome.getBiome(chunk.getBiomeId(x, y, z));
+                if (!(biome instanceof CoveredBiome) && !CAVE_FLOORS.containsKey(biome)) continue;
+                int material = chunk.getBlockId(x, y, z);
+                grassFound |= material == Block.GRASS || material == Block.MYCELIUM;
+                floorY = y - 1;
+                chunk.setBlock(x, y, z, floorY < bedrockLayer + 10 ? Block.LAVA : Block.AIR);
             }
-            if (zFrom < 0)
-                zFrom = 0;
-            if (zTo > 16)
-                zTo = 16;
-
-            // Search for water
-            boolean waterFound = false;
-            for (int xx = xFrom; (!waterFound) && (xx < xTo); xx++) {
-                for (int zz = zFrom; (!waterFound) && (zz < zTo); zz++) {
-                    for (int yy = yTo + 1; (!waterFound) && (yy >= yFrom - 1); yy--) {
-                        if (yy >= bedrockLayer && yy < this.worldHeightCap) {
-                            int block = chunk.getBlockId(xx, yy, zz);
-                            if (block == Block.WATER || block == Block.STILL_WATER) {
-                                waterFound = true;
-                            }
-                            if ((yy != yFrom - 1) && (xx != xFrom) && (xx != xTo - 1) && (zz != zFrom) && (zz != zTo - 1))
-                                yy = yFrom;
-                        }
-                    }
-                }
-            }
-
-            if (waterFound) {
-                continue;
-            }
-
-            // Generate cave
-            for (int xx = xFrom; xx < xTo; xx++) {
-                double modX = (xx + (chunkX << 4) + 0.5D - x) / offsetXZ;
-                for (int zz = zFrom; zz < zTo; zz++) {
-                    double modZ = (zz + (chunkZ << 4) + 0.5D - z) / offsetXZ;
-
-                    boolean grassFound = false;
-                    if (modX * modX + modZ * modZ < 1.0D) {
-                        for (int yy = yTo; yy > yFrom; yy--) {
-                            double modY = ((yy - 1) + 0.5D - y) / offsetY;
-                            if ((modY > -0.7) && (modX * modX + modY * modY + modZ * modZ < 1.0D)) {
-                                Biome biome = EnumBiome.getBiome(chunk.getBiomeId(xx, zz));
-                                if (!(biome instanceof CoveredBiome)) {
-                                    continue;
-                                }
-
-                                int material = chunk.getBlockId(xx, yy, zz);
-                                if (material == Block.GRASS || material == Block.MYCELIUM) {
-                                    grassFound = true;
-                                }
-                                //TODO: check this
-//                                if (this.isSuitableBlock(material, materialAbove, biome))
-                                {
-                                    if (yy - 1 < bedrockLayer + 10) {
-                                        chunk.setBlock(xx, yy, zz, Block.LAVA);
-                                    } else {
-                                        chunk.setBlock(xx, yy, zz, Block.AIR);
-
-                                        // If grass was just deleted, try to
-                                        // move it down
-                                        if (grassFound && (chunk.getBlockId(xx, yy - 1, zz) == Block.DIRT)) {
-                                            chunk.setFullBlockId(xx, yy - 1, zz, ((CoveredBiome) biome).getSurfaceId(xx, yy - 1, zz));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (isLargeCave) {
-                break;
+            if (floorY >= bedrockLayer + 10) {
+                coverFloor(chunk, new BlockVector3(x, floorY, z), grassFound);
             }
         }
+        return true;
+    }
+
+    private static boolean touchesWater(FullChunk chunk, BlockVector3 min, BlockVector3 max) {
+        int depth = max.z - min.z;
+        int columns = (max.x - min.x) * depth;
+        for (int i = 0; i < columns; i++) {
+            int x = min.x + i / depth, z = min.z + i % depth;
+            boolean side = x == min.x || x == max.x - 1 || z == min.z || z == max.z - 1;
+            for (int y = max.y + 1; y >= min.y - 1; y--) {
+                int block = chunk.getBlockId(x, y, z);
+                if (block == Block.WATER || block == Block.STILL_WATER) return true;
+                if (!side && y > min.y - 1) y = min.y;
+            }
+        }
+        return false;
+    }
+
+    static void coverFloor(FullChunk chunk, BlockVector3 floor, boolean grassFound) {
+        int x = floor.x, y = floor.y, z = floor.z;
+        int material = chunk.getBlockId(x, y, z);
+        Biome biome = EnumBiome.getBiome(chunk.getBiomeId(x, y, z));
+        if (grassFound && material == Block.DIRT && biome instanceof CoveredBiome covered) {
+            chunk.setFullBlockId(x, y, z, covered.getSurfaceId(x, y, z));
+            return;
+        }
+        if (material != Block.STONE && material != Block.DEEPSLATE) return;
+        Integer cover = CAVE_FLOORS.get(biome);
+        if (cover != null) chunk.setBlock(x, y, z, cover);
     }
 
     protected void generateChunk(int chunkX, int chunkZ, FullChunk generatingChunkBuffer) {
@@ -240,12 +228,9 @@ public class PopulatorCaves extends Populator {
         for (int j = 0; j < i; j++) {
             double x = (chunkX << 4) + this.random.nextInt(16);
 
-            double y;
-
-            if (evenCaveDistribution)
-                y = numberInRange(random, bedrockLayer + caveMinAltitude, caveMaxAltitude);
-            else
-                y = this.random.nextInt(this.random.nextInt(caveMaxAltitude - (bedrockLayer + caveMinAltitude) + 1) + 1) + caveMinAltitude;
+            int minY = bedrockLayer + caveMinAltitude;
+            double y = evenCaveDistribution ? numberInRange(random, minY, caveMaxAltitude)
+                    : minY + this.random.nextInt(this.random.nextInt(caveMaxAltitude - minY + 1) + 1);
 
             double z = (chunkZ << 4) + this.random.nextInt(16);
 

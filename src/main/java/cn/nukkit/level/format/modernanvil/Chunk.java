@@ -11,6 +11,7 @@ import cn.nukkit.blockentity.BlockEntityFlowerPot;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.level.DimensionData;
 import cn.nukkit.level.Level;
+import cn.nukkit.level.biome.Biome;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseChunk;
 import cn.nukkit.level.format.generic.BaseFullChunk;
@@ -19,6 +20,7 @@ import cn.nukkit.level.format.modernanvil.mapping.JeBiomeMapping;
 import cn.nukkit.level.format.modernanvil.mapping.JeBlockMapper;
 import cn.nukkit.level.format.modernanvil.mapping.JeBlockState;
 import cn.nukkit.level.format.modernanvil.util.BitStorage;
+import cn.nukkit.level.util.PalettedBlockStorage;
 import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.ListTag;
@@ -129,6 +131,7 @@ public class Chunk extends BaseChunk {
     private byte[] importedBiomes;
 
     private final boolean hasSkyLight;
+    private final DimensionData dimension;
 
     /**
      * Raw Java Edition actor/block-entity/tick NBT read from a pre-1.18 world. Kept verbatim in the
@@ -195,7 +198,7 @@ public class Chunk extends BaseChunk {
             this.providerClass = level.getClass();
         }
 
-        DimensionData dimension = dimensionOf(level);
+        this.dimension = super.getChunkDimensionData();
         int sectionCount = dimension.getHeight() >> 4;
         int sectionOffset = dimension.getSectionOffset();
         this.hasSkyLight = dimension.getDimensionId() == 0;
@@ -213,11 +216,9 @@ public class Chunk extends BaseChunk {
         this.readNbt(nbt, sectionOffset);
     }
 
-    private static DimensionData dimensionOf(LevelProvider provider) {
-        if (provider != null && provider.getLevel() != null) {
-            return provider.getLevel().getDimensionData();
-        }
-        return DimensionData.LEGACY_DIMENSION;
+    @Override
+    public DimensionData getChunkDimensionData() {
+        return this.dimension;
     }
 
     public boolean hasSkyLight() {
@@ -226,7 +227,7 @@ public class Chunk extends BaseChunk {
 
     @Override
     public int getSectionOffset() {
-        return dimensionOf(this.provider).getSectionOffset();
+        return this.dimension.getSectionOffset();
     }
 
     /** Whether the NukkitData sidecar already supplied entities for {@link #initChunk()}. */
@@ -302,7 +303,6 @@ public class Chunk extends BaseChunk {
         ListTag<CompoundTag> sectionTags = nbt.getList("sections", CompoundTag.class);
         JeBlockMapper mapper = JeBlockMapper.get();
         int[] biomeCells = new int[ChunkSection.BIOME_CELLS];
-        int[][] sectionBiomes = new int[this.sections.length][];
         for (CompoundTag sectionTag : sectionTags.getAll()) {
             int sectionY = sectionTag.getByte("Y");
             int index = sectionY + sectionOffset;
@@ -312,12 +312,11 @@ public class Chunk extends BaseChunk {
             ChunkSection section = ChunkSection.fromNbt(sectionTag, mapper, this.hasSkyLight, biomeCells,
                     dataVersion);
             this.sections[index] = section;
-            sectionBiomes[index] = biomeCells.clone();
         }
 
         this.heightMap = readHeightmap(nbt.getCompound("Heightmaps"));
         Arrays.fill(this.biomes, (byte) 1);
-        this.readBiomes2d(sectionBiomes, sectionOffset);
+        this.readBiomes2d();
     }
 
     private void restoreSkyLight() {
@@ -471,7 +470,6 @@ public class Chunk extends BaseChunk {
      */
     private ListTag<CompoundTag> collectBlockEntities(List<CompoundTag> source) {
         ListTag<CompoundTag> list = new ListTag<>("block_entities");
-        DimensionData dimension = dimensionOf(this.provider);
         int minY = dimension.getMinHeight();
         int maxY = dimension.getMaxHeight();
         Set<Long> livePositions = new HashSet<>();
@@ -607,7 +605,7 @@ public class Chunk extends BaseChunk {
                     // (z << 4) | x, biomes is (x << 4) | z.
                     // Nukkit 的 heightMap 与 biomes 索引顺序不同：heightMap 是 (z << 4) | x，biomes 是 (x << 4) | z。
                     int height = (this.heightMap[(z << 4) | x] & 0xFFFF) + minY;
-                    int cellY = Math.min(Math.max(height >> 2, 0), 63);
+                    int cellY = Math.min(Math.max((height - 1) >> 2, 0), 63);
                     int cell = (cellY << 4) | ((z >> 2) << 2) | (x >> 2);
                     this.biomes[(x << 4) | z] = (byte) legacyBiomeId(biomes3d[cell]);
                 }
@@ -647,35 +645,17 @@ public class Chunk extends BaseChunk {
         return bedrockId < 0 ? 1 : bedrockId;
     }
 
-    private void readBiomes2d(int[][] sectionBiomes, int sectionOffset) {
-        // Java Edition stores biomes per 4x4x4 cell; Nukkit's 2D array keeps one value per column.
-        // Sample the section that contains the column's surface, not one fixed Y: 1.18+ has
-        // underground biomes (lush caves, deep dark) that would otherwise win.
-        int fallback = sectionOffset;
-        if (fallback < 0 || fallback >= sectionBiomes.length || sectionBiomes[fallback] == null) {
-            fallback = -1;
-            for (int i = 0; i < sectionBiomes.length; i++) {
-                if (sectionBiomes[i] != null) {
-                    fallback = i;
-                    break;
-                }
+    private void readBiomes2d() {
+        // 缺少高度图时取最高的有效群系层，避免把洞穴当成地表。
+        // Without a heightmap, use the highest available layer to avoid projecting caves onto the surface.
+        for (int i = this.sections.length - 1; i >= 0; i--) {
+            if (!(this.sections[i] instanceof ChunkSection section) || !section.hasBiomeData()) continue;
+            PalettedBlockStorage fallback = section.biomeStorage(this.biomes);
+            for (int column = 0; column < 256; column++) {
+                this.biomes[column] = (byte) fallback.getBlock(column >> 4, 15, column & 15);
             }
-        }
-        if (fallback == -1) {
+            this.biomes = getBiomeIdArray();
             return;
-        }
-        for (int x = 0; x < 16; x++) {
-            for (int z = 0; z < 16; z++) {
-                int height = this.heightMap[(z << 4) | x] & 0xFFFF;
-                int section = height >> 4;
-                int[] cells = section >= 0 && section < sectionBiomes.length
-                        ? sectionBiomes[section] : null;
-                if (cells == null) {
-                    cells = sectionBiomes[fallback];
-                }
-                int cell = (((height >> 2) & 0x3) << 4) | ((z >> 2) << 2) | (x >> 2);
-                this.biomes[(x << 4) | z] = (byte) cells[cell];
-            }
         }
     }
 
@@ -683,6 +663,9 @@ public class Chunk extends BaseChunk {
         byte[] storedBiomes = sidecar.getByteArray("Biomes");
         if (storedBiomes.length == 256) {
             this.biomes = storedBiomes.clone();
+            if (!sidecar.getBoolean("Biomes3D")) {
+                restoreLegacyBiomeColumns();
+            }
         }
         this.extraData = null;
         byte[] extra = sidecar.getByteArray("ExtraData");
@@ -711,6 +694,14 @@ public class Chunk extends BaseChunk {
         this.terrainPopulated = sidecar.getBoolean("TerrainPopulated");
         this.terrainGenerated = sidecar.getBoolean("TerrainGenerated");
         this.lightPopulated = sidecar.getBoolean("LightPopulated");
+    }
+
+    private void restoreLegacyBiomeColumns() {
+        for (var entry : this.sections) {
+            if (entry instanceof ChunkSection section) {
+                section.restoreLegacyBiomeColumns(this.biomes);
+            }
+        }
     }
 
     private void readPreservedJavaData(CompoundTag sidecar) {
@@ -764,6 +755,7 @@ public class Chunk extends BaseChunk {
             for (int i = 0; i + 1 < cells.length; i += 2) {
                 section.restoreSecondLayer(cells[i], cells[i + 1]);
             }
+            section.restoreUnmappedBiomes(entry.getIntArray("BiomeRanges"), this.biomes);
         }
     }
 
@@ -858,6 +850,82 @@ public class Chunk extends BaseChunk {
         if (this.terrainGenerated != value) {
             this.terrainGenerated = value;
             setChanged();
+        }
+    }
+
+    @Override
+    public boolean has3dBiomes() {
+        return true;
+    }
+
+    @Override
+    public PalettedBlockStorage getBiomeStorage(int sectionY) {
+        int index = sectionY + getSectionOffset();
+        if (index >= 0 && index < sections.length && sections[index] instanceof ChunkSection section) {
+            return section.biomeStorage(this.biomes);
+        }
+        return PalettedBlockStorage.fromBiomeColumns(this.biomes);
+    }
+
+    @Override
+    public int getBiomeId(int x, int z) {
+        int height = this.heightMap[(z << 4) | x] & 0xffff;
+        if (height == 0) return super.getBiomeId(x, z);
+        return getBiomeId(x, height - 1 - (getSectionOffset() << 4), z);
+    }
+
+    @Override
+    public int getBiomeId(int x, int y, int z) {
+        int index = (y >> 4) + getSectionOffset();
+        if (index >= 0 && index < sections.length && sections[index] instanceof ChunkSection section
+                && section.hasBiomeData()) {
+            return section.biomeStorage(this.biomes).getBlock(x, y & 15, z);
+        }
+        return super.getBiomeId(x, z);
+    }
+
+    @Override
+    public void setBiomeId(int x, int y, int z, int biomeId) {
+        int offset = getSectionOffset();
+        int index = (y >> 4) + offset;
+        if (index < 0 || index >= sections.length) return;
+        ChunkSection section = sectionForImport(index, offset);
+        section.setBiomeCell((x << 8) | (z << 4) | (y & 15), biomeId, this.biomes);
+        setChanged();
+    }
+
+    @Override
+    public void setBiomeId(int x, int y, int z, byte biomeId) {
+        setBiomeId(x, y, z, biomeId & 255);
+    }
+
+    @Override
+    public void setBiome(int x, int y, int z, Biome biome) {
+        setBiomeId(x, y, z, biome.getId());
+    }
+
+    @Override
+    public void setBiomeId(int x, int z, byte biomeId) {
+        setBiomeId(x, z, biomeId & 255);
+    }
+
+    @Override
+    public void setBiomeId(int x, int z, int biomeId) {
+        super.setBiomeId(x, z, biomeId);
+        int column = (x << 8) | (z << 4);
+        for (var entry : sections) {
+            if (!(entry instanceof ChunkSection section) || !section.hasBiomeData()) continue;
+            for (int y = 0; y < 16; y++) {
+                section.setBiomeCell(column | y, biomeId, this.biomes);
+            }
+        }
+    }
+
+    @Override
+    public void setBiomeIdArray(byte[] columns) {
+        super.setBiomeIdArray(columns);
+        for (int column = 0; column < 256; column++) {
+            setBiomeId(column >> 4, column & 15, columns[column]);
         }
     }
 
@@ -963,7 +1031,6 @@ public class Chunk extends BaseChunk {
      * 线程；方块实体本身由主线程的 {@link BaseFullChunk#initChunk()} 创建。
      */
     private void addFlowerPotTiles() {
-        DimensionData dimension = dimensionOf(this.provider);
         List<CompoundTag> synthesized = this.synthesizeFlowerPotTiles(dimension, this.occupiedTileHashes(dimension));
         if (synthesized.isEmpty()) {
             return;
@@ -986,7 +1053,6 @@ public class Chunk extends BaseChunk {
         if (this.jeBlockEntities == null || this.jeBlockEntities.isEmpty()) {
             return;
         }
-        DimensionData dimension = dimensionOf(this.provider);
         Set<Long> occupied = this.occupiedTileHashes(dimension);
         int added = 0;
         for (CompoundTag raw : this.jeBlockEntities) {
@@ -1164,7 +1230,6 @@ public class Chunk extends BaseChunk {
      * 方块本身是共享的 {@code bed}。
      */
     private void addSynthesizedBedTiles() {
-        DimensionData dimension = dimensionOf(this.provider);
         Set<Long> occupied = this.occupiedTileHashes(dimension);
         List<CompoundTag> synthesized = new ArrayList<>();
         boolean warned = false;
@@ -1306,7 +1371,6 @@ public class Chunk extends BaseChunk {
      * 保留 Java 图案层。方块本身是共享的 {@code standing_banner}/{@code wall_banner}。
      */
     private void addSynthesizedBannerTiles() {
-        DimensionData dimension = dimensionOf(this.provider);
         Set<Long> occupied = this.occupiedTileHashes(dimension);
         List<CompoundTag> synthesized = new ArrayList<>();
         boolean warned = false;
@@ -1388,7 +1452,6 @@ public class Chunk extends BaseChunk {
      * {@code patterns} 结构，1.18 以前的方块实体已经就是 Nukkit 的 {@code Patterns} 代码。
      */
     private CompoundTag storedBannerAt(int x, int y, int z) {
-        DimensionData dimension = dimensionOf(this.provider);
         long position = Level.blockHash(x, y, z, dimension);
         CompoundTag modern = findStoredBanner(this.jeBlockEntities, position, dimension);
         if (modern != null) {
@@ -1534,7 +1597,8 @@ public class Chunk extends BaseChunk {
             }
             int[] base = anvilSection.collectUnmappedFirstLayer(mapper);
             int[] second = anvilSection.collectUnmappedSecondLayer(mapper);
-            if (base.length == 0 && second.length == 0) {
+            int[] biomeRanges = anvilSection.collectUnmappedBiomes(this.biomes);
+            if (base.length == 0 && second.length == 0 && biomeRanges.length == 0) {
                 continue;
             }
             CompoundTag entry = new CompoundTag().putByte("Y", section.getY());
@@ -1543,6 +1607,9 @@ public class Chunk extends BaseChunk {
             }
             if (second.length != 0) {
                 entry.putIntArray("Cells", second);
+            }
+            if (biomeRanges.length != 0) {
+                entry.putIntArray("BiomeRanges", biomeRanges);
             }
             layers.add(entry);
         }
@@ -1553,7 +1620,10 @@ public class Chunk extends BaseChunk {
 
     private CompoundTag buildSidecar() {
         CompoundTag sidecar = new CompoundTag();
-        sidecar.putByteArray("Biomes", this.getBiomeIdArray());
+        // 单格地表修改只在对应 section 内，不能让无调色板的层继承该修改。
+        // Keep the original columns for sections without palettes, independent of single-cell edits.
+        sidecar.putByteArray("Biomes", this.biomes);
+        sidecar.putBoolean("Biomes3D", true);
         sidecar.putBoolean("TerrainPopulated", this.terrainPopulated);
         sidecar.putBoolean("TerrainGenerated", this.terrainGenerated);
         sidecar.putBoolean("LightPopulated", this.lightPopulated);

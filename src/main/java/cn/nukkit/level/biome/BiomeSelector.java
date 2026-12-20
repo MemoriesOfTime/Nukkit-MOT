@@ -1,7 +1,13 @@
 package cn.nukkit.level.biome;
 
+import cn.nukkit.block.BlockID;
+import cn.nukkit.level.biome.OverworldClimate.Caves;
+import cn.nukkit.level.biome.OverworldClimate.Column;
+import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.level.generator.Normal;
 import cn.nukkit.level.generator.noise.nukkit.f.SimplexF;
 import cn.nukkit.math.NukkitRandom;
+import cn.nukkit.math.Vector3;
 
 /**
  * @author DaPorkchop_
@@ -9,24 +15,154 @@ import cn.nukkit.math.NukkitRandom;
  */
 public class BiomeSelector {
 
+    private final OverworldClimate climate;
     private final SimplexF temperature;
     private final SimplexF rainfall;
     private final SimplexF river;
     private final SimplexF ocean;
     private final SimplexF hills;
+    private final SimplexF cave;
 
+    /**
+     * OldNormal 和已有插件依赖单参数构造器的版本 0 二维分布。
+     * <p>
+     * OldNormal and existing plugins rely on version 0 column biomes from this constructor.
+     */
     public BiomeSelector(NukkitRandom random) {
+        this(random, null);
+    }
+
+    /**
+     * 用已按世界种子初始化的随机数和完整种子复现主世界气候。
+     * <p>
+     * Pass the generator's seeded RNG and the full world seed to reproduce the Overworld climate.
+     */
+    public BiomeSelector(NukkitRandom random, long worldSeed) {
+        // NukkitRandom 只保留种子低 32 位。额外混入高位，保留旧选择器对地形随机流的消耗顺序。
+        // NukkitRandom only seeds from 32 bits. Mix in the high bits without advancing the terrain RNG.
+        this(random, new OverworldClimate(random.getSeed() ^ (worldSeed ^ (int) worldSeed)));
+    }
+
+    private BiomeSelector(NukkitRandom random, OverworldClimate climate) {
+        this.climate = climate;
         this.temperature = new SimplexF(random, 2F, 1F / 8F, 1F / 2048f);
         this.rainfall = new SimplexF(random, 2F, 1F / 8F, 1F / 2048f);
         this.river = new SimplexF(random, 6f, 2 / 4f, 1 / 1024f);
         this.ocean = new SimplexF(random, 6f, 2 / 4f, 1 / 2048f);
         this.hills = new SimplexF(random, 2f, 2 / 4f, 1 / 2048f);
+        // 独立随机流，避免消耗调用方共享随机数而改变下游地形噪声。
+        // Independent random stream so the caller's shared RNG and downstream terrain noise stay unchanged.
+        this.cave = new SimplexF(NukkitRandom.seeded(random.getSeed() ^ 0x9E3779B97F4A7C15L),
+                2f, 2 / 4f, 1 / 1024f);
     }
 
+    public boolean usesLegacyBiomes() {
+        return climate == null;
+    }
+
+    /** 按方块坐标预测地表群系。<p>Predicts the surface biome at block coordinates. */
     public Biome pickBiome(int x, int z) {
-        return this.pickBiome(x, z, 0);
+        // 旧插件可只覆写带版本的重载。/ Legacy subclasses may override only the versioned overload.
+        if (usesLegacyBiomes()) return pickBiome(x, z, 0);
+        return this.climate.sample(x, z).surface.biome;
     }
 
+    public record Terrain(float baseHeight, float variation) {
+        public Terrain(Biome biome) {
+            this(biome.getBaseHeight(), biome.getHeightVariation());
+        }
+    }
+
+    /**
+     * 主世界密度采样参数。插件设置过的起伏优先于气候默认值。
+     * <p>
+     * Overworld density inputs. Plugin changes to variation take precedence over climate defaults.
+     */
+    public Terrain sampleTerrain(int x, int z) {
+        if (usesLegacyBiomes()) return new Terrain(pickBiome(x, z));
+        Column column = climate.sample(x, z);
+        float variation = column.surface.biome.getHeightVariation();
+        float elevation = (float) (column.terrainY() - Normal.seaHeight);
+        if (variation == column.surface.initialHeightVariation) {
+            variation = 0.12f + 0.12f * Math.max(0, Math.min(1, elevation / 85));
+        }
+        return new Terrain(elevation / OverworldClimate.HEIGHT_SCALE, variation);
+    }
+
+    /**
+     * 预测指定方块的气候群系。已生成区块应通过 Level 查询，以包含实际地表裁剪和插件修改。
+     * <p>
+     * Predicts the climate biome. Query Level for generated terrain and plugin edits.
+     */
+    public Biome pickBiomeAt(int x, int y, int z) {
+        if (usesLegacyBiomes()) return pickBiome(x, z);
+        Column column = this.climate.sample(x, z);
+        EnumBiome cave = new Caves(column).at(y);
+        return (cave == null ? column.surface : cave).biome;
+    }
+
+    /** 无独立洞穴群系时返回 null。<p>Returns null where the surface biome wins. */
+    public Biome pickUndergroundBiome(int x, int y, int z) {
+        if (usesLegacyBiomes()) return null;
+        EnumBiome cave = new Caves(this.climate.sample(x, z)).at(y);
+        return cave == null ? null : cave.biome;
+    }
+
+    /**
+     * 原版 spawn target 搜索得到的出生方块，y 为 0；旧版二维群系没有气候，返回 null。
+     * <p>
+     * Spawn block (y = 0) found by the vanilla spawn-target search; null with legacy 2D biomes.
+     */
+    public Vector3 findSpawn() {
+        return usesLegacyBiomes() ? null : SpawnTargetSearch.find(climate::spawnFitness);
+    }
+
+    /**
+     * 在基础地形生成后初始化群系，会覆盖区块已有的群系数据。
+     * <p>
+     * Run after base terrain generation. Replaces all existing biome data in the chunk.
+     */
+    public void fillBiomes(FullChunk chunk, int minY) {
+        int baseX = chunk.getX() << 4;
+        int baseZ = chunk.getZ() << 4;
+        byte[] surface = new byte[256];
+        Column[] columns = usesLegacyBiomes() ? null : new Column[256];
+        for (int i = 0; i < surface.length; i++) {
+            int x = baseX | (i >> 4), z = baseZ | (i & 15);
+            if (columns == null) {
+                surface[i] = (byte) pickBiome(x, z).getId();
+            } else {
+                columns[i] = this.climate.sample(x, z);
+                surface[i] = (byte) columns[i].surface.id;
+            }
+        }
+        chunk.initializeBiomeColumns(surface);
+        if (columns == null || !chunk.has3dBiomes()) return;
+
+        for (int i = 0; i < columns.length; i++) {
+            int x = i >> 4, z = i & 15;
+            Caves caves = new Caves(columns[i]);
+            int top = chunk.getHighestBlockAt(x, z, false);
+            // 水面下的海床也要保留地表群系。
+            // Preserve the seabed as well as the water column.
+            while (top > minY) {
+                int block = chunk.getBlockId(x, top, z);
+                if (block != BlockID.STILL_WATER && block != BlockID.WATER) break;
+                top--;
+            }
+            for (int y = minY; y <= top - 4; y++) {
+                EnumBiome cave = caves.at(y);
+                if (cave != null) {
+                    chunk.setBiomeId(x, y, z, cave.id);
+                }
+            }
+        }
+    }
+
+    /**
+     * 旧版二维算法，第三个参数始终是版本。三维请使用 {@link #pickBiomeAt}。
+     * <p>Legacy 2D algorithm. The third argument is a version. Use {@link #pickBiomeAt} for XYZ.
+     */
     public Biome pickBiome(int x, int z, int version) {
         float noiseOcean = ocean.noise2D(x, z, true);
         float noiseRiver = river.noise2D(x, z, true);
@@ -412,5 +548,30 @@ public class BiomeSelector {
         }
 
         return biome.biome;
+    }
+
+    /**
+     * @deprecated 仅供复现旧版整列结果。请使用 {@link #pickUndergroundBiome(int, int, int)}。
+     * <p>Legacy column approximation. Use {@link #pickUndergroundBiome(int, int, int)}.
+     */
+    @Deprecated
+    public Biome pickUndergroundBiome(int x, int z) {
+        if (this.cave.noise2D(x, z, true) <= 0.55f) {
+            return null;
+        }
+        float temperature = this.temperature.noise2D(x, z, true);
+        if (temperature < -0.2f) {
+            return EnumBiome.ICE_CAVES.biome;
+        }
+        if (temperature < 0f) {
+            return EnumBiome.DEEP_DARK.biome;
+        }
+        if (temperature < 0.2f) {
+            return EnumBiome.DRIPSTONE_CAVES.biome;
+        }
+        if (temperature < 0.4f) {
+            return EnumBiome.LUSH_CAVES.biome;
+        }
+        return EnumBiome.SULFUR_CAVES.biome;
     }
 }

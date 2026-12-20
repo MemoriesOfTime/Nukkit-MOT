@@ -4,6 +4,7 @@ import cn.nukkit.Server;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.level.ChunkManager;
+import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.generator.block.BlockTypes;
@@ -140,10 +141,11 @@ public class PopulatorOceanRuin extends Populator {
     @Override
     public void populate(final ChunkManager level, final int chunkX, final int chunkZ, final NukkitRandom random, final FullChunk chunk) {
         final int biome = chunk.getBiomeId(7, 7);
-        if (biome >= 44 && biome <= 50
+        if (EnumBiome.isOcean(biome)
             && chunkX == (chunkX < 0 ? chunkX - SPACING + 1 : chunkX) / SPACING * SPACING + random.nextBoundedInt(SPACING - SEPARATION)
             && chunkZ == (chunkZ < 0 ? chunkZ - SPACING + 1 : chunkZ) / SPACING * SPACING + random.nextBoundedInt(SPACING - SEPARATION)) {
-            final boolean isWarm = random.nextBoundedInt(10) < 4;
+            final boolean isWarm = biome == EnumBiome.WARM_OCEAN.id || biome == EnumBiome.DEEP_WARM_OCEAN.id
+                    || biome == EnumBiome.LUKEWARM_OCEAN.id || biome == EnumBiome.DEEP_LUKEWARM_OCEAN.id;
             final boolean isLarge = random.nextBoundedInt(100) <= 30;
 
             final ReadableStructureTemplate template;

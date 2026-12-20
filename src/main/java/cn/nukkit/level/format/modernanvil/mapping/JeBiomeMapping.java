@@ -32,12 +32,14 @@ public final class JeBiomeMapping {
             "birch_forest_hills", "birch_forest",
             "birch_forest_hills_mutated", "old_growth_birch_forest",
             "birch_forest_mutated", "old_growth_birch_forest",
+            "cherry_grove", "cherry_grove",
             "cold_beach", "snowy_beach",
             "cold_ocean", "cold_ocean",
             "cold_taiga", "snowy_taiga",
             "cold_taiga_hills", "snowy_taiga",
             "cold_taiga_mutated", "snowy_taiga",
             "crimson_forest", "crimson_forest",
+            "dappled_forest", "dappled_forest",
             "deep_cold_ocean", "deep_cold_ocean",
             "deep_dark", "deep_dark",
             "deep_frozen_ocean", "deep_frozen_ocean",
@@ -61,6 +63,7 @@ public final class JeBiomeMapping {
             "frozen_river", "frozen_river",
             "grove", "grove",
             "hell", "nether_wastes",
+            "ice_caves", "ice_caves",
             "ice_mountains", "snowy_plains",
             "ice_plains", "snowy_plains",
             "ice_plains_spikes", "ice_spikes",
@@ -86,6 +89,7 @@ public final class JeBiomeMapping {
             "mushroom_island", "mushroom_fields",
             "mushroom_island_shore", "mushroom_fields",
             "ocean", "ocean",
+            "pale_garden", "pale_garden",
             "plains", "plains",
             "redwood_taiga_hills_mutated", "old_growth_spruce_taiga",
             "redwood_taiga_mutated", "old_growth_spruce_taiga",
@@ -100,6 +104,7 @@ public final class JeBiomeMapping {
             "soulsand_valley", "soul_sand_valley",
             "stone_beach", "stony_shore",
             "stony_peaks", "stony_peaks",
+            "sulfur_caves", "sulfur_caves",
             "sunflower_plains", "sunflower_plains",
             "swampland", "swamp",
             "swampland_mutated", "swamp",
@@ -118,11 +123,6 @@ public final class JeBiomeMapping {
      * 显式反查表，先于正向表写入，既保证选用的 Bedrock 名，也覆盖 Java 版独有群系。
      */
     private static final String[] REVERSE_EXPLICIT = {
-            "cherry_grove", "flower_forest",
-            "pale_garden", "roofed_forest",
-            "dappled_forest", "forest",
-            "sulfur_caves", "dripstone_caves",
-            "ice_caves", "frozen_ocean",
             "old_growth_birch_forest", "birch_forest_mutated",
             "old_growth_pine_taiga", "mega_taiga",
             "old_growth_spruce_taiga", "redwood_taiga_mutated",
@@ -249,18 +249,6 @@ public final class JeBiomeMapping {
             }
         }
         Integer id = ids.get(bedrockName);
-        if (id != null) {
-            return id;
-        }
-        // Bedrock biomes Nukkit has no Biome class for still have a valid network id; keeping it
-        // preserves the biome for clients and for the next Java save instead of flattening to plains.
-        return switch (bedrockName) {
-            case "lush_caves" -> 187;
-            case "dripstone_caves" -> 188;
-            case "stony_peaks" -> 189;
-            case "deep_dark" -> 190;
-            case "mangrove_swamp" -> 191;
-            default -> -1;
-        };
+        return id != null ? id : -1;
     }
 }

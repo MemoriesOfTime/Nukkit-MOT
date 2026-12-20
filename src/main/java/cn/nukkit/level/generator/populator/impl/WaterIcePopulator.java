@@ -11,15 +11,17 @@ public class WaterIcePopulator extends Populator {
 
     @Override
     public void populate(ChunkManager level, int chunkX, int chunkZ, NukkitRandom random, FullChunk chunk) {
-        for (int x = 0; x < 16; x++) {
-            for (int z = 0; z < 16; z++) {
-                Biome biome = EnumBiome.getBiome(chunk.getBiomeId(x, z));
-                if (biome.isFreezing()) {
-                    int topBlock = chunk.getHighestBlockAt(x, z);
-                    if (chunk.getBlockId(x, topBlock, z) == STILL_WATER)     {
-                        chunk.setBlockId(x, topBlock, z, ICE);
-                    }
-                }
+        for (int i = 0; i < 256; i++) {
+            int x = i >> 4, z = i & 15;
+            int topBlock = chunk.getHighestBlockAt(x, z, false);
+            int block = chunk.getBlockId(x, topBlock, z);
+            if (block != STILL_WATER && block != GRASS) continue;
+            Biome biome = EnumBiome.getBiome(chunk.getBiomeId(x, topBlock, z));
+            if (block == STILL_WATER && biome.isFreezing()) {
+                chunk.setBlockId(x, topBlock, z, ICE);
+            } else if (block == GRASS && biome == EnumBiome.FROZEN_RIVER.biome
+                    && level.getMinBlockY() < 0 && topBlock < level.getMaxBlockY()) {
+                chunk.setBlockId(x, topBlock + 1, z, SNOW_LAYER);
             }
         }
     }

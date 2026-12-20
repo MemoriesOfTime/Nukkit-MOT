@@ -1,5 +1,6 @@
 package cn.nukkit.block;
 
+import cn.nukkit.event.block.BlockGrowEvent;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemBlock;
 import cn.nukkit.level.Level;
@@ -26,6 +27,17 @@ public class BlockSaplingPaleOak extends BlockSapling {
     @Override
     public String getName() {
         return "Pale Oak Sapling";
+    }
+
+    @Override
+    public boolean isAged() {
+        // 旧存档沿用普通树苗的位 3，苍白树苗的调色板只使用位 0。
+        return (getDamage() & (AGED_BIT | 1)) != 0;
+    }
+
+    @Override
+    public void setAged(boolean aged) {
+        setDamage(aged ? 1 : 0);
     }
 
     @Override
@@ -56,22 +68,30 @@ public class BlockSaplingPaleOak extends BlockSapling {
         for (int x = 0; x >= -1; --x) {
             for (int z = 0; z >= -1; --z) {
                 if (this.findSaplings(x, z)) {
-                    Block air = Block.get(BlockID.AIR);
-                    this.level.setBlock(this.add(x, 0, z), air.clone(), true, false);
-                    this.level.setBlock(this.add(x + 1, 0, z), air.clone(), true, false);
-                    this.level.setBlock(this.add(x, 0, z + 1), air.clone(), true, false);
-                    this.level.setBlock(this.add(x + 1, 0, z + 1), air.clone(), true, false);
-                    if (!new ObjectPaleOakTree().generate(this.getLevel(), new NukkitRandom(), this.add(x, 0, z))) {
-                        this.level.setBlock(this.add(x, 0, z), this, true, false);
-                        this.level.setBlock(this.add(x + 1, 0, z), this, true, false);
-                        this.level.setBlock(this.add(x, 0, z + 1), this, true, false);
-                        this.level.setBlock(this.add(x + 1, 0, z + 1), this, true, false);
-                    }
-                    return true;
+                    return growSquare(this.add(x, 0, z));
                 }
             }
         }
         return false;
+    }
+
+    private boolean growSquare(Vector3 origin) {
+        BlockGrowEvent event = new BlockGrowEvent(this, Block.get(PALE_OAK_LOG));
+        event.call();
+        if (event.isCancelled()) return false;
+
+        // setBlock 会更新方块对象的坐标，四株树苗也可能处于不同生长阶段。
+        Block[] saplings = {level.getBlock(origin), level.getBlock(origin.add(1, 0, 0)),
+                level.getBlock(origin.add(0, 0, 1)), level.getBlock(origin.add(1, 0, 1))};
+        for (Block sapling : saplings) {
+            level.setBlock(sapling, Block.get(AIR), true, false);
+        }
+        if (!new ObjectPaleOakTree().generate(level, new NukkitRandom(), origin)) {
+            for (Block sapling : saplings) {
+                level.setBlock(sapling, sapling, true, false);
+            }
+        }
+        return true;
     }
 
     private boolean findSaplings(int x, int z) {

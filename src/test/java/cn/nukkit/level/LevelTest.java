@@ -2,7 +2,9 @@ package cn.nukkit.level;
 
 import cn.nukkit.MockServer;
 import cn.nukkit.block.BlockID;
+import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseFullChunk;
+import cn.nukkit.level.generator.Normal;
 import cn.nukkit.math.Vector3;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -118,6 +120,30 @@ public class LevelTest {
         Position safeSpawn = level.getSafeSpawn(new Vector3(0.5, 64, 0.5));
 
         Assertions.assertEquals(64.1, safeSpawn.y, 0.000001);
+    }
+
+    @Test
+    void normalWorldSpawnStaysAboveWaterWhenThereIsNoDryLanding() {
+        MockServer.init();
+        Level level = Mockito.mock(Level.class, Mockito.CALLS_REAL_METHODS);
+        LevelProvider provider = Mockito.mock(LevelProvider.class);
+        BaseFullChunk chunk = Mockito.mock(BaseFullChunk.class);
+        Mockito.when(provider.getSpawn()).thenReturn(new Vector3(0.5, 65, 0.5));
+        Mockito.when(chunk.isGenerated()).thenReturn(true);
+        Mockito.when(chunk.getBlockId(anyInt(), anyInt(), anyInt())).thenAnswer(invocation -> {
+            int y = invocation.getArgument(1);
+            return y > 64 ? BlockID.AIR : y > 60 ? BlockID.STILL_WATER : BlockID.STONE;
+        });
+        Mockito.when(chunk.getBlockState(anyInt(), anyInt(), anyInt()))
+                .thenAnswer(invocation -> new int[]{chunk.getBlockId(0, invocation.getArgument(1), 0), 0});
+        Mockito.doReturn(provider).when(level).requireProvider();
+        Mockito.doReturn(new Normal()).when(level).getGenerator();
+        Mockito.doReturn(chunk).when(level).getChunk(anyInt(), anyInt(), anyBoolean());
+        Mockito.doReturn(-64).when(level).getMinBlockY();
+        Mockito.doReturn(319).when(level).getMaxBlockY();
+
+        Assertions.assertEquals(65.51, level.getSafeSpawn().y, 0.000001);
+        Assertions.assertEquals(61.51, level.getSafeSpawn(new Vector3(1.5, 65, 0.5)).y, 0.000001);
     }
 
 }

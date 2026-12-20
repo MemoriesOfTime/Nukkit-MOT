@@ -13,8 +13,7 @@ import org.junit.jupiter.api.Test;
 import java.io.ByteArrayInputStream;
 import java.util.Arrays;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Section biome decoding: the 26.4 16³ palette, the older 4³ palette and the {@code noise_biomes}
@@ -46,10 +45,121 @@ class AnvilChunkSectionBiomesTest {
                 .putCompound("Heightmaps", new CompoundTag().putLongArray("MOTION_BLOCKING", Chunk.writeHeightmap(heights)));
         Chunk chunk = new Chunk((LevelProvider) null, root);
         assertEquals(PLAINS, chunk.getBiomeId(2, 2));
+        assertEquals(DESERT, chunk.getBiomeId(2, 2, 2));
+        assertEquals(PLAINS, chunk.getBiomeId(0, 0, 0));
+        assertEquals(DESERT, chunk.getBiomeId(0, 1, 0));
         CompoundTag saved = NBTIO.read(new ByteArrayInputStream(chunk.toFastBinary()));
         CompoundTag first = saved.getList("sections", CompoundTag.class).get(0);
         assertEquals(bottom.getCompound("biomes"), first.getCompound("biomes"));
         assertEquals(bottom.getCompound("noise_biomes"), first.getCompound("noise_biomes"));
+    }
+
+    @Test
+    void upgradingOldNukkitColumnsRestoresOffCenterBiomesWithoutFlatteningImportedCaves() {
+        byte[] columns = new byte[256];
+        Arrays.fill(columns, (byte) PLAINS);
+        columns[(2 << 4) | 10] = (byte) EnumBiome.CHERRY_GROVE.id;
+        columns[(10 << 4) | 2] = (byte) EnumBiome.ICE_CAVES.id;
+        columns[(3 << 4) | 11] = (byte) EnumBiome.DESERT_HILLS.id;
+        columns[(11 << 4) | 3] = (byte) 222;
+        int[] plains = filled(PLAINS);
+        CompoundTag surface = new ChunkSection(4, true).toNbt(JeBlockMapper.get(), plains);
+        CompoundTag cave = new ChunkSection(0, true).toNbt(JeBlockMapper.get(), filled(EnumBiome.LUSH_CAVES.id));
+        short[] heights = new short[256];
+        Arrays.fill(heights, (short) 66);
+        CompoundTag root = new CompoundTag().putInt("DataVersion", Chunk.DATA_VERSION)
+                .putList(new ListTag<CompoundTag>("sections").add(cave).add(surface))
+                .putCompound("Heightmaps", new CompoundTag().putLongArray("MOTION_BLOCKING", Chunk.writeHeightmap(heights)))
+                .putCompound(Chunk.SIDECAR, new CompoundTag().putByteArray("Biomes", columns));
+        Chunk chunk = new Chunk((LevelProvider) null, root);
+        assertArrayEquals(columns, chunk.getBiomeIdArray());
+        assertEquals(222, chunk.getBiomeId(11, 65, 3));
+        assertEquals(EnumBiome.DESERT_HILLS.id, chunk.getBiomeStorage(4).getBlock(3, 1, 11));
+        assertEquals(EnumBiome.LUSH_CAVES.id, chunk.getBiomeId(3, 2, 11));
+        Chunk saved = Chunk.fromFastBinary(chunk.toFastBinary(), null);
+        assertArrayEquals(columns, saved.getBiomeIdArray());
+        assertEquals(EnumBiome.LUSH_CAVES.id, saved.getBiomeId(11, 2, 3));
+    }
+
+    @Test
+    void surfaceProjectionCannotMutateTheBackingColumns() {
+        Chunk chunk = new Chunk((LevelProvider) null);
+        chunk.setBiomeId(3, 11, DESERT);
+        byte[] projection = chunk.getBiomeIdArray();
+        projection[(3 << 4) | 11] = PLAINS;
+        assertEquals(DESERT, chunk.getBiomeId(3, 11));
+        assertEquals(DESERT, chunk.getBiomeId(3, 1, 11));
+        chunk.setBiomeIdArray(projection);
+        assertEquals(PLAINS, chunk.getBiomeId(3, 1, 11));
+    }
+
+    @Test
+    void onlyUnmappedRunsAreSavedInTheSectionSidecar() throws Exception {
+        Chunk chunk = new Chunk((LevelProvider) null);
+        chunk.setBiomeId(3, 11, 222);
+        chunk.setBiomeId(3, 70, 11, PLAINS);
+        int start = (3 << 8) | (11 << 4);
+        CompoundTag saved = NBTIO.read(new ByteArrayInputStream(chunk.toFastBinary()));
+        var layers = saved.getCompound(Chunk.SIDECAR).getList("ExtraLayers", CompoundTag.class);
+        assertEquals(1, layers.size());
+        assertArrayEquals(new int[]{start, start + 6, 222, start + 7, start + 16, 222},
+                layers.get(0).getIntArray("BiomeRanges"));
+        Chunk restored = new Chunk((LevelProvider) null, saved);
+        for (int y = 64; y < 80; y++) {
+            assertEquals(y == 70 ? PLAINS : 222, restored.getBiomeId(3, y, 11));
+        }
+    }
+
+    @Test
+    void bedrockVariantsAndPluginIdsSurviveJavaNameCollisions() {
+        Chunk chunk = new Chunk((LevelProvider) null);
+        chunk.setBiomeId(3, 11, EnumBiome.DESERT_HILLS.id);
+        chunk.setBiomeId(11, 3, (byte) 222);
+        chunk.setHeightMap(3, 11, 66);
+        chunk.setHeightMap(11, 3, 66);
+        chunk.setBiomeId(3, 64, 11, EnumBiome.DESERT.id);
+        chunk.setBiomeId(11, 64, 3, PLAINS);
+        chunk.setBiomeId(3, 63, 11, 223);
+        chunk.setBiomeId(3, 62, 11, 452);
+        chunk.setBiomeId(3, 61, 11, -1);
+        for (int save = 0; save < 2; save++) {
+            chunk = Chunk.fromFastBinary(chunk.toFastBinary(), null);
+            assertEquals(EnumBiome.DESERT_HILLS.id, chunk.getBiomeId(3, 11));
+            assertEquals(222, chunk.getBiomeId(11, 3));
+            assertEquals(DESERT, chunk.getBiomeId(3, 64, 11));
+            assertEquals(PLAINS, chunk.getBiomeId(11, 64, 3));
+            assertEquals(223, chunk.getBiomeId(3, 63, 11));
+            assertEquals(452, chunk.getBiomeId(3, 62, 11));
+            assertEquals(-1, chunk.getBiomeId(3, 61, 11));
+            assertEquals(222, chunk.getBiomeStorage(4).getBlock(11, 1, 3));
+        }
+    }
+
+    @Test
+    void surfaceAtSectionBoundaryTracksHeightWithoutChangingEmptySections() throws Exception {
+        BitStorage dense = new BitStorage(1, 4096);
+        dense.set((15 << 8) | (11 << 4) | 3, 1);
+        CompoundTag lower = section(biomeContainer("biomes",
+                new String[]{"minecraft:desert", "minecraft:forest"}, dense.getData()));
+        CompoundTag upper = section(biomeContainer("biomes", new String[]{"minecraft:plains"}, null)).putByte("Y", 1);
+        short[] heights = new short[256];
+        heights[(11 << 4) | 3] = 16;
+        CompoundTag root = new CompoundTag().putInt("DataVersion", Chunk.DATA_VERSION)
+                .putList(new ListTag<CompoundTag>("sections").add(lower).add(upper))
+                .putCompound("Heightmaps", new CompoundTag().putLongArray("MOTION_BLOCKING", Chunk.writeHeightmap(heights)));
+        Chunk chunk = new Chunk((LevelProvider) null, root);
+        assertEquals(EnumBiome.FOREST.id, chunk.getBiomeId(3, 11));
+        assertEquals(PLAINS, chunk.getBiomeId(11, 3));
+        chunk.setBiomeId(3, 15, 11, EnumBiome.CHERRY_GROVE.id);
+        assertEquals(EnumBiome.CHERRY_GROVE.id, chunk.getBiomeIdArray()[(3 << 4) | 11] & 255);
+        Chunk snapshot = chunk.cloneForChunkSending();
+        chunk.setHeightMap(3, 11, 17);
+        assertEquals(PLAINS, chunk.getBiomeId(3, 11));
+        assertEquals(EnumBiome.CHERRY_GROVE.id, snapshot.getBiomeId(3, 11));
+        Chunk restored = Chunk.fromFastBinary(snapshot.toFastBinary(), null);
+        assertEquals(EnumBiome.CHERRY_GROVE.id, restored.getBiomeId(3, 11));
+        assertEquals(DESERT, restored.getBiomeId(3, 14, 11));
+        assertEquals(EnumBiome.FOREST.id, restored.getBiomeId(3, 32, 11));
     }
 
     @Test
@@ -71,6 +181,48 @@ class AnvilChunkSectionBiomesTest {
         assertEquals(DESERT, dense[63]);
         int[] noise = readBiomes(new CompoundTag().putCompound(upgraded.getCompound("noise_biomes")));
         assertArrayEquals(dense, noise);
+    }
+
+    @Test
+    void singleCellEditPreservesOtherImportedNamesAndTheNetworkSnapshot() throws Exception {
+        BitStorage dense = new BitStorage(1, 4096);
+        dense.set((7 << 8) | (11 << 4) | 3, 1);
+        CompoundTag imported = section(biomeContainer("biomes",
+                new String[]{"minecraft:desert", "custom:underground"}, dense.getData()));
+        Chunk chunk = new Chunk((LevelProvider) null, new CompoundTag().putInt("DataVersion", Chunk.DATA_VERSION)
+                .putList(new ListTag<CompoundTag>("sections").add(imported)));
+        chunk.setBiomeId(3, 6, 11, (byte) EnumBiome.LUSH_CAVES.id);
+        Chunk snapshot = chunk.cloneForChunkSending();
+        chunk.setBiome(3, 6, 11, EnumBiome.ICE_CAVES.biome);
+        assertEquals(EnumBiome.LUSH_CAVES.id, snapshot.getBiomeId(3, 6, 11));
+        assertEquals(EnumBiome.ICE_CAVES.id, chunk.getBiomeStorage(0).getBlock(3, 6, 11));
+        assertEquals(DESERT, chunk.getBiomeId(3, 11));
+        assertEquals(DESERT, chunk.getBiomeId(3, 5, 11));
+        CompoundTag saved = NBTIO.read(new ByteArrayInputStream(chunk.toFastBinary()));
+        CompoundTag palette = saved.getList("sections", CompoundTag.class).get(0).getCompound("biomes");
+        BitStorage data = new BitStorage(2, 4096, palette.getLongArray("data"));
+        int index = data.get((7 << 8) | (11 << 4) | 3);
+        assertEquals("custom:underground", palette.getList("palette", StringTag.class).get(index).data);
+        Chunk restored = new Chunk((LevelProvider) null, saved);
+        assertEquals(EnumBiome.ICE_CAVES.id, restored.getBiomeId(3, 6, 11));
+        assertEquals(DESERT, restored.getBiomeId(3, 5, 11));
+        restored.setBiomeId(3, 11, PLAINS);
+        assertEquals(PLAINS, restored.getBiomeId(3, 6, 11));
+    }
+
+    @Test
+    void legacyNoiseCellsExpandToTheirFourBlockBounds() {
+        BitStorage cells = new BitStorage(1, 64);
+        cells.set((2 << 4) | (3 << 2) | 1, 1);
+        CompoundTag source = section(biomeContainer("noise_biomes",
+                new String[]{"minecraft:plains", "minecraft:lush_caves"}, cells.getData()));
+        Chunk chunk = new Chunk((LevelProvider) null, new CompoundTag().putInt("DataVersion", 3465)
+                .putList(new ListTag<CompoundTag>("sections").add(source)));
+        assertEquals(EnumBiome.LUSH_CAVES.id, chunk.getBiomeId(4, 8, 12));
+        assertEquals(EnumBiome.LUSH_CAVES.id, chunk.getBiomeId(7, 11, 15));
+        assertEquals(PLAINS, chunk.getBiomeId(3, 8, 12));
+        assertEquals(PLAINS, chunk.getBiomeId(4, 7, 12));
+        assertEquals(PLAINS, chunk.getBiomeId(4, 8, 11));
     }
 
     @Test
@@ -174,6 +326,29 @@ class AnvilChunkSectionBiomesTest {
         ChunkSection.fromNbt(tag, JeBlockMapper.get(), true, decoded);
         assertEquals(DESERT, decoded[0]);
         assertEquals(PLAINS, decoded[1]);
+    }
+
+    @Test
+    void newBiomeIdentifiersRoundTripThroughJavaNames() {
+        int[] biomes = filled(PLAINS);
+        biomes[0] = EnumBiome.CHERRY_GROVE.id;
+        biomes[1] = EnumBiome.ICE_CAVES.id;
+        CompoundTag tag = new ChunkSection(0, true).toNbt(JeBlockMapper.get(), biomes);
+        ListTag<StringTag> palette = tag.getCompound("biomes").getList("palette", StringTag.class);
+        boolean sawCherry = false;
+        boolean sawIce = false;
+        for (StringTag entry : palette.getAll()) {
+            sawCherry |= "minecraft:cherry_grove".equals(entry.data);
+            sawIce |= "minecraft:ice_caves".equals(entry.data);
+        }
+        assertTrue(sawCherry, "cherry_grove must be written with its Java name");
+        assertTrue(sawIce, "ice_caves must be written with its Java name");
+
+        int[] decoded = new int[ChunkSection.BIOME_CELLS];
+        ChunkSection.fromNbt(tag, JeBlockMapper.get(), true, decoded);
+        assertEquals(EnumBiome.CHERRY_GROVE.id, decoded[0]);
+        assertEquals(EnumBiome.ICE_CAVES.id, decoded[1]);
+        assertEquals(PLAINS, decoded[2]);
     }
 
     private static CompoundTag section(CompoundTag biomes) {

@@ -52,6 +52,19 @@ public class PalettedBlockStorage {
         return new PalettedBlockStorage(version, runtimeId);
     }
 
+    public static PalettedBlockStorage fromBiomeColumns(byte[] columns) {
+        int first = columns[0] & 255;
+        PalettedBlockStorage storage = createWithDefaultState(BitArrayVersion.V0, first);
+        for (int column = 0; column < 256; column++) {
+            int id = columns[column] & 255;
+            if (id == first) continue;
+            for (int y = 0; y < 16; y++) {
+                storage.setBlock((column << 4) | y, id);
+            }
+        }
+        return storage;
+    }
+
     public static PalettedBlockStorage createWithDefaultState(int defaultState) {
         return createWithDefaultState(BitArrayVersion.V2, defaultState);
     }

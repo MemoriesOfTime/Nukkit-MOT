@@ -58,7 +58,7 @@ public class EntitySnowGolem extends EntityWalkingMob {
             this.shear(true);
         }
         if (this.level.getGameRules().getBoolean(GameRule.MOB_GRIEFING)) {
-            this.nowBiomeId = this.chunk.getBiomeId(this.getFloorX() & 0xF, this.getFloorZ() & 0xF);
+            this.nowBiomeId = this.chunk.getBiomeId(this.getFloorX() & 0xF, this.getFloorY(), this.getFloorZ() & 0xF);
         }
     }
 
@@ -122,7 +122,7 @@ public class EntitySnowGolem extends EntityWalkingMob {
         boolean hasUpdate = super.entityBaseTick(tickDiff);
         if (!this.closed && this.level.getGameRules().getBoolean(GameRule.MOB_GRIEFING) && this.age % 10 == 0) {
             if (this.age % 400 == 0) {
-                this.nowBiomeId = this.chunk.getBiomeId(this.getFloorX() & 0xF, this.getFloorZ() & 0xF);
+                this.nowBiomeId = this.chunk.getBiomeId(this.getFloorX() & 0xF, this.getFloorY(), this.getFloorZ() & 0xF);
             }
             if (this.nowBiomeId != EnumBiome.DESERT.id && this.nowBiomeId != EnumBiome.HELL.id && this.nowBiomeId != EnumBiome.BAMBOO_JUNGLE.id &&
                     this.nowBiomeId != EnumBiome.JUNGLE_HILLS.id && this.nowBiomeId != EnumBiome.JUNGLE_EDGE.id && this.nowBiomeId != EnumBiome.MESA.id &&

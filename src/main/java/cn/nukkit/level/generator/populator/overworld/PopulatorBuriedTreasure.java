@@ -40,9 +40,7 @@ public class PopulatorBuriedTreasure extends Populator {
 
     /** 箱子固定落在区块内 (9, 9)，包围盒与封口范围都不跨区块 / Chest sits at chunk-local (9, 9); box and sealing never cross a chunk. */
     private static final int CHUNK_CENTER = 9;
-    /** 原版在区块中心（8, 8）、海平面高度判定群系 / Vanilla gates the biome at chunk middle (8, 8) and sea level. */
     private static final int BIOME_SAMPLE = 8;
-    private static final int SEA_LEVEL = 63;
 
     private static final boolean[] BEACH_BIOMES = new boolean[256];
 
@@ -55,7 +53,9 @@ public class PopulatorBuriedTreasure extends Populator {
 
     @Override
     public void populate(final ChunkManager level, final int chunkX, final int chunkZ, final NukkitRandom random, final FullChunk chunk) {
-        if (!BEACH_BIOMES[chunk.getBiomeId(BIOME_SAMPLE, SEA_LEVEL, BIOME_SAMPLE) & 0xff]
+        // 高石岸的海平面采样可能落在洞穴群系里。 / Sea level can lie in a cave below a high stony shore.
+        final int biome = chunk.getBiomeId(BIOME_SAMPLE, BIOME_SAMPLE);
+        if (biome < 0 || biome >= BEACH_BIOMES.length || !BEACH_BIOMES[biome]
             || !isCandidateChunk(level.getSeed(), chunkX, chunkZ)) {
             return;
         }

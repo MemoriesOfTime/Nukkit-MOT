@@ -148,11 +148,9 @@ public class EntityEnderman extends EntityWalkingMob {
         }
 
         int b = level.getBlockIdAt(chunk, NukkitMath.floorDouble(this.x), (int) this.y, NukkitMath.floorDouble(this.z));
-        CompoundTag biomeDefinitions;
         if (b == BlockID.WATER || b == BlockID.STILL_WATER
                 || (this.level.isRaining() && Utils.rand() && this.level.canBlockSeeSky(this)
-                && ((biomeDefinitions = Biome.getBiomeDefinitions(this.level.getBiomeId(this.getFloorX(), this.getFloorZ()))) == null
-                || biomeDefinitions.getBoolean("rain")))
+                && isRainBiome(Biome.getBiomeDefinitions(this.level.getBiomeId(this))))
         ) {
             this.attack(new EntityDamageEvent(this, EntityDamageEvent.DamageCause.DROWNING, 1));
             this.setAngry(0);
@@ -163,6 +161,15 @@ public class EntityEnderman extends EntityWalkingMob {
         }
 
         return super.entityBaseTick(tickDiff);
+    }
+
+    /**
+     * 群系定义缺失或为空时不下雨伤害，仅显式 rain=true 时生效。
+     * <p>
+     * Missing or empty biome definitions never count as rain; only an explicit rain=true does.
+     */
+    static boolean isRainBiome(CompoundTag definitions) {
+        return definitions != null && definitions.getBoolean("rain");
     }
 
     public void teleport() {

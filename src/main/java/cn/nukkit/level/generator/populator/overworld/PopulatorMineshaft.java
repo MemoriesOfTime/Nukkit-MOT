@@ -27,6 +27,7 @@ public class PopulatorMineshaft extends Populator {
         VALID_BIOMES[EnumBiome.SWAMP.id] = true;
         VALID_BIOMES[EnumBiome.RIVER.id] = true;
         VALID_BIOMES[EnumBiome.FROZEN_OCEAN.id] = true;
+        VALID_BIOMES[EnumBiome.NEW_FROZEN_OCEAN.id] = true;
         VALID_BIOMES[EnumBiome.FROZEN_RIVER.id] = true;
         VALID_BIOMES[EnumBiome.MUSHROOM_ISLAND.id] = true;
         VALID_BIOMES[EnumBiome.MUSHROOM_ISLAND_SHORE.id] = true;
@@ -77,11 +78,31 @@ public class PopulatorMineshaft extends Populator {
         VALID_BIOMES[EnumBiome.MESA_PLATEAU_M.id] = true;
         VALID_BIOMES[168] = true; //BAMBOO_JUNGLE
         VALID_BIOMES[169] = true; //BAMBOO_JUNGLE_HILLS
+        VALID_BIOMES[EnumBiome.JAGGED_PEAKS.id] = true;
+        VALID_BIOMES[EnumBiome.FROZEN_PEAKS.id] = true;
+        VALID_BIOMES[EnumBiome.SNOWY_SLOPES.id] = true;
+        VALID_BIOMES[EnumBiome.GROVE.id] = true;
+        VALID_BIOMES[EnumBiome.MEADOW.id] = true;
+        // 原版矿洞结构标签包含洞穴、山地与森林类别，但不含深暗之域。
+        // The vanilla mineshaft tag covers cave, mountain and forest categories, but not deep dark.
+        VALID_BIOMES[EnumBiome.LUSH_CAVES.id] = true;
+        VALID_BIOMES[EnumBiome.DRIPSTONE_CAVES.id] = true;
+        VALID_BIOMES[EnumBiome.STONY_PEAKS.id] = true;
+        VALID_BIOMES[EnumBiome.MANGROVE_SWAMP.id] = true;
+        VALID_BIOMES[EnumBiome.CHERRY_GROVE.id] = true;
+        VALID_BIOMES[EnumBiome.PALE_GARDEN.id] = true;
+        VALID_BIOMES[EnumBiome.SULFUR_CAVES.id] = true;
+        VALID_BIOMES[EnumBiome.DAPPLED_FOREST.id] = true;
+        VALID_BIOMES[EnumBiome.ICE_CAVES.id] = true;
+    }
+
+    private static boolean isValidBiome(int biome) {
+        return biome >= 0 && biome < VALID_BIOMES.length && VALID_BIOMES[biome];
     }
 
     @Override
     public void populate(final ChunkManager level, final int chunkX, final int chunkZ, final NukkitRandom random, final FullChunk chunk) {
-        if (VALID_BIOMES[chunk.getBiomeId(7, 7)]) {
+        if (chunk.has3dBiomes() || isValidBiome(chunk.getBiomeId(7, 7))) {
             //\\ MineshaftFeature::isFeatureChunk(BiomeSource const &,Random &,ChunkPos const &,uint)
             final long seed = level.getSeed();
             random.setSeed(seed);
@@ -94,7 +115,7 @@ public class PopulatorMineshaft extends Populator {
                 final MineshaftStart start = new MineshaftStart(level, chunkX, chunkZ);
                 start.generatePieces(level, chunkX, chunkZ);
 
-                if (start.isValid()) { //TODO: serialize nbt
+                if (start.canGenerateIn(chunk)) { //TODO: serialize nbt
                     final BoundingBox boundingBox = start.getBoundingBox();
                     for (int cx = boundingBox.x0 >> 4; cx <= boundingBox.x1 >> 4; cx++) {
                         for (int cz = boundingBox.z0 >> 4; cz <= boundingBox.z1 >> 4; cz++) {
@@ -131,6 +152,14 @@ public class PopulatorMineshaft extends Populator {
 
         public MineshaftStart(final ChunkManager level, final int chunkX, final int chunkZ) {
             super(level, chunkX, chunkZ);
+        }
+
+        boolean canGenerateIn(FullChunk chunk) {
+            if (!isValid()) return false;
+            // 地表决定恶地变种，移动后的起始房间高度决定能否生成。
+            // The surface selects the badlands variant. Check eligibility at the relocated starting room.
+            int floor = pieces.get(0).getBoundingBox().y0;
+            return isValidBiome(chunk.getBiomeId(7, floor, 7));
         }
 
         @Override

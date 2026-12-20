@@ -358,6 +358,30 @@ class RuinedPortalTest {
         assertEquals(first.signature(), second.signature());
     }
 
+    @Test
+    void mangroveSwampOnlyUsesOceanFloorWhileLegacySwampStaysOnLandSurface() {
+        assertTrue(PopulatorRuinedPortal.isMangroveSwamp(EnumBiome.MANGROVE_SWAMP.id));
+        assertFalse(PopulatorRuinedPortal.isMangroveSwamp(EnumBiome.SWAMP.id));
+        assertFalse(PopulatorRuinedPortal.isMangroveSwamp(EnumBiome.SWAMPLAND_M.id));
+        assertEquals(PopulatorRuinedPortal.PortalHeight.ON_OCEAN_FLOOR,
+                PopulatorRuinedPortal.fixedHeightMode(EnumBiome.MANGROVE_SWAMP.id));
+        assertEquals(PopulatorRuinedPortal.PortalHeight.ON_LAND_SURFACE,
+                PopulatorRuinedPortal.fixedHeightMode(EnumBiome.SWAMP.id));
+        assertEquals(PopulatorRuinedPortal.PortalHeight.ON_LAND_SURFACE,
+                PopulatorRuinedPortal.fixedHeightMode(EnumBiome.SWAMPLAND_M.id));
+        assertEquals(PopulatorRuinedPortal.PortalHeight.PARTLY_BURIED,
+                PopulatorRuinedPortal.fixedHeightMode(EnumBiome.DESERT.id));
+        assertEquals(PopulatorRuinedPortal.PortalHeight.ON_OCEAN_FLOOR,
+                PopulatorRuinedPortal.fixedHeightMode(EnumBiome.OCEAN.id));
+        assertEquals(PopulatorRuinedPortal.PortalHeight.IN_NETHER,
+                PopulatorRuinedPortal.fixedHeightMode(EnumBiome.HELL.id));
+        assertNull(PopulatorRuinedPortal.fixedHeightMode(EnumBiome.PLAINS.id));
+        for (EnumBiome mountain : List.of(EnumBiome.STONY_PEAKS, EnumBiome.CHERRY_GROVE)) {
+            assertNull(PopulatorRuinedPortal.fixedHeightMode(mountain.id));
+            assertTrue(PopulatorRuinedPortal.isMountainBiome(mountain.id));
+        }
+    }
+
     private Run firstRun(Predicate<Run> accept) {
         return firstRun(Terrain.PLAINS, accept);
     }

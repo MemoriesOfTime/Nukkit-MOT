@@ -47,6 +47,7 @@ import cn.nukkit.level.format.leveldb.structure.LevelDBChunkSection;
 import cn.nukkit.level.format.modernanvil.ModernAnvil;
 import cn.nukkit.level.generator.Flat;
 import cn.nukkit.level.generator.Generator;
+import cn.nukkit.level.generator.Normal;
 import cn.nukkit.level.generator.PopChunkManager;
 import cn.nukkit.level.generator.populator.type.PopulatorJigsawStructure;
 import cn.nukkit.level.generator.task.GenerationTask;
@@ -203,6 +204,8 @@ public class Level implements ChunkManager, Metadatable {
         randomTickBlocks[Block.MANGROVE_LEAVES] = true;
         randomTickBlocks[Block.CHERRY_SAPLING] = true;
         randomTickBlocks[Block.CHERRY_LEAVES] = true;
+        randomTickBlocks[Block.PALE_OAK_SAPLING] = true;
+        randomTickBlocks[Block.PALE_OAK_LEAVES] = true;
         randomTickBlocks[Block.POPLAR_SAPLING] = true;
         randomTickBlocks[Block.ORANGE_POPLAR_LEAVES] = true;
         randomTickBlocks[Block.RED_POPLAR_LEAVES] = true;
@@ -1769,7 +1772,7 @@ public class Level implements ChunkManager, Metadatable {
             int chunkZ = chunk.getZ() << 4;
             Vector3 vector = this.adjustPosToNearbyEntity(new Vector3(chunkX + (LCG & 0xf), 0, chunkZ + (LCG >> 8 & 0xf)));
 
-            Biome biome = Biome.getBiome(this.getBiomeId(vector.getFloorX(), vector.getFloorZ()));
+            Biome biome = Biome.getBiome(this.getBiomeId(vector));
             if (!biome.canRain()) {
                 return;
             }
@@ -4339,16 +4342,31 @@ public class Level implements ChunkManager, Metadatable {
         }
     }
 
+    /** 读取地表群系。<p>Returns the surface biome of the column. */
     public int getBiomeId(int x, int z) {
         return this.getChunk(x >> 4, z >> 4, true).getBiomeId(x & 0x0f, z & 0x0f);
     }
 
+    public int getBiomeId(int x, int y, int z) {
+        return this.getChunk(x >> 4, z >> 4, true).getBiomeId(x & 15, y, z & 15);
+    }
+
+    public int getBiomeId(Vector3 position) {
+        return getBiomeId(position.getFloorX(), position.getFloorY(), position.getFloorZ());
+    }
+
+    /** 二维存档仍写入整列。<p>2D formats still update the entire column. */
+    public void setBiomeId(int x, int y, int z, int biomeId) {
+        this.getChunk(x >> 4, z >> 4, true).setBiomeId(x & 15, y, z & 15, biomeId & 0xff);
+    }
+
+    /** 覆盖整列，包括洞穴。<p>Replaces the full column, including caves. */
     public void setBiomeId(int x, int z, int biomeId) {
-        this.getChunk(x >> 4, z >> 4, true).setBiomeId(x & 0x0f, z & 0x0f, biomeId & 0x0f);
+        this.getChunk(x >> 4, z >> 4, true).setBiomeId(x & 0x0f, z & 0x0f, biomeId & 0xff);
     }
 
     public void setBiomeId(int x, int z, byte biomeId) {
-        this.getChunk(x >> 4, z >> 4, true).setBiomeId(x & 0x0f, z & 0x0f, biomeId & 0x0f);
+        this.getChunk(x >> 4, z >> 4, true).setBiomeId(x & 0x0f, z & 0x0f, biomeId & 0xff);
     }
 
     public int getHeightMap(int x, int z) {
@@ -4423,7 +4441,7 @@ public class Level implements ChunkManager, Metadatable {
             int z = getHashZ(index);
             BaseFullChunk chunk = this.getChunkIfLoaded(x, z);
             if (chunk == null || !chunk.isStructureLightPending()) continue;
-            if (now < dueTick || this.isChunkPopulationBusy(x, z) || this.hasLightTaskInRange(x, z)) {
+            if (now < dueTick || this.plainLightTasks().contains(index) || this.isStructureLightAreaBusy(x, z)) {
                 this.restoredStructureLights.put(index, dueTick);
                 continue;
             }
@@ -6222,7 +6240,7 @@ public class Level implements ChunkManager, Metadatable {
             clearance = 1;
         }
         for (; groundY >= minY; --groundY) {
-            if (!blocksSpawn(chunk.getBlockState(x, groundY, z))) {
+            if (!blocksSpawn(chunk.getBlockState(x, groundY, z), pos, groundY)) {
                 clearance++;
             } else if (clearance >= requiredClearance || groundY == minY) {
                 break;
@@ -6238,18 +6256,27 @@ public class Level implements ChunkManager, Metadatable {
         // Players can stand above the highest block without reading past the chunk.
         int feetY = groundY + 1;
         for (int y = feetY; y <= maxY && y <= feetY + 1; y++) {
-            if (blocksSpawn(chunk.getBlockState(x, y, z))) {
+            if (blocksSpawn(chunk.getBlockState(x, y, z), pos, y)) {
                 feetY = y + 1;
             }
         }
         return feetY + 0.51;
     }
 
-    private boolean blocksSpawn(int[] state) {
+    private boolean blocksSpawn(int[] state, Vector3 pos, int y) {
         Block block = Block.get(state[0], state[1]);
-        // 水世界的整列水下都没有可呼吸的空间。
-        // Water World has no air pocket between the seabed and the surface.
-        return isFullBlock(block) || (block.isWater() && getGenerator() instanceof Flat);
+        if (!block.isWater()) {
+            return isFullBlock(block);
+        }
+        Generator generator = getGenerator();
+        if (generator != null && generator.getClass() == Normal.class) {
+            // 主世界出生点附近无陆地时，保留水面上方的落点。
+            // Keep a world spawn above the surface when there is no nearby dry land.
+            Vector3 spawn = requireProvider().getSpawn();
+            return pos.getFloorX() == spawn.getFloorX() && pos.getFloorZ() == spawn.getFloorZ()
+                    && y == Math.floor(spawn.y + 0.1) - 1;
+        }
+        return generator instanceof Flat;
     }
 
     public int getTime() {
@@ -6429,13 +6456,23 @@ public class Level implements ChunkManager, Metadatable {
                 || this.chunkPopulationLock.containsKey(index);
     }
 
-    private boolean hasLightTaskInRange(int x, int z) {
-        // 相邻任务会互相替换对方的快照来源。间隔两列仍可并发。
-        // Adjacent tasks would replace each other's inputs. Centers two columns apart can run together.
+    /**
+     * 检查会改写 3×3 光源快照的任务。重试仍持有中心的补光标记，故由首次提交单独检查该标记。
+     * <p>
+     * Checks for writers to the 3×3 light sources. Retries own the center marker, checked only on admission.
+     */
+    public boolean isStructureLightAreaBusy(int x, int z) {
+        if (this.isChunkPopulationBusy(x, z)) return true;
         LongSet active = this.plainLightTasks();
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
-                if (active.contains(chunkHash(x + dx, z + dz))) return true;
+                if (dx == 0 && dz == 0) continue;
+                long index = chunkHash(x + dx, z + dz);
+                ChunkLightRetry retry = this.chunkLightRetries.get(index);
+                // 相隔两列的填充也能借用光源列；同样距离的补光只写各自的中心。
+                // A population two chunks away can borrow this neighbour. A relight only writes its center.
+                if (active.contains(index) || (retry != null && retry.busy) || this.chunkPopulationQueue.containsKey(index)
+                        || this.chunkPopulationLock.getOrDefault(index, index) != index) return true;
             }
         }
         return false;
@@ -6465,15 +6502,18 @@ public class Level implements ChunkManager, Metadatable {
         }
         long index = chunkHash(x, z);
         Server server = this.server;
-        if (server == null || this.isChunkPopulationBusy(x, z) || this.hasLightTaskInRange(x, z)) {
+        if (server == null || this.isStructureLightAreaBusy(x, z) || !this.plainLightTasks().add(index)) {
             return false;
         }
-        this.plainLightTasks().add(index);
         try {
             server.getScheduler().scheduleAsyncTask(InternalPlugin.INSTANCE,
                     new LightPopulationTask(this, chunk, null, true, success -> {
                         this.plainLightTasks().remove(index);
-                        if (onFinished != null) onFinished.accept(success);
+                        if (onFinished != null) {
+                            onFinished.accept(success);
+                        } else if (!success) {
+                            server.getLogger().error("Structure relight failed for chunk " + x + ", " + z);
+                        }
                     }));
             return true;
         } catch (RuntimeException | Error failure) {
