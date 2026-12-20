@@ -153,7 +153,21 @@ class DenseEntityScanTest {
     }
 
     @Test
-    void onlyCrossingHorizontalCellBoundariesInvalidatesMasks() {
+    void foreignInCellWriteInvalidatesTheCurrentMask() throws InterruptedException {
+        var bounds = new SimpleAxisAlignedBB(.1, 64, 1, .9, 65, 2);
+        var stamp = new SimpleAxisAlignedBB.HorizontalStamp();
+        bounds.watchHorizontalBounds(stamp);
+        // A foreign setter's old coordinate can predate the current mask.
+        // Equal endpoint cells are only sufficient on the building thread.
+        var writer = new Thread(() -> bounds.setMinX(.2));
+        writer.start();
+        writer.join();
+        assertEquals(.2, bounds.getMinX());
+        assertFalse(stamp.valid());
+    }
+
+    @Test
+    void ownerOnlyInvalidatesOnHorizontalCellCrossings() {
         var bounds = new SimpleAxisAlignedBB(-1.9, 64, 2.1, -1.3, 65, 2.7);
         var stamp = new SimpleAxisAlignedBB.HorizontalStamp();
         bounds.watchHorizontalBounds(stamp);
