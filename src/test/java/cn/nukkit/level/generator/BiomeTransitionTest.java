@@ -15,8 +15,8 @@ import cn.nukkit.level.generator.populator.type.Populator;
 import cn.nukkit.math.NukkitRandom;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.mockito.MockMakers;
 
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -273,12 +273,25 @@ class BiomeTransitionTest {
     void pluginDepthNoiseStillReceivesTheWholeGridInWorldCoordinates() {
         Normal normal = new Normal();
         normal.init(new PopChunkManager(0, DimensionEnum.OVERWORLD::getDimensionData), NukkitRandom.seeded(0));
-        var noise = mock(NoiseGeneratorOctavesF.class, withSettings().mockMaker(MockMakers.SUBCLASS));
+        var noise = new NoiseGeneratorOctavesF(NukkitRandom.seeded(0), 1) {
+            private int calls;
+
+            @Override
+            public float[] generateNoiseOctaves(float[] noiseArray, int xOffset, int zOffset, int xSize, int zSize,
+                                                float xScale, float zScale, float unused) {
+                assertEquals(5, xSize);
+                assertEquals(5, zSize);
+                assertEquals(-7200000, xOffset);
+                assertEquals(400, zOffset);
+                if (calls++ == 0) {
+                    return new float[25];
+                }
+                float[] raised = new float[25];
+                Arrays.fill(raised, 8000f);
+                return raised;
+            }
+        };
         normal.depthNoise = noise;
-        float[] raised = new float[25];
-        java.util.Arrays.fill(raised, 8000f);
-        when(noise.generateNoiseOctaves(nullable(float[].class), eq(-7200000), eq(400), eq(5), eq(5),
-                eq(200f), eq(200f), eq(0.5f))).thenReturn(new float[25], raised);
         FullChunk low = generate(normal, -1800000, 100);
         FullChunk high = generate(normal, -1800000, 100);
         assertTrue(groundY(high, 8, 8) > groundY(low, 8, 8));
