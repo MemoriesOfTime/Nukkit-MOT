@@ -58,6 +58,7 @@ import cn.nukkit.network.RakNetInterface;
 import cn.nukkit.network.SourceInterface;
 import cn.nukkit.network.encryption.EncryptionUtils;
 import cn.nukkit.network.encryption.LoginChainVerifier;
+import cn.nukkit.network.positiontracking.PositionTrackingService;
 import cn.nukkit.network.protocol.*;
 import cn.nukkit.network.protocol.types.auth.AuthType;
 import cn.nukkit.network.query.QueryHandler;
@@ -169,6 +170,7 @@ public class Server {
     private final ResourcePackManager resourcePackManager;
     private final ConsoleCommandSender consoleSender;
     private final IScoreboardManager scoreboardManager;
+    private final PositionTrackingService positionTrackingService;
 
     private final TickingAreaManager tickingAreaManager;
 
@@ -793,6 +795,7 @@ public class Server {
         this.playerMetadata = new PlayerMetadataStore();
         this.levelMetadata = new LevelMetadataStore();
         this.scoreboardManager = new ScoreboardManager(new JSONScoreboardStorage(this.dataPath + "scoreboard.json"));
+        this.positionTrackingService = new PositionTrackingService(new File(this.dataPath, "position-tracking.json"));
         this.tickingAreaManager = new SimpleTickingAreaManager(new JSONTickingAreaStorage(this.dataPath + "worlds/"));
 
         this.operators = new Config(this.dataPath + "ops.txt", Config.ENUM);
@@ -1435,6 +1438,10 @@ public class Server {
 
     public IScoreboardManager getScoreboardManager() {
         return scoreboardManager;
+    }
+
+    public PositionTrackingService getPositionTrackingService() {
+        return positionTrackingService;
     }
 
     public void reload() {
@@ -4072,6 +4079,7 @@ public class Server {
         BlockEntity.registerBlockEntity(BlockEntity.SCULK_SENSOR, BlockEntitySculkSensor.class);
         BlockEntity.registerBlockEntity(BlockEntity.CALIBRATED_SCULK_SENSOR, BlockEntityCalibratedSculkSensor.class);
         BlockEntity.registerBlockEntity(BlockEntity.SCULK_SHRIEKER, BlockEntitySculkShrieker.class);
+        BlockEntity.registerBlockEntity(BlockEntity.LODESTONE, BlockEntityLodestone.class);
 
         // Persistent container, not on vanilla
         BlockEntity.registerBlockEntity(BlockEntity.PERSISTENT_CONTAINER, PersistentDataContainerBlockEntity.class);
