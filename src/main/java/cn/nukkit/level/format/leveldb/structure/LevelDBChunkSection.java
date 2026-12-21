@@ -825,9 +825,18 @@ public class LevelDBChunkSection implements ChunkSection {
                 stream.putByte((byte) 9);
                 stream.putByte((byte) layers);
                 stream.putByte((byte) this.y);
-            } else {
+            } else if (gameVersion.getProtocol() >= ProtocolInfo.v1_4_0) {
                 stream.putByte((byte) 8);
                 stream.putByte((byte) layers);
+            } else {
+                // 1.2.13 uses the single-layer paletted subchunk (format 1).
+                stream.putByte((byte) 1);
+                StateBlockStorage storage = this.storageForLayer(0);
+                if (storage == null) {
+                    storage = new StateBlockStorage();
+                }
+                storage.writeTo(gameVersion, stream, antiXray);
+                return;
             }
 
             for (int i = 0; i < layers; i++) {

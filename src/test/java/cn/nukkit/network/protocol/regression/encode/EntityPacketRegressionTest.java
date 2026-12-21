@@ -2,20 +2,24 @@ package cn.nukkit.network.protocol.regression.encode;
 
 import cn.nukkit.MockServer;
 import cn.nukkit.entity.Attribute;
+import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.data.EntityMetadata;
 import cn.nukkit.item.Item;
 import cn.nukkit.network.protocol.*;
 import cn.nukkit.network.protocol.regression.AbstractPacketRegressionTest;
 import cn.nukkit.network.protocol.types.EntityLink;
 import cn.nukkit.network.protocol.types.PropertySyncData;
+import org.cloudburstmc.protocol.bedrock.data.entity.EntityDataTypes;
+import org.cloudburstmc.protocol.bedrock.data.entity.EntityFlag;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.stream.Stream;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class EntityPacketRegressionTest extends AbstractPacketRegressionTest {
 
@@ -79,6 +83,41 @@ public class EntityPacketRegressionTest extends AbstractPacketRegressionTest {
                 org.cloudburstmc.protocol.bedrock.packet.SetEntityDataPacket.class);
 
         assertEquals(42, cbPacket.getRuntimeEntityId());
+    }
+
+    @Test
+    void shieldAndLayingDownUseTheCorrectFlagWordsOn340() {
+        SetEntityDataPacket packet = new SetEntityDataPacket();
+        packet.gameVersion = cn.nukkit.GameVersion.V1_10_0;
+        packet.protocol = packet.gameVersion.getProtocol();
+        packet.eid = 42;
+        packet.metadata = new EntityMetadata()
+                .putLong(Entity.DATA_FLAGS, 1L << Entity.DATA_FLAG_EATING)
+                .putLong(Entity.DATA_FLAGS_EXTENDED, (1L << (Entity.DATA_FLAG_BLOCKING - 64)) | 1L);
+        packet.encode();
+
+        var decoded = crossDecode(packet, org.cloudburstmc.protocol.bedrock.packet.SetEntityDataPacket.class);
+        assertTrue(decoded.getMetadata().getFlag(EntityFlag.BLOCKING));
+        assertFalse(decoded.getMetadata().getFlag(EntityFlag.TRANSITION_BLOCKING));
+        assertTrue(decoded.getMetadata().getFlag(EntityFlag.EATING));
+        assertTrue(decoded.getMetadata().getFlag(EntityFlag.LAYING_DOWN));
+        assertFalse(decoded.getMetadata().getFlag(EntityFlag.SNEEZING));
+    }
+
+    @Test
+    void interactiveTextAndNpcComponentCoexistOn340() {
+        SetEntityDataPacket packet = new SetEntityDataPacket();
+        packet.gameVersion = cn.nukkit.GameVersion.V1_10_0;
+        packet.protocol = packet.gameVersion.getProtocol();
+        packet.eid = 42;
+        packet.metadata = new EntityMetadata()
+                .putByte(Entity.DATA_HAS_NPC_COMPONENT, 1)
+                .putString(Entity.DATA_INTERACTIVE_TAG, "open");
+        packet.encode();
+
+        var decoded = crossDecode(packet, org.cloudburstmc.protocol.bedrock.packet.SetEntityDataPacket.class);
+        assertEquals("open", decoded.getMetadata().get(EntityDataTypes.INTERACT_TEXT));
+        assertEquals(Boolean.TRUE, decoded.getMetadata().get(EntityDataTypes.HAS_NPC));
     }
 
     // ==================== AddEntityPacket ====================
