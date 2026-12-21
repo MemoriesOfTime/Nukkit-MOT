@@ -1080,7 +1080,11 @@ public class BinaryStream {
                     int originMeta = tag.getInt(MV_ORIGIN_META);
 
                     Item item;
-                    if (protocolId < ProtocolInfo.v1_16_100
+                    if (protocolId >= ProtocolInfo.v1_2_0 && protocolId < ProtocolInfo.v1_2_13
+                            && id == Item.INFO_UPDATE && originID < 0) {
+                        id = originID;
+                        damage = originMeta;
+                    } else if (protocolId < ProtocolInfo.v1_16_100
                             && id == Item.INFO_UPDATE
                             && originID == ItemID.STRING_IDENTIFIED_ITEM
                             && tag.contains(MV_ORIGIN_NAMESPACE)) {
@@ -1435,13 +1439,6 @@ public class BinaryStream {
 
     public void putSlot(GameVersion gameVersion, Item item, boolean crafting) {
         int protocolId = gameVersion.getProtocol();
-        if (protocolId < ProtocolInfo.v1_2_13 && item != null && item.getId() < 0) {
-            // Pre-1.2.13 clients have no runtime item/block mapping for the
-            // negative legacy aliases used by later block IDs. Drop them the
-            // same way putSlotV113 drops unsupported 1.1 items.
-            this.putVarInt(0);
-            return;
-        }
         if (protocolId >= ProtocolInfo.v1_16_220) {
             this.putSlotNew(gameVersion, item, crafting);
             return;
@@ -1452,7 +1449,7 @@ public class BinaryStream {
             return;
         }
 
-        if (item == null || item.getId() == Item.AIR) {
+        if (item == null || item.getId() == Item.AIR || (crafting && protocolId < ProtocolInfo.v1_2_13 && item.getId() < 0)) {
             this.putVarInt(0);
             return;
         }
@@ -1462,7 +1459,16 @@ public class BinaryStream {
 
         // Multiversion: Replace unsupported items
         boolean saveOriginalID = false;
-        if (!crafting) {
+        if (protocolId < ProtocolInfo.v1_2_13 && runtimeId < 0) {
+            item = degradeToInfoUpdate(gameVersion, item.clone(), false);
+            // 旧版 NBT 长度超出可读范围时，不能让数据溢出到下一格。
+            // An oversized legacy NBT length would desynchronize the next slot.
+            if (item.getCompoundTag().length >= Short.MAX_VALUE) {
+                this.putVarInt(0);
+                return;
+            }
+            runtimeId = Item.INFO_UPDATE;
+        } else if (!crafting) {
             if (runtimeId == Item.SPYGLASS || // Protocol always < v1_16_220
                     (protocolId < ProtocolInfo.v1_16_100 && (isStringItem || runtimeId >= 10000))) { //StringItem & CustomItem
                 saveOriginalID = true;
@@ -1667,7 +1673,7 @@ public class BinaryStream {
     }
 
     private void putSlotV113(Item item) {
-        if (item == null || item.getId() == Item.AIR || !item.isSupportedOn(GameVersion.V1_1_0)) {
+        if (item == null || item.getId() <= Item.AIR || !item.isSupportedOn(GameVersion.V1_1_0)) {
             this.putVarInt(0);
             return;
         }

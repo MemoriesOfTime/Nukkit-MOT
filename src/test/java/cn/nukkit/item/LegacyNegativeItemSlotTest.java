@@ -6,9 +6,12 @@ import cn.nukkit.block.BlockID;
 import cn.nukkit.inventory.Inventory;
 import cn.nukkit.inventory.transaction.action.SlotChangeAction;
 import cn.nukkit.nbt.tag.CompoundTag;
+import cn.nukkit.network.protocol.InventoryTransactionPacket;
 import cn.nukkit.utils.BinaryStream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
@@ -22,18 +25,90 @@ class LegacyNegativeItemSlotTest {
     }
 
     @Test
-    void negativeLegacyIdsAreHiddenAndSerializedAsAirBefore1213() {
+    void negativeLegacyIdsStillUseAirOn113AndInLegacyRecipes() {
         Item item = new Item(-1, 0, 1);
+        BinaryStream wire = new BinaryStream();
+        wire.putSlot(GameVersion.V1_1_0, item);
+        wire.putSlot(GameVersion.V1_2_10, item, true);
+        assertArrayEquals(new byte[]{0, 0}, wire.getBuffer());
+    }
 
-        assertFalse(item.isSupportedOn(GameVersion.V1_2_0));
-        assertFalse(item.isSupportedOn(GameVersion.V1_2_10));
+    @ParameterizedTest
+    @EnumSource(value = GameVersion.class, names = {"V1_2_0", "V1_2_5_11", "V1_2_5", "V1_2_6", "V1_2_7", "V1_2_10"})
+    void negativeBlockItemsSurviveLegacyInventoryTransactions(GameVersion version) {
+        Item stairs = Item.getBlockItem(BlockID.PRISMARINE_STAIRS, 3, 4).setCustomName("stairs");
+        for (Item item : new Item[]{new Item(-1, 0, 1), stairs, Item.getBlockItem(BlockID.DRIED_GHAST),
+                Item.getBlockItem(BlockID.PALE_OAK_LOG), Item.getBlockItem(BlockID.LODESTONE)}) {
+            assertFalse(item.isSupportedOn(version));
+            Item snapshot = item.clone();
+            BinaryStream slot = new BinaryStream();
+            slot.putSlot(version, item);
+            assertEquals(Item.INFO_UPDATE, new BinaryStream(slot.getBuffer()).getVarInt());
+            assertTrue(snapshot.equalsExact(item));
 
-        BinaryStream stream = new BinaryStream();
-        stream.putSlot(GameVersion.V1_2_10, item);
+            BinaryStream body = new BinaryStream();
+            body.put(new byte[]{0, 1, 0, 0, 0}); // Normal transaction, one container action, window 0, slot 0
+            body.put(slot.getBuffer());
+            body.putVarInt(Item.AIR);
+            InventoryTransactionPacket packet = new InventoryTransactionPacket();
+            packet.gameVersion = version;
+            packet.protocol = version.getProtocol();
+            packet.setBuffer(body.getBuffer());
+            packet.decode();
+            assertEquals(0, packet.readableBytes());
+            var action = packet.actions[0];
+            assertTrue(snapshot.equalsExact(action.oldItem));
+            Inventory inventory = mock(Inventory.class);
+            when(inventory.getItem(0)).thenReturn(snapshot);
+            assertTrue(new SlotChangeAction(inventory, action.inventorySlot, action.oldItem, action.newItem).isValid(null));
+        }
+    }
 
-        BinaryStream reader = new BinaryStream(stream.getBuffer());
-        assertEquals(0, reader.getVarInt(), "negative item ids must be encoded as air");
+    @Test
+    void pluginSupportOverrideCannotExposeNegativeIdsToLegacyClients() {
+        Item item = new Item(-2, 0, 1) {
+            @Override
+            public boolean isSupportedOn(GameVersion version) {
+                return true;
+            }
+        };
+        BinaryStream wire = new BinaryStream();
+        wire.putSlot(GameVersion.V1_1_0, item);
+        wire.putSlot(GameVersion.V1_2_10, item);
+        BinaryStream reader = new BinaryStream(wire.getBuffer());
+        assertEquals(Item.AIR, reader.getVarInt());
+        assertEquals(Item.INFO_UPDATE, reader.getVarInt());
+    }
+
+    @Test
+    void oversizedPlaceholderCannotMisalignTheFollowingSlot() {
+        Item item = Item.getBlockItem(BlockID.PRISMARINE_STAIRS)
+                .setNamedTag(new CompoundTag().putByteArray("data", new byte[32700]));
+        assertTrue(item.getCompoundTag().length < Short.MAX_VALUE);
+        BinaryStream wire = new BinaryStream();
+        wire.putSlot(GameVersion.V1_2_10, item);
+        wire.putSlot(GameVersion.V1_2_10, Item.get(Item.STONE));
+        BinaryStream reader = new BinaryStream(wire.getBuffer());
+        assertEquals(Item.AIR, reader.getSlot(GameVersion.V1_2_10).getId());
+        assertEquals(Item.STONE, reader.getSlot(GameVersion.V1_2_10).getId());
         assertEquals(0, reader.readableBytes());
+    }
+
+    @Test
+    void placeholderRestoresDamageOutsideLegacyAuxRange() {
+        Item original = Item.getBlockItem(BlockID.PRISMARINE_STAIRS, 0x8000, 2);
+        BinaryStream wire = new BinaryStream();
+        wire.putSlot(GameVersion.V1_2_10, original);
+        Item restored = new BinaryStream(wire.getBuffer()).getSlot(GameVersion.V1_2_10);
+        assertTrue(original.equalsExact(restored));
+    }
+
+    @Test
+    void supportedNegativeBlockIdStaysNativeOn1213() {
+        Item item = Item.getBlockItem(BlockID.PRISMARINE_STAIRS);
+        BinaryStream wire = new BinaryStream();
+        wire.putSlot(GameVersion.V1_2_13, item);
+        assertEquals(-2, new BinaryStream(wire.getBuffer()).getVarInt());
     }
 
     @Test
