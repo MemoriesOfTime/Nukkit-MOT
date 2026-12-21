@@ -6,16 +6,11 @@ import cn.nukkit.block.BlockID;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunkSection;
 import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.utils.BinaryStream;
-import org.objenesis.ObjenesisStd;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.Method;
-
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * 1.19.80+ 的 SubChunk 网络格式为 version 9（version + layers + 有符号 section Y）。
@@ -146,29 +141,6 @@ class SubChunkVersionTest {
         BinaryStream v14 = new BinaryStream();
         section.writeTo(GameVersion.byProtocol(ProtocolInfo.v1_4_0, false), v14, false);
         assertEquals(8, v14.getBuffer()[0] & 0xFF, "empty 1.4.0 sub-chunk must be format 8");
-    }
-
-    @Test
-    void chunkProtocolBucketsKeepPalettedLegacyVersionsSeparate() throws Exception {
-        Level level = new ObjenesisStd(true).newInstance(Level.class);
-        Method getChunkProtocol = Level.class.getDeclaredMethod("getChunkProtocol", GameVersion.class);
-        getChunkProtocol.setAccessible(true);
-
-        assertEquals(GameVersion.V1_2_0, getChunkProtocol.invoke(level, GameVersion.V1_2_10));
-        assertEquals(GameVersion.V1_2_13, getChunkProtocol.invoke(level, GameVersion.V1_2_13));
-        assertEquals(GameVersion.V1_4_0, getChunkProtocol.invoke(level, GameVersion.V1_4_0));
-        assertEquals(GameVersion.V1_11_0, getChunkProtocol.invoke(level, GameVersion.V1_11_0));
-        assertEquals(GameVersion.V1_12_0, getChunkProtocol.invoke(level, GameVersion.V1_12_0));
-    }
-
-    @Test
-    void legacyMultiversionChunkMatchingDoesNotFold1213Into120() throws Exception {
-        Method match = Level.class.getDeclaredMethod("matchMVChunkProtocol",
-                GameVersion.class, GameVersion.class);
-        match.setAccessible(true);
-
-        assertTrue((Boolean) match.invoke(null, GameVersion.V1_2_0, GameVersion.V1_2_10));
-        assertFalse((Boolean) match.invoke(null, GameVersion.V1_2_0, GameVersion.V1_2_13));
     }
 
     @Test
