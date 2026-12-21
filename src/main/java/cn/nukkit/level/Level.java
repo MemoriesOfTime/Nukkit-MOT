@@ -7660,7 +7660,12 @@ public class Level implements ChunkManager, Metadatable {
             return GameVersion.V1_13_0;
         } else if (protocol == ProtocolInfo.v1_12_0) {
             return GameVersion.V1_12_0;
-        } else if (protocol >= ProtocolInfo.v1_2_0 && protocol < ProtocolInfo.v1_12_0) {
+        } else if (protocol >= ProtocolInfo.v1_2_13) {
+            // Since 1.2.13 chunk sections use the paletted runtime-ID format, so
+            // each protocol needs its own GameVersion/runtime table. Do not fold
+            // these into V1_2_0 (the old 8-bit chunk format).
+            return GameVersion.byProtocol(protocol, false);
+        } else if (protocol >= ProtocolInfo.v1_2_0) {
             return GameVersion.V1_2_0;
         } else if (protocol == ProtocolInfo.v1_1_0) {
             return GameVersion.V1_1_0;
@@ -7677,7 +7682,7 @@ public class Level implements ChunkManager, Metadatable {
 
         if (chunk <= ProtocolInfo.v1_1_0) if (player <= ProtocolInfo.v1_1_0) return true;
         if (chunk == ProtocolInfo.v1_2_0)
-            if (player >= ProtocolInfo.v1_2_0) if (player < ProtocolInfo.v1_12_0) return true;
+            if (player >= ProtocolInfo.v1_2_0) if (player < ProtocolInfo.v1_2_13) return true;
         if (chunk == ProtocolInfo.v1_12_0) if (player == ProtocolInfo.v1_12_0) return true;
         if (chunk == ProtocolInfo.v1_13_0) if (player == ProtocolInfo.v1_13_0) return true;
         if (chunk == ProtocolInfo.v1_14_0)
