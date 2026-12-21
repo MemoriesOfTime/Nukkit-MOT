@@ -14,13 +14,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.awt.*;
 import java.util.UUID;
 import java.util.stream.Stream;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class PlayerPacketRegressionTest extends AbstractPacketRegressionTest {
 
@@ -106,18 +106,24 @@ public class PlayerPacketRegressionTest extends AbstractPacketRegressionTest {
         assertEquals(1, cbPacket.getEntries().size());
     }
 
-    @Test
-    void testPlayerListPacketAddPre223WritesUuid() {
+    @ParameterizedTest
+    @ValueSource(ints = {ProtocolInfo.v1_2_0, ProtocolInfo.v1_2_5_11, ProtocolInfo.v1_2_5,
+            ProtocolInfo.v1_2_6, ProtocolInfo.v1_2_7, ProtocolInfo.v1_2_10})
+    void testPlayerListPacketAddPre223WritesUuidAndSkin(int protocol) {
+        Skin skin = createMinimalSkin();
+        byte[] cape = new byte[64 * 32 * 4];
+        cape[0] = 42;
+        skin.setCapeData(cape);
         var nukkitPacket = new PlayerListPacket();
-        nukkitPacket.protocol = ProtocolInfo.v1_2_10;
-        nukkitPacket.gameVersion = cn.nukkit.GameVersion.byProtocol(ProtocolInfo.v1_2_10, false);
+        nukkitPacket.protocol = protocol;
+        nukkitPacket.gameVersion = cn.nukkit.GameVersion.byProtocol(protocol, false);
         nukkitPacket.type = PlayerListPacket.TYPE_ADD;
         nukkitPacket.entries = new PlayerListPacket.Entry[]{
                 new PlayerListPacket.Entry(
                         UUID.fromString("12345678-1234-1234-1234-123456789abc"),
                         42,
                         "TestPlayer",
-                        createMinimalSkin(),
+                        skin,
                         "xuid"
                 )
         };
@@ -131,6 +137,13 @@ public class PlayerPacketRegressionTest extends AbstractPacketRegressionTest {
         assertEquals(UUID.fromString("12345678-1234-1234-1234-123456789abc"), stream.getUUID());
         assertEquals(42, stream.getVarLong());
         assertEquals("TestPlayer", stream.getString());
+        assertEquals("test_skin_id", stream.getString());
+        assertArrayEquals(skin.getSkinData().data, stream.getByteArray());
+        assertArrayEquals(cape, stream.getByteArray());
+        assertEquals("geometry.humanoid.custom", stream.getString());
+        assertEquals(skin.getGeometryData(), stream.getString());
+        assertEquals("xuid", stream.getString());
+        assertEquals(0, stream.readableBytes());
     }
 
     @Test

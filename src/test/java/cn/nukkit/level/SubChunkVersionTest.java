@@ -3,11 +3,16 @@ package cn.nukkit.level;
 import cn.nukkit.GameVersion;
 import cn.nukkit.MockServer;
 import cn.nukkit.block.BlockID;
+import cn.nukkit.level.format.anvil.Chunk;
+import cn.nukkit.level.format.generic.serializer.NetworkChunkSerializer;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunkSection;
 import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.utils.BinaryStream;
+import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -115,6 +120,24 @@ class SubChunkVersionTest {
             assertArrayEquals(expected.getBuffer(), actual.getBuffer(),
                     "empty v8 sub-chunk encoding mismatch on protocol " + protocol);
         }
+    }
+
+    @Test
+    void emptyLegacySectionDoesNotShiftTheFollowingSection() {
+        Chunk chunk = Chunk.getEmptyChunk(0, 0);
+        chunk.setBlock(0, 16, 0, BlockID.STONE, 0);
+        var versions = new ObjectOpenHashSet<>(List.of(GameVersion.V1_2_0, GameVersion.V1_2_10));
+        var encoded = new ObjectOpenHashSet<GameVersion>();
+        NetworkChunkSerializer.serialize(versions, chunk, result -> {
+            encoded.add(result.getGameVersion());
+            byte[] payload = result.getStream().getBuffer();
+            assertEquals(2, payload[0]);
+            assertEquals(0, payload[1]);
+            int nextSection = 2 + 4096 + 2048;
+            assertEquals(0, payload[nextSection]);
+            assertEquals(BlockID.STONE, payload[nextSection + 1]);
+        }, false, DimensionEnum.OVERWORLD.getDimensionData());
+        assertEquals(versions, encoded);
     }
 
     @Test

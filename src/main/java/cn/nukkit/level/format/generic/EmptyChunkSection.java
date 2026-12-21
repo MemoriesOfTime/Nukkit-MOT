@@ -247,7 +247,7 @@ public class EmptyChunkSection implements ChunkSection {
                     .put(skyLight)
                     .array();
         }
-        return new byte[6145];
+        return new byte[4096 + 2048];
     }
 
     @Override

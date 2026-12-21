@@ -6,6 +6,7 @@ import cn.nukkit.math.BlockVector3;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.math.Vector3f;
 import cn.nukkit.nbt.tag.CompoundTag;
+import cn.nukkit.network.protocol.ProtocolInfo;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 
@@ -53,10 +54,14 @@ public class EntityMetadata {
         // 确保 LongEntityData 的 dataVersions 被正确初始化
         if (data instanceof LongEntityData longData) {
             int id = data.getId();
-            if (id == Entity.DATA_FLAGS && (longData.dataVersions == null || longData.dataVersions.length != 3)) {
-                longData.dataVersions = convertFlagsToDataVersions(longData.getData());
-            } else if (id == Entity.DATA_FLAGS_EXTENDED && (longData.dataVersions == null || longData.dataVersions.length != 1)) {
-                longData.dataVersions = convertExtendedFlagsToDataVersions(longData.getData());
+            if (id == Entity.DATA_FLAGS) {
+                longData.dataVersions = getFlagVersions(longData);
+            } else if (id == Entity.DATA_FLAGS_EXTENDED) {
+                long legacy = legacyExtendedFlags(ProtocolInfo.v1_19_40, longData.getData());
+                long[] cached = longData.dataVersions;
+                if (cached == null || cached.length != 1 || cached[0] != legacy) {
+                    longData.dataVersions = new long[]{legacy};
+                }
             }
         }
         int id = data.getId();
@@ -174,64 +179,73 @@ public class EntityMetadata {
     }
 
     public EntityMetadata putLong(int id, long value) {
-        LongEntityData data = new LongEntityData(id, value);
-        if (id == Entity.DATA_FLAGS) {
-            data.dataVersions = convertFlagsToDataVersions(value);
-        } else if (id == Entity.DATA_FLAGS_EXTENDED) {
-            data.dataVersions = convertExtendedFlagsToDataVersions(value);
-        }
-        return this.put(data);
+        return this.put(new LongEntityData(id, value));
     }
 
     /**
-     * 将当前版本的 DATA_FLAGS 值转换为多版本兼容的 dataVersions 数组
-     * @param currentFlags 当前版本的标志位值
-     * @return long[3] = {protocol < 223, protocol 223~290, protocol 291+}
+     * 依次移除旧协议尚未引入的标志位，保留各版本可识别的范围。
+     * <p>
+     * Remove newer flags from highest to lowest so the remaining bit positions stay valid.
      */
-    public static long[] convertFlagsToDataVersions(long currentFlags) {
-        if (currentFlags == 0L) {
-            return new long[]{0L, 0L, 0L};
+    public static long[] getFlagVersions(LongEntityData flags) {
+        long data291 = withoutFlag(flags.getData(), Entity.DATA_FLAG_CAN_DASH);
+        // Plugins can mutate flags in place. Both older layouts derive entirely from data291.
+        long[] cached = flags.dataVersions;
+        if (cached != null && cached.length == 3 && cached[2] == data291) {
+            return cached;
         }
-        long data137 = 0L; // < v1_2_13 (protocol < 223)
-        long data223 = 0L; // v1_2_13 ~ v1_7_0 (protocol 223~290)
-        long data291 = 0L; // v1_7_0+ (protocol 291+)
-
-        for (int id = 0; id < 64; id++) {
-            if ((currentFlags & (1L << id)) != 0) {
-                // CAN_DASH was added in 1.19.50, after the dataVersions path.
-                // Dropping it keeps bit 46 available for LINGER in older protocols.
-                if (id == Entity.DATA_FLAG_CAN_DASH) {
-                    continue;
-                }
-                int id291 = id > 46 ? id - 1 : id;
-                int id223 = id291 > 30 ? id291 - 1 : id291;
-                int id137 = (id223 >= 23 && id223 < 43) || id223 >= 46 ? id223 - 1 : id223;
-
-                data291 |= 1L << id291;
-                data223 |= 1L << id223;
-                data137 |= 1L << id137;
-            }
-        }
+        long data223 = withoutFlag(data291, Entity.DATA_FLAG_ORPHANED) & ((1L << 57) - 1);
+        long data137 = withoutFlag(data223, Entity.DATA_FLAG_WALKER) & ((1L << 49) - 1);
         return new long[]{data137, data223, data291};
     }
 
+    private static long withoutFlag(long flags, int bit) {
+        long lower = (1L << bit) - 1;
+        return (flags & lower) | ((flags >>> 1) & ~lower);
+    }
+
     /**
-     * 将当前版本的 DATA_FLAGS_EXTENDED 值转换为多版本兼容的 dataVersions 数组
-     * @param currentFlags 当前版本的标志位值
-     * @return long[1] = {protocol 291+}
+     * 旧版移除 CAN_DASH 后，躺下标志移入第一组，其余扩展标志右移一位。
+     * <p>
+     * Without CAN_DASH, LAYING_DOWN moves to the first word and the remaining flags shift right.
      */
-    private static long[] convertExtendedFlagsToDataVersions(long currentFlags) {
-        if (currentFlags == 0L) {
-            return new long[]{0L};
+    public static long legacyExtendedFlags(int protocol, long flags) {
+        if (protocol >= ProtocolInfo.v1_19_50_20) {
+            return flags;
         }
-        long data291 = 0L;
-        for (int id = 0; id < 64; id++) {
-            if ((currentFlags & (1L << id)) != 0) {
-                int id291 = id > 46 ? id - 1 : id;
-                data291 |= 1L << id291;
-            }
+        if (protocol < ProtocolInfo.v1_8_0) {
+            return 0L;
         }
-        return new long[]{data291};
+
+        int bits = lastExtendedFlag(protocol) - Long.SIZE;
+        long extended = (flags >>> 1) & ((1L << bits) - 1);
+        int first = Entity.DATA_FLAG_SNEEZING;
+        if (protocol >= ProtocolInfo.v1_16_0) {
+            // OUT_OF_CONTROL filled a reserved bit, so later flags do not move.
+            return extended & ~(1L << (Entity.DATA_FLAG_OUT_OF_CONTROL - first));
+        }
+        if (protocol == ProtocolInfo.v1_10_0) {
+            // Only one shield-hit animation exists, regardless of shield damage.
+            int damaged = Entity.DATA_FLAG_BLOCKED_USING_DAMAGED_SHIELD - first;
+            long shieldHit = (extended & (1L << damaged)) >>> 1;
+            return withoutFlag(extended, damaged) | shieldHit;
+        }
+        return withoutFlag(extended, Entity.DATA_FLAG_IS_AVOIDING_BLOCKS - first);
+    }
+
+    private static int lastExtendedFlag(int protocol) {
+        if (protocol >= ProtocolInfo.v1_19_0) return Entity.DATA_FLAG_SONIC_BOOM;
+        if (protocol >= ProtocolInfo.v1_18_30) return Entity.DATA_FLAG_DIGGING;
+        if (protocol >= ProtocolInfo.v1_18_10) return Entity.DATA_FLAG_EAT_MOB;
+        if (protocol >= ProtocolInfo.v1_17_10) return Entity.DATA_FLAG_OVER_DESCENDABLE_BLOCK;
+        if (protocol >= ProtocolInfo.v1_17_0) return Entity.DATA_FLAG_PLAYING_DEAD;
+        if (protocol >= ProtocolInfo.v1_16_210) return Entity.DATA_FLAG_RAM_ATTACK;
+        if (protocol >= ProtocolInfo.v1_16_0) return Entity.DATA_FLAG_CELEBRATING_SPECIAL;
+        if (protocol >= ProtocolInfo.v1_13_0) return Entity.DATA_FLAG_CELEBRATING;
+        if (protocol >= ProtocolInfo.v1_12_0) return Entity.DATA_FLAG_HIDDEN_WHEN_INVISIBLE;
+        if (protocol >= ProtocolInfo.v1_11_0) return Entity.DATA_FLAG_FACING_TARGET_TO_RANGE_ATTACK;
+        if (protocol >= ProtocolInfo.v1_10_0) return Entity.DATA_FLAG_DOOR_OPENER;
+        return Entity.DATA_FLAG_FALL_THROUGH_SCAFFOLDING;
     }
 
     public EntityMetadata putFloat(int id, float value) {

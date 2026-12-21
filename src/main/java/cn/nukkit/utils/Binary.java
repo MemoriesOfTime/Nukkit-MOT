@@ -118,37 +118,23 @@ public class Binary {
         return writeMetadata(GameVersion.byProtocol(protocol, Server.getInstance().onlyNetEaseMode), metadata);
     }
 
-    private static final long LEGACY_1_2_FLAGS_0_21 = (1L << 22) - 1;
-    private static final long LEGACY_1_2_FLAGS_23_28 = ((1L << 29) - 1) & ~((1L << 23) - 1);
-    private static final long LEGACY_1_2_FLAGS_30_45 = ((1L << 46) - 1) & ~((1L << 30) - 1);
-    private static final long LEGACY_1_2_FLAGS_47_51 = ((1L << 52) - 1) & ~((1L << 47) - 1);
-
-    private static long convertFlagsToV1_2_10(long flags) {
-        return (flags & LEGACY_1_2_FLAGS_0_21)
-                | ((flags & LEGACY_1_2_FLAGS_23_28) >>> 1)
-                | ((flags & LEGACY_1_2_FLAGS_30_45) >>> 2)
-                | ((flags & LEGACY_1_2_FLAGS_47_51) >>> 3);
-    }
-
-    private static final long LEGACY_1_3_FLAGS_0_28 = (1L << 29) - 1;
-    private static final long LEGACY_1_3_FLAGS_30_45 = ((1L << 46) - 1) & ~((1L << 30) - 1);
-    private static final long LEGACY_1_3_FLAGS_47_58 = ((1L << 59) - 1) & ~((1L << 47) - 1);
-
-    private static long convertFlagsToV1_2_13(long flags) {
-        return (flags & LEGACY_1_3_FLAGS_0_28)
-                | ((flags & LEGACY_1_3_FLAGS_30_45) >>> 1)
-                | ((flags & LEGACY_1_3_FLAGS_47_58) >>> 2);
-    }
-
-    private static final long LEGACY_1_1_FLAGS_0_21 = (1L << 22) - 1;
-    private static final long LEGACY_1_1_FLAGS_23_28 = ((1L << 29) - 1) & ~((1L << 23) - 1);
-    private static final long LEGACY_1_1_FLAGS_30_43 = ((1L << 44) - 1) & ~((1L << 30) - 1);
-
-    private static long convertFlagsToV1_1(long flags) {
-        return (flags & LEGACY_1_1_FLAGS_0_21)
-                | ((flags & LEGACY_1_1_FLAGS_23_28) >>> 1)
-                | ((flags & LEGACY_1_1_FLAGS_30_43) >>> 2)
-                | ((flags & (1L << 47)) >>> 2);
+    private static long legacyFlags(int protocol, LongEntityData data, EntityData extended) {
+        long[] versions = EntityMetadata.getFlagVersions(data);
+        if (protocol >= ProtocolInfo.v1_8_0 && extended instanceof LongEntityData flags) {
+            return versions[2] | (flags.getData() << 63);
+        }
+        if (protocol >= ProtocolInfo.v1_7_0) {
+            return versions[2];
+        }
+        if (protocol >= ProtocolInfo.v1_2_13) {
+            return versions[1];
+        }
+        if (protocol >= ProtocolInfo.v1_2_0) {
+            return versions[0];
+        }
+        // 1.1 与 1.2 只共享低 42 位，LINGER 单独从 44 移至 45。
+        // 1.1 shares only the low 42 bits with 1.2 and places LINGER at 45 instead of 44.
+        return (versions[0] & ((1L << 42) - 1)) | ((versions[0] & (1L << 44)) << 1);
     }
 
     public static byte[] writeMetadata(GameVersion gameVersion, EntityMetadata metadata) {
@@ -156,20 +142,9 @@ public class Binary {
         BinaryStream stream = new BinaryStream();
         Map<Integer, EntityData> map = metadata.getMap();
 
-        boolean skipVector3f = protocol < ProtocolInfo.v1_8_0;
-
-        long dataFlagsOverride = 0L;
-        boolean hasDataFlagsOverride = false;
-        if (protocol < ProtocolInfo.v1_2_13) {
-            EntityData alwaysShowNametag = map.get(Entity.DATA_ALWAYS_SHOW_NAMETAG);
-            EntityData dataFlags = map.get(Entity.DATA_FLAGS);
-            if (alwaysShowNametag instanceof ByteEntityData byteData && byteData.getData() != 0
-                    && dataFlags instanceof LongEntityData longData
-                    && (longData.getData() & (1L << Entity.DATA_FLAG_ALWAYS_SHOW_NAMETAG)) == 0) {
-                dataFlagsOverride = longData.getData() | (1L << Entity.DATA_FLAG_ALWAYS_SHOW_NAMETAG);
-                hasDataFlagsOverride = true;
-            }
-        }
+        boolean alwaysShowNametag = protocol < ProtocolInfo.v1_2_13
+                && map.get(Entity.DATA_ALWAYS_SHOW_NAMETAG) instanceof ByteEntityData show
+                && show.getData() != 0;
 
         int writtenCount = 0;
         BinaryStream entryStream = new BinaryStream();
@@ -182,16 +157,15 @@ public class Binary {
             int type = d.getType();
             boolean forceEmptyData = false;
 
-            if (skipVector3f && type == Entity.DATA_TYPE_VECTOR3F) {
+            if (protocol < ProtocolInfo.v1_8_0
+                    && (type == Entity.DATA_TYPE_VECTOR3F || originalId == Entity.DATA_FLAGS_EXTENDED)) {
                 continue;
             }
 
-            // Before 1.11.0 there was no HAS_NPC_COMPONENT field; its old
-            // slot was DATA_INTERACTIVE_TAG (39, or 40 for 1.1-1.2.10).
-            boolean legacyInteractiveTag = protocol < ProtocolInfo.v1_11_0
+            // Cloudburst v340 assigns 39 to HAS_NPC and 99 to INTERACT_TEXT.
+            boolean legacyInteractiveTag = protocol < ProtocolInfo.v1_10_0
                     && originalId == Entity.DATA_INTERACTIVE_TAG;
-            if (protocol < ProtocolInfo.v1_11_0
-                    && originalId == Entity.DATA_HAS_NPC_COMPONENT) {
+            if (protocol < ProtocolInfo.v1_10_0 && originalId == Entity.DATA_HAS_NPC_COMPONENT) {
                 continue;
             }
 
@@ -308,54 +282,17 @@ public class Binary {
                     entryStream.putVarInt(pos.z);
                     break;
                 case Entity.DATA_TYPE_LONG:
-                    if (protocol < ProtocolInfo.v1_19_50_20) {
-                        long[] dataVersions;
-                        if (id == Entity.DATA_FLAGS) {
-                            if (protocol < ProtocolInfo.v1_2_0) {
-                                long legacyFlags = convertFlagsToV1_1(((LongEntityData) d).getData());
-                                entryStream.putVarLong(hasDataFlagsOverride
-                                        ? legacyFlags | (1L << Entity.DATA_FLAG_ALWAYS_SHOW_NAMETAG)
-                                        : legacyFlags);
-                                break;
-                            }
-                            if (protocol >= ProtocolInfo.v1_2_0 && protocol <= ProtocolInfo.v1_2_10) {
-                                long legacyFlags = convertFlagsToV1_2_10(((LongEntityData) d).getData());
-                                entryStream.putVarLong(hasDataFlagsOverride
-                                        ? legacyFlags | (1L << Entity.DATA_FLAG_ALWAYS_SHOW_NAMETAG)
-                                        : legacyFlags);
-                                break;
-                            }
-                            if (protocol >= ProtocolInfo.v1_2_13 && protocol < ProtocolInfo.v1_7_0) {
-                                long legacyFlags = convertFlagsToV1_2_13(((LongEntityData) d).getData());
-                                entryStream.putVarLong(legacyFlags);
-                                break;
-                            }
-                            dataVersions = ((LongEntityData) d).dataVersions;
-                            if (dataVersions != null && dataVersions.length == 3) {
-                                if (protocol < ProtocolInfo.v1_2_13) {
-                                    entryStream.putVarLong(hasDataFlagsOverride ? dataVersions[0] | (1L << Entity.DATA_FLAG_ALWAYS_SHOW_NAMETAG) : dataVersions[0]);
-                                }else if (protocol < ProtocolInfo.v1_7_0) {
-                                    entryStream.putVarLong(dataVersions[1]);
-                                }else {
-                                    entryStream.putVarLong(dataVersions[2]);
-                                }
-                                break;
-                            }
-                            if (Server.getInstance().minimumProtocol != ProtocolInfo.CURRENT_PROTOCOL) {
-                                Server.getInstance().getLogger().debug("Invalid LongEntityData dataVersions for DATA_FLAGS, reverting to non-multiversion compatible flags: expected 3, got " + (dataVersions == null ? 0 : dataVersions.length));
-                            }
-                        } else if (id == Entity.DATA_FLAGS_EXTENDED) {
-                            dataVersions = ((LongEntityData) d).dataVersions;
-                            if (dataVersions != null && dataVersions.length == 1) {
-                                entryStream.putVarLong(dataVersions[0]);
-                                break;
-                            }
-                            if (Server.getInstance().minimumProtocol != ProtocolInfo.CURRENT_PROTOCOL) {
-                                Server.getInstance().getLogger().debug("Invalid LongEntityData dataVersions for DATA_FLAGS_EXTENDED, reverting to non-multiversion compatible flags: expected 1, got " + (dataVersions == null ? 0 : dataVersions.length));
-                            }
+                    LongEntityData longData = (LongEntityData) d;
+                    long value = longData.getData();
+                    if (protocol < ProtocolInfo.v1_19_50_20 && originalId == Entity.DATA_FLAGS) {
+                        value = legacyFlags(protocol, longData, map.get(Entity.DATA_FLAGS_EXTENDED));
+                        if (alwaysShowNametag) {
+                            value |= 1L << Entity.DATA_FLAG_ALWAYS_SHOW_NAMETAG;
                         }
+                    } else if (originalId == Entity.DATA_FLAGS_EXTENDED) {
+                        value = EntityMetadata.legacyExtendedFlags(protocol, value);
                     }
-                    entryStream.putVarLong(id == Entity.DATA_FLAGS && hasDataFlagsOverride ? dataFlagsOverride : ((LongEntityData) d).getData());
+                    entryStream.putVarLong(value);
                     break;
                 case Entity.DATA_TYPE_VECTOR3F:
                     Vector3fEntityData v3data = (Vector3fEntityData) d;

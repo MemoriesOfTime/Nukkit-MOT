@@ -914,10 +914,35 @@ public class BinaryStream {
         return skin;
     }
 
+    private static final int CAMPFIRE_BLOCK_ITEM = 255 - BlockID.CAMPFIRE_BLOCK;
+    private static final String MV_CAMPFIRE_BLOCK = "mv_campfire_block";
     private static final String MV_ORIGIN_NBT = "mv_origin_nbt";
     private static final String MV_ORIGIN_ID = "mv_origin_id";
     private static final String MV_ORIGIN_NAMESPACE = "mv_origin_namespace";
     private static final String MV_ORIGIN_META = "mv_origin_meta";
+
+    private static Item markCampfire(Item item) {
+        boolean block = item.getId() == CAMPFIRE_BLOCK_ITEM;
+        if (!block && item.getNamedTagEntry(MV_CAMPFIRE_BLOCK) == null) {
+            return item;
+        }
+
+        Item copy = item.clone();
+        CompoundTag tag = copy.getOrCreateNamedTag();
+        CompoundTag marker = new CompoundTag().putBoolean("block", block);
+        if (tag.contains(MV_CAMPFIRE_BLOCK)) {
+            marker.put("original", tag.removeAndGet(MV_CAMPFIRE_BLOCK));
+        }
+        return copy.setNamedTag(tag.putCompound(MV_CAMPFIRE_BLOCK, marker));
+    }
+
+    private static int restoreCampfireId(CompoundTag tag, CompoundTag marker) {
+        tag.remove(MV_CAMPFIRE_BLOCK);
+        if (marker.contains("original")) {
+            tag.put(MV_CAMPFIRE_BLOCK, marker.removeAndGet("original"));
+        }
+        return marker.getBoolean("block") ? CAMPFIRE_BLOCK_ITEM : Item.CAMPFIRE;
+    }
 
     @Deprecated
     public Item getSlot() {
@@ -947,13 +972,11 @@ public class BinaryStream {
             damage = -1;
         }
 
+        boolean campfireAlias = protocolId == ProtocolInfo.v1_10_0 && runtimeId == CAMPFIRE_BLOCK_ITEM;
         Integer id = null;
         String stringId = null;
         if (protocolId < ProtocolInfo.v1_16_100) {
-            id = runtimeId;
-            if (protocolId < ProtocolInfo.v1_11_0 && id == 255 - BlockID.CAMPFIRE_BLOCK) {
-                id = Item.CAMPFIRE;
-            }
+            id = campfireAlias ? Item.CAMPFIRE : runtimeId;
         } else {
             RuntimeItemMapping mapping = RuntimeItems.getMapping(gameVersion);
             stringId = getRegisteredStringItemIdentifier(mapping, runtimeId);
@@ -1048,7 +1071,11 @@ public class BinaryStream {
         try {
             if (nbt.length > 0) { // Protocol always < v1_16_220
                 CompoundTag tag = Item.parseCompoundTag(nbt.clone());
-                if (tag.contains(MV_ORIGIN_ID) && tag.contains(MV_ORIGIN_META)) {
+                if (campfireAlias && tag.get(MV_CAMPFIRE_BLOCK) instanceof CompoundTag marker
+                        && marker.containsByte("block")) {
+                    id = restoreCampfireId(tag, marker);
+                    nbt = tag.isEmpty() ? new byte[0] : NBTIO.write(tag, ByteOrder.LITTLE_ENDIAN);
+                } else if (!campfireAlias && tag.contains(MV_ORIGIN_ID) && tag.contains(MV_ORIGIN_META)) {
                     int originID = tag.getInt(MV_ORIGIN_ID);
                     int originMeta = tag.getInt(MV_ORIGIN_META);
 
@@ -1433,10 +1460,6 @@ public class BinaryStream {
         int runtimeId = item.getId();
         boolean isStringItem = item instanceof StringItem;
 
-        if (protocolId < ProtocolInfo.v1_11_0 && runtimeId == Item.CAMPFIRE) {
-            runtimeId = 255 - BlockID.CAMPFIRE_BLOCK;
-        }
-
         // Multiversion: Replace unsupported items
         boolean saveOriginalID = false;
         if (!crafting) {
@@ -1498,6 +1521,15 @@ public class BinaryStream {
             if (protocolId < ProtocolInfo.v1_16_100 && !saveOriginalID && !item.isSupportedOn(gameVersion)) {
                 saveOriginalID = true;
                 runtimeId = Item.INFO_UPDATE;
+            }
+        }
+
+        if (protocolId == ProtocolInfo.v1_10_0 && (runtimeId == Item.CAMPFIRE || runtimeId == CAMPFIRE_BLOCK_ITEM)) {
+            // 客户端只认识 -209，区分服务端已有的方块物品和普通营火以便校验背包事务。
+            // Both stacks use -209 on the wire, but inventory transactions compare their original IDs.
+            runtimeId = CAMPFIRE_BLOCK_ITEM;
+            if (!crafting) {
+                item = markCampfire(item);
             }
         }
 

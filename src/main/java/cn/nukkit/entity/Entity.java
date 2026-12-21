@@ -3589,14 +3589,21 @@ public abstract class Entity extends Location implements Metadatable {
                     value instanceof Number number && number.intValue() != 0, false);
         }
         if (send) {
-            EntityMetadata metadata = new EntityMetadata();
-            metadata.put(this.dataProperties.get(data.getId()));
-            if (data.getId() == DATA_FLAGS2 || data.getId() == DATA_ALWAYS_SHOW_NAMETAG) {
-                metadata.put(this.dataProperties.get(DATA_FLAGS));
-            }
-            this.sendData(this.hasSpawned.values().toArray(Player.EMPTY_ARRAY), metadata);
+            this.sendData(this.hasSpawned.values().toArray(Player.EMPTY_ARRAY), dataPropertyUpdate(data.getId()));
         }
         return true;
+    }
+
+    private EntityMetadata dataPropertyUpdate(int id) {
+        EntityMetadata update = new EntityMetadata().put(this.dataProperties.get(id));
+        if (id == DATA_FLAGS_EXTENDED || id == DATA_ALWAYS_SHOW_NAMETAG) {
+            update.put(this.dataProperties.get(DATA_FLAGS));
+        }
+        // LAYING_DOWN shares the first word with the base flags on older clients.
+        if (id != DATA_FLAGS_EXTENDED && update.exists(DATA_FLAGS) && getGenericFlag(DATA_FLAG_LAYING_DOWN)) {
+            update.put(this.dataProperties.get(DATA_FLAGS_EXTENDED));
+        }
+        return update;
     }
 
     protected boolean removeDataProperty(int id) {
@@ -3607,10 +3614,9 @@ public abstract class Entity extends Location implements Metadatable {
         if (!Objects.equals(data, this.dataProperties.get(data.getId()))) {
             this.dataProperties.put(data);
             if (this instanceof Player player) {
-                EntityMetadata d = new EntityMetadata().put(this.dataProperties.get(data.getId()));
                 SetEntityDataPacket pk = new SetEntityDataPacket();
                 pk.eid = this.id;
-                pk.metadata = d == null ? this.dataProperties.clone() : d;
+                pk.metadata = dataPropertyUpdate(data.getId());
                 player.dataPacket(pk);
             }
             return true;
@@ -3685,17 +3691,8 @@ public abstract class Entity extends Location implements Metadatable {
                 flags ^= 1 << id;
                 this.setDataProperty(new ByteEntityData(propertyId, flags), send);
             } else {
-                LongEntityData longEntityData = (LongEntityData)this.dataProperties.getOrDefault(propertyId, new LongEntityData(propertyId, 0L));
-                long flags = longEntityData.getData() ^ 1L << id;
-                LongEntityData newLongEntityData = new LongEntityData(propertyId, flags);
-                if (propertyId == DATA_FLAGS) {
-                    newLongEntityData.dataVersions = EntityMetadata.convertFlagsToDataVersions(flags);
-                } else if (propertyId == DATA_FLAGS_EXTENDED) {
-                    int id2 = id > 46 ? id - 1 : id;
-                    flags = longEntityData.dataVersions != null && longEntityData.dataVersions.length == 1 ? longEntityData.dataVersions[0] : 0L;
-                    newLongEntityData.dataVersions = new long[]{flags ^ 1L << id2};
-                }
-                this.setDataProperty(newLongEntityData, send);
+                long flags = this.dataProperties.getLong(propertyId) ^ (1L << id);
+                this.setDataProperty(new LongEntityData(propertyId, flags), send);
             }
         }
     }
@@ -3707,23 +3704,14 @@ public abstract class Entity extends Location implements Metadatable {
                 flags ^= 1 << id;
                 this.setDataPropertyAndSendOnlyToSelf(new ByteEntityData(propertyId, flags));
             } else {
-                LongEntityData longEntityData = (LongEntityData)this.dataProperties.getOrDefault(propertyId, new LongEntityData(propertyId, 0L));
-                long flags = longEntityData.getData() ^ 1L << id;
-                LongEntityData newLongEntityData = new LongEntityData(propertyId, flags);
-                if (propertyId == DATA_FLAGS) {
-                    newLongEntityData.dataVersions = EntityMetadata.convertFlagsToDataVersions(flags);
-                } else if (propertyId == DATA_FLAGS_EXTENDED) {
-                    int id2 = id > 46 ? id - 1 : id;
-                    flags = longEntityData.dataVersions != null && longEntityData.dataVersions.length == 1 ? longEntityData.dataVersions[0] : 0L;
-                    newLongEntityData.dataVersions = new long[]{flags ^ 1L << id2};
-                }
-                this.setDataPropertyAndSendOnlyToSelf(newLongEntityData);
+                long flags = this.dataProperties.getLong(propertyId) ^ (1L << id);
+                this.setDataPropertyAndSendOnlyToSelf(new LongEntityData(propertyId, flags));
             }
         }
     }
 
     public boolean getDataFlag(int propertyId, int id) {
-        return (((propertyId == EntityHuman.DATA_PLAYER_FLAGS ? this.getDataPropertyByte(propertyId) & 0xff : this.getDataPropertyLong(propertyId))) & (1L << id)) > 0;
+        return (((propertyId == EntityHuman.DATA_PLAYER_FLAGS ? this.getDataPropertyByte(propertyId) & 0xff : this.getDataPropertyLong(propertyId))) & (1L << id)) != 0;
     }
 
     public void setGenericFlag(int propertyId, boolean value) {
