@@ -2,6 +2,7 @@ package cn.nukkit.level;
 
 import cn.nukkit.GameVersion;
 import cn.nukkit.MockServer;
+import cn.nukkit.block.BlockID;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunkSection;
 import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.utils.BinaryStream;
@@ -168,5 +169,22 @@ class SubChunkVersionTest {
 
         assertTrue((Boolean) match.invoke(null, GameVersion.V1_2_0, GameVersion.V1_2_10));
         assertFalse((Boolean) match.invoke(null, GameVersion.V1_2_0, GameVersion.V1_2_13));
+    }
+
+    @Test
+    void campfireMetadataFallsBackToDefaultOnlyOn110() {
+        for (int meta = 0; meta < 8; meta++) {
+            assertEquals(3091,
+                    GlobalBlockPalette.getOrCreateRuntimeId(GameVersion.V1_10_0, BlockID.CAMPFIRE_BLOCK, meta),
+                    "1.10 campfire meta " + meta);
+            assertEquals(3091,
+                    GlobalBlockPalette.getOrCreateRuntimeId(GameVersion.V1_10_0,
+                            (BlockID.CAMPFIRE_BLOCK << 4) | meta),
+                    "1.10 campfire full id " + meta);
+        }
+
+        assertEquals(3121,
+                GlobalBlockPalette.getOrCreateRuntimeId(GameVersion.V1_11_0, BlockID.CAMPFIRE_BLOCK, 3),
+                "1.11 campfire must keep its direction state");
     }
 }

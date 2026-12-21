@@ -3,6 +3,7 @@ package cn.nukkit.utils;
 import cn.nukkit.GameVersion;
 import cn.nukkit.Server;
 import cn.nukkit.block.Block;
+import cn.nukkit.block.BlockID;
 import cn.nukkit.entity.Attribute;
 import cn.nukkit.entity.data.Skin;
 import cn.nukkit.item.*;
@@ -950,6 +951,9 @@ public class BinaryStream {
         String stringId = null;
         if (protocolId < ProtocolInfo.v1_16_100) {
             id = runtimeId;
+            if (protocolId < ProtocolInfo.v1_11_0 && id == 255 - BlockID.CAMPFIRE_BLOCK) {
+                id = Item.CAMPFIRE;
+            }
         } else {
             RuntimeItemMapping mapping = RuntimeItems.getMapping(gameVersion);
             stringId = getRegisteredStringItemIdentifier(mapping, runtimeId);
@@ -1120,7 +1124,7 @@ public class BinaryStream {
             item.setNamedTag(namedTag);
         }
 
-        if (item.getId() == ItemID.SHIELD && protocolId >= ProtocolInfo.v1_11_0) {
+        if (item.getId() == ItemID.SHIELD && protocolId >= ProtocolInfo.v1_10_0) {
             this.getVarLong();
         }
 
@@ -1429,6 +1433,10 @@ public class BinaryStream {
         int runtimeId = item.getId();
         boolean isStringItem = item instanceof StringItem;
 
+        if (protocolId < ProtocolInfo.v1_11_0 && runtimeId == Item.CAMPFIRE) {
+            runtimeId = 255 - BlockID.CAMPFIRE_BLOCK;
+        }
+
         // Multiversion: Replace unsupported items
         boolean saveOriginalID = false;
         if (!crafting) {
@@ -1539,7 +1547,7 @@ public class BinaryStream {
             this.putLShort(0);
             this.putVarInt(0);
             this.putVarInt(0);
-            if (item.getId() == ItemID.SHIELD && protocolId >= ProtocolInfo.v1_11_0) {
+            if (item.getId() == ItemID.SHIELD && protocolId >= ProtocolInfo.v1_10_0) {
                 this.putVarLong(0);
             }
             return;
@@ -1621,7 +1629,7 @@ public class BinaryStream {
             this.putString(block);
         }
 
-        if (item.getId() == ItemID.SHIELD && protocolId >= ProtocolInfo.v1_11_0) {
+        if (item.getId() == ItemID.SHIELD && protocolId >= ProtocolInfo.v1_10_0) {
             this.putVarLong(0); //"blocking tick" (ffs mojang)
         }
     }

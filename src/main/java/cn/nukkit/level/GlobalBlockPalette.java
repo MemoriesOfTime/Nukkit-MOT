@@ -459,6 +459,10 @@ public class GlobalBlockPalette {
             return palette.getRuntimeId(id, meta);
         }
 
+        if (protocol == ProtocolInfo.v1_10_0 && id == BlockID.CAMPFIRE_BLOCK) {
+            meta = 0;
+        }
+
         if (protocol < 223) throw new IllegalArgumentException("Tried to get block runtime id for unsupported protocol version: " + protocol);
         // 连接/角落位 meta 可达 0xFF，超出 4/6 位 meta 字段；先按字段宽掩码，防止高位溢出污染 id 位
         // Meta carrying connection/corner bits can reach 0xFF, beyond the 4/6-bit field; mask to the
@@ -610,6 +614,9 @@ public class GlobalBlockPalette {
                 if (runtimeId == -1) runtimeId = legacyToRuntimeId332.get(BlockID.INFO_UPDATE << 4);
                 return runtimeId;
             case 340:
+                if ((legacyId >> 4) == BlockID.CAMPFIRE_BLOCK) {
+                    legacyId = BlockID.CAMPFIRE_BLOCK << 4;
+                }
                 runtimeId = legacyToRuntimeId340.get(legacyId);
                 if (runtimeId == -1) runtimeId = maskedLegacyLookup(legacyToRuntimeId340, legacyId >> 4, legacyId & 15, 4);
                 if (runtimeId == -1) runtimeId = legacyToRuntimeId340.get(BlockID.INFO_UPDATE << 4);
