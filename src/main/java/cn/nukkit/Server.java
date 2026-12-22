@@ -4148,6 +4148,12 @@ public class Server {
         return instance;
     }
 
+    static Server setInstanceForTesting(Server server) {
+        Server previous = instance;
+        instance = server;
+        return previous;
+    }
+
     /**
      * Get the mob spawner task
      *

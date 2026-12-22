@@ -4037,6 +4037,14 @@ public class Level implements ChunkManager, Metadatable {
         entityNearbyCacheDirty.put(chunkKey, true);
     }
 
+    void invalidateNearbyEntitiesCacheForTesting(long entityId) {
+        this.nearbyEntitiesCache.invalidate(entityId);
+    }
+
+    Entity[] getCachedNearbyEntitiesForTesting(long entityId) {
+        return this.nearbyEntitiesCache.getIfPresent(entityId);
+    }
+
     /**
      * 检查世界中是否有已登记的可骑乘实体，不检查存活状态或距离。
      * <p>
