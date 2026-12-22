@@ -173,6 +173,11 @@ public abstract class EntityLiving extends Entity implements EntityDamageable {
                     damager = ((EntityDamageByChildEntityEvent) source).getChild();
                 }
 
+                if (damager instanceof Player attacker && source.getCause() == DamageCause.ENTITY_ATTACK
+                        && attacker.getFoodData() != null) {
+                    attacker.getFoodData().addBedrockExhaustion(0.1);
+                }
+
                 if (damager.isOnFire() && !(damager instanceof Player)) {
                     this.setOnFire(this.server.getDifficulty() << 1);
                 }

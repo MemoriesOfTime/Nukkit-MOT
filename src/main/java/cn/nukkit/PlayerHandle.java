@@ -1,5 +1,6 @@
 package cn.nukkit;
 
+import cn.nukkit.event.player.PlayerJumpEvent;
 import cn.nukkit.form.window.FormWindow;
 import cn.nukkit.form.window.FormWindowDialog;
 import cn.nukkit.inventory.Inventory;
@@ -12,6 +13,7 @@ import cn.nukkit.level.Position;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.network.SourceInterface;
 import cn.nukkit.network.protocol.PlayerFogPacket;
+import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.network.session.NetworkPlayerSession;
 import cn.nukkit.network.session.login.NetworkSessionState;
 import cn.nukkit.resourcepacks.ResourcePack;
@@ -342,6 +344,13 @@ public final class PlayerHandle {
 
     public void setNewPosition(Vector3 newPosition) {
         player.newPosition = newPosition;
+    }
+
+    public void handleLegacyJump() {
+        player.pendingJumpTick = player.getServer().getTick();
+        if (getProtocol() >= ProtocolInfo.v1_2_0) {
+            player.getServer().getPluginManager().callEvent(new PlayerJumpEvent(player));
+        }
     }
 
     public int getChunkRadius() {
