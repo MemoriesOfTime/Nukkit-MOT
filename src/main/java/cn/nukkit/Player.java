@@ -428,6 +428,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     public final Map<UUID, String> confirmedSkins = new ConcurrentHashMap<>();
 
     protected Vector3 newPosition = null;
+    int pendingJumpTick = -1;
 
     protected int chunkRadius;
     protected int viewDistance;
@@ -2025,7 +2026,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             }
 
             this.setHealth(this.getMaxHealth());
-            this.foodData.setLevel(20, 20);
+            this.getFoodData().resetOnRespawn();
             this.sendData(this);
         } else {
             this.setPosition(respawnPosition);
@@ -3362,7 +3363,35 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         return new Location(pos.x, pos.y + lift, pos.z, pos.yaw, pos.pitch, pos.headYaw, pos.level);
     }
 
+    private boolean hasFootSupport() {
+        // 摔落检测向下容忍 0.75 格，会把起跳和落地前的空中位移算成地面疾跑。
+        // The 0.75-block fall tolerance includes airborne movement on takeoff and before landing.
+        AxisAlignedBB feet = this.boundingBox.clone();
+        feet.setMaxY(this.y + 1.0E-4);
+        feet.setMinY(this.y - 1.0E-4);
+        return CollisionHelper.hasExposedBlockSupport(this.level, this, feet);
+    }
+
+    private void exhaustMovement(double horizontalSquared, double dy, boolean jumped) {
+        PlayerFood food = this.getFoodData();
+        if (food == null || !this.isFoodEnabled() || this.isGliding() || this.teleportPosition != null
+                || (this.adventureSettings != null && this.adventureSettings.get(Type.FLYING))) {
+            return;
+        }
+        if (this.isInsideOfWater()) {
+            food.addBedrockExhaustion(0.01 * Math.sqrt(horizontalSquared + dy * dy));
+        } else if (jumped) {
+            food.addBedrockExhaustion(this.isSprinting() ? 0.2 : 0.05);
+        } else if (this.isSprinting() && this.onGround && (dy == 0 || this.hasFootSupport())) {
+            food.addBedrockExhaustion(0.1 * Math.sqrt(horizontalSquared));
+        }
+    }
+
     protected void handleMovement(Vector3 clientPos, int tickDiff) {
+        // 旧版跳跃动作和坐标分包发送，可能跨过一次服务端更新。
+        // Legacy jump actions and positions can arrive one server tick apart.
+        boolean jumpInput = this.pendingJumpTick != -1 && this.server.getTick() - this.pendingJumpTick <= 1;
+        this.pendingJumpTick = -1;
         if (!this.isAlive() || !this.spawned || this.teleportPosition != null || this.isSleeping()) {
             return;
         }
@@ -3414,6 +3443,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         double dx = clientPos.x - this.x;
         double dy = clientPos.y - this.y;
         double dz = clientPos.z - this.z;
+        boolean jumped = jumpInput && dy > 1.0E-4 && this.hasFootSupport();
 
         // fastMove collision resolution + speed check on server correction amount (EC pattern)
         boolean blocked = false;
@@ -3617,26 +3647,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             this.speedSampleTicks = Math.max(1, tickDiff);
 
             if (this.riding == null && this.inventory != null) {
-                if (this.isFoodEnabled() && distanceSquared >= 0.05 && this.getServer().getDifficulty() > 0) {
-                    double jump = 0;
-                    double distance = Math.sqrt(distanceSquared);
-                    double swimming = this.isInsideOfWater() ? 0.01 * distance : 0;
-                    if (this.isSprinting()) {
-                        if (this.inAirTicks == 3 && swimming == 0) {
-                            jump = 0.2;
-                        }
-                        this.getFoodData().updateFoodExpLevel(0.1 * (swimming != 0 ? 0 : distance) + jump + swimming);
-                    } else if (this.isSneaking() && this.inAirTicks == 3) {
-                        jump = 0.05;
-                        this.getFoodData().updateFoodExpLevel(jump);
-                    } else {
-                        if (this.inAirTicks == 3 && swimming == 0) {
-                            jump = 0.05;
-                        }
-                        this.getFoodData().updateFoodExpLevel(jump + swimming);
-                    }
-                }
-
+                this.exhaustMovement(dx * dx + dz * dz, dy, jumped);
                 this.handleEnchantmentInMove();
             }
 
@@ -3732,6 +3743,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     protected void resetClientMovement() {
         this.newPosition = null;
+        this.pendingJumpTick = -1;
         this.movementBlockedSinceTick = -1;
     }
 
@@ -3816,9 +3828,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     public void sendAttributes() {
         UpdateAttributesPacket pk = new UpdateAttributesPacket();
         pk.entityId = this.getId();
+        PlayerFood food = this.getFoodData();
         pk.entries = new Attribute[]{
                 Attribute.getAttribute(Attribute.MAX_HEALTH).setMaxValue(this.getMaxHealth()).setValue(health > 0 ? (health < getMaxHealth() ? health : getMaxHealth()) : 0),
-                Attribute.getAttribute(Attribute.MAX_HUNGER).setValue(this.foodData.getLevel()).setDefaultValue(this.foodData.getMaxLevel()),
+                Attribute.getAttribute(Attribute.MAX_HUNGER).setValue(food.getLevel()).setDefaultValue(food.getMaxLevel()),
                 Attribute.getAttribute(Attribute.MOVEMENT_SPEED).setValue(this.speedToSend).setDefaultValue(this.getMovementSpeed()),
                 this.knockBackResistanceAttributeEntry(),
                 Attribute.getAttribute(Attribute.EXPERIENCE_LEVEL).setValue(this.expLevel),
@@ -3933,6 +3946,13 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 this.spawnToAll();
             }
 
+            // 先结算上一刻的移动消耗，效果到期前也必须计入最后一刻。
+            // Settle the previous movement and count the last tick of effects before they expire.
+            PlayerFood food = this.getFoodData();
+            if (food != null) {
+                food.update(tickDiff);
+            }
+
             if (this.newPosition != null) {
                 this.handleMovement(this.newPosition, tickDiff);
                 this.newPosition = null;
@@ -3955,14 +3975,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
             this.entityBaseTick(tickDiff);
 
-            if (this.getServer().getDifficulty() == 0 && this.level.getGameRules().getBoolean(GameRule.NATURAL_REGENERATION)) {
-                if (this.getHealth() < this.getMaxHealth() && this.age % 20 == 0) {
-                    this.heal(1);
-                }
-
-                if (this.foodData.getLevel() < 20 && this.age % 10 == 0) {
-                    this.foodData.addFoodLevel(1, 0);
-                }
+            if (this.getServer().getDifficulty() == 0 && this.level.getGameRules().getBoolean(GameRule.NATURAL_REGENERATION)
+                    && this.getHealth() < this.getMaxHealth() && this.age % 20 == 0) {
+                this.heal(1);
             }
 
             if (this.isOnFire() && this.lastUpdate % 10 == 0) {
@@ -4018,10 +4033,6 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                     } else {
                         ++this.inAirTicks;
                     }
-                }
-
-                if (this.foodData != null) {
-                    this.foodData.update(tickDiff);
                 }
 
                 this.updateElytraDurability();
@@ -4921,15 +4932,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
         super.init(this.level.getChunk((int) posList.get(0).data >> 4, (int) posList.get(2).data >> 4, true), nbt);
 
-        if (!this.namedTag.contains("foodLevel")) {
-            this.namedTag.putInt("foodLevel", 20);
-        }
-
-        if (!this.namedTag.contains("foodSaturationLevel")) {
-            this.namedTag.putFloat("foodSaturationLevel", 20);
-        }
-
-        this.foodData = new PlayerFood(this, this.namedTag.getInt("foodLevel"), this.namedTag.getFloat("foodSaturationLevel"));
+        this.foodData = new PlayerFood(this, this.namedTag);
 
         // Restore warden warning state (per-player, persists across reconnect/restart)
         this.wardenWarningData.warningLevel = this.namedTag.getInt("wardenWarningLevel");
@@ -5678,7 +5681,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
                 if (authPacket.getInputData().contains(AuthInputAction.START_SPRINTING)) {
                     PlayerToggleSprintEvent playerToggleSprintEvent = new PlayerToggleSprintEvent(this, true);
-                    if ((this.foodData.getLevel() <= 6 && this.isFoodEnabled()) ||
+                    if ((this.getFoodData().getLevel() <= 6 && this.isFoodEnabled()) ||
                             this.riding != null || this.sleeping != null || this.hasEffect(Effect.BLINDNESS) ||
                             (this.isSneaking() && !authPacket.getInputData().contains(AuthInputAction.STOP_SNEAKING))) {
                         playerToggleSprintEvent.setCancelled(true);
@@ -5961,6 +5964,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                     this.setRotation(yaw, pitch, headYaw);
                     if (!ignoreCoordinateMove) {
                         this.newPosition = clientPosition;
+                        if (authPacket.getInputData().contains(AuthInputAction.START_JUMPING)
+                                || authPacket.getInputData().contains(AuthInputAction.JUMPING)) {
+                            this.pendingJumpTick = this.server.getTick();
+                        }
                     }
                     this.forceMovement = null;
                     this.handleAuthInputHoldToUse(authPacket);
@@ -6011,7 +6018,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                             //}
                             break;
                         }
-                        this.server.getPluginManager().callEvent(new PlayerJumpEvent(this));
+                        this.playerHandle.handleLegacyJump();
                         break packetswitch;
                     case PlayerActionPacket.ACTION_START_SPRINT:
                         if (this.isMovementServerAuthoritative() || this.isLockMovementInput()) break;
@@ -7136,7 +7143,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                             if (this.canInteract(blockVector.add(0.5, 0.5, 0.5), this.isCreative() ? 13 : 7)
                                     && (i = this.level.useBreakOn(blockVector.asVector3(), face, i, this, true)) != null) {
                                 if (this.isSurvival() || this.isAdventure()) {
-                                    this.foodData.updateFoodExpLevel(0.005);
+                                    this.getFoodData().addBedrockExhaustion(0.005);
                                     if (!i.equals(oldItem) || i.getCount() != oldItem.getCount()) {
                                         if (oldItem.getId() == i.getId() || i.getId() == 0) {
                                             inventory.setItemInHand(i);
@@ -7733,8 +7740,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 if (this.sendRefusedBlockLayers(breakLevel, blockPos.asVector3())) {
                     this.resendRefusedBlockActors(breakLevel, blockPos.asVector3());
                 }
-            } else if (this.isSurvival()) {
-                this.getFoodData().updateFoodExpLevel(0.005);
+            } else if (this.isSurvival() || this.isAdventure()) {
+                this.getFoodData().addBedrockExhaustion(0.005);
                 if (handItem.equals(clone) && handItem.getCount() == clone.getCount()) {
                     return;
                 }
@@ -8532,8 +8539,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             this.namedTag.putInt("EXP", this.exp);
             this.namedTag.putInt("expLevel", this.expLevel);
 
-            this.namedTag.putInt("foodLevel", this.foodData.getLevel());
-            this.namedTag.putFloat("foodSaturationLevel", this.foodData.getFoodSaturationLevel());
+            this.getFoodData().save(this.namedTag);
 
             this.namedTag.putInt("TimeSinceRest", this.timeSinceRest);
 
@@ -8880,7 +8886,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
         this.removeAllEffects(EntityPotionEffectEvent.Cause.DEATH);
         this.setHealth(this.getMaxHealth());
-        this.foodData.setLevel(20, 20);
+        this.getFoodData().resetOnRespawn();
 
         this.sendData(this);
 
@@ -9083,12 +9089,6 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
         if (super.attack(source)) {
             if (this.getLastDamageCause() == source && this.spawned) {
-                if (source instanceof EntityDamageByEntityEvent) {
-                    Entity damager = ((EntityDamageByEntityEvent) source).getDamager();
-                    if (damager instanceof Player) {
-                        ((Player) damager).foodData.updateFoodExpLevel(0.1);
-                    }
-                }
                 EntityEventPacket pk = new EntityEventPacket();
                 pk.eid = this.id;
                 pk.event = EntityEventPacket.HURT_ANIMATION;
@@ -9202,6 +9202,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             Server.broadcastPacket(targets, pk);
         } else {
             this.newPosition = null;
+            this.pendingJumpTick = -1;
 
             this.dataPacket(pk);
         }
@@ -11333,7 +11334,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         }
         if (this.needSendFoodLevel) {
             this.needSendFoodLevel = false;
-            this.foodData.sendFoodLevel();
+            this.getFoodData().sendFoodLevel();
         }
         if (this.needSendInventory && this.spawned) {
             this.needSendInventory = false;
@@ -11357,7 +11358,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
      * @return can eat
      */
     public boolean canEat(boolean update) {
-        if (this.foodData.getLevel() < this.foodData.getMaxLevel() || this.isCreative() || this.server.getDifficulty() == 0) {
+        PlayerFood food = this.getFoodData();
+        if (food.getLevel() < food.getMaxLevel() || this.isCreative() || this.server.getDifficulty() == 0) {
             return true;
         }
         if (update) {

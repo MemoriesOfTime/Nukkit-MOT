@@ -382,7 +382,7 @@ public abstract class ItemSpear extends StringItemToolBase {
         player.setMotion(player.getMotion().add(direction));
         player.getLevel().addSound(player, Sound.ITEM_SPEAR_LUNGE);
         if (player.isSurvival() || player.isAdventure()) {
-            player.getFoodData().updateFoodExpLevel(BASE_LUNGE_EXHAUSTION * lungeLevel);
+            player.getFoodData().addBedrockExhaustion(BASE_LUNGE_EXHAUSTION * lungeLevel);
         }
     }
 
