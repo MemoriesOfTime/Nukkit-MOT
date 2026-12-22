@@ -3,6 +3,7 @@ package cn.nukkit.entity;
 import cn.nukkit.AdventureSettings;
 import cn.nukkit.MockServer;
 import cn.nukkit.Player;
+import cn.nukkit.PlayerFood;
 import cn.nukkit.block.Block;
 import cn.nukkit.entity.mob.*;
 import cn.nukkit.entity.passive.EntityHorse;
@@ -364,6 +365,29 @@ public class ArmorDamageReductionTest {
         float afterEpf = afterArmor * (1f - Math.min(16, 20) / 25f);
         assertEquals(1.08f, afterEpf, 0.05f,
                 "Diamond + Prot IV vs 10 dmg: expected ~1.08 final, got " + afterEpf);
+    }
+
+    @Test
+    void onlyAcceptedMeleeHitsOnLivingTargetsExhaustTheAttacker() {
+        Level level = newMockLevel();
+        FullChunk chunk = newMockChunk(level);
+        Player attacker = newCriticalDamager(level, chunk);
+        PlayerFood food = Mockito.spy(new PlayerFood(attacker, 20, 0));
+        Mockito.when(attacker.getFoodData()).thenReturn(food);
+        TestLiving target = new TestLiving(chunk, baseNbt());
+        EntityDamageByEntityEvent cancelled = new EntityDamageByEntityEvent(attacker, target,
+                EntityDamageEvent.DamageCause.ENTITY_ATTACK, 2);
+        cancelled.setCancelled();
+        assertFalse(target.attack(cancelled));
+        assertTrue(target.attack(new EntityDamageByEntityEvent(attacker, target,
+                EntityDamageEvent.DamageCause.PROJECTILE, 2)));
+        Mockito.verifyNoInteractions(food);
+
+        TestLiving other = new TestLiving(chunk, baseNbt());
+        assertTrue(other.attack(new EntityDamageByEntityEvent(attacker, other,
+                EntityDamageEvent.DamageCause.ENTITY_ATTACK, 2)));
+        Mockito.verify(food).addBedrockExhaustion(0.1);
+        Mockito.verify(food).updateFoodExpLevel(0.1);
     }
 
     @Test
