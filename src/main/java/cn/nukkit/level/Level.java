@@ -2995,6 +2995,14 @@ public class Level implements ChunkManager, Metadatable {
         return this.setBlock(pos, 0, block, direct, update);
     }
 
+    /**
+     * Sets the block at the given position and invokes {@code accepted} immediately after the
+     * chunk state accepts the write, before callbacks and client notifications run.
+     */
+    public boolean setBlock(Vector3 pos, Block block, boolean direct, boolean update, Runnable accepted) {
+        return this.setBlock(pos.getFloorX(), pos.getFloorY(), pos.getFloorZ(), 0, block, direct, update, accepted);
+    }
+
     public boolean setBlock(Vector3 pos, BlockLayer layer, Block block, boolean direct, boolean update) {
         return this.setBlock(pos, layer.ordinal(), block, direct, update);
     }
@@ -3012,6 +3020,10 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     public boolean setBlock(int x, int y, int z, int layer, Block block, boolean direct, boolean update) {
+        return this.setBlock(x, y, z, layer, block, direct, update, null);
+    }
+
+    private boolean setBlock(int x, int y, int z, int layer, Block block, boolean direct, boolean update, Runnable accepted) {
         if (!isYInRange(y) || layer < 0 || layer > this.requireProvider().getMaximumLayer()) {
             return false;
         }
@@ -3020,6 +3032,9 @@ public class Level implements ChunkManager, Metadatable {
         blockPrevious = chunk.getAndSetBlock(x & 0xF, y, z & 0xF, layer, block);
         if (blockPrevious.getFullId() == block.getFullId()) {
             return false;
+        }
+        if (accepted != null) {
+            accepted.run();
         }
         block.x = x;
         block.y = y;
