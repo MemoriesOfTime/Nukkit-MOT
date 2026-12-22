@@ -111,8 +111,11 @@ public class BlockItemFrame extends BlockTransparentMeta implements Faceable, Bl
     @Override
     public boolean onActivate(Item item, Player player) {
         BlockEntity blockEntity = this.getLevel().getBlockEntity(this);
-        BlockEntityItemFrame itemFrame = (BlockEntityItemFrame) blockEntity;
-        if (itemFrame.getItem().getId() == Item.AIR) {
+        if (!(blockEntity instanceof BlockEntityItemFrame itemFrame)) {
+            return false;
+        }
+        Item frameItem = itemFrame.getItem();
+        if (frameItem == null || frameItem.getId() == Item.AIR) {
             Item itemToFrame = item.clone();
             ItemFrameUseEvent event = new ItemFrameUseEvent(player, this, itemFrame, itemToFrame, ItemFrameUseEvent.Action.PUT);
             this.getLevel().getServer().getPluginManager().callEvent(event);
@@ -180,16 +183,17 @@ public class BlockItemFrame extends BlockTransparentMeta implements Faceable, Bl
     @Override
     public Item[] getDrops(Item item) {
         BlockEntity blockEntity = this.getLevel().getBlockEntity(this);
-        BlockEntityItemFrame itemFrame = (BlockEntityItemFrame) blockEntity;
-        if (itemFrame != null && ThreadLocalRandom.current().nextFloat() <= itemFrame.getItemDropChance()) {
-            return new Item[]{
-                    toItem(), itemFrame.getItem().clone()
-            };
-        } else {
-            return new Item[]{
-                    toItem()
-            };
+        if (blockEntity instanceof BlockEntityItemFrame itemFrame && ThreadLocalRandom.current().nextFloat() <= itemFrame.getItemDropChance()) {
+            Item frameItem = itemFrame.getItem();
+            if (frameItem != null) {
+                return new Item[]{
+                        toItem(), frameItem.clone()
+                };
+            }
         }
+        return new Item[]{
+                toItem()
+        };
     }
 
     @Override
