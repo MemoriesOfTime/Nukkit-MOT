@@ -47,9 +47,11 @@ public class EntityWindCharge extends EntityProjectile {
 
     @Override
     public void onHit() {
-        for (Entity entity : level.getEntities()) {
-            if (entity instanceof EntityLiving entityLiving) {
-                if (entityLiving.distance(this) < getBurstRadius()) {
+        double radius = this.getBurstRadius();
+        if (radius > 0) {
+            double radiusSq = radius * radius;
+            for (Entity entity : this.level.getNearbyEntities(this.boundingBox.grow(radius, radius, radius), this)) {
+                if (entity instanceof EntityLiving entityLiving && entityLiving.distanceSquared(this) < radiusSq) {
                     this.knockBack(entityLiving);
                 }
             }
