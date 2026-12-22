@@ -38,6 +38,10 @@ public class RuntimeItems {
 
     private static Map<String, MappingEntry> mappingEntries = new HashMap<>();
 
+    static Map<String, MappingEntry> getMappingEntries() {
+        return mappingEntries;
+    }
+
     /**
      * 按锚点 GameVersion 懒构建的运行时物品映射，没有客户端连接过的协议不占常驻内存。
      * <p>
@@ -60,7 +64,9 @@ public class RuntimeItems {
             // on, and nothing ever rebuilds it. Fail loudly instead of poisoning the cache.
             throw new IllegalStateException("RuntimeItems are not initialized yet");
         }
-        return MAPPINGS.computeIfAbsent(anchor, gv -> new RuntimeItemMapping(mappingEntries, gv));
+        // Startup registers custom items before the final encode. A reader can still
+        // obtain a complete palette earlier through getItemPalette().
+        return MAPPINGS.computeIfAbsent(anchor, gv -> new RuntimeItemMapping(mappingEntries, gv, true));
     }
 
     /**
