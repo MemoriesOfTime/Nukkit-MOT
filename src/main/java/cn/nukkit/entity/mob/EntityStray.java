@@ -178,19 +178,19 @@ public class EntityStray extends EntityWalkingMob implements EntitySmite {
 
                 EntityProjectile projectile = ev.getProjectile();
                 if (ev.isCancelled()) {
-                    if (this.stayTime > 0 || this.distance(this.target) <= ((this.getWidth()) / 2 + 0.05) * nearbyDistanceMultiplier()) {
+                    if (projectile != null) {
                         projectile.close();
                     }
-                } else {
+                } else if (projectile != null) {
                     ProjectileLaunchEvent launch = new ProjectileLaunchEvent(projectile);
                     this.server.getPluginManager().callEvent(launch);
                     if (launch.isCancelled()) {
-                        if (this.stayTime > 0 || this.distance(this.target) <= ((this.getWidth()) / 2 + 0.05) * nearbyDistanceMultiplier()) {
-                            projectile.close();
-                        }
+                        projectile.close();
                     } else {
                         projectile.spawnToAll();
-                        ((EntityArrow) projectile).setPickupMode(EntityArrow.PICKUP_NONE);
+                        if (projectile instanceof EntityArrow shotArrow) {
+                            shotArrow.setPickupMode(EntityArrow.PICKUP_NONE);
+                        }
                         this.level.addLevelSoundEvent(this, LevelSoundEventPacket.SOUND_BOW);
                     }
                 }
