@@ -126,7 +126,7 @@ public class VersionedSimplePacketRegressionTest extends AbstractPacketRegressio
     // ==================== PositionTrackingDBClientRequestPacket ====================
 
     static Stream<Arguments> versionsFrom428to748() {
-        // PositionTrackingDB packets registered in CB Protocol from v428 to before they were removed
+        // PositionTrackingDB packets registered in CB Protocol since v428 and retained in later codecs
         return filteredVersionsRange(428, ProtocolInfo.v1_21_40);
     }
 
@@ -157,6 +157,9 @@ public class VersionedSimplePacketRegressionTest extends AbstractPacketRegressio
         nukkitPacket.gameVersion = cn.nukkit.GameVersion.byProtocol(protocolVersion, false);
         nukkitPacket.setAction(cn.nukkit.network.protocol.PositionTrackingDBServerBroadcastPacket.Action.UPDATE);
         nukkitPacket.setTrackingId(42);
+        nukkitPacket.setPosition(10, 64, -20);
+        nukkitPacket.setDimension(2);
+        nukkitPacket.setStatus(0);
         nukkitPacket.encode();
 
         var cbPacket = crossDecode(nukkitPacket,
@@ -164,6 +167,13 @@ public class VersionedSimplePacketRegressionTest extends AbstractPacketRegressio
 
         assertEquals(0, cbPacket.getAction().ordinal());
         assertEquals(42, cbPacket.getTrackingId());
+        var data = cbPacket.getTag();
+        assertNotNull(data);
+        assertEquals(1, data.getByte("version"));
+        assertEquals("0x0000002a", data.getString("id"));
+        assertEquals(java.util.List.of(10, 64, -20), data.getList("pos", org.cloudburstmc.nbt.NbtType.INT));
+        assertEquals(2, data.getInt("dim"));
+        assertEquals(0, data.getByte("status"));
     }
 
     // ==================== JigsawStructureDataPacket ====================

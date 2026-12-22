@@ -247,7 +247,7 @@ public class EmptyChunkSection implements ChunkSection {
                     .put(skyLight)
                     .array();
         }
-        return new byte[6145];
+        return new byte[4096 + 2048];
     }
 
     @Override
@@ -260,7 +260,7 @@ public class EmptyChunkSection implements ChunkSection {
             stream.putByte((byte) this.y);
             return;
         }
-        if (gameVersion.getProtocol() >= ProtocolInfo.v1_13_0) {
+        if (gameVersion.getProtocol() >= ProtocolInfo.v1_4_0) {
             // v8 空段：2 层（与 fresh section 的 hasLayer(1) 一致）V2 单条空气调色板、words 全零，
             // 修复旧实现写 6145 字节原始数组导致的格式不匹配
             // v8 empty sub-chunk: 2 layers (matching fresh sections' hasLayer(1)) with a V2
@@ -269,6 +269,14 @@ public class EmptyChunkSection implements ChunkSection {
             stream.putByte((byte) 2);
             PalettedBlockStorage palette = PalettedBlockStorage.createWithDefaultState(GlobalBlockPalette.getOrCreateRuntimeId(gameVersion, Block.AIR, 0));
             palette.writeTo(stream);
+            palette.writeTo(stream);
+            return;
+        }
+        if (gameVersion.getProtocol() >= ProtocolInfo.v1_2_13) {
+            // 1.2.13-1.3.x single-layer paletted subchunk (format 1).
+            stream.putByte((byte) 1);
+            PalettedBlockStorage palette = PalettedBlockStorage.createWithDefaultState(
+                    GlobalBlockPalette.getOrCreateRuntimeId(gameVersion, Block.AIR, 0));
             palette.writeTo(stream);
             return;
         }

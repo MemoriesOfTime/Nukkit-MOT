@@ -2,11 +2,17 @@ package cn.nukkit.level;
 
 import cn.nukkit.GameVersion;
 import cn.nukkit.MockServer;
+import cn.nukkit.block.BlockID;
+import cn.nukkit.level.format.anvil.Chunk;
+import cn.nukkit.level.format.generic.serializer.NetworkChunkSerializer;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunkSection;
 import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.utils.BinaryStream;
+import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -114,5 +120,66 @@ class SubChunkVersionTest {
             assertArrayEquals(expected.getBuffer(), actual.getBuffer(),
                     "empty v8 sub-chunk encoding mismatch on protocol " + protocol);
         }
+    }
+
+    @Test
+    void emptyLegacySectionDoesNotShiftTheFollowingSection() {
+        Chunk chunk = Chunk.getEmptyChunk(0, 0);
+        chunk.setBlock(0, 16, 0, BlockID.STONE, 0);
+        var versions = new ObjectOpenHashSet<>(List.of(GameVersion.V1_2_0, GameVersion.V1_2_10));
+        var encoded = new ObjectOpenHashSet<GameVersion>();
+        NetworkChunkSerializer.serialize(versions, chunk, result -> {
+            encoded.add(result.getGameVersion());
+            byte[] payload = result.getStream().getBuffer();
+            assertEquals(2, payload[0]);
+            assertEquals(0, payload[1]);
+            int nextSection = 2 + 4096 + 2048;
+            assertEquals(0, payload[nextSection]);
+            assertEquals(BlockID.STONE, payload[nextSection + 1]);
+        }, false, DimensionEnum.OVERWORLD.getDimensionData());
+        assertEquals(versions, encoded);
+    }
+
+    @Test
+    void levelDbSubChunkFormatBytesFollowThe123And14Boundaries() {
+        LevelDBChunkSection section = new LevelDBChunkSection(3, null, true);
+
+        BinaryStream v123 = new BinaryStream();
+        section.writeTo(GameVersion.byProtocol(ProtocolInfo.v1_2_13, false), v123, false);
+        assertEquals(1, v123.getBuffer()[0] & 0xFF, "1.2.13 sub-chunk must be format 1");
+
+        BinaryStream v14 = new BinaryStream();
+        section.writeTo(GameVersion.byProtocol(ProtocolInfo.v1_4_0, false), v14, false);
+        assertEquals(8, v14.getBuffer()[0] & 0xFF, "1.4.0 sub-chunk must be format 8");
+    }
+
+    @Test
+    void emptySubChunkFormatBytesFollowThe123And14Boundaries() {
+        var section = new cn.nukkit.level.format.generic.EmptyChunkSection(3);
+
+        BinaryStream v123 = new BinaryStream();
+        section.writeTo(GameVersion.byProtocol(ProtocolInfo.v1_2_13, false), v123, false);
+        assertEquals(1, v123.getBuffer()[0] & 0xFF, "empty 1.2.13 sub-chunk must be format 1");
+
+        BinaryStream v14 = new BinaryStream();
+        section.writeTo(GameVersion.byProtocol(ProtocolInfo.v1_4_0, false), v14, false);
+        assertEquals(8, v14.getBuffer()[0] & 0xFF, "empty 1.4.0 sub-chunk must be format 8");
+    }
+
+    @Test
+    void campfireMetadataFallsBackToDefaultOnlyOn110() {
+        for (int meta = 0; meta < 8; meta++) {
+            assertEquals(3091,
+                    GlobalBlockPalette.getOrCreateRuntimeId(GameVersion.V1_10_0, BlockID.CAMPFIRE_BLOCK, meta),
+                    "1.10 campfire meta " + meta);
+            assertEquals(3091,
+                    GlobalBlockPalette.getOrCreateRuntimeId(GameVersion.V1_10_0,
+                            (BlockID.CAMPFIRE_BLOCK << 4) | meta),
+                    "1.10 campfire full id " + meta);
+        }
+
+        assertEquals(3121,
+                GlobalBlockPalette.getOrCreateRuntimeId(GameVersion.V1_11_0, BlockID.CAMPFIRE_BLOCK, 3),
+                "1.11 campfire must keep its direction state");
     }
 }
