@@ -1612,6 +1612,14 @@ public final class VillagePieces {
 		}
 
 		@Override
+		boolean intersectsChunk(final BoundingBox chunk) {
+			// 临街火把伸到道路上方，不能把道路算进灯柱的碰撞范围。
+			// The torch overhangs the road, which must stay outside the post's collision box.
+			return super.intersectsChunk(chunk) || (!isZombieVillage
+					&& chunk.contains(getWorldX(1, -1), getWorldY(3), getWorldZ(1, -1)));
+		}
+
+		@Override
 		public boolean postProcess(final ChunkManager level, final NukkitRandom random, final BoundingBox boundingBox, final int chunkX, final int chunkZ) {
 			if (horizPos < 0) {
 				horizPos = getGroundHeight(level);

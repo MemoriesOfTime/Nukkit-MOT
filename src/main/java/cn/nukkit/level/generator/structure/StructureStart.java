@@ -41,7 +41,7 @@ public abstract class StructureStart {
 
     public void postProcess(final ChunkManager level, final NukkitRandom random, final BoundingBox boundingBox, final int chunkX, final int chunkZ) {
         synchronized (pieces) {
-            pieces.removeIf(piece -> piece.getBoundingBox().intersects(boundingBox) && !piece.postProcess(level, random, boundingBox, chunkX, chunkZ));
+            pieces.removeIf(piece -> piece.intersectsChunk(boundingBox) && !piece.postProcess(level, random, boundingBox, chunkX, chunkZ));
             calculateBoundingBox();
         }
     }
