@@ -1,10 +1,44 @@
 package cn.nukkit.math;
 
+import org.jetbrains.annotations.ApiStatus;
+
+import java.lang.ref.WeakReference;
+
 /**
  * auth||: MagicDroidX
  * Nukkit Project
  */
 public class SimpleAxisAlignedBB implements AxisAlignedBB {
+
+    // A stamp has no back-reference to the index, chunk or entity.
+    @ApiStatus.Internal
+    public static final class HorizontalStamp {
+        private final WeakReference<Thread> owner = new WeakReference<>(Thread.currentThread());
+        private volatile boolean valid = true;
+
+        public boolean valid() {
+            return valid;
+        }
+    }
+
+    private transient volatile HorizontalStamp horizontalStamp;
+
+    @ApiStatus.Internal
+    public final void watchHorizontalBounds(HorizontalStamp stamp) {
+        HorizontalStamp previous = horizontalStamp;
+        if (previous != null && previous != stamp) previous.valid = false;
+        horizontalStamp = stamp;
+    }
+
+    private void changedHorizontalBounds(double before, double after) {
+        HorizontalStamp current = horizontalStamp;
+        // A foreign setter may have read 'before' prior to a rebuild on the
+        // owner thread. Only the owner can prove that the mask still applies.
+        if (current != null && current.valid && (Math.floor(before) != Math.floor(after)
+                || !current.owner.refersTo(Thread.currentThread()))) {
+            current.valid = false;
+        }
+    }
 
     private double minX;
     private double minY;
@@ -43,7 +77,9 @@ public class SimpleAxisAlignedBB implements AxisAlignedBB {
 
     @Override
     public void setMinX(double minX) {
+        double before = this.minX;
         this.minX = minX;
+        changedHorizontalBounds(before, minX);
     }
 
     @Override
@@ -63,7 +99,9 @@ public class SimpleAxisAlignedBB implements AxisAlignedBB {
 
     @Override
     public void setMinZ(double minZ) {
+        double before = this.minZ;
         this.minZ = minZ;
+        changedHorizontalBounds(before, minZ);
     }
 
     @Override
@@ -73,7 +111,9 @@ public class SimpleAxisAlignedBB implements AxisAlignedBB {
 
     @Override
     public void setMaxX(double maxX) {
+        double before = this.maxX;
         this.maxX = maxX;
+        changedHorizontalBounds(before, maxX);
     }
 
     @Override
@@ -93,7 +133,9 @@ public class SimpleAxisAlignedBB implements AxisAlignedBB {
 
     @Override
     public void setMaxZ(double maxZ) {
+        double before = this.maxZ;
         this.maxZ = maxZ;
+        changedHorizontalBounds(before, maxZ);
     }
 
     @Override

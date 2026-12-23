@@ -3927,7 +3927,15 @@ public class Level implements ChunkManager, Metadatable {
             try {
                 for (int x = minX; x <= maxX; ++x) {
                     for (int z = minZ; z <= maxZ; ++z) {
-                        Iterator<Entity> entities = entityScanIterator(this.getChunkEntities(x, z, loadChunks));
+                        Map<Long, Entity> chunkEntities = this.getChunkEntities(x, z, loadChunks);
+                        if (index < ENTITY_BUFFER.length) {
+                            int count = BaseFullChunk.collectDenseNearby(chunkEntities, bb, entity, ENTITY_BUFFER, index);
+                            if (count >= 0) {
+                                index = count;
+                                continue;
+                            }
+                        }
+                        Iterator<Entity> entities = entityScanIterator(chunkEntities);
                         while (entities.hasNext()) {
                             Entity ent = entities.next();
                             if (ent != entity && ent.boundingBox.intersectsWith(bb)) {
