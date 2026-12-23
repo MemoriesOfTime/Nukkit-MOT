@@ -29,15 +29,7 @@ public class ServerboundDataStorePacket extends DataPacket {
         if (this.protocol >= ProtocolInfo.v1_26_70) {
             String variableName = requireKey(this.getString(MAX_VARIABLE_NAME_CHARS), "Variable Name");
             update.setVariableName(variableName);
-            // 还原旧字段供 DDUI 解析：store[:property][/path]
-            // Restore the legacy fields for DDUI resolution: store[:property][/path]
-            int colon = variableName.indexOf(':');
-            String store = colon < 0 ? variableName : variableName.substring(0, colon);
-            String remainder = colon < 0 ? "" : variableName.substring(colon + 1);
-            int slash = remainder.indexOf('/');
-            update.setDataStoreName(store);
-            update.setProperty(slash < 0 ? remainder : remainder.substring(0, slash));
-            update.setPath(slash < 0 ? "" : remainder.substring(slash + 1));
+            applyVariableName(update, variableName);
         } else {
             update.setDataStoreName(requireKey(this.getString(MAX_KEY_CHARS), "Data Store Name"));
             update.setProperty(requireKey(this.getString(MAX_KEY_CHARS), "Property"));
@@ -92,6 +84,17 @@ public class ServerboundDataStorePacket extends DataPacket {
 
     public void setUpdate(DataStoreUpdate update) {
         this.update = update;
+    }
+
+    private static void applyVariableName(DataStoreUpdate update, String variableName) {
+        int firstDot = variableName.indexOf('.');
+        int secondDot = firstDot < 0 ? -1 : variableName.indexOf('.', firstDot + 1);
+        String store = firstDot < 0 ? variableName : variableName.substring(0, firstDot);
+        String property = firstDot < 0 ? "" : variableName.substring(
+                firstDot + 1, secondDot < 0 ? variableName.length() : secondDot);
+        update.setDataStoreName(store);
+        update.setProperty(property);
+        update.setPath(secondDot < 0 ? "" : variableName.substring(secondDot + 1));
     }
 
     private static String requireKey(String key, String field) {

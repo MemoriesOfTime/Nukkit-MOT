@@ -38,6 +38,9 @@ public class ServerboundDataStoreProcessor extends DataPacketProcessor<Serverbou
             if (property == null) return;
             if (!property.isClientWritable()) return;
 
+            if (player.protocol >= ProtocolInfo.v1_26_70) {
+                screen.recordClientUpdateCount(update.getVariableName(), update.getPropertyUpdateCount());
+            }
             Object data = update.getData();
             if (property instanceof LongProperty) {
                 if (data instanceof Number) {

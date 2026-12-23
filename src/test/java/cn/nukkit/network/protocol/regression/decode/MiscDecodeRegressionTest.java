@@ -2092,7 +2092,7 @@ public class MiscDecodeRegressionTest extends AbstractPacketRegressionTest {
         var cb = new org.cloudburstmc.protocol.bedrock.packet.ServerboundDataStorePacket();
         boolean v2259 = protocol >= ProtocolInfo.v1_26_70;
         if (v2259) {
-            cb.getUpdate().setDataStoreName("screen_state:search/filters.keyword");
+            cb.getUpdate().setDataStoreName("screen_state.search.filters.keyword");
         } else {
             cb.getUpdate().setDataStoreName("screen_state");
             cb.getUpdate().setProperty("search");

@@ -3,6 +3,8 @@ package cn.nukkit.ddui;
 import cn.nukkit.Player;
 import cn.nukkit.ddui.properties.DataDrivenProperty;
 import cn.nukkit.network.protocol.ClientboundDataStorePacket;
+import cn.nukkit.network.protocol.ProtocolInfo;
+import cn.nukkit.network.protocol.types.datastore.DataStoreChange;
 import cn.nukkit.network.protocol.types.datastore.DataStoreUpdate;
 import lombok.Getter;
 
@@ -77,18 +79,30 @@ public class Observable<T> {
             Object actualValue = element.getValue();
 
             for (Player viewer : screen.getAllViewers()) {
-                DataStoreUpdate update = new DataStoreUpdate();
-                update.setDataStoreName(screen.getIdentifier().split(":")[0]);
-                update.setProperty(screen.getClientProperty(viewer));
-                update.setPath(element.getPath());
-                update.setType(element.getType());
-                update.setData(actualValue);
-                update.setPropertyUpdateCount(1);
-                update.setPathUpdateCount(1);
+                if (viewer.protocol >= ProtocolInfo.v1_26_70) {
+                    String variableName = screen.variableName(viewer, element.getPath());
+                    if (variableName == null) continue;
+                    DataStoreChange change = new DataStoreChange();
+                    change.setVariableName(variableName);
+                    change.setUpdateCount(screen.nextUpdateCount(variableName));
+                    change.setNewValue(actualValue);
+                    ClientboundDataStorePacket packet = new ClientboundDataStorePacket();
+                    packet.setUpdates(List.of(change));
+                    viewer.dataPacket(packet);
+                } else {
+                    DataStoreUpdate update = new DataStoreUpdate();
+                    update.setDataStoreName(screen.getIdentifier().split(":")[0]);
+                    update.setProperty(screen.getClientProperty(viewer));
+                    update.setPath(element.getPath());
+                    update.setType(element.getType());
+                    update.setData(actualValue);
+                    update.setPropertyUpdateCount(1);
+                    update.setPathUpdateCount(1);
 
-                ClientboundDataStorePacket cbDataStore = new ClientboundDataStorePacket();
-                cbDataStore.setUpdates(List.of(update));
-                viewer.dataPacket(cbDataStore);
+                    ClientboundDataStorePacket cbDataStore = new ClientboundDataStorePacket();
+                    cbDataStore.setUpdates(List.of(update));
+                    viewer.dataPacket(cbDataStore);
+                }
             }
         }
     }
