@@ -880,9 +880,17 @@ public class LevelDBChunk extends BaseChunk {
             super.recalculateHeightMap();
             return;
         }
-        LevelProvider providerTemp = this.getProvider();
-        int minY = providerTemp == null ? 0 : providerTemp.getMinBlockY();
-        int maxY = providerTemp == null ? 255 : providerTemp.getMaxBlockY();
+        int minY = 0;
+        int maxY = 255;
+        LevelProvider providerTemp = this.provider;
+        if (providerTemp != null) {
+            Level levelTemp = providerTemp.getLevel();
+            if (levelTemp != null) {
+                minY = levelTemp.getMinBlockY();
+                maxY = levelTemp.getMaxBlockY();
+            }
+        }
+        int heightMapOffset = providerTemp == null ? 0 : providerTemp.getMinBlockY();
         int minSecY = minY >> 4;
         int maxSecY = maxY >> 4;
         LightNativeScratch tl = LIGHT_NATIVE_SCRATCH.get();
@@ -916,7 +924,7 @@ public class LevelDBChunk extends BaseChunk {
                 remaining = nextRem;
             }
             for (int col = 0; col < 256; col++) {
-                this.heightMap[col] = (short) (sc.heights256[col] - minY);
+                this.heightMap[col] = (short) (sc.heights256[col] - heightMapOffset);
             }
             this.setChanged();
         } finally {
@@ -945,9 +953,18 @@ public class LevelDBChunk extends BaseChunk {
         }
         int minSecY = minY >> 4;
         int maxSecY = maxY >> 4;
+        int secCount = maxSecY - minSecY + 1;
+        if (secCount <= 0 || secCount > 63) {
+            super.populateSkyLight();
+            return;
+        }
         for (int secY = maxSecY; secY >= minSecY; secY--) {
             ChunkSection sec = this.getSection(secY);
-            if (sec != null && sec.getClass() != EmptyChunkSection.class && sec.getClass() != LevelDBChunkSection.class) {
+            if (sec == null || sec.getClass() == EmptyChunkSection.class) {
+                continue;
+            }
+            if (sec.getClass() != LevelDBChunkSection.class
+                    || !((LevelDBChunkSection) sec).canPopulateSkyLightSectionNative()) {
                 super.populateSkyLight();
                 return;
             }
@@ -959,55 +976,136 @@ public class LevelDBChunk extends BaseChunk {
             sc.inUse = true;
         }
         try {
-            int maxTop = minY;
-            for (int col = 0; col < 256; col++) {
-                int h = (this.heightMap[col] & 0xffff) + minY;
-                sc.top256[col] = h;
-                if (h > maxTop) {
-                    maxTop = h;
+            int[] top = sc.top256;
+            for (int z = 0; z < 16; z++) {
+                int row = z << 4;
+                for (int x = 0; x < 16; x++) {
+                    top[row | x] = this.getHeightMap(x, z) - 1;
                 }
             }
             Arrays.fill(sc.nextLight256, 15);
             Arrays.fill(sc.nextDecrease256, 0);
-            Arrays.fill(sc.zeroTop256, 0);
-            int secCount = maxSecY - minSecY + 1;
+            Arrays.fill(sc.zeroTop256, Integer.MIN_VALUE);
             byte[][] staged = new byte[secCount][];
             for (int secY = maxSecY; secY >= minSecY; secY--) {
                 int secBottom = secY << 4;
                 int localLo = Math.max(0, minY - secBottom);
                 int localHi = Math.min(15, maxY - secBottom);
+                if (localLo > localHi) {
+                    continue;
+                }
                 ChunkSection sec = this.getSection(secY);
-                if (sec == null || sec instanceof EmptyChunkSection) {
-                    int rc = backend.chunkPopulateSkyLight(
-                            null, 0, 0, 0, true, true, null, 0,
-                            sc.top256, secBottom, localLo, localHi,
-                            sc.nextLight256, sc.nextDecrease256, sc.zeroTop256, sc.lightIo);
-                    if (rc < 0) {
+                int status;
+                if (sec == null || sec.getClass() == EmptyChunkSection.class) {
+                    sc.palLut[0] = LevelDBChunkSection.airSkyLightAttenuation();
+                    Arrays.fill(sc.lightIo, (byte) 0xFF);
+                    status = backend.chunkPopulateSkyLight(
+                            null, 0, 0, 0,
+                            true, true,
+                            sc.palLut, 1,
+                            top, secBottom, localLo, localHi,
+                            sc.nextLight256, sc.nextDecrease256, sc.zeroTop256,
+                            sc.lightIo);
+                    if (status < 0 || (status & 1) != 0) {
                         super.populateSkyLight();
                         return;
                     }
-                    continue;
-                }
-                boolean skipAboveTop = secBottom > maxTop;
-                int rc = ((LevelDBChunkSection) sec).tryPopulateSkyLightSectionNative(
-                        backend, skipAboveTop, sc.palLut, sc.top256,
-                        secBottom, localLo, localHi,
-                        sc.nextLight256, sc.nextDecrease256, sc.zeroTop256, sc.lightIo);
-                if (rc < 0) {
-                    super.populateSkyLight();
-                    return;
-                }
-                if (rc > 0) {
-                    staged[secY - minSecY] = Arrays.copyOf(sc.lightIo, 2048);
+                } else {
+                    status = ((LevelDBChunkSection) sec).stageSkyLightSectionNative(
+                            backend, sc.palLut, top,
+                            secBottom, localLo, localHi,
+                            sc.nextLight256, sc.nextDecrease256, sc.zeroTop256, sc.lightIo);
+                    if (status < 0) {
+                        super.populateSkyLight();
+                        return;
+                    }
+                    if ((status & 2) != 0) {
+                        staged[secY - minSecY] = sc.lightIo.clone();
+                    }
                 }
             }
+            boolean modified = false;
             for (int secY = maxSecY; secY >= minSecY; secY--) {
                 byte[] data = staged[secY - minSecY];
                 if (data != null) {
                     ((LevelDBChunkSection) this.getSection(secY)).commitNativeSkyLight(data);
+                    modified = true;
                 }
             }
-            this.setChanged();
+            int zeroColumns = 0;
+            int maxZeroTopY = Integer.MIN_VALUE;
+            int minZeroTopY = Integer.MAX_VALUE;
+            int[] zt = sc.zeroTop256;
+            for (int col = 0; col < 256; col++) {
+                int y = zt[col];
+                if (y != Integer.MIN_VALUE) {
+                    zeroColumns++;
+                    if (y > maxZeroTopY) maxZeroTopY = y;
+                    if (y < minZeroTopY) minZeroTopY = y;
+                }
+            }
+            if (zeroColumns > 0) {
+                int topZeroSecY = maxZeroTopY >> 4;
+                for (int secY = topZeroSecY; secY >= minSecY; --secY) {
+                    int secBottom = secY << 4;
+                    int localLow = Math.max(0, minY - secBottom);
+                    int secTop = secBottom + 15;
+                    ChunkSection sec = this.getSection(secY);
+                    if (zeroColumns == 256 && minZeroTopY >= secTop && localLow == 0) {
+                        if (sec != null && sec.getClass() == LevelDBChunkSection.class) {
+                            LevelDBChunkSection ldbSec = (LevelDBChunkSection) sec;
+                            if (ldbSec.isImplicitZeroSkyLight()) {
+                                continue;
+                            }
+                            ldbSec.fillSkyLightZero();
+                            modified = true;
+                        } else if (sec == null || sec instanceof EmptyChunkSection) {
+                            this.setBlockSkyLight(0, secBottom, 0, 0);
+                            sec = this.getSection(secY);
+                            if (sec != null && sec.getClass() == LevelDBChunkSection.class) {
+                                ((LevelDBChunkSection) sec).fillSkyLightZero();
+                            }
+                            modified = true;
+                        } else {
+                            for (int lz = 0; lz < 16; lz++) {
+                                for (int lx = 0; lx < 16; lx++) {
+                                    for (int ly = 0; ly < 16; ly++) {
+                                        sec.setBlockSkyLight(lx, ly, lz, 0);
+                                    }
+                                }
+                            }
+                            modified = true;
+                        }
+                    } else {
+                        if (sec != null && sec.getClass() == LevelDBChunkSection.class) {
+                            LevelDBChunkSection ldbSec = (LevelDBChunkSection) sec;
+                            if (ldbSec.isImplicitZeroSkyLight()) {
+                                continue;
+                            }
+                            ldbSec.fillSkyLightZeroColumns(zt, secBottom, localLow);
+                            modified = true;
+                        } else {
+                            for (int lz = 0; lz < 16; lz++) {
+                                int row = lz << 4;
+                                for (int lx = 0; lx < 16; lx++) {
+                                    int topZero = zt[row | lx];
+                                    if (topZero < secBottom + localLow) {
+                                        continue;
+                                    }
+                                    int localHigh = Math.min(15, topZero - secBottom);
+                                    for (int ly = localHigh; ly >= localLow; --ly) {
+                                        this.setBlockSkyLight(lx, secBottom + ly, lz, 0);
+                                    }
+                                    modified = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (modified) {
+                this.setChanged();
+            }
         } finally {
             if (borrowed) {
                 sc.inUse = false;

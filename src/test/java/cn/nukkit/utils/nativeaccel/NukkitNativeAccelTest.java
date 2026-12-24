@@ -101,6 +101,15 @@ class NukkitNativeAccelTest {
             assertArrayEquals(payload, zlib.inflateRaw(javaRaw, -1), "Rust inflateRaw of Java raw size=" + size);
         }
 
+        // Verify Deflater.DEFAULT_COMPRESSION (-1) actually compresses (does not clamp to level 0 stored)
+        NukkitNative.setOverridesForTest(true, false, false, false, false);
+        byte[] repeated = new byte[4096];
+        Arrays.fill(repeated, (byte) 'Z');
+        byte[] defaultLvlCompressed = zlib.deflate(repeated, -1);
+        assertTrue(defaultLvlCompressed.length < 256,
+                "level=-1 (DEFAULT_COMPRESSION) must compress repeated data, got " + defaultLvlCompressed.length);
+        assertArrayEquals(repeated, zlib.inflate(defaultLvlCompressed, -1));
+
         // Verify strict < maxSize limit and corrupt data fallback match Java
         NukkitNative.setOverridesForTest(true, false, false, false, false);
         byte[] bomb = new byte[4096];
@@ -158,6 +167,15 @@ class NukkitNativeAccelTest {
             assertEquals(javaStorage.get(i), nativeStorage.get(i), "Compacted cell parity at " + i);
         }
 
+        // 1b. antiXray + V1_26_60 network encoding parity
+        NukkitNative.setOverridesForTest(false, false, false, false, false);
+        BinaryStream javaXray = new BinaryStream();
+        javaStorage.writeTo(GameVersion.V1_26_60, javaXray, true);
+        NukkitNative.setOverridesForTest(false, true, false, false, false);
+        BinaryStream nativeXray = new BinaryStream();
+        nativeStorage.writeTo(GameVersion.V1_26_60, nativeXray, true);
+        assertArrayEquals(javaXray.getBuffer(), nativeXray.getBuffer(), "StateBlockStorage antiXray V1_26_60 parity");
+
         // 2. PalettedBlockStorage 2D biome columns + writeTo + readFromStorage parity
         byte[] biomeCols = new byte[256];
         for (int i = 0; i < 256; i++) {
@@ -185,15 +203,30 @@ class NukkitNativeAccelTest {
             storageBuf.release();
         }
 
-        // 3. LevelDBChunk heightmap + skylight parity
+        // 3. Multi-section LevelDBChunk heightmap + skylight parity (opaque roof over lower air sections + translucent leaves/water)
         LevelDBChunk javaChunk = new LevelDBChunk(null, 0, 0);
         LevelDBChunk nativeChunk = new LevelDBChunk(null, 0, 0);
         for (int x = 0; x < 16; x++) {
             for (int z = 0; z < 16; z++) {
-                int h = (x + z) % 12;
-                for (int y = 0; y <= h; y++) {
-                    javaChunk.setBlock(x, y, z, BlockID.STONE);
-                    nativeChunk.setBlock(x, y, z, BlockID.STONE);
+                // Solid floor at y=0 (section 0), opaque stone roof at y=35 (section 2) for x < 8,
+                // translucent leaves + water canopy at y=24..28 (section 1) for x >= 8
+                javaChunk.setBlock(x, 0, z, BlockID.STONE);
+                nativeChunk.setBlock(x, 0, z, BlockID.STONE);
+                if (x < 8) {
+                    javaChunk.setBlock(x, 35, z, BlockID.STONE);
+                    nativeChunk.setBlock(x, 35, z, BlockID.STONE);
+                    // Put one block in section 1 so section 1 is materialized with default skylight 15 before zero pass
+                    if (z == 0) {
+                        javaChunk.setBlock(x, 16, z, BlockID.GLASS);
+                        nativeChunk.setBlock(x, 16, z, BlockID.GLASS);
+                    }
+                } else {
+                    javaChunk.setBlock(x, 28, z, BlockID.LEAVES);
+                    nativeChunk.setBlock(x, 28, z, BlockID.LEAVES);
+                    javaChunk.setBlock(x, 24, z, BlockID.STILL_WATER);
+                    nativeChunk.setBlock(x, 24, z, BlockID.STILL_WATER);
+                    javaChunk.setBlock(x, 18, z, BlockID.GLASS);
+                    nativeChunk.setBlock(x, 18, z, BlockID.GLASS);
                 }
             }
         }
@@ -206,12 +239,12 @@ class NukkitNativeAccelTest {
         nativeChunk.recalculateHeightMap();
         nativeChunk.populateSkyLight();
 
-        assertArrayEquals(javaChunk.getHeightMapArray(), nativeChunk.getHeightMapArray(), "Heightmap parity");
+        assertArrayEquals(javaChunk.getHeightMapArray(), nativeChunk.getHeightMapArray(), "Multi-section heightmap parity");
         for (int x = 0; x < 16; x++) {
             for (int z = 0; z < 16; z++) {
-                for (int y = 0; y < 16; y++) {
+                for (int y = 0; y < 48; y++) {
                     assertEquals(javaChunk.getBlockSkyLight(x, y, z), nativeChunk.getBlockSkyLight(x, y, z),
-                            "Skylight parity at " + x + "," + y + "," + z);
+                            "Multi-section skylight parity at " + x + "," + y + "," + z);
                 }
             }
         }
@@ -375,6 +408,49 @@ class NukkitNativeAccelTest {
             assertTrue(safeWpCount > 0, "Safe A* must find route through z=10 gap");
         } finally {
             backend.simWorldDestroy(world);
+        }
+    }
+
+    @Test
+    void testWorldMirrorBlockClassificationStrictness() {
+        assertEquals(NukkitNativeBackend.CELL_AIR,
+                NativeWorldMirror.classifySnapshot(BlockStateMapping.get().getState(BlockID.AIR, 0)));
+        assertEquals(NukkitNativeBackend.CELL_SOLID_STD,
+                NativeWorldMirror.classifySnapshot(BlockStateMapping.get().getState(BlockID.STONE, 0)));
+        assertEquals(NukkitNativeBackend.CELL_SOLID_STD,
+                NativeWorldMirror.classifySnapshot(BlockStateMapping.get().getState(BlockID.DIRT, 0)));
+        assertEquals(NukkitNativeBackend.CELL_SOLID_ICE,
+                NativeWorldMirror.classifySnapshot(BlockStateMapping.get().getState(BlockID.ICE, 0)));
+        assertEquals(NukkitNativeBackend.CELL_SOLID_BLUE_ICE,
+                NativeWorldMirror.classifySnapshot(BlockStateMapping.get().getState(BlockID.BLUE_ICE, 0)));
+
+        // Non-unit, multi-box, neighbor-dependent, barrier, fluid, and entity-collision blocks MUST fall back to Java
+        int[] mustFallback = {
+                BlockID.CAULDRON_BLOCK,
+                BlockID.HOPPER_BLOCK,
+                BlockID.WOOD_STAIRS,
+                BlockID.FENCE,
+                BlockID.COBBLE_WALL,
+                BlockID.GLASS_PANE,
+                BlockID.BARRIER,
+                BlockID.ANVIL,
+                BlockID.CHEST,
+                BlockID.STILL_WATER,
+                BlockID.STILL_LAVA,
+                BlockID.COBWEB,
+                BlockID.CACTUS,
+                BlockID.SOUL_SAND,
+                BlockID.HONEY_BLOCK,
+                BlockID.SLIME_BLOCK,
+                BlockID.POWDER_SNOW,
+                BlockID.SWEET_BERRY_BUSH,
+                BlockID.SCAFFOLDING,
+        };
+        for (int id : mustFallback) {
+            BlockStateSnapshot snap = BlockStateMapping.get().getState(id, 0);
+            assertEquals(NukkitNativeBackend.CELL_SPECIAL_FALLBACK,
+                    NativeWorldMirror.classifySnapshot(snap),
+                    "Block id=" + id + " MUST classify as CELL_SPECIAL_FALLBACK");
         }
     }
 }

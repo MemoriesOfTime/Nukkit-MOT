@@ -2,6 +2,7 @@ package cn.nukkit.utils.nativeaccel;
 
 import cn.nukkit.block.*;
 import cn.nukkit.block.custom.CustomBlockManager;
+import cn.nukkit.entity.Entity;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.ChunkSection;
 import cn.nukkit.level.format.generic.BaseFullChunk;
@@ -17,6 +18,7 @@ import it.unimi.dsi.fastutil.longs.LongArrayList;
 
 import java.lang.ref.Cleaner;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
@@ -258,8 +260,54 @@ public final class NativeWorldMirror implements AutoCloseable {
         return built;
     }
 
+    private static boolean declaresOnBlock(Class<?> cls, String name, Class<?>... params) {
+        try {
+            return cls.getMethod(name, params).getDeclaringClass() == Block.class;
+        } catch (NoSuchMethodException e) {
+            return false;
+        }
+    }
+
+    private static boolean declaresProtectedOnBlock(Class<?> cls, String name) {
+        Class<?> cur = cls;
+        while (cur != null && cur != Object.class) {
+            try {
+                cur.getDeclaredMethod(name);
+                return cur == Block.class;
+            } catch (NoSuchMethodException ignored) {
+                cur = cur.getSuperclass();
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasStandardUnitCubeMethods(Class<?> cls) {
+        return declaresOnBlock(cls, "addCollisionBoxesToList", AxisAlignedBB.class, List.class)
+                && declaresOnBlock(cls, "collidesWithBB", AxisAlignedBB.class)
+                && declaresOnBlock(cls, "collidesWithBB", AxisAlignedBB.class, boolean.class)
+                && declaresOnBlock(cls, "onEntityCollide", Entity.class)
+                && declaresOnBlock(cls, "getBoundingBox")
+                && declaresOnBlock(cls, "getCollisionBoundingBox")
+                && declaresOnBlock(cls, "getMinX")
+                && declaresOnBlock(cls, "getMinY")
+                && declaresOnBlock(cls, "getMinZ")
+                && declaresOnBlock(cls, "getMaxX")
+                && declaresOnBlock(cls, "getMaxY")
+                && declaresOnBlock(cls, "getMaxZ")
+                && declaresProtectedOnBlock(cls, "recalculateBoundingBox")
+                && declaresProtectedOnBlock(cls, "recalculateCollisionBoundingBox");
+    }
+
+    private static boolean hasStandardPassableMethods(Class<?> cls) {
+        return declaresOnBlock(cls, "addCollisionBoxesToList", AxisAlignedBB.class, List.class)
+                && declaresOnBlock(cls, "collidesWithBB", AxisAlignedBB.class)
+                && declaresOnBlock(cls, "collidesWithBB", AxisAlignedBB.class, boolean.class)
+                && declaresOnBlock(cls, "onEntityCollide", Entity.class);
+    }
+
     private static boolean isUnitSolidCube(Block block) {
-        if (block == null || block.canPassThrough() || !block.isSolid() || block.canBeFlowedInto()
+        if (block == null || !hasStandardUnitCubeMethods(block.getClass())
+                || block.canPassThrough() || !block.isSolid() || block.canBeFlowedInto()
                 || block.hasEntityCollision() || block.getId() == BlockID.BARRIER) {
             return false;
         }
@@ -278,8 +326,9 @@ public final class NativeWorldMirror implements AutoCloseable {
     }
 
     private static boolean isDryPassable(Block block) {
-        if (block == null || !block.canPassThrough() || block.isSolid() || block.hasEntityCollision()
-                || block instanceof BlockLiquid || block instanceof BlockFlowable && block.getId() == BlockID.WATER) {
+        if (block == null || !hasStandardPassableMethods(block.getClass())
+                || !block.canPassThrough() || block.isSolid() || block.hasEntityCollision()
+                || block instanceof BlockLiquid) {
             return false;
         }
         block.x = 0;

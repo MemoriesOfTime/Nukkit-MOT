@@ -224,41 +224,58 @@ public class RakNetPlayerSession extends SimpleChannelInboundHandler<RakMessage>
             boolean ci = this.shouldUsePrefixedCompression();
             CompressionProvider receivedCompression = this.compressionIn;
 
+            byte[] nativeDecryptedPayload = null;
             if (this.decryptionCipher != null) {
-                NativeCipherPair pair = NukkitNative.isCryptoEnabled() ? this.nativeCiphers : null;
-                boolean nativeHandled = false;
-                if (pair != null && buffer.readableBytes() >= 8) {
-                    int rc = Integer.MIN_VALUE;
-                    synchronized (pair.state) {
-                        long decHandle = pair.decHandle();
-                        if (decHandle != 0L) {
-                            int totalLen = buffer.readableBytes();
-                            int rIdx = buffer.readerIndex();
-                            long count = this.decryptCounter.get();
-                            if (buffer.hasMemoryAddress() && buffer.nioBufferCount() == 1) {
-                                rc = pair.backend.cipherDecryptVerifyFusedAddress(
-                                        decHandle, buffer.memoryAddress() + rIdx, totalLen, count);
-                            } else if (buffer.hasArray()) {
-                                rc = pair.backend.cipherDecryptVerifyFusedArray(
-                                        decHandle, buffer.array(), buffer.arrayOffset() + rIdx, totalLen, count);
-                            }
-                            if (rc == 0 || rc == NukkitNativeBackend.DEC_STATUS_BAD_CHECKSUM) {
-                                this.decryptCounter.set(count + 1);
-                            }
-                        }
-                    }
-                    if (rc == 0) {
-                        nativeHandled = true;
-                        if (this.state.getSecurity().isLegacyInboundEncryptionGraceWindow()) {
-                            this.endLegacyInboundEncryptionGraceWindow();
-                        }
-                    } else if (rc == NukkitNativeBackend.DEC_STATUS_BAD_CHECKSUM) {
+                NativeCipherPair pair = this.nativeCiphers;
+                if (pair != null) {
+                    // Once bound at setEncryption, the native stream cipher owns the entire session
+                    // keystream state; never switch back to the un-advanced Java Cipher mid-session.
+                    int totalLen = buffer.readableBytes();
+                    if (totalLen < 8) {
                         this.disconnect("Invalid checksum");
-                        log.debug("Encrypted packet has invalid checksum (native fused verify)");
+                        log.debug("Unable to verify checksum: encrypted payload too short ({} bytes)", totalLen);
                         return;
                     }
-                }
-                if (!nativeHandled) {
+                    int rc = Integer.MIN_VALUE;
+                    int rIdx = buffer.readerIndex();
+                    long count = this.decryptCounter.get();
+                    synchronized (pair.state) {
+                        long decHandle = pair.decHandle();
+                        if (decHandle == 0L) {
+                            return;
+                        }
+                        if (buffer.hasMemoryAddress() && buffer.nioBufferCount() == 1) {
+                            rc = pair.backend.cipherDecryptVerifyFusedAddress(
+                                    decHandle, buffer.memoryAddress() + rIdx, totalLen, count);
+                        } else if (buffer.hasArray()) {
+                            rc = pair.backend.cipherDecryptVerifyFusedArray(
+                                    decHandle, buffer.array(), buffer.arrayOffset() + rIdx, totalLen, count);
+                        } else {
+                            byte[] tmp = new byte[totalLen];
+                            buffer.getBytes(rIdx, tmp, 0, totalLen);
+                            rc = pair.backend.cipherDecryptVerifyFusedArray(decHandle, tmp, 0, totalLen, count);
+                            if (rc == 0) {
+                                nativeDecryptedPayload = Arrays.copyOf(tmp, totalLen - 8);
+                            }
+                        }
+                        if (rc == 0 || rc == NukkitNativeBackend.DEC_STATUS_BAD_CHECKSUM) {
+                            this.decryptCounter.set(count + 1);
+                        }
+                    }
+                    if (rc < 0) {
+                        log.error("Packet decryption failed for {} (native rc={})",
+                                player != null ? player.getName() : "unknown", rc);
+                        return;
+                    }
+                    if (rc == NukkitNativeBackend.DEC_STATUS_BAD_CHECKSUM) {
+                        this.disconnect("Invalid checksum");
+                        log.debug("Encrypted packet {} has invalid checksum (native fused verify)", count);
+                        return;
+                    }
+                    if (this.state.getSecurity().isLegacyInboundEncryptionGraceWindow()) {
+                        this.endLegacyInboundEncryptionGraceWindow();
+                    }
+                } else {
                     try {
                         ByteBuffer buf = buffer.nioBuffer();
                         this.decryptionCipher.update(buf, buf.duplicate());
@@ -300,13 +317,21 @@ public class RakNetPlayerSession extends SimpleChannelInboundHandler<RakMessage>
             // Recovered consumer capacity may free a full retained backlog before admission.
             this.drainDeferredInbound();
             if (this.disconnectReason != null) return;
-            int payloadBytes = this.decryptionCipher == null ? buffer.readableBytes() : buffer.readableBytes() - 8;
+            int payloadBytes = nativeDecryptedPayload != null
+                    ? nativeDecryptedPayload.length
+                    : (this.decryptionCipher == null ? buffer.readableBytes() : buffer.readableBytes() - 8);
             if (!this.inboundBacklog.canOffer(payloadBytes)) {
                 this.rejectInboundBacklog(payloadBytes);
                 return;
             }
-            byte[] packetBuffer = new byte[payloadBytes];
-            buffer.readBytes(packetBuffer);
+            byte[] packetBuffer;
+            if (nativeDecryptedPayload != null) {
+                buffer.skipBytes(payloadBytes);
+                packetBuffer = nativeDecryptedPayload;
+            } else {
+                packetBuffer = new byte[payloadBytes];
+                buffer.readBytes(packetBuffer);
+            }
             if (!this.inboundBacklog.offer(packetBuffer, ci, receivedCompression)) {
                 // Disconnect may close the backlog while the event loop copies this frame.
                 return;
@@ -550,12 +575,12 @@ public class RakNetPlayerSession extends SimpleChannelInboundHandler<RakMessage>
         CompressionProvider provider = this.compressionOut;
         try {
             int level = Server.getInstance().networkCompressionLevel;
-            NativeCipherPair pair = (this.encryptionCipher != null && NukkitNative.isCryptoEnabled() && NukkitNative.isZlibEnabled())
+            NativeCipherPair pair = (this.encryptionCipher != null && NukkitNative.isZlibEnabled())
                     ? this.nativeCiphers : null;
             if (pair != null && (provider == CompressionProvider.ZLIB || provider == CompressionProvider.ZLIB_RAW)) {
                 boolean ci = this.shouldUsePrefixedCompression();
                 int srcLen = batched.getCount();
-                if ((!ci || provider.supportsPrefix()) && srcLen >= 0 && srcLen <= 256 * 1024) {
+                if ((!ci || provider.supportsPrefix()) && srcLen > 0 && srcLen <= 256 * 1024) {
                     int fmt = provider == CompressionProvider.ZLIB_RAW
                             ? NukkitNativeBackend.ZLIB_FMT_RAW
                             : NukkitNativeBackend.ZLIB_FMT_ZLIB;
@@ -632,9 +657,8 @@ public class RakNetPlayerSession extends SimpleChannelInboundHandler<RakMessage>
         finalPayload.writeByte(0xfe);
 
         if (this.encryptionCipher != null) {
-            NativeCipherPair pair = NukkitNative.isCryptoEnabled() ? this.nativeCiphers : null;
-            boolean nativeEncrypted = false;
-            if (pair != null && finalPayload.hasMemoryAddress() && finalPayload.nioBufferCount() == 1) {
+            NativeCipherPair pair = this.nativeCiphers;
+            if (pair != null) {
                 int plaintextLen = (ci ? 1 : 0) + compressedPayload.length;
                 if (ci) {
                     finalPayload.writeByte(this.compressionOut.getPrefix());
@@ -645,21 +669,39 @@ public class RakNetPlayerSession extends SimpleChannelInboundHandler<RakMessage>
                     long encHandle = pair.encHandle();
                     if (encHandle != 0L) {
                         long counter = this.encryptCounter.get();
-                        rc = pair.backend.cipherEncryptFusedAddress(
-                                encHandle, finalPayload.memoryAddress() + 1, plaintextLen, counter);
+                        if (finalPayload.hasMemoryAddress() && finalPayload.nioBufferCount() == 1) {
+                            rc = pair.backend.cipherEncryptFusedAddress(
+                                    encHandle, finalPayload.memoryAddress() + 1, plaintextLen, counter);
+                            if (rc == 0) {
+                                finalPayload.writerIndex(1 + plaintextLen + 8);
+                            }
+                        } else if (finalPayload.hasArray()) {
+                            rc = pair.backend.cipherEncryptFusedArray(
+                                    encHandle, finalPayload.array(), finalPayload.arrayOffset() + 1, plaintextLen, counter);
+                            if (rc == 0) {
+                                finalPayload.writerIndex(1 + plaintextLen + 8);
+                            }
+                        } else {
+                            byte[] tmp = new byte[plaintextLen + 8];
+                            finalPayload.getBytes(1, tmp, 0, plaintextLen);
+                            rc = pair.backend.cipherEncryptFusedArray(encHandle, tmp, 0, plaintextLen, counter);
+                            if (rc == 0) {
+                                finalPayload.writerIndex(1);
+                                finalPayload.writeBytes(tmp);
+                            }
+                        }
                         if (rc == 0) {
                             this.encryptCounter.set(counter + 1);
                         }
                     }
                 }
-                if (rc == 0) {
-                    finalPayload.writerIndex(1 + plaintextLen + 8);
-                    nativeEncrypted = true;
-                } else {
-                    finalPayload.writerIndex(1);
+                if (rc != 0) {
+                    finalPayload.release();
+                    log.error("Packet encryption failed for {} (native rc={})",
+                            player != null ? player.getName() : "unknown", rc);
+                    return this.channel.newFailedFuture(new IllegalStateException("Native packet encryption failed: " + rc));
                 }
-            }
-            if (!nativeEncrypted) {
+            } else {
                 try {
                     byte[] fullPayload = ci ? new byte[compressedPayload.length + 1] : compressedPayload;
                     if (ci) {
@@ -832,6 +874,9 @@ public class RakNetPlayerSession extends SimpleChannelInboundHandler<RakMessage>
 
     private static NativeCipherPair tryCreateNativeCiphers(byte[] keyBytes, Cipher enc, Cipher dec) {
         if (!NukkitNative.isCryptoEnabled() || keyBytes == null || keyBytes.length != 32 || enc == null || dec == null) {
+            return null;
+        }
+        if (enc.getClass() != Cipher.class || dec.getClass() != Cipher.class) {
             return null;
         }
         String alg = enc.getAlgorithm();

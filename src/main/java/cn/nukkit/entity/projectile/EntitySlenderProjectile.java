@@ -223,7 +223,8 @@ public abstract class EntitySlenderProjectile extends EntityProjectile {
     private int resolveNativeFirstBlockSubstep(double origMinX, double origMinY, double origMinZ,
                                                double origMaxX, double origMaxY, double origMaxZ,
                                                double stepX, double stepY, double stepZ) {
-        if (!NukkitNative.isSimEnabled()
+        if (SPLIT_NUMBER != 10
+                || !NukkitNative.isSimEnabled()
                 || this.level == null
                 || this.level.getClass() != Level.class
                 || this.level.getProvider() == null

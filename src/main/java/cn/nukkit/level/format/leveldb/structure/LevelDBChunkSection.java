@@ -1137,20 +1137,60 @@ public class LevelDBChunkSection implements ChunkSection {
         }
     }
 
-    int tryPopulateSkyLightSectionNative(NukkitNativeBackend backend, boolean skipAboveTop,
-                                         byte[] palScratch, int[] top256,
-                                         int secBottom, int localLo, int localHi,
-                                         int[] nextLight256, int[] nextDecrease256, int[] zeroTop256,
-                                         byte[] skyIo2048) {
+    static byte airSkyLightAttenuation() {
+        if (!Block.isBlockTransparentById(BlockID.AIR)) {
+            return (byte) 255;
+        }
+        if (Block.getBlockDiffusesSkyLight(BlockID.AIR)) {
+            return 1;
+        }
+        int f = Block.getBlockLightFilter(BlockID.AIR);
+        return (f >= 0 && f <= 15) ? (byte) f : 1;
+    }
+
+    boolean canPopulateSkyLightSectionNative() {
         this.readLock.lock();
         try {
+            return this.compressedLight == null;
+        } finally {
+            this.readLock.unlock();
+        }
+    }
+
+    boolean isImplicitZeroSkyLight() {
+        return this.skyLight == null && !this.hasSkyLight && this.compressedLight == null;
+    }
+
+    int stageSkyLightSectionNative(NukkitNativeBackend backend,
+                                   byte[] palScratch, int[] top256,
+                                   int secBottom, int localLo, int localHi,
+                                   int[] nextLight256, int[] nextDecrease256, int[] zeroTop256,
+                                   byte[] skyIo2048) {
+        this.readLock.lock();
+        try {
+            if (this.compressedLight != null) {
+                return -1;
+            }
+            byte[] existingSl = this.skyLight;
+            if (existingSl != null) {
+                System.arraycopy(existingSl, 0, skyIo2048, 0, 2048);
+            } else if (this.hasSkyLight) {
+                Arrays.fill(skyIo2048, (byte) 0xFF);
+            } else {
+                Arrays.fill(skyIo2048, (byte) 0);
+            }
+            boolean skipAboveTop = existingSl == null && this.hasSkyLight;
             StateBlockStorage[] cur = this.storages;
             StateBlockStorage s0 = (cur != null && cur.length > 0) ? cur[0] : null;
             if (s0 == null) {
+                palScratch[0] = airSkyLightAttenuation();
                 return backend.chunkPopulateSkyLight(
-                        null, 0, 0, 0, skipAboveTop, true, null, 0,
+                        null, 0, 0, 0,
+                        skipAboveTop, false,
+                        palScratch, 1,
                         top256, secBottom, localLo, localHi,
-                        nextLight256, nextDecrease256, zeroTop256, skyIo2048);
+                        nextLight256, nextDecrease256, zeroTop256,
+                        skyIo2048);
             }
             return s0.tryPopulateSkyLightNative(
                     backend, skipAboveTop, palScratch, top256,
@@ -1161,11 +1201,91 @@ public class LevelDBChunkSection implements ChunkSection {
         }
     }
 
-    void commitNativeSkyLight(byte[] skyIo2048) {
+    private static boolean isAllBytes(byte[] arr, byte val) {
+        for (int i = 0; i < arr.length; i++) {
+            if (arr[i] != val) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void commitNativeSkyLight(byte[] stagedSky) {
         this.skyLightLock.lock();
         try {
-            this.skyLight = Arrays.copyOf(skyIo2048, 2048);
-            this.hasSkyLight = true;
+            byte[] existing = this.skyLight;
+            if (existing != null) {
+                System.arraycopy(stagedSky, 0, existing, 0, 2048);
+                return;
+            }
+            if (this.compressedLight == null) {
+                if (this.hasSkyLight && isAllBytes(stagedSky, (byte) 0xFF)) {
+                    return;
+                }
+                if (!this.hasSkyLight && isAllBytes(stagedSky, (byte) 0)) {
+                    return;
+                }
+            }
+            this.skyLight = stagedSky;
+        } finally {
+            this.skyLightLock.unlock();
+        }
+    }
+
+    void fillSkyLightZero() {
+        this.skyLightLock.lock();
+        try {
+            if (this.skyLight == null) {
+                if (!this.hasSkyLight && this.compressedLight == null) {
+                    return;
+                }
+                if (this.hasSkyLight && this.compressedLight != null) {
+                    this.skyLight = this.getSkyLightArray();
+                } else {
+                    this.skyLight = new byte[2048];
+                    return;
+                }
+            }
+            Arrays.fill(this.skyLight, (byte) 0);
+        } finally {
+            this.skyLightLock.unlock();
+        }
+    }
+
+    void fillSkyLightZeroColumns(int[] zeroTopY, int secBottom, int localLow) {
+        this.skyLightLock.lock();
+        try {
+            if (this.skyLight == null) {
+                if (!this.hasSkyLight && this.compressedLight == null) {
+                    return;
+                }
+                if (this.hasSkyLight && this.compressedLight != null) {
+                    this.skyLight = this.getSkyLightArray();
+                } else {
+                    this.skyLight = new byte[2048];
+                    if (this.hasSkyLight) {
+                        Arrays.fill(this.skyLight, (byte) 0xFF);
+                    }
+                }
+            }
+            byte[] sl = this.skyLight;
+            for (int lz = 0; lz < 16; lz++) {
+                int row = lz << 4;
+                int zOff = lz << 3;
+                for (int lx = 0; lx < 16; lx++) {
+                    int topZero = zeroTopY[row | lx];
+                    if (topZero < secBottom + localLow) {
+                        continue;
+                    }
+                    int localHigh = Math.min(15, topZero - secBottom);
+                    int byteCol = zOff | (lx >> 1);
+                    int mask = (lx & 1) == 0 ? 0xF0 : 0x0F;
+                    for (int ly = localHigh; ly >= localLow; --ly) {
+                        int idx = (ly << 7) | byteCol;
+                        sl[idx] = (byte) (sl[idx] & mask);
+                    }
+                }
+            }
         } finally {
             this.skyLightLock.unlock();
         }

@@ -30,7 +30,7 @@ impl ZlibThreadState {
 
     #[inline]
     fn compressor(&mut self, level: i32) -> &mut Compressor {
-        let clamped = level.clamp(0, MAX_LEVEL as i32) as usize;
+        let clamped = if level < 0 { 6 } else { level.clamp(0, MAX_LEVEL as i32) as usize };
         self.compressors[clamped].get_or_insert_with(|| {
             let lvl = CompressionLvl::new(clamped as i32).unwrap_or(CompressionLvl::default());
             Compressor::new(lvl)

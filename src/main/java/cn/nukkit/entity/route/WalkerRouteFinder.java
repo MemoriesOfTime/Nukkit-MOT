@@ -487,6 +487,7 @@ public class WalkerRouteFinder extends SimpleRouteFinder {
             return false;
         }
         if (this.isInterrupted()) {
+            this.searchLimit = 0;
             this.searching = false;
             this.finished = true;
             return true;

@@ -1330,27 +1330,15 @@ public class StateBlockStorage {
         return index;
     }
 
-    private static final int COMPACT_ID_TABLE_SIZE = 8192;
-
     private static final class CompactScratch {
         boolean inUse;
         final int[] equiv = new int[SECTION_SIZE];
         final int[] dstWords = new int[SECTION_SIZE / 2];
         final int[] dstOrder = new int[SECTION_SIZE];
-        final Object[] idKeys = new Object[COMPACT_ID_TABLE_SIZE];
-        final int[] idVals = new int[COMPACT_ID_TABLE_SIZE];
-        final int[] touchedSlots = new int[SECTION_SIZE];
     }
 
     private static final ThreadLocal<CompactScratch> COMPACT_SCRATCH =
             ThreadLocal.withInitial(CompactScratch::new);
-
-    private static int mixIdentity(int h) {
-        h ^= (h >>> 16);
-        h *= 0x7feb352d;
-        h ^= (h >>> 15);
-        return h;
-    }
 
     private static BitArrayVersion selectCompactBitVersion(int palLen) {
         BitArrayVersion version = BitArrayVersion.V2;
@@ -1425,7 +1413,7 @@ public class StateBlockStorage {
                     BlockStateSnapshot sp = pal.get(p);
                     int canon = p;
                     for (int q = 0; q < p; q++) {
-                        if (pal.get(q) == sp) {
+                        if (pal.get(q).equals(sp)) {
                             canon = q;
                             break;
                         }
@@ -1433,34 +1421,16 @@ public class StateBlockStorage {
                     equiv[p] = canon;
                 }
             } else {
-                Object[] keys = scratch.idKeys;
-                int[] vals = scratch.idVals;
-                int[] touched = scratch.touchedSlots;
-                int touchedCount = 0;
-                int mask = COMPACT_ID_TABLE_SIZE - 1;
-                try {
-                    for (int p = 0; p < count; p++) {
-                        BlockStateSnapshot sp = pal.get(p);
-                        int h = mixIdentity(System.identityHashCode(sp)) & mask;
-                        while (true) {
-                            Object existing = keys[h];
-                            if (existing == null) {
-                                keys[h] = sp;
-                                vals[h] = p;
-                                touched[touchedCount++] = h;
-                                equiv[p] = p;
-                                break;
-                            }
-                            if (existing == sp) {
-                                equiv[p] = vals[h];
-                                break;
-                            }
-                            h = (h + 1) & mask;
-                        }
-                    }
-                } finally {
-                    for (int i = 0; i < touchedCount; i++) {
-                        keys[touched[i]] = null;
+                Object2IntOpenHashMap<BlockStateSnapshot> seen = new Object2IntOpenHashMap<>(count);
+                seen.defaultReturnValue(-1);
+                for (int p = 0; p < count; p++) {
+                    BlockStateSnapshot sp = pal.get(p);
+                    int existing = seen.getInt(sp);
+                    if (existing == -1) {
+                        seen.put(sp, p);
+                        equiv[p] = p;
+                    } else {
+                        equiv[p] = existing;
                     }
                 }
             }
