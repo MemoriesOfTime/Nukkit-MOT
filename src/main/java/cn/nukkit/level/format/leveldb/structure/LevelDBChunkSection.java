@@ -14,6 +14,7 @@ import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.utils.Binary;
 import cn.nukkit.utils.BinaryStream;
+import cn.nukkit.utils.nativeaccel.NukkitNativeBackend;
 import cn.nukkit.utils.Utils;
 import cn.nukkit.utils.Zlib;
 import it.unimi.dsi.fastutil.ints.IntSet;
@@ -1097,6 +1098,117 @@ public class LevelDBChunkSection implements ChunkSection {
             return false;
         } finally {
             this.readLock.unlock();
+        }
+    }
+
+    public boolean hasNonEmptyLayer1() {
+        this.readLock.lock();
+        try {
+            StateBlockStorage[] cur = this.storages;
+            if (cur == null || cur.length < 2 || cur[1] == null) {
+                return false;
+            }
+            StateBlockStorage layer1 = cur[1];
+            return !layer1.isEmpty() || layer1.get(0) != 0;
+        } finally {
+            this.readLock.unlock();
+        }
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public StateBlockStorage layer0StorageOrNull() {
+        StateBlockStorage[] cur = this.storages;
+        return (cur != null && cur.length > 0) ? cur[0] : null;
+    }
+
+    int scanHeightMapSectionNative(NukkitNativeBackend backend, int secBaseY, int loY, int hiY,
+                                   byte[] palScratch, long[] unresolvedIo4, int[] heightsOut256) {
+        this.readLock.lock();
+        try {
+            StateBlockStorage[] cur = this.storages;
+            StateBlockStorage s0 = (cur != null && cur.length > 0) ? cur[0] : null;
+            if (s0 == null) {
+                return Long.bitCount(unresolvedIo4[0]) + Long.bitCount(unresolvedIo4[1])
+                        + Long.bitCount(unresolvedIo4[2]) + Long.bitCount(unresolvedIo4[3]);
+            }
+            return s0.scanHeightMapSectionNative(backend, secBaseY, loY, hiY, palScratch, unresolvedIo4, heightsOut256);
+        } finally {
+            this.readLock.unlock();
+        }
+    }
+
+    int tryPopulateSkyLightSectionNative(NukkitNativeBackend backend, boolean skipAboveTop,
+                                         byte[] palScratch, int[] top256,
+                                         int secBottom, int localLo, int localHi,
+                                         int[] nextLight256, int[] nextDecrease256, int[] zeroTop256,
+                                         byte[] skyIo2048) {
+        this.readLock.lock();
+        try {
+            StateBlockStorage[] cur = this.storages;
+            StateBlockStorage s0 = (cur != null && cur.length > 0) ? cur[0] : null;
+            if (s0 == null) {
+                return backend.chunkPopulateSkyLight(
+                        null, 0, 0, 0, skipAboveTop, true, null, 0,
+                        top256, secBottom, localLo, localHi,
+                        nextLight256, nextDecrease256, zeroTop256, skyIo2048);
+            }
+            return s0.tryPopulateSkyLightNative(
+                    backend, skipAboveTop, palScratch, top256,
+                    secBottom, localLo, localHi,
+                    nextLight256, nextDecrease256, zeroTop256, skyIo2048);
+        } finally {
+            this.readLock.unlock();
+        }
+    }
+
+    void commitNativeSkyLight(byte[] skyIo2048) {
+        this.skyLightLock.lock();
+        try {
+            this.skyLight = Arrays.copyOf(skyIo2048, 2048);
+            this.hasSkyLight = true;
+        } finally {
+            this.skyLightLock.unlock();
+        }
+    }
+
+    boolean trySeedBlockLightSectionNative(NukkitNativeBackend backend,
+                                           int lyLo, int lyHi, int yOffsetFromMin,
+                                           byte[] palScratch, byte[] blIo2048,
+                                           int[] outQueue4096, int[] outMeta2) {
+        this.writeLock.lock();
+        try {
+            if (this.compressedLight != null) {
+                return false;
+            }
+            boolean hasExisting = this.blockLight != null;
+            if (!hasExisting && this.hasBlockLight) {
+                return false;
+            }
+            if (hasExisting) {
+                System.arraycopy(this.blockLight, 0, blIo2048, 0, 2048);
+            }
+            StateBlockStorage[] cur = this.storages;
+            StateBlockStorage s0 = (cur != null && cur.length > 0) ? cur[0] : null;
+            if (s0 == null) {
+                return false;
+            }
+            int rc = s0.trySeedBlockLightNative(
+                    backend, lyLo, lyHi, yOffsetFromMin, hasExisting,
+                    palScratch, blIo2048, outQueue4096, outMeta2);
+            if (rc != 0) {
+                return false;
+            }
+            if (outMeta2[1] != 0) {
+                if (this.blockLight == null) {
+                    this.blockLight = Arrays.copyOf(blIo2048, 2048);
+                } else {
+                    System.arraycopy(blIo2048, 0, this.blockLight, 0, 2048);
+                }
+                this.hasBlockLight = true;
+            }
+            return true;
+        } finally {
+            this.writeLock.unlock();
         }
     }
 }

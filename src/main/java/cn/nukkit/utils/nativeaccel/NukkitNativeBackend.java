@@ -1,0 +1,491 @@
+package cn.nukkit.utils.nativeaccel;
+
+/**
+ * Low-level contract implemented by the Java 22+ FFM bridge ({@code META-INF/versions/22})
+ * against {@code libnukkit_native}. Java 17 base classes compile cleanly against this type
+ * without referencing {@code java.lang.foreign}.
+ */
+public abstract class NukkitNativeBackend {
+
+    public static final int EXPECTED_ABI_VERSION = 10;
+
+    public static final long FEAT_ZLIB = 1L << 0;
+    public static final long FEAT_CRYPTO = 1L << 1;
+    public static final long FEAT_CHUNK = 1L << 2;
+    public static final long FEAT_WORLDGEN = 1L << 3;
+    public static final long FEAT_SIM = 1L << 4;
+
+    public static final long CAP_X86_AVX2 = 1L << 0;
+    public static final long CAP_X86_AVX512F = 1L << 1;
+    public static final long CAP_X86_AESNI = 1L << 2;
+    public static final long CAP_X86_SHANI = 1L << 3;
+    public static final long CAP_X86_BMI2 = 1L << 4;
+    public static final long CAP_ARM_NEON = 1L << 8;
+    public static final long CAP_ARM_AES = 1L << 9;
+    public static final long CAP_ARM_SHA2 = 1L << 10;
+
+    public static final int ZLIB_FMT_RAW = 0;
+    public static final int ZLIB_FMT_ZLIB = 1;
+    public static final int ZLIB_FMT_GZIP = 2;
+
+    public static final int ZLIB_ERR_INVALID_ARG = -1;
+    public static final int ZLIB_ERR_INSUFFICIENT_SPACE = -2;
+    public static final int ZLIB_ERR_BAD_DATA = -3;
+
+    public static final int CIPHER_ERR_INVALID_ARG = -1;
+    public static final int CIPHER_ERR_INSUFFICIENT_SPACE = -2;
+    public static final int CIPHER_ERR_COMPRESS_FAILED = -4;
+    public static final int CIPHER_ERR_WRONG_DIRECTION = -5;
+
+    public static final int DEC_STATUS_DECOMPRESSED = 0;
+    public static final int DEC_STATUS_BAD_CHECKSUM = 1;
+    public static final int DEC_STATUS_FALLBACK_INPLACE = 2;
+
+    public static final int BL_SEC_FLAG_EMPTY = 1 << 0;
+    public static final int BL_SEC_FLAG_NEEDS_SEED = 1 << 1;
+    public static final int BL_SEC_FLAG_HAS_EXISTING_BL = 1 << 2;
+
+    public static final byte CELL_AIR = 0;
+    public static final byte CELL_SOLID_STD = 1;
+    public static final byte CELL_SOLID_ICE = 2;
+    public static final byte CELL_SOLID_BLUE_ICE = 3;
+    public static final byte CELL_PASSABLE_DRY = 4;
+    public static final byte CELL_SPECIAL_FALLBACK = (byte) 255;
+
+    public static final int IN_ON_GROUND = 1 << 0;
+    public static final int IN_HAS_TARGET = 1 << 1;
+    public static final int IN_HAS_FOLLOW_TARGET = 1 << 2;
+    public static final int IN_CAN_ROTATE = 1 << 3;
+    public static final int IN_MOB_AI_ENABLED = 1 << 4;
+    public static final int IN_NEEDS_TARGET_SEARCH = 1 << 5;
+    public static final int IN_TARGETS_ONLY_PLAYERS = 1 << 6;
+    public static final int IN_IS_HOSTILE_MOB = 1 << 7;
+    public static final int IN_IS_DROWNED_GOLEM_SHORSE = 1 << 8;
+    public static final int IN_HAS_VIEWERS = 1 << 9;
+    public static final int IN_ACTIVATION_CHECK = 1 << 10;
+    public static final int IN_SUN_SENSITIVE = 1 << 11;
+    public static final int IN_LOOKUP_FOR_TARGET = 1 << 12;
+
+    // Archetype ID packed into bits 16..23 of inFlags for simStepWalkersBatchV2
+    public static final int ARCH_SHIFT = 16;
+    public static final int ARCH_ZOMBIE = 0;
+    public static final int ARCH_COW_ADULT = 1;
+    public static final int ARCH_COW_BABY = 2;
+    public static final int ARCH_PIG_ADULT = 3;
+    public static final int ARCH_PIG_BABY = 4;
+    public static final int ARCH_SHEEP_ADULT = 5;
+    public static final int ARCH_SHEEP_BABY = 6;
+    public static final int ARCH_CHICKEN_ADULT = 7;
+    public static final int ARCH_CHICKEN_BABY = 8;
+    public static final int ARCH_SKELETON = 9;
+    public static final int ARCH_SKELETON_LIVING = 10;
+    public static final int ARCH_VILLAGER_ADULT = 11;
+    public static final int ARCH_VILLAGER_BABY = 12;
+    public static final int ARCH_HORSE_ADULT = 13;
+    public static final int ARCH_CREEPER = 14;
+    public static final int ARCH_WITHER_SKELETON = 15;
+    public static final int ARCH_ZOMBIE_BABY = 16;
+    public static final int ARCH_PIGMAN_ANGRY = 17;
+    public static final int ARCH_SPIDER = 18;
+    public static final int ARCH_CAVE_SPIDER = 19;
+    public static final int ARCH_PIGMAN_BABY = 20;
+    public static final int ARCH_SILVERFISH = 21;
+    public static final int ARCH_ENDERMITE = 22;
+    public static final int ARCH_POLAR_BEAR_ADULT = 23;
+    public static final int ARCH_POLAR_BEAR_BABY = 24;
+    public static final int ARCH_DROWNED = 25;
+    public static final int ARCH_IRON_GOLEM = 26;
+    public static final int ARCH_FOX_ADULT = 27;
+    public static final int ARCH_FOX_BABY = 28;
+    public static final int ARCH_GOAT_ADULT = 29;
+    public static final int ARCH_GOAT_BABY = 30;
+    public static final int ARCH_PANDA_ADULT = 31;
+    public static final int ARCH_PANDA_BABY = 32;
+    public static final int ARCH_CAMEL_ADULT = 33;
+    public static final int ARCH_CAMEL_BABY = 34;
+    public static final int ARCH_SNIFFER_ADULT = 35;
+    public static final int ARCH_SNIFFER_BABY = 36;
+    public static final int ARCH_ARMADILLO_ADULT = 37;
+    public static final int ARCH_ARMADILLO_BABY = 38;
+    public static final int ARCH_WANDERING_TRADER = 39;
+    public static final int ARCH_UNDEAD_HORSE_BABY = 40;
+    public static final int ARCH_PIGLIN_BRUTE = 41;
+    public static final int ARCH_RAVAGER = 42;
+    public static final int ARCH_HOGLIN = 43;
+    public static final int ARCH_VINDICATOR = 44;
+    public static final int ARCH_COPPER_GOLEM_ADULT = 45;
+    public static final int ARCH_COPPER_GOLEM_BABY = 46;
+    public static final int ARCH_LLAMA_ADULT = 47;
+    public static final int ARCH_LLAMA_BABY = 48;
+    public static final int ARCH_CAT_ADULT = 49;
+    public static final int ARCH_CAT_BABY = 50;
+    public static final int ARCH_OCELOT_ADULT = 51;
+    public static final int ARCH_OCELOT_BABY = 52;
+    public static final int ARCH_STRIDER_ADULT = 53;
+    public static final int ARCH_STRIDER_BABY = 54;
+    public static final int ARCH_EVOKER = 55;
+    public static final int ARCH_PILLAGER = 56;
+    public static final int ARCH_WITCH = 57;
+    public static final int ARCH_WOLF_ADULT = 58;
+    public static final int ARCH_WOLF_BABY = 59;
+
+    public static final int JUMP_ARCH_SLIME_S1 = 0;
+    public static final int JUMP_ARCH_SLIME_S2 = 1;
+    public static final int JUMP_ARCH_SLIME_S4 = 2;
+    public static final int JUMP_ARCH_MAGMA_S1 = 3;
+    public static final int JUMP_ARCH_MAGMA_S2 = 4;
+    public static final int JUMP_ARCH_MAGMA_S3 = 5;
+    public static final int JUMP_ARCH_RABBIT_ADULT = 6;
+    public static final int JUMP_ARCH_RABBIT_BABY = 7;
+    public static final int JUMP_ARCH_FROG_ADULT = 8;
+    public static final int JUMP_ARCH_FROG_BABY = 9;
+
+    public static final int PROJ_KIND_MASK = 0xF;
+    public static final int PROJ_KIND_ARROW_AIR = 0;
+    public static final int PROJ_KIND_ARROW_STUCK = 1;
+    public static final int PROJ_KIND_SNOWBALL = 2;
+    public static final int PROJ_KIND_EGG = 3;
+    public static final int PROJ_KIND_ENDER_PEARL = 4;
+    public static final int PROJ_KIND_EXP_BOTTLE = 5;
+    public static final int PROJ_KIND_POTION = 6;
+    public static final int PROJ_KIND_TRIDENT_AIR = 7;
+    public static final int PROJ_KIND_TRIDENT_STUCK = 8;
+    public static final int PROJ_KIND_LLAMA_SPIT = 9;
+    public static final int PROJ_KIND_WIND_CHARGE = 10;
+    public static final int PROJ_KIND_GHAST_FIREBALL = 11;
+    public static final int PROJ_KIND_SMALL_FIREBALL = 12;
+    public static final int PROJ_KIND_WITHER_SKULL = 13;
+
+    public static final int ASTAR_CERTIFIED_UNREACHABLE = -2;
+    public static final int ASTAR_CERTIFIED_UNREACHABLE_SINGLE_CHUNK = -3;
+    public static final int IN_PROJ_HAS_HIT_BLOCK = 1 << 4;
+    public static final int IN_PROJ_HAS_VIEWERS = 1 << 5;
+
+    public static final int IN_TNT_ON_GROUND = 1 << 0;
+    public static final int IN_TNT_HAS_VIEWERS = 1 << 1;
+
+    public static final int IN_FB_BREAK_ON_LAVA = 1 << 0;
+    public static final int IN_FB_HAS_VIEWERS = 1 << 1;
+
+    public static final int IN_PICKUP_ON_GROUND = 1 << 0;
+    public static final int IN_PICKUP_IS_XPORB = 1 << 1;
+    public static final int IN_PICKUP_HAS_ATTRACT = 1 << 2;
+    public static final int IN_PICKUP_HAS_VIEWERS = 1 << 3;
+
+    public static final int PF_TARGETABLE_HOSTILE = 1 << 0;
+
+    public static final int OUT_FAST_COMMIT = 1 << 0;
+    public static final int OUT_FALLBACK_JAVA = 1 << 1;
+    public static final int OUT_IN_TICKING_RANGE = 1 << 2;
+    public static final int OUT_ON_GROUND = 1 << 3;
+    public static final int OUT_COLLIDED_H = 1 << 4;
+    public static final int OUT_COLLIDED_V = 1 << 5;
+    public static final int OUT_MOVED = 1 << 6;
+    public static final int OUT_CHUNK_CHANGED = 1 << 7;
+    public static final int OUT_YAW_CHANGED = 1 << 8;
+    public static final int OUT_FALL_RESET = 1 << 9;
+    public static final int OUT_TARGET_CHANGED = 1 << 10;
+    public static final int OUT_POS_CHANGED = 1 << 11;
+    public static final int OUT_MOT_CHANGED = 1 << 12;
+    public static final int OUT_STAY_MOVE_CHANGED = 1 << 13;
+    public static final int OUT_ANIMAL_LOOK = 1 << 14;
+    public static final int OUT_FOLLOW_HEAD_LOOK = 1 << 15;
+    public static final int OUT_PICKUP_KEEP_SCHEDULED = 1 << 16;
+    public static final int OUT_PROJ_ROT_CHANGED = 1 << 17;
+    public static final int OUT_PROJ_KEEP_SCHEDULED = 1 << 18;
+
+    public abstract int abiVersion();
+
+    public abstract long features();
+
+    public abstract long cpuCaps();
+
+    public abstract String libraryPath();
+
+    // ---------- Zlib ----------
+
+    public abstract int zlibCompressBound(int inLen, int format);
+
+    public abstract int zlibCompress(
+            byte[] src, int srcOff, int srcLen,
+            byte[] dst, int dstOff, int dstCap,
+            int level, int format);
+
+    public abstract int zlibCompressToAddress(
+            byte[] src, int srcOff, int srcLen,
+            long dstAddr, int dstCap,
+            int level, int format);
+
+    public abstract int zlibCompressPrefixed(
+            byte[] hdr, int hdrLen,
+            byte[] body, int bodyOff, int bodyLen,
+            byte[] dst, int dstOff, int dstCap,
+            int level, int format);
+
+    public abstract int zlibCompressPrefixedToAddress(
+            byte[] hdr, int hdrLen,
+            byte[] body, int bodyOff, int bodyLen,
+            long dstAddr, int dstCap,
+            int level, int format);
+
+    public abstract int zlibDecompress(
+            byte[] src, int srcOff, int srcLen,
+            byte[] dst, int dstOff, int dstCap,
+            int format);
+
+    public abstract int zlibDecompressFromAddress(
+            long srcAddr, int srcLen,
+            byte[] dst, int dstOff, int dstCap,
+            int format);
+
+    // ---------- Chunk ----------
+
+    public abstract int chunkWriteNetworkSection(
+            int[] srcWords, int srcWordsLen, int srcBits,
+            int[] localNetIds, int paletteLen, int airNetId,
+            byte[] out, int outOff, int outCap);
+
+    public abstract int chunkReadWordsLeFromAddress(long srcAddr, int[] dstWords, int wordCount);
+
+    public abstract int chunkReadWordsLeFromArray(byte[] srcBytes, int srcOff, int[] dstWords, int wordCount);
+
+    public abstract int chunkFillPairsCuboid(
+            int[] srcWords, int srcWordsLen, int srcBits, boolean isPow2,
+            long[] palettePairs, int paletteLen,
+            int x0, int y0, int z0, int x1, int y1, int z1,
+            long[] out, int base, int strideX, int strideZ);
+
+    public abstract int chunkRepackWords(
+            int[] srcWords, int srcWordsLen, int srcBits,
+            int[] dstWords, int dstWordsLen, int dstBits);
+
+    public abstract int chunkCompactSection(
+            int[] srcWords, int srcWordsLen, int srcBits,
+            int[] equivalence, int paletteLen,
+            int[] dstWords, int dstWordsCap,
+            int[] dstOrder, int dstOrderCap);
+
+    public abstract int chunkSeedBlockLight(
+            int[] srcWords, int srcWordsLen, int srcBits, int singletonIdx,
+            byte[] palEmission, int palLen,
+            int lyLo, int lyHi, int yOffsetFromMin, boolean hasExistingBl,
+            byte[] blIo2048, int[] outQueue4096, int[] outMeta2);
+
+    public abstract int chunkPopulateSkyLight(
+            int[] srcWords, int srcWordsLen, int srcBits, int singletonIdx,
+            boolean skipAboveTop, boolean isEmptySection,
+            byte[] palAttenuation, int palLen,
+            int[] top256, int secBottom, int localLo, int localHi,
+            int[] nextLight256, int[] nextDecrease256, int[] zeroTop256,
+            byte[] skyIo2048);
+
+    public abstract int chunkScanHeightMapSection(
+            int[] srcWords, int srcWordsLen, int srcBits, int singletonIdx,
+            byte[] palNonAir, int palLen,
+            int secBaseY, int loY, int hiY,
+            long[] unresolvedIo4, int[] heightsOut256);
+
+    public abstract long chunkPopulateBlockLight(
+            int secCount, int[] secMeta,
+            int[] allWords, int allWordsLen,
+            byte[] allPal, int allPalLen,
+            int airFilter,
+            byte[] blIo, int blIoLen);
+
+    public abstract int chunkPackBiomeColumns2d(
+            byte[] cols256,
+            int[] dstWords, int dstWordsCap,
+            int[] dstPal, int dstPalCap,
+            int[] outMeta3);
+
+    public abstract int chunkWritePalettedSection(
+            int headerByte,
+            int[] words, int wordsLen,
+            int[] palette, int paletteLen,
+            byte[] dst, int dstOff, int dstCap);
+
+    public abstract int chunkScanLeveldbSubchunkFromAddress(
+            long srcAddr, int srcLen,
+            int expectedWords, int[] dstWords,
+            int maxPaletteScan, int[] outEndHashPairs, int[] outMeta2);
+
+    public abstract int chunkScanLeveldbSubchunkFromArray(
+            byte[] srcBytes, int srcOff, int srcLen,
+            int expectedWords, int[] dstWords,
+            int maxPaletteScan, int[] outEndHashPairs, int[] outMeta2);
+
+    // ---------- Crypto ----------
+
+    public abstract long cipherCreate(byte[] key32, boolean useCtr, boolean encrypt);
+
+    public abstract void cipherDestroy(long handle);
+
+    public abstract int cipherEncryptFusedAddress(long handle, long bufAddr, int plaintextLen, long counter);
+
+    public abstract int cipherEncryptFusedArray(long handle, byte[] buf, int off, int plaintextLen, long counter);
+
+    public abstract int cipherCompressEncryptToAddress(
+            long encHandle,
+            byte[] hdr, int hdrLen,
+            byte[] src, int srcOff, int srcLen,
+            long dstAddr, int dstCap,
+            int level, int format, int prefix, long counter);
+
+    public abstract int cipherCompressEncryptToArray(
+            long encHandle,
+            byte[] hdr, int hdrLen,
+            byte[] src, int srcOff, int srcLen,
+            byte[] dst, int dstOff, int dstCap,
+            int level, int format, int prefix, long counter);
+
+    public abstract int cipherDecryptVerifyFusedAddress(long handle, long bufAddr, int totalLen, long counter);
+
+    public abstract int cipherDecryptVerifyFusedArray(long handle, byte[] buf, int off, int totalLen, long counter);
+
+    public abstract int cipherDecryptVerifyDecompressAddress(
+            long decHandle, long bufAddr, int totalLen, long counter,
+            boolean prefixed, int defaultFmt,
+            byte[] dst, int dstOff, int dstCap,
+            int[] outStatus2);
+
+    public abstract int cipherDecryptVerifyDecompressArray(
+            long decHandle, byte[] buf, int bufOff, int totalLen, long counter,
+            boolean prefixed, int defaultFmt,
+            byte[] dst, int dstOff, int dstCap,
+            int[] outStatus2);
+
+    // ---------- WorldMirror & Sim ----------
+
+    public abstract long simWorldCreate();
+
+    public abstract void simWorldDestroy(long world);
+
+    public abstract void simWorldClear(long world);
+
+    public abstract void simWorldRemoveSection(long world, int cx, int cz, int sy);
+
+    public abstract void simWorldRemoveChunk(long world, int cx, int cz, int minSy, int maxSy);
+
+    public abstract void simWorldFinalizeChunk(long world, int cx, int cz);
+
+    public abstract int simWorldSyncSingleton(long world, int cx, int cz, int sy, int version, byte cellClass);
+
+    public abstract int simWorldSyncPacked(
+            long world, int cx, int cz, int sy, int version,
+            int[] words, int wordsLen, int bits, boolean isPow2,
+            byte[] palClasses, int palLen);
+
+    public abstract int simClipAabb(
+            long world, double[] bbIo6,
+            double dx, double dy, double dz,
+            boolean yFirst, int worldMinY, int worldMaxY,
+            double[] outDeltas3);
+
+    public abstract int simClearRay(
+            long world, double fx, double fy, double fz,
+            double tx, double ty, double tz);
+
+    public abstract int simStepWalkersBatch(
+            long world, int first, int n,
+            double[] pos, double[] mot, double[] bb,
+            double[] target, double[] params, double[] yaw,
+            int[] stayMove, int[] inFlags, int[] outFlags,
+            double[] players, int[] playerFlags, int nPlayers,
+            double activationRangeSq, int worldMinY, int worldMaxY,
+            long tickRngSeed);
+
+    public abstract int simStepWalkersBatchV2(
+            long world, int first, int n,
+            double[] pos, double[] mot, double[] bb,
+            double[] target, double[] yaw,
+            int[] stayMove, int[] inFlags, int[] outFlags,
+            double[] players, int[] playerFlags, int nPlayers,
+            long playersEpoch,
+            double activationRangeSq, int worldMinY, int worldMaxY,
+            long tickRngSeed);
+
+    public abstract int simStepWalkersBatchV3(
+            long world, int first, int n,
+            double[] pos, double[] mot, double[] bb,
+            double[] target, double[] followPos, double[] yaw,
+            int[] stayMove, int[] inFlags, int[] outFlags,
+            double[] players, int[] playerFlags, int nPlayers,
+            long playersEpoch,
+            double activationRangeSq, int worldMinY, int worldMaxY,
+            long tickRngSeed);
+
+    public abstract int simStepPickupsBatch(
+            long world, int first, int n,
+            double[] pos, double[] mot, double[] bb,
+            double[] ySize, double[] attract,
+            int[] inFlags, int[] outFlags,
+            int worldMinY, int worldMaxY);
+
+    public abstract int simStepFallingBlocksBatch(
+            long world, int first, int n,
+            double[] pos, double[] mot, double[] bb,
+            double[] ySize, double[] clippedOut,
+            int[] aliveTime, int[] inFlags, int[] outFlags,
+            int worldMinY, int worldMaxY,
+            int dimMinHeight, int dimMaxHeight);
+
+    public abstract int simStepProjectilesBatch(
+            long world, int first, int n,
+            double[] pos, double[] mot, double[] bb,
+            double[] ySize, double[] rot,
+            int[] hitBlock, int[] inFlags, int[] outFlags,
+            int worldMinY, int worldMaxY);
+
+    public abstract int simStepTntBatch(
+            long world, int first, int n,
+            double[] pos, double[] mot, double[] bb,
+            double[] ySize, double[] clippedOut,
+            int[] inFlags, int[] outFlags,
+            int worldMinY, int worldMaxY);
+
+    public abstract int simStepJumpersBatch(
+            long world, int first, int n,
+            double[] pos, double[] mot, double[] bb,
+            double[] target, double[] followPos, double[] yaw,
+            int[] stayMove, int[] inFlags, int[] outFlags,
+            double[] players, int[] playerFlags, int nPlayers,
+            long playersEpoch,
+            double activationRangeSq, int worldMinY, int worldMaxY,
+            long tickRngSeed);
+
+    public abstract int simSweepSlenderProjectile(
+            long world,
+            double origMinX, double origMinY, double origMinZ,
+            double origMaxX, double origMaxY, double origMaxZ,
+            double stepX, double stepY, double stepZ,
+            int worldMinY, int worldMaxY);
+
+    public abstract int simAstarWalker(
+            long world,
+            int sx, int sy, int sz,
+            int gx, int gy, int gz,
+            int maxSearchNodes, int[] outXyz, int maxWaypoints);
+
+    public abstract int simAstarSafeWalker(
+            long world,
+            int sx, int sy, int sz,
+            int gx, int gy, int gz,
+            int needTwoHigh, int maxSearchNodes,
+            int[] outXyz, int maxWaypoints);
+
+    public abstract int simExplosionRays(
+            double sourceX, double sourceY, double sourceZ,
+            double rayDecay, int minBlockY, int maxBlockY,
+            int originX, int originY, int originZ, int genId,
+            double[] denseRes32768, int[] hitStamp32768,
+            double[] rayForces1352, int[] outHits, int outHitsCap);
+
+    // ---------- Worldgen ----------
+
+    public abstract int worldgenOctavesD(
+            int[] perms, double[] coords, int octaves,
+            double[] out,
+            int xOffset, int yOffset, int zOffset,
+            int xSize, int ySize, int zSize,
+            double xScale, double yScale, double zScale);
+}

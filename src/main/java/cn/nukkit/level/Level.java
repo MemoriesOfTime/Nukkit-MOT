@@ -892,6 +892,11 @@ public class Level implements ChunkManager, Metadatable {
         try {
             interrupted = this.drainAsyncChunkLoads();
             this.closeProvider();
+            cn.nukkit.utils.nativeaccel.NativeWorldMirror mirror = this.nativeWorldMirror;
+            if (mirror != null) {
+                this.nativeWorldMirror = null;
+                mirror.close();
+            }
             this.enderDragonFight = null;
             this.provider = null;
             PopulatorJigsawStructure.onLevelClosed(this);
@@ -1676,6 +1681,28 @@ public class Level implements ChunkManager, Metadatable {
     // Retain at most 128 KiB per level; unusually large snapshots keep their old allocation cost.
     private static final int MAX_RETAINED_ENTITY_TICK_KEYS = 16_384;
     private long[] entityTickKeys;
+    private transient volatile cn.nukkit.utils.nativeaccel.NativeWorldMirror nativeWorldMirror;
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public cn.nukkit.utils.nativeaccel.NativeWorldMirror getOrCreateNativeWorldMirror() {
+        cn.nukkit.utils.nativeaccel.NativeWorldMirror m = this.nativeWorldMirror;
+        if (m != null) {
+            return m;
+        }
+        if (this.getClass() != Level.class || !cn.nukkit.utils.nativeaccel.NukkitNative.isSimEnabled()) {
+            return null;
+        }
+        m = cn.nukkit.utils.nativeaccel.NativeWorldMirror.createIfAvailable();
+        if (m != null) {
+            this.nativeWorldMirror = m;
+        }
+        return m;
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public cn.nukkit.utils.nativeaccel.NativeWorldMirror peekNativeWorldMirror() {
+        return this.nativeWorldMirror;
+    }
 
     /** Materialize keys before callbacks, retaining fresh lookups and the old size-bound snapshot. */
     void tickEntities(int currentTick) {
@@ -6165,6 +6192,10 @@ public class Level implements ChunkManager, Metadatable {
                 }
             }
             levelProvider.unloadChunk(x, z, safe);
+            cn.nukkit.utils.nativeaccel.NativeWorldMirror mirror = this.nativeWorldMirror;
+            if (mirror != null) {
+                mirror.onChunkUnloaded(x, z);
+            }
         } catch (Exception e) {
             MainLogger logger = this.server.getLogger();
             logger.error(this.server.getLanguage().translateString("nukkit.level.chunkUnloadError", e.toString()));

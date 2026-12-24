@@ -7,6 +7,8 @@ import cn.nukkit.math.BlockVector3;
 import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.utils.BinaryStream;
 import cn.nukkit.utils.ChunkException;
+import cn.nukkit.utils.nativeaccel.NukkitNative;
+import cn.nukkit.utils.nativeaccel.NukkitNativeBackend;
 import io.netty.buffer.ByteBuf;
 import it.unimi.dsi.fastutil.ints.*;
 
@@ -17,6 +19,16 @@ public class PalettedBlockStorage {
     protected static final int SIZE = 4096; // 16 * 16 * 16
     private static final int MAX_VAR_INT_BYTES = 5;
     public static final byte COPY_LAST_MARKER = (byte) ((0x7F << 1) | 1);
+
+    private static final class NativeBiomeScratch {
+        boolean inUse;
+        final int[] words = new int[1024];
+        final int[] palette = new int[256];
+        final int[] meta = new int[3];
+    }
+
+    private static final ThreadLocal<NativeBiomeScratch> NATIVE_SCRATCH =
+            ThreadLocal.withInitial(NativeBiomeScratch::new);
 
     protected IntList palette;
     protected BitArray bitArray;
@@ -54,6 +66,34 @@ public class PalettedBlockStorage {
 
     public static PalettedBlockStorage fromBiomeColumns(byte[] columns) {
         int first = columns[0] & 255;
+        if (columns.length >= 256 && NukkitNative.isChunkEnabled()) {
+            NukkitNativeBackend backend = NukkitNative.backend();
+            if (backend != null) {
+                NativeBiomeScratch sc = NATIVE_SCRATCH.get();
+                if (!sc.inUse) {
+                    sc.inUse = true;
+                    try {
+                        int wordCount = backend.chunkPackBiomeColumns2d(
+                                columns, sc.words, 1024, sc.palette, 256, sc.meta);
+                        if (wordCount == 0 && sc.meta[0] == 0) {
+                            return createWithDefaultState(BitArrayVersion.V0, first);
+                        }
+                        if (wordCount > 0) {
+                            BitArrayVersion ver = BitArrayVersion.get(sc.meta[0], true);
+                            int palLen = sc.meta[1];
+                            int[] words = Arrays.copyOf(sc.words, wordCount);
+                            IntArrayList pal = new IntArrayList(Math.max(16, palLen));
+                            pal.addElements(0, sc.palette, 0, palLen);
+                            PalettedBlockStorage out = new PalettedBlockStorage(ver.createPalette(SIZE, words), pal);
+                            out.externallyOwned = false;
+                            return out;
+                        }
+                    } finally {
+                        sc.inUse = false;
+                    }
+                }
+            }
+        }
         PalettedBlockStorage storage = createWithDefaultState(BitArrayVersion.V0, first);
         for (int column = 0; column < 256; column++) {
             int id = columns[column] & 255;
@@ -202,11 +242,7 @@ public class PalettedBlockStorage {
             this.bitArray = version.createPalette(SIZE, null);
         } else {
             int expectedWordSize = version.getWordsForSize(SIZE);
-            int[] words = new int[expectedWordSize];
-            int i2 = 0;
-            for (int i = 0; i < expectedWordSize; ++i) {
-                words[i] = byteBuf.readIntLE();
-            }
+            int[] words = readWordsLE(byteBuf, expectedWordSize);
             this.bitArray = version.createPalette(SIZE, words);
             paletteSize = byteBuf.readIntLE();
         }
@@ -251,10 +287,33 @@ public class PalettedBlockStorage {
     }
 
     public void writeTo(BinaryStream stream) {
-        this.writeTo(stream, id -> id);
+        this.writeTo(stream, null);
     }
 
     public void writeTo(BinaryStream stream, Int2IntFunction idConvert) {
+        if (idConvert == null && stream.getClass() == BinaryStream.class && NukkitNative.isChunkEnabled()) {
+            NukkitNativeBackend backend = NukkitNative.backend();
+            if (backend != null) {
+                BitArrayVersion ver = bitArray.getVersion();
+                int[] words = ver == BitArrayVersion.V0 ? null : bitArray.getWords();
+                int wordLen = words == null ? 0 : words.length;
+                int palSize = this.palette.size();
+                int[] palArr = (this.palette instanceof IntArrayList ial) ? ial.elements() : this.palette.toIntArray();
+                int reserve = 1 + (wordLen << 2) + (palSize + 1) * MAX_VAR_INT_BYTES;
+                stream.reserve(reserve);
+                int startCount = stream.getCount();
+                byte[] outBuf = stream.getBufferUnsafe();
+                int written = backend.chunkWritePalettedSection(
+                        getPaletteHeader(ver),
+                        words == null ? new int[0] : words, wordLen,
+                        palArr, palSize,
+                        outBuf, startCount, outBuf.length - startCount);
+                if (written >= 0) {
+                    stream.setCount(startCount + written);
+                    return;
+                }
+            }
+        }
         stream.putByte((byte) getPaletteHeader(bitArray.getVersion()));
 
         if (bitArray.getVersion() != BitArrayVersion.V0) {
@@ -279,7 +338,61 @@ public class PalettedBlockStorage {
         }
     }
 
+    private static int[] readWordsLE(ByteBuf buffer, int expectedWordSize) {
+        int[] words = new int[expectedWordSize];
+        int byteCount = expectedWordSize << 2;
+        int start = buffer.readerIndex();
+        if (buffer.readableBytes() >= byteCount) {
+            if (expectedWordSize >= 64 && NukkitNative.isChunkEnabled()) {
+                NukkitNativeBackend nativeBackend = NukkitNative.backend();
+                if (nativeBackend != null) {
+                    int rc = -1;
+                    if (buffer.hasMemoryAddress()) {
+                        rc = nativeBackend.chunkReadWordsLeFromAddress(buffer.memoryAddress() + start, words, expectedWordSize);
+                    } else if (buffer.hasArray()) {
+                        rc = nativeBackend.chunkReadWordsLeFromArray(buffer.array(), buffer.arrayOffset() + start, words, expectedWordSize);
+                    }
+                    if (rc == 0) {
+                        buffer.readerIndex(start + byteCount);
+                        return words;
+                    }
+                }
+            }
+            for (int i = 0; i < expectedWordSize; ++i) {
+                words[i] = buffer.getIntLE(start + (i << 2));
+            }
+            buffer.readerIndex(start + byteCount);
+        } else {
+            for (int i = 0; i < expectedWordSize; ++i) {
+                words[i] = buffer.readIntLE();
+            }
+        }
+        return words;
+    }
+
     private void onResize(BitArrayVersion version) {
+        BitArray old = this.bitArray;
+        if (old != null && old.size() == SIZE && version != BitArrayVersion.V0) {
+            Class<?> cls = old.getClass();
+            if (cls == SingletonBitArray.class && old.get(0) == 0) {
+                this.bitArray = version.createPalette(SIZE);
+                return;
+            }
+            if ((cls == Pow2BitArray.class || cls == PaddedBitArray.class) && NukkitNative.isChunkEnabled()) {
+                NukkitNativeBackend backend = NukkitNative.backend();
+                if (backend != null) {
+                    int[] srcWords = old.getWords();
+                    int dstWordsLen = version.getWordsForSize(SIZE);
+                    int[] dstWords = new int[dstWordsLen];
+                    if (backend.chunkRepackWords(
+                            srcWords, srcWords.length, old.getVersion().getId(),
+                            dstWords, dstWordsLen, version.getId()) == 0) {
+                        this.bitArray = version.createPalette(SIZE, dstWords);
+                        return;
+                    }
+                }
+            }
+        }
         BitArray newBitArray = version.createPalette();
 
         for (int i = 0; i < SIZE; i++) {

@@ -411,6 +411,10 @@ public class WalkerRouteFinder extends SimpleRouteFinder {
 
         this.resetTemporary();
 
+        if (this.tryNativeAstar()) {
+            return;
+        }
+
         Node presentNode = new Node(start);
         closeList.add(new Node(start));
 
@@ -446,5 +450,66 @@ public class WalkerRouteFinder extends SimpleRouteFinder {
         this.addNode(findingPath);
         this.finished = true;
         this.searching = false;
+    }
+
+    private static final int NATIVE_ASTAR_MAX_WAYPOINTS = 128;
+    private static final ThreadLocal<int[]> NATIVE_ASTAR_OUT =
+            ThreadLocal.withInitial(() -> new int[NATIVE_ASTAR_MAX_WAYPOINTS * 3]);
+
+    private boolean tryNativeAstar() {
+        if (!cn.nukkit.utils.nativeaccel.NukkitNative.isAstarEnabled()
+                || getClass() != WalkerRouteFinder.class
+                || this.level == null
+                || this.level.getClass() != cn.nukkit.level.Level.class) {
+            return false;
+        }
+        float wScaled = this.entity.getWidth() * this.entity.getScale();
+        float hScaled = this.entity.getHeight() * this.entity.getScale();
+        if (wScaled <= 0.0f || hScaled <= 0.0f || wScaled > 1.0f || hScaled > 2.0f) {
+            return false;
+        }
+        cn.nukkit.utils.nativeaccel.NativeWorldMirror mirror = this.level.peekNativeWorldMirror();
+        if (mirror == null) {
+            return false;
+        }
+        int sx = this.start.getFloorX();
+        int sy = this.start.getFloorY();
+        int sz = this.start.getFloorZ();
+        int gx = this.destination.getFloorX();
+        int gy = this.destination.getFloorY();
+        int gz = this.destination.getFloorZ();
+        if (sx == gx && sy == gy && sz == gz) {
+            return false;
+        }
+        int[] outXyz = NATIVE_ASTAR_OUT.get();
+        int wpCount = mirror.tryAstarWalkerAsync(sx, sy, sz, gx, gy, gz, this.searchLimit, outXyz, NATIVE_ASTAR_MAX_WAYPOINTS);
+        if (wpCount <= 0) {
+            return false;
+        }
+        if (this.isInterrupted()) {
+            this.searching = false;
+            this.finished = true;
+            return true;
+        }
+        ArrayList<Node> raw = new ArrayList<>(wpCount + 2);
+        Node prev = new Node(new Vector3(this.start.x, this.start.y, this.start.z));
+        raw.add(prev);
+        for (int i = 0; i < wpCount; i++) {
+            int b = i * 3;
+            Vector3 wp = new Vector3(outXyz[b] + 0.5, outXyz[b + 1], outXyz[b + 2] + 0.5);
+            Node cur = new Node(wp, prev, 0, 0);
+            raw.add(cur);
+            prev = cur;
+        }
+        if (!prev.getVector3().equals(this.destination)) {
+            raw.add(new Node(new Vector3(this.destination.x, this.destination.y, this.destination.z), prev, 0, 0));
+        }
+        ArrayList<Node> smoothed = FloydSmooth(raw);
+        this.resetNodes();
+        this.addNode(smoothed);
+        this.reachable = true;
+        this.finished = true;
+        this.searching = false;
+        return true;
     }
 }

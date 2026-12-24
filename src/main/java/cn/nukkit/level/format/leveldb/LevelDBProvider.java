@@ -74,6 +74,21 @@ public class LevelDBProvider implements LevelProvider {
     private static final byte[] CONN_FIX_PENDING = new byte[]{0};
 
     protected final Long2ObjectMap<BaseFullChunk> chunks = Long2ObjectMaps.synchronize(new Long2ObjectOpenHashMap<>());
+    private final AtomicInteger loadedChunkMutationEpoch = new AtomicInteger(1);
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public int getLoadedChunkMutationEpoch() {
+        return this.loadedChunkMutationEpoch.get();
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public long getLoadedChunkMapVersion() {
+        return Integer.toUnsignedLong(this.loadedChunkMutationEpoch.get());
+    }
+
+    private void bumpLoadedChunkEpoch() {
+        this.loadedChunkMutationEpoch.updateAndGet(v -> v == Integer.MAX_VALUE ? 1 : v + 1);
+    }
 
     protected final DB db;
 
@@ -925,6 +940,7 @@ public class LevelDBProvider implements LevelProvider {
             return false;
         }
         this.chunks.remove(index, chunk);
+        this.bumpLoadedChunkEpoch();
         return true;
     }
 
@@ -1645,6 +1661,7 @@ public class LevelDBProvider implements LevelProvider {
         chunk.setProvider(this);
         chunk.setPosition(chunkX, chunkZ);
         this.chunks.put(index, chunk);
+        this.bumpLoadedChunkEpoch();
         return null;
     }
 
@@ -1704,6 +1721,7 @@ public class LevelDBProvider implements LevelProvider {
             this.unloadChunk(chunkX, chunkZ, false);
         }
         this.chunks.put(index, (LevelDBChunk) chunk);
+        this.bumpLoadedChunkEpoch();
     }
 
     @SuppressWarnings("unused")
@@ -1753,6 +1771,7 @@ public class LevelDBProvider implements LevelProvider {
         }
 
         this.chunks.put(Level.chunkHash(chunkX, chunkZ), chunk);
+        this.bumpLoadedChunkEpoch();
         return chunk;
     }
 

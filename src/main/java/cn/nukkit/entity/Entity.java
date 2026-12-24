@@ -3089,6 +3089,33 @@ public abstract class Entity extends Location implements Metadatable {
         return true;
     }
 
+    private static final ThreadLocal<double[]> NATIVE_CLIP_OUT = ThreadLocal.withInitial(() -> new double[9]);
+
+    private boolean tryClipMoveNative(double dx, double dy, double dz, boolean yFirst, double[] out) {
+        if (this.noClip
+                || !cn.nukkit.utils.nativeaccel.NukkitNative.isSimEnabled()
+                || this.level == null
+                || this.level.getClass() != Level.class
+                || this.level.getProvider() == null
+                || this.level.getProvider().getClass() != cn.nukkit.level.format.leveldb.LevelDBProvider.class
+                || this.server == null
+                || !this.server.isPrimaryThread()
+                || this.boundingBox == null
+                || this.boundingBox.getClass() != SimpleAxisAlignedBB.class) {
+            return false;
+        }
+        cn.nukkit.utils.nativeaccel.NativeWorldMirror mirror = this.level.getOrCreateNativeWorldMirror();
+        if (mirror == null) {
+            return false;
+        }
+        return mirror.tryClipAabb(
+                this.level, (cn.nukkit.level.format.leveldb.LevelDBProvider) this.level.getProvider(),
+                this.level.getCurrentTick(),
+                this.boundingBox.getMinX(), this.boundingBox.getMinY(), this.boundingBox.getMinZ(),
+                this.boundingBox.getMaxX(), this.boundingBox.getMaxY(), this.boundingBox.getMaxZ(),
+                dx, dy, dz, yFirst, out);
+    }
+
     public boolean move(double dx, double dy, double dz) {
         if (dx == 0 && dy == 0 && dz == 0) {
             this.onGround = !this.getPosition().setComponents(this.down()).getLevelBlock().canPassThrough();
@@ -3110,17 +3137,28 @@ public abstract class Entity extends Location implements Metadatable {
 
         double movX = dx, movY = dy, movZ = dz;
         AxisAlignedBB originalBB = this.boundingBox.clone();
-        List<AxisAlignedBB> collisions = this.noClip ? Collections.emptyList() : CollisionHelper.getCollisionCubes(this.level, this, this.boundingBox.addCoord(dx, dy, dz), false);
+        List<AxisAlignedBB> collisions;
+        boolean fallingFlag;
+        double[] clipOut = NATIVE_CLIP_OUT.get();
+        if (tryClipMoveNative(dx, dy, dz, true, clipOut)) {
+            this.boundingBox.setBounds(clipOut[0], clipOut[1], clipOut[2], clipOut[3], clipOut[4], clipOut[5]);
+            dx = clipOut[6];
+            dy = clipOut[7];
+            dz = clipOut[8];
+            fallingFlag = this.onGround || (dy != movY && movY < 0);
+        } else {
+            collisions = this.noClip ? Collections.emptyList() : CollisionHelper.getCollisionCubes(this.level, this, this.boundingBox.addCoord(dx, dy, dz), false);
 
-        for (AxisAlignedBB bb : collisions) dy = bb.calculateYOffset(this.boundingBox, dy);
-        this.boundingBox.offset(0, dy, 0);
-        boolean fallingFlag = this.onGround || (dy != movY && movY < 0);
+            for (AxisAlignedBB bb : collisions) dy = bb.calculateYOffset(this.boundingBox, dy);
+            this.boundingBox.offset(0, dy, 0);
+            fallingFlag = this.onGround || (dy != movY && movY < 0);
 
-        for (AxisAlignedBB bb : collisions) dx = bb.calculateXOffset(this.boundingBox, dx);
-        this.boundingBox.offset(dx, 0, 0);
+            for (AxisAlignedBB bb : collisions) dx = bb.calculateXOffset(this.boundingBox, dx);
+            this.boundingBox.offset(dx, 0, 0);
 
-        for (AxisAlignedBB bb : collisions) dz = bb.calculateZOffset(this.boundingBox, dz);
-        this.boundingBox.offset(0, 0, dz);
+            for (AxisAlignedBB bb : collisions) dz = bb.calculateZOffset(this.boundingBox, dz);
+            this.boundingBox.offset(0, 0, dz);
+        }
 
         if (this.getStepHeight() > 0 && fallingFlag && (movX != dx || movZ != dz)) {
             double stepDX = dx, stepDY = dy, stepDZ = dz;

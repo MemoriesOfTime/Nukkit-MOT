@@ -5,14 +5,19 @@ import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.event.entity.ProjectileHitEvent;
+import cn.nukkit.level.Level;
 import cn.nukkit.level.MovingObjectPosition;
 import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.level.format.leveldb.LevelDBProvider;
 import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BVector3;
 import cn.nukkit.math.BlockFace;
+import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.utils.CollisionHelper;
+import cn.nukkit.utils.nativeaccel.NativeWorldMirror;
+import cn.nukkit.utils.nativeaccel.NukkitNative;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -72,24 +77,31 @@ public abstract class EntitySlenderProjectile extends EntityProjectile {
         AxisAlignedBB currentAABB = this.boundingBox.clone();
         var dirVector = new Vector3(dx, dy, dz).multiply(1 / (double) SPLIT_NUMBER);
 
+        int firstBlockSubstep = resolveNativeFirstBlockSubstep(
+                currentAABB.getMinX(), currentAABB.getMinY(), currentAABB.getMinZ(),
+                currentAABB.getMaxX(), currentAABB.getMaxY(), currentAABB.getMaxZ(),
+                dirVector.x, dirVector.y, dirVector.z);
+
         Entity collisionEntity = null;
         Block collisionBlock = null;
         for (int i = 0; i < SPLIT_NUMBER; ++i) {
             AxisAlignedBB sweptAABB = currentAABB.addCoord(dirVector.x, dirVector.y, dirVector.z);
             AxisAlignedBB movedAABB = currentAABB.offset(dirVector.x, dirVector.y, dirVector.z);
 
-            List<Block> collisionBlocks = CollisionHelper.getCollisionBlocks(this.level, sweptAABB);
+            if (i >= firstBlockSubstep) {
+                List<Block> collisionBlocks = CollisionHelper.getCollisionBlocks(this.level, sweptAABB);
 
-            if (!collisionBlocks.isEmpty()) {
-                Optional<Block> closestBlock = collisionBlocks.stream()
-                        .filter(block -> !this.canPassThroughBarrier() || block.getId() != BlockID.BARRIER)
-                        .filter(block -> crossesBlock(block, movedAABB, sweptAABB, dirVector))
-                        .min(Comparator.comparingDouble(projectile::distanceSquared));
+                if (!collisionBlocks.isEmpty()) {
+                    Optional<Block> closestBlock = collisionBlocks.stream()
+                            .filter(block -> !this.canPassThroughBarrier() || block.getId() != BlockID.BARRIER)
+                            .filter(block -> crossesBlock(block, movedAABB, sweptAABB, dirVector))
+                            .min(Comparator.comparingDouble(projectile::distanceSquared));
 
-                if (closestBlock.isPresent()) {
-                    collisionBlock = closestBlock.get();
-                    currentAABB = movedAABB.offset(-dirVector.x, -dirVector.y, -dirVector.z);
-                    break;
+                    if (closestBlock.isPresent()) {
+                        collisionBlock = closestBlock.get();
+                        currentAABB = movedAABB.offset(-dirVector.x, -dirVector.y, -dirVector.z);
+                        break;
+                    }
                 }
             }
 
@@ -206,6 +218,30 @@ public abstract class EntitySlenderProjectile extends EntityProjectile {
         }
 
         return true;
+    }
+
+    private int resolveNativeFirstBlockSubstep(double origMinX, double origMinY, double origMinZ,
+                                               double origMaxX, double origMaxY, double origMaxZ,
+                                               double stepX, double stepY, double stepZ) {
+        if (!NukkitNative.isSimEnabled()
+                || this.level == null
+                || this.level.getClass() != Level.class
+                || this.level.getProvider() == null
+                || this.level.getProvider().getClass() != LevelDBProvider.class
+                || this.server == null
+                || !this.server.isPrimaryThread()
+                || this.boundingBox == null
+                || this.boundingBox.getClass() != SimpleAxisAlignedBB.class) {
+            return 0;
+        }
+        NativeWorldMirror mirror = this.level.getOrCreateNativeWorldMirror();
+        if (mirror == null) {
+            return 0;
+        }
+        return mirror.trySweepSlenderProjectile(
+                this.level, (LevelDBProvider) this.level.getProvider(), this.level.getCurrentTick(),
+                origMinX, origMinY, origMinZ, origMaxX, origMaxY, origMaxZ,
+                stepX, stepY, stepZ);
     }
 
     /** Sweep the projectile body through each actual collision part, including thin pane arms. */

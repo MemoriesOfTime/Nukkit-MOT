@@ -1129,6 +1129,10 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
         return changes.get();
     }
 
+    /** Back-pointer used internally by {@code NativeWorldMirror} for O(1) neighborhood validation. */
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public transient Object nativeMirrorNode;
+
     // 邻区装饰、流体和连接位更新都会改写已填充区块，不能算作玩家编辑。
     // Neighbour decoration, fluids and connection fixes can change populated terrain without a player edit.
     public static void runNaturalUpdate(Runnable action) {

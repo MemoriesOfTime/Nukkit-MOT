@@ -14,6 +14,10 @@ public class NoiseGeneratorImprovedD {
     public double yCoord;
     public double zCoord;
 
+    final int[] rawPermutations() {
+        return this.permutations;
+    }
+
     public NoiseGeneratorImprovedD() {
         this(new NukkitRandom(System.currentTimeMillis()));
     }

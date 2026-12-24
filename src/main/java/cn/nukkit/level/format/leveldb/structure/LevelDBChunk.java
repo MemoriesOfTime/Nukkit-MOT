@@ -16,6 +16,8 @@ import cn.nukkit.nbt.tag.ByteTag;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.ListTag;
 import cn.nukkit.utils.*;
+import cn.nukkit.utils.nativeaccel.NukkitNative;
+import cn.nukkit.utils.nativeaccel.NukkitNativeBackend;
 import org.jetbrains.annotations.NotNull;
 
 import javax.annotation.Nullable;
@@ -850,5 +852,166 @@ public class LevelDBChunk extends BaseChunk {
 
     public Lock writeLock() {
         return this.writeLock;
+    }
+
+    private static final class LightNativeScratch {
+        boolean inUse;
+        final byte[] palLut = new byte[4096];
+        final byte[] lightIo = new byte[2048];
+        final int[] top256 = new int[256];
+        final int[] nextLight256 = new int[256];
+        final int[] nextDecrease256 = new int[256];
+        final int[] zeroTop256 = new int[256];
+        final long[] unresolved4 = new long[4];
+        final int[] heights256 = new int[256];
+    }
+
+    private static final ThreadLocal<LightNativeScratch> LIGHT_NATIVE_SCRATCH =
+            ThreadLocal.withInitial(LightNativeScratch::new);
+
+    @Override
+    public void recalculateHeightMap() {
+        if (!NukkitNative.isChunkEnabled() || getClass() != LevelDBChunk.class) {
+            super.recalculateHeightMap();
+            return;
+        }
+        NukkitNativeBackend backend = NukkitNative.backend();
+        if (backend == null) {
+            super.recalculateHeightMap();
+            return;
+        }
+        LevelProvider providerTemp = this.getProvider();
+        int minY = providerTemp == null ? 0 : providerTemp.getMinBlockY();
+        int maxY = providerTemp == null ? 255 : providerTemp.getMaxBlockY();
+        int minSecY = minY >> 4;
+        int maxSecY = maxY >> 4;
+        LightNativeScratch tl = LIGHT_NATIVE_SCRATCH.get();
+        boolean borrowed = !tl.inUse;
+        LightNativeScratch sc = borrowed ? tl : new LightNativeScratch();
+        if (borrowed) {
+            sc.inUse = true;
+        }
+        try {
+            Arrays.fill(sc.unresolved4, -1L);
+            Arrays.fill(sc.heights256, minY);
+            int remaining = 256;
+            for (int secY = maxSecY; secY >= minSecY && remaining > 0; secY--) {
+                ChunkSection sec = this.getSection(secY);
+                if (sec == null || sec instanceof EmptyChunkSection) {
+                    continue;
+                }
+                if (sec.getClass() != LevelDBChunkSection.class) {
+                    super.recalculateHeightMap();
+                    return;
+                }
+                int secBaseY = secY << 4;
+                int loY = Math.max(0, minY - secBaseY);
+                int hiY = Math.min(15, maxY - secBaseY);
+                int nextRem = ((LevelDBChunkSection) sec).scanHeightMapSectionNative(
+                        backend, secBaseY, loY, hiY, sc.palLut, sc.unresolved4, sc.heights256);
+                if (nextRem < 0) {
+                    super.recalculateHeightMap();
+                    return;
+                }
+                remaining = nextRem;
+            }
+            for (int col = 0; col < 256; col++) {
+                this.heightMap[col] = (short) (sc.heights256[col] - minY);
+            }
+            this.setChanged();
+        } finally {
+            if (borrowed) {
+                sc.inUse = false;
+            }
+        }
+    }
+
+    @Override
+    public void populateSkyLight() {
+        if (!NukkitNative.isChunkEnabled() || getClass() != LevelDBChunk.class) {
+            super.populateSkyLight();
+            return;
+        }
+        NukkitNativeBackend backend = NukkitNative.backend();
+        if (backend == null) {
+            super.populateSkyLight();
+            return;
+        }
+        LevelProvider providerTemp = this.getProvider();
+        int minY = providerTemp == null ? 0 : providerTemp.getMinBlockY();
+        int maxY = providerTemp == null ? 255 : providerTemp.getMaxBlockY();
+        if (minY > maxY) {
+            return;
+        }
+        int minSecY = minY >> 4;
+        int maxSecY = maxY >> 4;
+        for (int secY = maxSecY; secY >= minSecY; secY--) {
+            ChunkSection sec = this.getSection(secY);
+            if (sec != null && sec.getClass() != EmptyChunkSection.class && sec.getClass() != LevelDBChunkSection.class) {
+                super.populateSkyLight();
+                return;
+            }
+        }
+        LightNativeScratch tl = LIGHT_NATIVE_SCRATCH.get();
+        boolean borrowed = !tl.inUse;
+        LightNativeScratch sc = borrowed ? tl : new LightNativeScratch();
+        if (borrowed) {
+            sc.inUse = true;
+        }
+        try {
+            int maxTop = minY;
+            for (int col = 0; col < 256; col++) {
+                int h = (this.heightMap[col] & 0xffff) + minY;
+                sc.top256[col] = h;
+                if (h > maxTop) {
+                    maxTop = h;
+                }
+            }
+            Arrays.fill(sc.nextLight256, 15);
+            Arrays.fill(sc.nextDecrease256, 0);
+            Arrays.fill(sc.zeroTop256, 0);
+            int secCount = maxSecY - minSecY + 1;
+            byte[][] staged = new byte[secCount][];
+            for (int secY = maxSecY; secY >= minSecY; secY--) {
+                int secBottom = secY << 4;
+                int localLo = Math.max(0, minY - secBottom);
+                int localHi = Math.min(15, maxY - secBottom);
+                ChunkSection sec = this.getSection(secY);
+                if (sec == null || sec instanceof EmptyChunkSection) {
+                    int rc = backend.chunkPopulateSkyLight(
+                            null, 0, 0, 0, true, true, null, 0,
+                            sc.top256, secBottom, localLo, localHi,
+                            sc.nextLight256, sc.nextDecrease256, sc.zeroTop256, sc.lightIo);
+                    if (rc < 0) {
+                        super.populateSkyLight();
+                        return;
+                    }
+                    continue;
+                }
+                boolean skipAboveTop = secBottom > maxTop;
+                int rc = ((LevelDBChunkSection) sec).tryPopulateSkyLightSectionNative(
+                        backend, skipAboveTop, sc.palLut, sc.top256,
+                        secBottom, localLo, localHi,
+                        sc.nextLight256, sc.nextDecrease256, sc.zeroTop256, sc.lightIo);
+                if (rc < 0) {
+                    super.populateSkyLight();
+                    return;
+                }
+                if (rc > 0) {
+                    staged[secY - minSecY] = Arrays.copyOf(sc.lightIo, 2048);
+                }
+            }
+            for (int secY = maxSecY; secY >= minSecY; secY--) {
+                byte[] data = staged[secY - minSecY];
+                if (data != null) {
+                    ((LevelDBChunkSection) this.getSection(secY)).commitNativeSkyLight(data);
+                }
+            }
+            this.setChanged();
+        } finally {
+            if (borrowed) {
+                sc.inUse = false;
+            }
+        }
     }
 }

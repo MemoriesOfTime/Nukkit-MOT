@@ -40,6 +40,7 @@
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <maven.compiler.encoding>UTF-8</maven.compiler.encoding>
         <argLine></argLine>
+        <nukkit.native.testArgs></nukkit.native.testArgs>
         <jline.version>3.30.15</jline.version>
         <leveldb-mcpe-java.version>1.1.0</leveldb-mcpe-java.version>
         <leveldb-mcpe-jni.version>0.0.12</leveldb-mcpe-jni.version>
@@ -747,7 +748,7 @@
                 <configuration>
                     <!-- 隐式异常（NPE/AIOOBE）不走 fast-throw 预分配，测试才可比异常消息文本 -->
                     <!-- Keep implicit-exception messages intact so tests can compare them -->
-                    <argLine>@{argLine} -Xmx2g -XX:-OmitStackTraceInFastThrow -javaagent:${org.mockito:mockito-core:jar}</argLine>
+                    <argLine>@{argLine} -Xmx2g -XX:-OmitStackTraceInFastThrow ${nukkit.native.testArgs} -javaagent:${org.mockito:mockito-core:jar}</argLine>
                     <groups>${test.groups}</groups>
                     <excludedGroups>${test.excludedGroups}</excludedGroups>
                 </configuration>
@@ -1184,6 +1185,67 @@
                                         <classpath/>
                                         <argument>cn.nukkit.network.protocol.regression.PacketCoverageReport</argument>
                                     </arguments>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+        <!--
+          Optional Rust FFM acceleration (Java 22+ MR-JAR + native/nukkit-native):
+          Automatically activates when building with JDK 22+, compiling src/main/java22 into
+          META-INF/versions/22 and invoking scripts/build-nukkit-native.sh (which gracefully skips
+          when cargo is not installed). JDK 17/21 builds never activate this profile and keep full
+          pure-Java compatibility with zero native toolchain requirement.
+        -->
+        <profile>
+            <id>native-rust-jdk22</id>
+            <activation>
+                <jdk>[22,)</jdk>
+            </activation>
+            <properties>
+                <nukkit.native.testArgs>--enable-native-access=ALL-UNNAMED -Dnukkit.native.loadOnly=true</nukkit.native.testArgs>
+            </properties>
+            <build>
+                <plugins>
+                    <plugin>
+                        <artifactId>maven-compiler-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>compile-java22</id>
+                                <phase>compile</phase>
+                                <goals>
+                                    <goal>compile</goal>
+                                </goals>
+                                <configuration>
+                                    <release>22</release>
+                                    <compileSourceRoots>
+                                        <compileSourceRoot>${project.basedir}/src/main/java22</compileSourceRoot>
+                                    </compileSourceRoots>
+                                    <outputDirectory>${project.build.outputDirectory}/META-INF/versions/22</outputDirectory>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-antrun-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>build-nukkit-native</id>
+                                <phase>generate-resources</phase>
+                                <goals>
+                                    <goal>run</goal>
+                                </goals>
+                                <configuration>
+                                    <target>
+                                        <exec executable="bash" failonerror="true" inputstring="">
+                                            <arg value="${project.basedir}/scripts/build-nukkit-native.sh"/>
+                                            <arg value="${project.build.outputDirectory}/META-INF/native/nukkit"/>
+                                            <arg value="${project.build.directory}/nukkit-native-build"/>
+                                        </exec>
+                                    </target>
                                 </configuration>
                             </execution>
                         </executions>
