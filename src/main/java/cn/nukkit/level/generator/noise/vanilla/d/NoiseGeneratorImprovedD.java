@@ -14,7 +14,8 @@ public class NoiseGeneratorImprovedD {
     public double yCoord;
     public double zCoord;
 
-    final int[] rawPermutations() {
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public final int[] rawPermutations() {
         return this.permutations;
     }
 

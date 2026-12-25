@@ -1,4 +1,4 @@
-//! Nukkit-MOT Rust Native Acceleration Library (`ABI v11`).
+//! Nukkit-MOT Rust Native Acceleration Library (`ABI v12`).
 //!
 //! Designed for zero-copy JDK 22+ Foreign Function & Memory (FFM) calls using
 //! `Linker.Option.critical(true)` where safe (short bounded buffer operations with no
@@ -14,7 +14,7 @@ pub mod worldgen;
 pub mod zlib;
 
 /// ABI version bumped whenever an exported C symbol signature changes.
-pub const ABI_VERSION: i32 = 11;
+pub const ABI_VERSION: i32 = 12;
 
 /// Feature bitmask returned by `nukkit_native_features()`.
 pub const FEAT_ZLIB: u64 = 1 << 0;

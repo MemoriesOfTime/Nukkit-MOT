@@ -7032,6 +7032,190 @@ pub unsafe extern "C" fn nukkit_sim_amanatides_woo_wall(
     0
 }
 
+// ---------- ABI v12: Liquid Flow Optimal Directions + Inventory Slot Matcher ----------
+
+const LIQUID_CAN_FLOW_DOWN: i8 = 1;
+const LIQUID_BLOCKED: i8 = -1;
+
+fn calc_liquid_flow_cost(
+    status121: &[i8; 121],
+    bx: i32,
+    bz: i32,
+    acc_cost: i32,
+    max_cost: i32,
+    origin_opposite: i32,
+    last_opposite: i32,
+) -> i32 {
+    let mut cost = 1000i32;
+    for j in 0..4i32 {
+        if j == origin_opposite || j == last_opposite {
+            continue;
+        }
+        let (nx, nz) = match j {
+            0 => (bx - 1, bz),
+            1 => (bx + 1, bz),
+            2 => (bx, bz - 1),
+            _ => (bx, bz + 1),
+        };
+        let cell_idx = ((nx + 5) as usize) * 11 + ((nz + 5) as usize);
+        let st = status121[cell_idx];
+        if st == LIQUID_BLOCKED {
+            continue;
+        } else if st == LIQUID_CAN_FLOW_DOWN {
+            return acc_cost;
+        }
+        if acc_cost >= max_cost {
+            continue;
+        }
+        let real_cost = calc_liquid_flow_cost(
+            status121,
+            nx,
+            nz,
+            acc_cost + 1,
+            max_cost,
+            origin_opposite,
+            j ^ 1,
+        );
+        if real_cost < cost {
+            cost = real_cost;
+        }
+    }
+    cost
+}
+
+/// Solves `BlockLiquid.getOptimalFlowDirections` over a pre-classified `11x11` diamond status grid
+/// (`status[(dx + 5) * 11 + (dz + 5)]`: `1 = CAN_FLOW_DOWN`, `0 = CAN_FLOW`, `-1 = BLOCKED`)
+/// for `0 <= max_cost <= 4`.
+///
+/// Returns the 4-bit optimal direction mask (`0..=15`) or `-1` on invalid arguments.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_sim_liquid_flow_directions(
+    status121_ptr: *const i8,
+    max_cost: i32,
+    skip_all_blocked: i32,
+) -> i32 {
+    if status121_ptr.is_null() || !(0..=4).contains(&max_cost) {
+        return -1;
+    }
+    let status = unsafe { &*(status121_ptr as *const [i8; 121]) };
+    let mut cur_max_cost = max_cost;
+    let mut min_cost = i32::MAX;
+    let mut directions = 0i32;
+    let mut open_mask = 0i32;
+
+    for j in 0..4i32 {
+        let mut flow_cost = 1000i32;
+        let (nx, nz) = match j {
+            0 => (-1, 0),
+            1 => (1, 0),
+            2 => (0, -1),
+            _ => (0, 1),
+        };
+        let cell_idx = ((nx + 5) as usize) * 11 + ((nz + 5) as usize);
+        let st = status[cell_idx];
+        if st != LIQUID_BLOCKED {
+            open_mask |= 1 << j;
+            if st == LIQUID_CAN_FLOW_DOWN {
+                flow_cost = 0;
+                cur_max_cost = 0;
+            } else if cur_max_cost > 0 {
+                flow_cost = calc_liquid_flow_cost(status, nx, nz, 1, cur_max_cost, j ^ 1, j ^ 1);
+                if flow_cost < cur_max_cost {
+                    cur_max_cost = flow_cost;
+                }
+            }
+        }
+        if flow_cost < min_cost {
+            min_cost = flow_cost;
+            directions = 1 << j;
+        } else if flow_cost == min_cost {
+            directions |= 1 << j;
+        }
+    }
+
+    if skip_all_blocked != 0 && open_mask == 0 {
+        0
+    } else {
+        directions
+    }
+}
+
+/// Computes a 64-bit bitmask of candidate non-empty source slots (`0 <= s < src_len <= 64`) that
+/// can push at least 1 item into `dst_slots64_ptr[0..dst_len]` (`1 <= dst_len <= 64`).
+///
+/// Packed `u64` slot descriptor layout:
+/// - `0`: empty slot (`Item.AIR` or `count <= 0`)
+/// - bits `0..47`: `(item_key32) | (nbt_hash16 << 32)` (`SIGNATURE_MASK = 0x0000_FFFF_FFFF_FFFF`)
+/// - bits `48..55`: `count` (`u8`)
+/// - bits `56..63`: `max_stack` (`u8`)
+///
+/// Returns candidate source slot bitmask (`u64` as `i64`; note bit 63 may be set when `src_len == 64`).
+/// When arguments are invalid (`src_len <= 0 || src_len > 64 || dst_len <= 0 || dst_len > 64`), returns `0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_sim_match_inventory_slots(
+    src_slots64_ptr: *const u64,
+    src_len: i32,
+    dst_slots64_ptr: *const u64,
+    dst_len: i32,
+) -> u64 {
+    if src_slots64_ptr.is_null()
+        || dst_slots64_ptr.is_null()
+        || !(1..=64).contains(&src_len)
+        || !(1..=64).contains(&dst_len)
+    {
+        return 0;
+    }
+    const SIG_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
+    let src = unsafe { std::slice::from_raw_parts(src_slots64_ptr, src_len as usize) };
+    let dst = unsafe { std::slice::from_raw_parts(dst_slots64_ptr, dst_len as usize) };
+
+    let mut dst_has_empty = false;
+    let mut partial_sigs = [0u64; 64];
+    let mut partial_len = 0usize;
+
+    for &d in dst {
+        if d == 0 {
+            dst_has_empty = true;
+            break;
+        }
+        let count = (d >> 48) & 0xFF;
+        let max_stack = (d >> 56) & 0xFF;
+        if count < max_stack {
+            partial_sigs[partial_len] = d & SIG_MASK;
+            partial_len += 1;
+        }
+    }
+
+    if dst_has_empty {
+        let mut mask = 0u64;
+        for (idx, &s) in src.iter().enumerate() {
+            if s != 0 {
+                mask |= 1u64 << idx;
+            }
+        }
+        return mask;
+    }
+    if partial_len == 0 {
+        return 0;
+    }
+
+    let p_sigs = &partial_sigs[..partial_len];
+    let mut mask = 0u64;
+    for (idx, &s) in src.iter().enumerate() {
+        if s == 0 {
+            continue;
+        }
+        let s_sig = s & SIG_MASK;
+        for &d_sig in p_sigs {
+            if s_sig == d_sig {
+                mask |= 1u64 << idx;
+                break;
+            }
+        }
+    }
+    mask
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8068,5 +8252,39 @@ mod tests {
         assert_eq!(blocked_rc, 1);
         assert_eq!(wall_xyz, [0, 65, 5]);
         unsafe { nukkit_sim_world_destroy(w) };
+    }
+
+    #[test]
+    fn liquid_flow_directions_and_inventory_slot_matcher_work() {
+        // 1. Liquid flow: drop-off at (+2, 0) (`dx = +2, dz = 0`) should pick `+X` (direction bit 1 -> mask 2)
+        let mut grid = [0i8; 121]; // all CAN_FLOW (0)
+        grid[(2 + 5) * 11 + 5] = 1; // CAN_FLOW_DOWN at (+2, 0)
+        let dirs = unsafe { nukkit_sim_liquid_flow_directions(grid.as_ptr(), 4, 1) };
+        assert_eq!(dirs, 2);
+
+        // All 4 sides blocked: skip_all_blocked=1 -> 0, skip_all_blocked=0 -> 15
+        let mut blocked = [0i8; 121];
+        blocked[4 * 11 + 5] = -1;
+        blocked[6 * 11 + 5] = -1;
+        blocked[5 * 11 + 4] = -1;
+        blocked[5 * 11 + 6] = -1;
+        assert_eq!(unsafe { nukkit_sim_liquid_flow_directions(blocked.as_ptr(), 4, 1) }, 0);
+        assert_eq!(unsafe { nukkit_sim_liquid_flow_directions(blocked.as_ptr(), 4, 0) }, 15);
+
+        // 2. Inventory slot matcher (54-slot double chest -> full 5-slot hopper with 1 partial slot)
+        let pack = |key: u64, count: u64, max_s: u64| -> u64 { key | (count << 48) | (max_s << 56) };
+        let mut src = [0u64; 54];
+        src[3] = pack(0x0001_0000, 64, 64); // stone (no match)
+        src[41] = pack(0x0108_0000, 12, 64); // diamond (matches dst[2] partial)
+        src[53] = pack(0x0108_0000, 1, 64); // diamond (matches dst[2] partial)
+        let dst = [
+            pack(0x0003_0000, 64, 64),
+            pack(0x0004_0000, 64, 64),
+            pack(0x0108_0000, 63, 64), // partial diamond stack!
+            pack(0x0005_0000, 64, 64),
+            pack(0x0006_0000, 64, 64),
+        ];
+        let mask = unsafe { nukkit_sim_match_inventory_slots(src.as_ptr(), 54, dst.as_ptr(), 5) };
+        assert_eq!(mask, (1u64 << 41) | (1u64 << 53));
     }
 }

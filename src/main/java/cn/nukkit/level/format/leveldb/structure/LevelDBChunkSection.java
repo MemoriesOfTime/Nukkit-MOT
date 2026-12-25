@@ -784,9 +784,9 @@ public class LevelDBChunkSection implements ChunkSection {
      * Layer storage for lock-free reads; a missing layer reads as air.
      */
     @Nullable
-    private StateBlockStorage storageForLayer(int layer) {
+    public final StateBlockStorage storageForLayer(int layer) {
         StateBlockStorage[] storages = this.storages;
-        return layer < storages.length ? storages[layer] : null;
+        return layer >= 0 && layer < storages.length ? storages[layer] : null;
     }
 
     protected void createLayer(int layer) {

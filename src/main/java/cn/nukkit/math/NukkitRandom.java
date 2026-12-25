@@ -54,6 +54,11 @@ public class NukkitRandom {
         return random;
     }
 
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public final void restoreState(long state) {
+        this.seed = state;
+    }
+
     public int nextSignedInt() {
         int t = (((int) ((this.seed * 65535) + 31337) >> 8) + 1337);
         this.seed ^= t;

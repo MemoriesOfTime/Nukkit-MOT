@@ -66,6 +66,36 @@ fn map_level(level: i32) -> i32 {
     }
 }
 
+/// Maximum single-block RFC 1951 stored-block payload length matching zlib's default
+/// `pending_buf_size - 5` (`wbits=-15, memLevel=8`).
+const MAX_RAW_STORED_BLOCK_LENGTH: usize = 32763;
+
+/// Zero-TLS RFC 1951 §3.2.4 stored-block emitter for `level == 0 && format == 0` (`1..=32763` bytes).
+#[inline(always)]
+fn try_write_raw_stored_block(hdr: &[u8], body: &[u8], dst: &mut [u8]) -> Option<Result<usize, i32>> {
+    let total = hdr.len().checked_add(body.len())?;
+    if !(1..=MAX_RAW_STORED_BLOCK_LENGTH).contains(&total) {
+        return None;
+    }
+    let out_len = 5 + total;
+    if dst.len() < out_len {
+        return Some(Err(ERR_INSUFFICIENT_SPACE));
+    }
+    let len16 = total as u16;
+    let nlen16 = !len16;
+    dst[0] = 0x01;
+    dst[1..3].copy_from_slice(&len16.to_le_bytes());
+    dst[3..5].copy_from_slice(&nlen16.to_le_bytes());
+    let hlen = hdr.len();
+    if hlen > 0 {
+        dst[5..5 + hlen].copy_from_slice(hdr);
+    }
+    if !body.is_empty() {
+        dst[5 + hlen..out_len].copy_from_slice(body);
+    }
+    Some(Ok(out_len))
+}
+
 /// Internal crate helper shared with `crypto::nukkit_cipher_compress_encrypt`.
 /// Compresses `hdr || body` into `dst` using the thread-local `libdeflate` state.
 /// `format`: 0 = raw deflate (RFC 1951), 1 = zlib (RFC 1950), 2 = gzip (RFC 1952).
@@ -79,6 +109,11 @@ pub(crate) fn compress_slices_into(
 ) -> Result<usize, i32> {
     if !matches!(format, 0..=2) {
         return Err(ERR_INVALID_ARG);
+    }
+    if level == 0 && format == 0 {
+        if let Some(res) = try_write_raw_stored_block(hdr, body, dst) {
+            return res;
+        }
     }
     let lvl = map_level(level);
     if hdr.is_empty() {
@@ -172,6 +207,14 @@ pub unsafe extern "C" fn nukkit_zlib_compress(
     } else {
         unsafe { std::slice::from_raw_parts_mut(dst_ptr, dst_cap as usize) }
     };
+    if level == 0 && format == 0 {
+        if let Some(res) = try_write_raw_stored_block(&[], src, dst) {
+            return match res {
+                Ok(n) => i32::try_from(n).unwrap_or(ERR_COMPRESS_FAILED),
+                Err(code) => code,
+            };
+        }
+    }
     let lvl = map_level(level);
     STATE.with(|cell| {
         let mut st = cell.borrow_mut();
@@ -230,6 +273,14 @@ pub unsafe extern "C" fn nukkit_zlib_compress_prefixed(
     } else {
         unsafe { std::slice::from_raw_parts_mut(dst_ptr, dst_cap as usize) }
     };
+    if level == 0 && format == 0 {
+        if let Some(res) = try_write_raw_stored_block(hdr, body, dst) {
+            return match res {
+                Ok(n) => i32::try_from(n).unwrap_or(ERR_COMPRESS_FAILED),
+                Err(code) => code,
+            };
+        }
+    }
     let lvl = map_level(level);
     STATE.with(|cell| {
         let mut st = cell.borrow_mut();
@@ -388,5 +439,24 @@ mod tests {
         assert_eq!(d_len as usize, hdr.len() + payload.len());
         assert_eq!(&out2[..2], &hdr);
         assert_eq!(&out2[2..], payload.as_slice());
+
+        // Exact RFC 1951 stored-block framing for level == 0 && format == 0 (1..=32763 bytes)
+        let raw_len = unsafe {
+            nukkit_zlib_compress_prefixed(
+                hdr.as_ptr(),
+                hdr.len() as i32,
+                payload.as_ptr(),
+                payload.len() as i32,
+                comp.as_mut_ptr(),
+                comp.len() as i32,
+                0,
+                0,
+            )
+        };
+        let total = hdr.len() + payload.len();
+        assert_eq!(raw_len as usize, 5 + total);
+        assert_eq!(comp[0], 0x01);
+        assert_eq!(u16::from_le_bytes([comp[1], comp[2]]), total as u16);
+        assert_eq!(u16::from_le_bytes([comp[3], comp[4]]), !(total as u16));
     }
 }

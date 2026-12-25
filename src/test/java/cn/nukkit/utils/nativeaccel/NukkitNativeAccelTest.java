@@ -91,6 +91,7 @@ class NukkitNativeAccelTest {
             assertFalse(NukkitNative.isChunkEnabled());
             assertFalse(NukkitNative.isSimEnabled());
             assertFalse(NukkitNative.isTerrainEnabled());
+            assertFalse(NukkitNative.isExplosionEnabled());
             assertFalse(NukkitNative.isNbtEnabled());
             assertFalse(NukkitNative.isVoxelEnabled());
         } else if (NukkitNative.isAvailable()) {
@@ -98,6 +99,7 @@ class NukkitNativeAccelTest {
             assertTrue(NukkitNative.isChunkEnabled());
             assertTrue(NukkitNative.isSimEnabled());
             assertTrue(NukkitNative.isTerrainEnabled());
+            assertTrue(NukkitNative.isExplosionEnabled());
             assertTrue(NukkitNative.isNbtEnabled());
             assertTrue(NukkitNative.isVoxelEnabled());
         }
@@ -108,7 +110,7 @@ class NukkitNativeAccelTest {
         Assumptions.assumeTrue(NukkitNative.isAvailable(), "Native library not built/loaded on this JDK");
         NukkitNativeBackend backend = NukkitNative.backend();
         assertNotNull(backend);
-        assertEquals(11, NukkitNativeBackend.EXPECTED_ABI_VERSION);
+        assertEquals(12, NukkitNativeBackend.EXPECTED_ABI_VERSION);
         assertEquals(NukkitNativeBackend.EXPECTED_ABI_VERSION, backend.abiVersion());
         long required = NukkitNativeBackend.FEAT_ZLIB
                 | NukkitNativeBackend.FEAT_CHUNK
@@ -242,6 +244,10 @@ class NukkitNativeAccelTest {
             expected3d.set(airAdjIdx, air);
             oreSection.set(exposedIdx, diamond);
             expected3d.set(exposedIdx, diamond);
+            // Section-face ore at y=15 (7, 15, 7) without adjacent boundaryPlanes96 -> kept visible (borderOpaqueDefault = false)
+            int faceOreIdx = (7 << 8) | (7 << 4) | 15;
+            oreSection.set(faceOreIdx, diamond);
+            expected3d.set(faceOreIdx, diamond);
 
             NukkitNative.setOverridesForTest(false, true, false, false, false);
             long[] mask64 = new long[64];
@@ -825,6 +831,328 @@ class NukkitNativeAccelTest {
             assertEquals(NukkitNativeBackend.CELL_SPECIAL_FALLBACK,
                     NativeWorldMirror.classifySnapshot(snap),
                     "Block id=" + id + " MUST classify as CELL_SPECIAL_FALLBACK");
+        }
+    }
+
+    @Test
+    void testAbiV12WorldgenNetherLiquidExplosionHopperAndDirectZlibZeroUlpParity(@TempDir Path tempDir) throws Exception {
+        Assumptions.assumeTrue(NukkitNative.isAvailable());
+        NukkitNativeBackend backend = NukkitNative.backend();
+        assertNotNull(backend);
+        assertEquals(12, backend.abiVersion());
+
+        // 1. Overworld 2nd Half: OverworldClimate 81 samples + BiomeSelector 3D cave biomes + OverworldTerrain + PopulatorCaves + PopulatorOre
+        Level overworldMockLevel = Mockito.mock(Level.class, Mockito.withSettings().stubOnly());
+        Mockito.when(overworldMockLevel.getDimensionData()).thenReturn(DimensionEnum.OVERWORLD.getDimensionData());
+        Mockito.when(overworldMockLevel.getMinBlockY()).thenReturn(-64);
+        Mockito.when(overworldMockLevel.getMaxBlockY()).thenReturn(319);
+        LevelProvider overworldProvider = Mockito.mock(LevelProvider.class, Mockito.withSettings().stubOnly());
+        Mockito.when(overworldProvider.getLevel()).thenReturn(overworldMockLevel);
+        Mockito.when(overworldProvider.getMinBlockY()).thenReturn(-64);
+        Mockito.when(overworldProvider.getMaxBlockY()).thenReturn(319);
+
+        cn.nukkit.level.generator.populator.impl.PopulatorCaves cavesPop =
+                new cn.nukkit.level.generator.populator.impl.PopulatorCaves();
+        cn.nukkit.level.generator.populator.impl.PopulatorOre orePop =
+                new cn.nukkit.level.generator.populator.impl.PopulatorOre(BlockID.STONE,
+                        new cn.nukkit.level.generator.object.ore.OreType[]{
+                                new cn.nukkit.level.generator.object.ore.OreType(Block.get(BlockID.COAL_ORE), 20, 17, 0, 128),
+                                new cn.nukkit.level.generator.object.ore.OreType(Block.get(BlockID.IRON_ORE), 20, 9, 0, 64),
+                                new cn.nukkit.level.generator.object.ore.OreType(Block.get(BlockID.DIAMOND_ORE), 2, 8, -64, 16, BlockID.DEEPSLATE),
+                                new cn.nukkit.level.generator.object.ore.OreType(Block.get(BlockID.GOLD_ORE), 10, 17, 0, 80)
+                        });
+
+        long[] seeds = {0L, 123456789L, -987654321012345L};
+        for (long seed : seeds) {
+            PopChunkManager owWorld = new PopChunkManager(seed, DimensionEnum.OVERWORLD::getDimensionData);
+            Normal owGen = new Normal();
+            owGen.init(owWorld, new NukkitRandom(seed));
+
+            for (int[] cc : new int[][]{{0, 0}, {6, -4}, {-19, 31}}) {
+                int cx = cc[0], cz = cc[1];
+                LevelDBChunk jChunk = LevelDBChunk.getEmptyChunk(cx, cz, overworldProvider);
+                LevelDBChunk rChunk = LevelDBChunk.getEmptyChunk(cx, cz, overworldProvider);
+
+                owWorld.cleanChunks(seed);
+                owWorld.setChunk(cx, cz, jChunk);
+                NukkitNative.setOverridesForTest(false, false, false, false, false, false);
+                NukkitNative.setV11OverridesForTest(false, false, false, false, false);
+                owGen.generateChunk(cx, cz);
+                NukkitRandom jCaveRng = new NukkitRandom(seed ^ (cx * 341873128712L + cz * 132897987541L));
+                cavesPop.populate(owWorld, cx, cz, jCaveRng, jChunk);
+                NukkitRandom jOreRng = new NukkitRandom((seed + 99991L) ^ (cx * 31L + cz * 997L));
+                orePop.populate(owWorld, cx, cz, jOreRng, jChunk);
+
+                owWorld.cleanChunks(seed);
+                owWorld.setChunk(cx, cz, rChunk);
+                NukkitNative.setOverridesForTest(false, true, false, false, false, true);
+                NukkitNative.setV11OverridesForTest(true, false, false, false, false);
+                owGen.generateChunk(cx, cz);
+                NukkitRandom rCaveRng = new NukkitRandom(seed ^ (cx * 341873128712L + cz * 132897987541L));
+                cavesPop.populate(owWorld, cx, cz, rCaveRng, rChunk);
+                NukkitRandom rOreRng = new NukkitRandom((seed + 99991L) ^ (cx * 31L + cz * 997L));
+                orePop.populate(owWorld, cx, cz, rOreRng, rChunk);
+
+                assertEquals(jOreRng.getSeed(), rOreRng.getSeed(), "Ore NukkitRandom end state mismatch");
+                for (int y = -64; y <= 319; y++) {
+                    for (int x = 0; x < 16; x++) {
+                        for (int z = 0; z < 16; z++) {
+                            int jb = jChunk.getFullBlock(x, y, z);
+                            int rb = rChunk.getFullBlock(x, y, z);
+                            if (jb != rb) {
+                                fail("ABI v12 Overworld+Caves+Ores (" + cx + "," + cz + ") seed=" + seed
+                                        + " block mismatch at (" + x + "," + y + "," + z + "): java=" + jb + " rust=" + rb);
+                            }
+                            if ((y & 3) == 0) {
+                                int jBiome = jChunk.getBiomeId(x, y, z);
+                                int rBiome = rChunk.getBiomeId(x, y, z);
+                                if (jBiome != rBiome) {
+                                    fail("ABI v12 3D biome (" + cx + "," + cz + ") seed=" + seed
+                                            + " mismatch at (" + x + "," + y + "," + z + "): java=" + jBiome + " rust=" + rBiome);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Nether Full-Chunk Generator: blocks (0..127), 2D/3D biomes, lava blockLight=15, and NukkitRandom state parity
+        Level netherMockLevel = Mockito.mock(Level.class, Mockito.withSettings().stubOnly());
+        Mockito.when(netherMockLevel.getDimensionData()).thenReturn(DimensionEnum.NETHER.getDimensionData());
+        Mockito.when(netherMockLevel.getMinBlockY()).thenReturn(0);
+        Mockito.when(netherMockLevel.getMaxBlockY()).thenReturn(127);
+        LevelProvider netherProvider = Mockito.mock(LevelProvider.class, Mockito.withSettings().stubOnly());
+        Mockito.when(netherProvider.getLevel()).thenReturn(netherMockLevel);
+        Mockito.when(netherProvider.getMinBlockY()).thenReturn(0);
+        Mockito.when(netherProvider.getMaxBlockY()).thenReturn(127);
+
+        for (long seed : seeds) {
+            PopChunkManager netherWorld = new PopChunkManager(seed, DimensionEnum.NETHER::getDimensionData);
+            cn.nukkit.level.generator.Nether netherGen = new cn.nukkit.level.generator.Nether();
+            NukkitRandom nRng = new NukkitRandom(seed);
+            netherGen.init(netherWorld, nRng);
+
+            for (int[] cc : new int[][]{{0, 0}, {7, -4}, {-23, 41}}) {
+                int cx = cc[0], cz = cc[1];
+                LevelDBChunk jChunk = LevelDBChunk.getEmptyChunk(cx, cz, netherProvider);
+                LevelDBChunk rChunk = LevelDBChunk.getEmptyChunk(cx, cz, netherProvider);
+
+                netherWorld.cleanChunks(seed);
+                netherWorld.setChunk(cx, cz, jChunk);
+                NukkitNative.setOverridesForTest(false, false, false, false, false, false);
+                NukkitNative.setV11OverridesForTest(false, false, false, false, false);
+                netherGen.generateChunk(cx, cz);
+                long jEndSeed = nRng.getSeed();
+
+                netherWorld.cleanChunks(seed);
+                netherWorld.setChunk(cx, cz, rChunk);
+                NukkitNative.setOverridesForTest(false, true, false, false, false, true);
+                NukkitNative.setV11OverridesForTest(true, false, false, false, false);
+                netherGen.generateChunk(cx, cz);
+                long rEndSeed = nRng.getSeed();
+
+                assertEquals(jEndSeed, rEndSeed, "Nether NukkitRandom end state mismatch");
+                for (int sy = 0; sy < 8; sy++) {
+                    cn.nukkit.level.format.ChunkSection jSec = jChunk.getSection(sy);
+                    cn.nukkit.level.format.ChunkSection rSec = rChunk.getSection(sy);
+                    assertEquals(jSec == null || jSec.isEmpty(), rSec == null || rSec.isEmpty(),
+                            "Nether section isEmpty mismatch at sy=" + sy);
+                }
+                for (int y = 0; y < 128; y++) {
+                    for (int x = 0; x < 16; x++) {
+                        for (int z = 0; z < 16; z++) {
+                            assertEquals(jChunk.getFullBlock(x, y, z), rChunk.getFullBlock(x, y, z),
+                                    "Nether block mismatch at (" + x + "," + y + "," + z + ")");
+                            assertEquals(jChunk.getBlockLight(x, y, z), rChunk.getBlockLight(x, y, z),
+                                    "Nether lava light mismatch at (" + x + "," + y + "," + z + ")");
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Blast resistance palette unpacker + cascading Explosion cache invalidation + Lava/Water flow
+        cn.nukkit.Server server = cn.nukkit.Server.getInstance();
+        Mockito.lenient().when(server.getCraftingManager()).thenReturn(new cn.nukkit.inventory.CraftingManager());
+        Mockito.lenient().when(server.getPluginManager()).thenReturn(
+                Mockito.mock(cn.nukkit.plugin.PluginManager.class, Mockito.withSettings().stubOnly()));
+        String jPath = tempDir.resolve("v12-java").toString() + "/";
+        String rPath = tempDir.resolve("v12-rust").toString() + "/";
+        LevelDBProvider.generate(jPath, "v12j", 99L, cn.nukkit.level.generator.Flat.class);
+        LevelDBProvider.generate(rPath, "v12r", 99L, cn.nukkit.level.generator.Flat.class);
+        Level jArena = new Level(server, "v12j", jPath, LevelDBProvider.class);
+        Level rArena = new Level(server, "v12r", rPath, LevelDBProvider.class);
+        jArena.initLevel();
+        rArena.initLevel();
+        try {
+            for (int cx = 0; cx <= 2; cx++) {
+                for (int cz = 0; cz <= 2; cz++) {
+                    jArena.getChunk(cx, cz, true);
+                    rArena.getChunk(cx, cz, true);
+                }
+            }
+            for (int lx = 0; lx < 16; lx++) {
+                for (int lz = 0; lz < 16; lz++) {
+                    for (int ly = 0; ly < 16; ly++) {
+                        int id = ((lx + ly + lz) % 5 == 0) ? BlockID.AIR
+                                : ((lx + lz) % 4 == 0) ? BlockID.OBSIDIAN
+                                : ((ly & 1) == 0) ? BlockID.STONE : BlockID.DIRT;
+                        rArena.setBlockAt(32 + lx, ly, 32 + lz, id, 0);
+                    }
+                }
+            }
+            LevelDBChunk multiChunk = (LevelDBChunk) rArena.getChunk(2, 2, true);
+            cn.nukkit.level.format.leveldb.structure.LevelDBChunkSection multiSec =
+                    (cn.nukkit.level.format.leveldb.structure.LevelDBChunkSection) multiChunk.getSection(0);
+            StateBlockStorage storage = multiSec.storageForLayer(0);
+            assertNotNull(storage);
+            double[] unpackedRes = new double[4096];
+            double[] palScratch = new double[256];
+            NukkitNative.setOverridesForTest(false, true, false, true, false);
+            assertTrue(storage.tryUnpackCanonicalBlastResistances(unpackedRes, palScratch, Double.NEGATIVE_INFINITY));
+            for (int lx = 0; lx < 16; lx++) {
+                for (int lz = 0; lz < 16; lz++) {
+                    for (int ly = 0; ly < 16; ly++) {
+                        int idx = StateBlockStorage.elementIndex(lx, ly, lz);
+                        int id = rArena.getBlockIdAt(32 + lx, ly, 32 + lz);
+                        double expected = id == BlockID.AIR ? Double.NEGATIVE_INFINITY : Block.get(id, 0).getResistance();
+                        assertEquals(Double.doubleToRawLongBits(expected), Double.doubleToRawLongBits(unpackedRes[idx]));
+                    }
+                }
+            }
+
+            for (Level arena : new Level[]{jArena, rArena}) {
+                for (int x = 4; x <= 11; x++) {
+                    for (int z = 4; z <= 11; z++) {
+                        arena.setBlockAt(x, 4, z, BlockID.STONE, 0);
+                        if (x < 10) {
+                            arena.setBlockAt(x, 5, z, BlockID.STONE, 0);
+                        }
+                    }
+                }
+                arena.setBlockAt(7, 6, 7, BlockID.WATER, 0);
+                arena.scheduleUpdate(arena.getBlock(7, 6, 7), 1);
+                arena.setBlockAt(5, 6, 10, BlockID.STILL_WATER, 0);
+                arena.setBlockAt(5, 7, 10, BlockID.LAVA, 0);
+                arena.scheduleUpdate(arena.getBlock(5, 7, 10), 1);
+            }
+
+            NukkitNative.setOverridesForTest(false, false, false, false, false);
+            for (int tick = 1; tick <= 65; tick++) {
+                jArena.doTick(tick);
+            }
+            NukkitNative.setOverridesForTest(false, true, false, true, false);
+            for (int tick = 1; tick <= 65; tick++) {
+                rArena.doTick(tick);
+            }
+            assertEquals(BlockID.STONE, rArena.getBlockIdAt(5, 6, 10), "Lava flowing down onto water must form STONE");
+            for (int y = 4; y <= 7; y++) {
+                for (int x = 4; x <= 11; x++) {
+                    for (int z = 4; z <= 11; z++) {
+                        assertEquals(jArena.getBlockIdAt(x, y, z), rArena.getBlockIdAt(x, y, z));
+                        assertEquals(jArena.getBlockDataAt(x, y, z), rArena.getBlockDataAt(x, y, z));
+                    }
+                }
+            }
+
+            for (int dx = -3; dx <= 3; dx++) {
+                for (int dy = -3; dy <= 3; dy++) {
+                    for (int dz = -3; dz <= 3; dz++) {
+                        int d = Math.max(Math.abs(dx), Math.max(Math.abs(dy), Math.abs(dz)));
+                        rArena.setBlockAt(24 + dx, 8 + dy, 24 + dz, d <= 1 ? BlockID.DIRT : BlockID.WOODEN_PLANKS, 0);
+                    }
+                }
+            }
+            NukkitNative.setOverridesForTest(false, true, false, true, false);
+            NukkitNative.setExplosionOverrideForTest(true);
+            cn.nukkit.level.Explosion blast1 = new cn.nukkit.level.Explosion(
+                    new cn.nukkit.level.Position(24.5, 8.5, 24.5, rArena), 1.5, (Block) null);
+            assertTrue(blast1.explodeA());
+            assertTrue(blast1.explodeB());
+            assertEquals(BlockID.AIR, rArena.getBlockIdAt(24, 8, 24));
+            cn.nukkit.level.Explosion blast2 = new cn.nukkit.level.Explosion(
+                    new cn.nukkit.level.Position(24.5, 8.5, 24.5, rArena), 4.0, (Block) null);
+            assertTrue(blast2.explodeA());
+            assertTrue(blast2.explodeB());
+            assertEquals(BlockID.AIR, rArena.getBlockIdAt(26, 8, 24),
+                    "Second blast must invalidate StateBlockStorage.version cache and break outer planks");
+        } finally {
+            jArena.close();
+            rArena.close();
+        }
+
+        // 4. Mega-Warehouse Hoppers: BaseInventory.RevisionedSlotMap + DoubleChestInventory 54-slot simMatchInventorySlots
+        cn.nukkit.inventory.ChestInventory left27 = new cn.nukkit.inventory.ChestInventory(null);
+        cn.nukkit.inventory.ChestInventory right27 = new cn.nukkit.inventory.ChestInventory(null);
+        cn.nukkit.blockentity.BlockEntityChest leftBe = Mockito.mock(
+                cn.nukkit.blockentity.BlockEntityChest.class, Mockito.withSettings().stubOnly());
+        cn.nukkit.blockentity.BlockEntityChest rightBe = Mockito.mock(
+                cn.nukkit.blockentity.BlockEntityChest.class, Mockito.withSettings().stubOnly());
+        Mockito.when(leftBe.getRealInventory()).thenReturn(left27);
+        Mockito.when(rightBe.getRealInventory()).thenReturn(right27);
+        cn.nukkit.inventory.DoubleChestInventory src54 = new cn.nukkit.inventory.DoubleChestInventory(leftBe, rightBe);
+        cn.nukkit.inventory.HopperInventory dstHopper = new cn.nukkit.inventory.HopperInventory(null);
+        int rev0 = right27.getContentRevision();
+        for (int s = 0; s < 54; s++) {
+            if (s != 47 && s != 52) {
+                src54.setItem(s, cn.nukkit.item.Item.get(BlockID.COBBLESTONE, 0, 64), false);
+            }
+        }
+        src54.setItem(47, cn.nukkit.item.Item.get(cn.nukkit.item.Item.DIAMOND, 0, 12), false);
+        int revBeforePut = right27.getContentRevision();
+        assertTrue(revBeforePut > rev0);
+        right27.slots.put(52 - 27, cn.nukkit.item.Item.get(cn.nukkit.item.Item.DIAMOND, 0, 3));
+        assertTrue(right27.getContentRevision() > revBeforePut,
+                "Direct BaseInventory.slots.put() must increment getContentRevision()");
+
+        dstHopper.setItem(0, cn.nukkit.item.Item.get(BlockID.STONE, 0, 64), false);
+        dstHopper.setItem(1, cn.nukkit.item.Item.get(BlockID.DIRT, 0, 64), false);
+        dstHopper.setItem(2, cn.nukkit.item.Item.get(cn.nukkit.item.Item.DIAMOND, 0, 60), false);
+        dstHopper.setItem(3, cn.nukkit.item.Item.get(BlockID.SAND, 0, 64), false);
+        dstHopper.setItem(4, cn.nukkit.item.Item.get(BlockID.GRAVEL, 0, 64), false);
+
+        NukkitNative.setOverridesForTest(false, false, false, true, false);
+        long candMask = cn.nukkit.inventory.BaseInventory.candidateMoveSlotsMask(src54, 0, 54, dstHopper);
+        assertEquals((1L << 47) | (1L << 52), candMask);
+        cn.nukkit.inventory.BaseInventory customInv =
+                new cn.nukkit.inventory.BaseInventory(null, cn.nukkit.inventory.InventoryType.CHEST) {};
+        assertEquals(-1L, cn.nukkit.inventory.BaseInventory.candidateMoveSlotsMask(customInv, 0, 27, dstHopper));
+
+        // 5. NetherNet 4..32 KiB direct ByteBuf compression + zero-TLS canonical 5-byte NO_COMPRESSION stored block
+        ZlibThreadLocal zlib = new ZlibThreadLocal();
+        byte[] batch18k = new byte[18 * 1024];
+        Random rng = new Random(0x55AA1234L);
+        for (int i = 0; i < batch18k.length; i++) {
+            batch18k[i] = (i % 5 == 0) ? (byte) rng.nextInt(256) : (byte) (i & 0x1F);
+        }
+        NukkitNative.setOverridesForTest(true, false, false, false, false);
+        int bound = backend.zlibCompressBound(batch18k.length, NukkitNativeBackend.ZLIB_FMT_RAW);
+        assertTrue(bound > batch18k.length && bound <= 32 * 1024);
+        ByteBuf directLvl6 = PooledByteBufAllocator.DEFAULT.directBuffer(bound);
+        ByteBuf directLvl0 = PooledByteBufAllocator.DEFAULT.directBuffer(bound);
+        try {
+            int w6 = backend.zlibCompressToAddress(
+                    batch18k, 0, batch18k.length, directLvl6.memoryAddress(), bound, 6, NukkitNativeBackend.ZLIB_FMT_RAW);
+            assertTrue(w6 > 0 && w6 <= bound);
+            directLvl6.writerIndex(w6);
+            byte[] lvl6Wire = new byte[w6];
+            directLvl6.getBytes(0, lvl6Wire);
+
+            int w0 = backend.zlibCompressToAddress(
+                    batch18k, 0, batch18k.length, directLvl0.memoryAddress(), bound, 0, NukkitNativeBackend.ZLIB_FMT_RAW);
+            assertEquals(5 + batch18k.length, w0);
+            directLvl0.writerIndex(w0);
+            assertEquals(0x01, directLvl0.getUnsignedByte(0));
+            byte[] lvl0Wire = new byte[w0];
+            directLvl0.getBytes(0, lvl0Wire);
+
+            NukkitNative.setOverridesForTest(false, false, false, false, false);
+            assertArrayEquals(batch18k, zlib.inflateRaw(lvl6Wire, 0));
+            assertArrayEquals(batch18k, zlib.inflateRaw(lvl0Wire, 0));
+        } finally {
+            directLvl6.release();
+            directLvl0.release();
         }
     }
 }

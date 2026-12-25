@@ -4004,6 +4004,135 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     /**
+     * Batch query filtering {@code candidates} whose {@link Entity#boundingBox} intersects {@code queryBox}
+     * (using the native SIMD filter when {@code candidates.length >= 16} and native simulation is enabled).
+     */
+    public Entity[] filterEntitiesIntersecting(AxisAlignedBB queryBox, Entity[] candidates, Entity exclude) {
+        if (candidates == null || candidates.length == 0) {
+            return EMPTY_ENTITY_ARR;
+        }
+        if (candidates.length >= 16 && cn.nukkit.utils.nativeaccel.NukkitNative.isSimEnabled()) {
+            double[] boxes = new double[candidates.length * 6];
+            Entity[] dense = new Entity[candidates.length];
+            int count = 0;
+            for (Entity ent : candidates) {
+                if (ent == null || ent == exclude || ent.boundingBox == null) {
+                    continue;
+                }
+                int b = count * 6;
+                boxes[b] = ent.boundingBox.getMinX();
+                boxes[b + 1] = ent.boundingBox.getMinY();
+                boxes[b + 2] = ent.boundingBox.getMinZ();
+                boxes[b + 3] = ent.boundingBox.getMaxX();
+                boxes[b + 4] = ent.boundingBox.getMaxY();
+                boxes[b + 5] = ent.boundingBox.getMaxZ();
+                dense[count++] = ent;
+            }
+            if (count == 0) {
+                return EMPTY_ENTITY_ARR;
+            }
+            int[] outIdx = new int[count];
+            int hits = cn.nukkit.utils.CollisionHelper.filterCollidingBoxes(
+                    queryBox.getMinX(), queryBox.getMinY(), queryBox.getMinZ(),
+                    queryBox.getMaxX(), queryBox.getMaxY(), queryBox.getMaxZ(),
+                    boxes, count, 0.0, outIdx, count);
+            if (hits >= 0) {
+                if (hits == 0) {
+                    return EMPTY_ENTITY_ARR;
+                }
+                Entity[] out = new Entity[hits];
+                for (int i = 0; i < hits; i++) {
+                    out[i] = dense[outIdx[i]];
+                }
+                return out;
+            }
+        }
+        int hits = 0;
+        Entity[] tmp = new Entity[candidates.length];
+        for (Entity ent : candidates) {
+            if (ent != null && ent != exclude && ent.boundingBox != null && ent.boundingBox.intersectsWith(queryBox)) {
+                tmp[hits++] = ent;
+            }
+        }
+        return hits == 0 ? EMPTY_ENTITY_ARR : Arrays.copyOf(tmp, hits);
+    }
+
+    /**
+     * Finds all pairwise intersecting entity index pairs {@code (i, j)} with {@code i < j} among {@code entities}
+     * using Sweep-and-Prune ({@code O(N log N + K)}). Writes pairs as {@code [i0, j0, i1, j1, ...]} into
+     * {@code outPairs} and returns the number of pairs, or a negative status code on invalid arguments / overflow.
+     */
+    public int findCollidingEntityPairs(Entity[] entities, double eps, int[] outPairs, int maxPairs) {
+        if (entities == null || entities.length <= 1) {
+            return 0;
+        }
+        int n = entities.length;
+        double[] boxes = new double[n * 6];
+        for (int i = 0; i < n; i++) {
+            Entity e = entities[i];
+            AxisAlignedBB bb = e != null ? e.boundingBox : null;
+            if (bb == null) {
+                return -1;
+            }
+            int b = i * 6;
+            boxes[b] = bb.getMinX();
+            boxes[b + 1] = bb.getMinY();
+            boxes[b + 2] = bb.getMinZ();
+            boxes[b + 3] = bb.getMaxX();
+            boxes[b + 4] = bb.getMaxY();
+            boxes[b + 5] = bb.getMaxZ();
+        }
+        return cn.nukkit.utils.CollisionHelper.findCollidingPairs(boxes, n, eps, outPairs, maxPairs);
+    }
+
+    /**
+     * Samples a loaded block cuboid {@code [originX..originX+sx), [originY..originY+sy), [originZ..originZ+sz)}
+     * and computes its 3D flood-fill + 2D Chamfer {@code (2, 3)} terrain morphology profile when native voxel
+     * acceleration is active (returning {@code -1} when native voxel acceleration is inactive).
+     */
+    public int buildVoxelTerrainProfile(
+            int originX, int originY, int originZ,
+            int sx, int sy, int sz, int groundSliceY,
+            byte[] outCellKind, byte[] outHasArch,
+            int[] outArchMinDy, int[] outGroundSupportDy,
+            int[] outDistBlocks, byte[] outHasOpenBorderWater) {
+        if (sx <= 0 || sy <= 0 || sz <= 0 || !cn.nukkit.utils.nativeaccel.NukkitNative.isVoxelEnabled()) {
+            return -1;
+        }
+        long vol = (long) sx * (long) sy * (long) sz;
+        if (vol <= 0L || vol > 2_097_152L) {
+            return -1;
+        }
+        byte[] cellStates = new byte[(int) vol];
+        int area = sx * sz;
+        for (int dy = 0; dy < sy; dy++) {
+            int y = originY + dy;
+            int yOff = dy * area;
+            for (int dz = 0; dz < sz; dz++) {
+                int z = originZ + dz;
+                int zOff = yOff + dz * sx;
+                for (int dx = 0; dx < sx; dx++) {
+                    int id = this.getBlockIdAt(originX + dx, y, z);
+                    byte state;
+                    if (id == BlockID.AIR) {
+                        state = 0;
+                    } else if (Block.isWater(id)) {
+                        state = 4;
+                    } else if (Block.solid != null && id >= 0 && id < Block.solid.length && Block.solid[id]) {
+                        state = 1;
+                    } else {
+                        state = 2;
+                    }
+                    cellStates[zOff + dx] = state;
+                }
+            }
+        }
+        return cn.nukkit.utils.CollisionHelper.buildVoxelTerrainProfileNative(
+                sx, sy, sz, groundSliceY, cellStates,
+                outCellKind, outHasArch, outArchMinDy, outGroundSupportDy, outDistBlocks, outHasOpenBorderWater);
+    }
+
+    /**
      * Cached candidates for native walking animals with a player-only target predicate.
      * Uses resident entities in legacy traversal order. A null result requests the full query.
      */

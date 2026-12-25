@@ -18,23 +18,24 @@ Traditional JNI adds ~30–80 ns per call and forces either `GetPrimitiveArrayCr
    - Base (`src/main/java`): `NukkitNative`, `NukkitNativeBackend` (pure Java 17 ABI contract where every method is wired to a live subsystem), `NukkitNativePlatform` (Java 17–21 stub + leak-free in-memory classloader fallback for exploded Surefire test directories), and `NativeWorldMirror`.
    - Java 22+ (`src/main/java22`): `NukkitNativePlatform` override and `NukkitNativeFfm` containing all `MethodHandle` downcalls and strict bounds + pairwise non-aliasing validation before every `critical(true)` call.
 3. **Hardened private extraction & SHA-256 verification:** Bundled binaries under `META-INF/native/nukkit/<os>-<arch>/` are extracted into a user-private `0700` directory (`~/.cache/nukkit-native`, never shared world-writable `/tmp` filenames), rejecting symlinks (`NOFOLLOW_LINKS`) and verifying the full 32-byte `SHA-256` digest of any cached file before `SymbolLookup.libraryLookup`.
-4. **ABI v11 & CPU capability handshake:** On startup, Java verifies `nukkit_abi_version() == 11`, reads the exported feature bitmask (`nukkit_features()`: `FEAT_ZLIB`, `FEAT_CHUNK`, `FEAT_CRYPTO`, `FEAT_SIM`, `FEAT_WORLDGEN`, `FEAT_NETWORK`, `FEAT_NBT`, `FEAT_VOXEL`), and probes hardware SIMD/crypto ISA extensions (`nukkit_cpu_caps()`: `AVX2`, `AVX-512`, `AES-NI`, `SHA-NI`, `BMI2`, `NEON`, `ARM-AES`, `ARM-SHA2`).
+4. **ABI v12 & CPU capability handshake:** On startup, Java verifies `nukkit_native_abi_version() == 12`, reads the exported feature bitmask (`nukkit_native_features()`: `FEAT_ZLIB`, `FEAT_CHUNK`, `FEAT_CRYPTO`, `FEAT_SIM`, `FEAT_WORLDGEN`, `FEAT_NETWORK`, `FEAT_NBT`, `FEAT_VOXEL`), and probes hardware SIMD/crypto ISA extensions (`nukkit_native_cpu_caps()`: `AVX2`, `AVX-512`, `AES-NI`, `SHA-NI`, `BMI2`, `NEON`, `ARM-AES`, `ARM-SHA2`).
 5. **Deterministic off-heap lifecycle:** Long-lived native handles (per-session AES/SHA cipher states and per-world `NativeWorldMirror` instances) are freed deterministically on `disconnect()` / `Level.close()` and backed by a `java.lang.ref.Cleaner` safety net so off-heap memory never leaks.
 
 ---
 
-## 2. Accelerated Subsystems (`ABI v11`)
+## 2. Accelerated Subsystems (`ABI v12`)
 
-### Module 1 — Zlib Compression & Decompression (`native/nukkit-native/src/zlib.rs`)
-- **Wired into:** `ZlibThreadLocal` (`deflate`, `deflateRaw`, `inflate`, `inflateRaw`).
-- **Implementation:** Uses `libdeflater` (`libdeflate` C/SIMD kernel) for whole-buffer raw deflate and zlib-wrapped streams up to `256 KiB` per call.
+### Module 1 — Zlib Compression, Zero-Copy `NetherNet` Direct `ByteBuf` & Zero-TLS Stored Blocks (`native/nukkit-native/src/zlib.rs`)
+- **Wired into:** `ZlibThreadLocal` (`deflate`, `deflateRaw`, `inflate`, `inflateRaw`), `NetherNetPlayerSession.sendPackets`, and `RakNetPlayerSession.sendPackets`.
+- **Implementation:** Uses `libdeflater` (`libdeflate` C/SIMD kernel) for whole-buffer raw deflate and zlib-wrapped streams up to `256 KiB` per call, zero-copy direct Netty `ByteBuf` (`memoryAddress()`) outbound batch compression up to `32 KiB` in `NetherNetPlayerSession`, and a zero-TLS canonical 5-byte RFC 1951 stored-block fast path (`level == 0 && format == 0 && 1 <= len <= 32763`) for sub-threshold packets.
 - **Safety:** Enforces `ZlibThreadLocal`'s exact strict `< maxSize` decompression guard and falls back to JDK `Inflater` on oversized streams or corrupt input so exact `IOException` / `DataFormatException` behavior and messages remain unchanged.
 
-### Module 2 — Chunk BitArray, 3D Bitboard Anti-Xray, Whole-Column 3D Biomes, Compaction & Lighting (`native/nukkit-native/src/chunk.rs`)
-- **Wired into:** `StateBlockStorage`, `PalettedBlockStorage`, `LevelDBChunkSection`, `LevelDBChunk`, `NetworkChunkSerializer`.
+### Module 2 — Chunk BitArray, 3D Bitboard Anti-Xray, Whole-Column 3D Biomes, Blast-Resistance Unpacking, Compaction & Lighting (`native/nukkit-native/src/chunk.rs`)
+- **Wired into:** `StateBlockStorage`, `PalettedBlockStorage`, `LevelDBChunkSection`, `LevelDBChunk`, `NetworkChunkSerializer`, `Explosion`.
 - **Kernels:**
   - `chunk_write_network_section`: single-pass V1..V16 cell extraction, first-use network palette remapping (preserving air at slot 0 and minimum V2 wire width), SWAR/BMI2 bit-packing, and ZigZag VarInt encoding directly into `BinaryStream`'s backing `byte[]`.
-  - `chunk_compute_hidden_ores_mask64` & `chunk_write_network_section_xray64` (opt-in `-Dnukkit.native.antixray3d=true`): builds `[u64; 64]` (`512 B`) 3D opaque and ore bitboards on the stack, masks interior ores (`1..14`) occluded on all 6 faces (`±X, ±Y, ±Z`), and encodes the obfuscated network section in a single pass with zero heap allocations and without polluting the 1D section byte cache.
+  - `chunk_compute_hidden_ores_mask64` & `chunk_write_network_section_xray64` (opt-in `-Dnukkit.native.antixray3d=true`): builds `[u64; 64]` (`512 B`) 3D opaque and ore bitboards on the stack, masks interior ores (`1..14`) occluded on all 6 faces (`±X, ±Y, ±Z`), and encodes the obfuscated network section in a single pass with zero heap allocations and without polluting the 1D section byte cache. When serialized standalone at `StateBlockStorage` level without cross-section `boundaryPlanes96`, `borderOpaqueDefault = false` treats section-boundary cells (`x/y/z ∈ {0, 15}`) as potentially exposed so legitimate ores on section faces are never falsely hidden (while callers holding all 6 neighboring section face planes can supply `boundaryPlanes96` for full cross-boundary occlusion).
+  - `chunk_unpack_blast_resistances`: unpacks `4,096` canonical blast resistances directly from `V1..V16` `StateBlockStorage` words in `~2.3 µs/section` (**72.51×** faster than per-cell Java `Block` lookups, **`-99.96%` GC**), paired with a 16-slot `(WeakReference<StateBlockStorage>, version)` section cache in `ExplosionScratch`.
   - `chunk_write_biomes_3d_batch`: serializes all 24 3D biome sections (`-64..319`) of a chunk column in one FFM call with automatic `0xFF` (`copy-previous`) reference deduplication across identical adjacent sections.
   - `chunk_read_words_le`, `chunk_repack_words`, `chunk_compact_section`: vectorized little-endian word loading, V1..V16 bit-width growth/repacking, and single-pass palette deduplication + minimum-width compaction for `StateBlockStorage.compress()`.
   - `chunk_pack_biome_columns_2d` & `chunk_write_paletted_section`: fast 2D-to-3D biome storage packing (`PalettedBlockStorage.fromBiomeColumns`) and identity palette serialization (`PalettedBlockStorage.writeTo`).
@@ -52,23 +53,29 @@ Traditional JNI adds ~30–80 ns per call and forces either `GetPrimitiveArrayCr
   - `sim_clip_aabb` (`Entity.move`): zero-allocation Y-X-Z AABB clipping against mirrored solid blocks with `0-ULP` IEEE-754 parity.
   - `sim_sweep_slender_projectile` (`EntitySlenderProjectile.move`): 10-substep block-hit pre-sweep preserving exact entity-before-block collision priority.
   - `sim_astar_walker` (`WalkerRouteFinder.search`): off-heap A* pathfinding with exact `(gx, gy, gz)` goal termination, `< 0` fallback on budget exhaustion (preserving Java partial-path + `reachable = false` semantics), automatic primary-thread neighborhood sync, and strict background-thread chunk identity + revision/section-version validation under `readLock().tryLock()`.
-  - `sim_spatial_collide_pairs` & `sim_filter_colliding_boxes` (`CollisionHelper`): `O(N log N + K)` X-axis Sweep-and-Prune broadphase pair finder and single-AABB batch collision filter.
-  - `sim_raycast_aabb_batch` & `sim_amanatides_woo_wall` (`CollisionHelper`): batch 3D Slabs raycast over historical/entity hitboxes and Amanatides-Woo 3D voxel DDA wall line-of-sight tracing.
+  - `sim_spatial_collide_pairs` & `sim_filter_colliding_boxes` (`Level.findCollidingEntityPairs`, `Level.filterEntitiesIntersecting`, `CollisionHelper`): `O(N log N + K)` X-axis Sweep-and-Prune broadphase pair finder and single-AABB batch collision filter.
+  - `sim_raycast_aabb_batch` & `sim_amanatides_woo_wall` (`EntityProjectile`, `RewardPlayerDetector.hasLineOfSight`, `CollisionHelper`): batch 3D Slabs raycast pre-filter over entity hitboxes and Amanatides-Woo 3D voxel DDA clear-air line-of-sight tracing.
+  - `sim_explosion_rays` (`Explosion.explodeA`, `-Dnukkit.native.explosion=true`, enabled by default): marches all `1,352` perimeter explosion rays across a stamped `32×32×32` dense resistance grid populated from `chunk_unpack_blast_resistances` with `0-ULP` parity and automatic `StateBlockStorage.version` invalidation across cascading TNT/bed chains.
+  - `sim_liquid_flow_directions` (`BlockLiquid.getOptimalFlowDirections`): solves the `11×11` depth-4 optimal water/lava flow cost graph in Rust after immediate-neighbor `openMask`/`downMask` short-circuiting and reachable-half-plane frontier expansion.
+  - `sim_match_inventory_slots` (`BaseInventory.candidateMoveSlotsMask`, `BlockHopper.IHopper.pullItems`, `BlockEntityHopper`): computes a 64-bit candidate source-slot bitmask for container-to-hopper transfers (eliminating full 54-slot double-chest item cloning on mismatched/full hoppers), paired with universal `O(1)` primitive `(nativeInventoryId, contentRevision)` stalled push/pull skipping via `BaseInventory.RevisionedSlotMap`.
 
-### Module 5 — Fused Whole-Chunk `OverworldTerrain` & Opt-In Perlin Octaves (`native/nukkit-native/src/worldgen.rs`)
-- **Wired into:** `OverworldTerrain.generate` (`-Dnukkit.native.terrain=true`, active by default when `-Dnukkit.native=true`) and `NoiseGeneratorOctavesD.generateNoiseOctaves` (opt-in `-Dnukkit.native.worldgen=true`).
-- **`worldgen_overworld_terrain`:** Evaluates `depthRegion` (`NoiseGeneratorOctavesF`, 16 octaves), `main/min/maxLimitRegion` (`NoiseGeneratorOctavesD`, `8 + 16 + 16` octaves), 5×5 Gaussian biome elevation/variation smoothing, and `65,536`-block trilinear density interpolation in a single FFM call, writing directly into `LevelDBChunk` sections (`Empty`, `Filled`, `V1`, `V2`) with `0-ULP` block-for-block parity with Java (custom `depthNoise` subclasses automatically stay on Java).
+### Module 5 — Full Overworld (`OverworldClimate` + 3D Cave Biomes + `OverworldTerrain` + `PopulatorCaves` + `PopulatorOre`), Full `Nether` Generator & Opt-In Perlin Octaves (`native/nukkit-native/src/worldgen.rs`)
+- **Wired into:** `OverworldClimate`, `BiomeSelector`, `OverworldTerrain.generate`, `Normal.generateChunk`, `PopulatorCaves.populate`, `OreType.spawn`, `Nether.generateChunk` (`-Dnukkit.native.terrain=true`, active by default when `-Dnukkit.native=true`), and `NoiseGeneratorOctavesD.generateNoiseOctaves` (opt-in `-Dnukkit.native.worldgen=true`).
+- **`worldgen_overworld_climate_samples` & `worldgen_overworld_biomes_3d`:** Evaluates all `81` `9×9` `OverworldClimate` density samples (`6,804` 3D Perlin octaves) in one FFM call, and synthesizes all `256` surface biome columns plus `24` 3D cave biome sections (`LUSH_CAVES`, `DRIPSTONE_CAVES`, `DEEP_DARK`, seabed water column rules, and `-1` sparse copy-previous section deduplication) directly into `PalettedBlockStorage` bit-packed words (`0-ULP` parity).
+- **`worldgen_overworld_terrain`:** Evaluates `depthRegion` (`NoiseGeneratorOctavesF`, 16 octaves), `main/min/maxLimitRegion` (`NoiseGeneratorOctavesD`, `8 + 16 + 16` octaves), 5×5 Gaussian biome elevation/variation smoothing, and `65,536`-block trilinear density interpolation in a single FFM call, writing directly into `LevelDBChunk` sections (`Empty`, `Filled`, `V1`, `V2`) with `0-ULP` block-for-block parity.
+- **`worldgen_carve_caves` & `worldgen_ore_vein_coords`:** Runs the full `17×17` chunk neighborhood `PopulatorCaves` worm carver (`java.util.Random` 48-bit LCG + `MathHelper.SIN_TABLE` + covered-biome surface rules + upper-sky empty-chunk skipping) in **3.83×** less time (**`-83.9%` GC**), and generates `OreType.spawn` ellipsoid capsule coordinates with a stack bitset that deduplicates ~85% redundant block reads (**3.22×** faster, `0` FFM allocations).
+- **`worldgen_nether_chunk`:** Fuses 2D `ClimateNoise` (`temperature` + `humidity`), 3× 4-octave 3D `SimplexF` (`8×8×126`, `4×4×126`, `16×16×126` left-to-right `f32` sum), exact iterative `NukkitRandom.nextBoundedInt(6)` ceiling depths, 8 paletted `StateBlockStorage` sections, 2D/3D biomes, and lava `blockLight = 15` nibbles in one FFM call (**1.37×** faster).
 
 ### Module 6 — Zero-Allocation Binary Minecraft NBT Transcoder & Validator (`native/nukkit-native/src/nbt.rs`)
-- **Wired into:** `NBTIO` (`transcode`, `transcodeLeToNetwork`, `transcodeNetworkToLe`, `transcodeBeToLe`, `transcodeLeToBe`).
+- **Wired into:** `NBTIO` (`transcode`, `transcodeLeToNetwork`, `transcodeNetworkToLe`) and `BlockEntitySerializer.loadBlockEntitiesNetworkBytes`.
 - **`nbt_transcode`:** Directly transcodes and validates single or concatenated multi-root binary NBT streams (tile entities, entity blobs, network subchunk payloads) across `LITTLE_ENDIAN`, `BIG_ENDIAN`, and Bedrock `NETWORK` (`VarInt` / `ZigZag32` / `ZigZag64`) formats with a `512`-level recursion guard and strict bounds checking — without allocating intermediate `CompoundTag` / `ListTag` object trees on the JVM heap.
 
 ### Module 7 — 3D Bit-Voxel Flood-Fill & 2D Chamfer `(2, 3)` Distance Engine (`native/nukkit-native/src/voxel.rs`)
-- **Wired into:** `CollisionHelper.buildVoxelTerrainProfileNative`.
+- **Wired into:** `Level.buildVoxelTerrainProfile` and `CollisionHelper.buildVoxelTerrainProfileNative`.
 - **`voxel_build_terrain_profile`:** Stamp-reused zero-allocation thread-local workspace performing three 3D 6-neighbor BFS flood-fills (captured terrain + wild foliage propagation, open border water, exterior subterranean air) plus a 2-pass 2D Chamfer `(2, 3)` octagonal distance transform over arbitrary `sx × sy × sz` voxel blueprints.
 
-### Module 8 — Opt-In SoA Movement/Motion Packet Batch Encoder & VarUInt Framer (`native/nukkit-native/src/network.rs`)
-- **Wired into:** `PacketBatcher` (opt-in `-Dnukkit.native.network=true`).
+### Module 8 — Opt-In SoA Movement/Motion Packet Batch Encoder & Pre-Encoded Slice Framer (`native/nukkit-native/src/network.rs`)
+- **Wired into:** `PacketBatcher` (opt-in `-Dnukkit.native.network=true`, framing both unencoded movement/motion packet runs and consecutive pre-encoded `DIRECT_BUFFER` broadcast packet runs via `framePreEncodedSlices`).
 - **Kernels:** `net_encode_move_delta_batch` (protocol buckets `0/1/2` across `v1_16_100..v1_26_70+`), `net_encode_move_abs_batch`, `net_encode_motion_batch` (buckets `0/1`), and `net_frame_varuint_slices`.
 
 ---
@@ -104,7 +111,7 @@ java --enable-native-access=ALL-UNNAMED -Dnukkit.native=true -jar Nukkit-MOT.jar
 ```
 On startup, the server logs the detected ABI, hardware ISA capabilities, and active modules:
 ```text
-[INFO] NukkitNative (Rust FFM) loaded: ABI=11 caps=[AVX2,AVX-512,AES-NI,SHA-NI,BMI2] active=[zlib,chunk,crypto,sim,astar,terrain,nbt,voxel]
+[INFO] NukkitNative (Rust FFM) loaded: ABI=12 caps=[AVX2,AVX-512,AES-NI,SHA-NI,BMI2] active=[zlib,chunk,crypto,sim,astar,terrain,explosion,nbt,voxel]
 ```
 
 ### JVM Flags & Per-Module Kill-Switches
@@ -112,38 +119,46 @@ On startup, the server logs the detected ABI, hardware ISA capabilities, and act
 | Flag | Default | Description |
 | :--- | :--- | :--- |
 | `-Dnukkit.native=true` | `false` | Master opt-in switch. Must be `true` to load and enable any native module. |
-| `-Dnukkit.native.zlib=false` | `true` (when master is on) | Disable `libdeflate` native Zlib compression/decompression. |
-| `-Dnukkit.native.chunk=false` | `true` (when master is on) | Disable native chunk network encoding, compaction, repacking, 24-section 3D biomes, heightmap & lighting. |
+| `-Dnukkit.native.zlib=false` | `true` (when master is on) | Disable `libdeflate` native Zlib & direct `NetherNet` `ByteBuf` compression/decompression. |
+| `-Dnukkit.native.chunk=false` | `true` (when master is on) | Disable native chunk network encoding, compaction, repacking, 24-section 3D biomes, blast-resistance unpack, heightmap & lighting. |
 | `-Dnukkit.native.crypto=true/false` | Auto (`true` iff x86_64 `AES-NI + SHA-NI`) | Override fused RakNet AES-256 + SHA-256 (+ Zlib) encryption/decryption. |
-| `-Dnukkit.native.sim=false` | `true` (when master is on) | Disable `NativeWorldMirror`, AABB clipping, slender projectile sweep, spatial SAP, Slabs raycast & 3D DDA. |
+| `-Dnukkit.native.sim=false` | `true` (when master is on) | Disable `NativeWorldMirror`, AABB clipping, slender projectile sweep, spatial SAP, Slabs raycast, 3D DDA, liquid flow solver & hopper slot matcher. |
 | `-Dnukkit.native.astar=false` | `true` (when master is on) | Disable native off-heap freshness-validated A* in `WalkerRouteFinder`. |
-| `-Dnukkit.native.terrain=false` | `true` (when master is on) | Disable fused whole-chunk `OverworldTerrain` (`65,536`-block) native generator. |
+| `-Dnukkit.native.terrain=false` | `true` (when master is on) | Disable fused Overworld (`OverworldClimate`, 3D cave biomes, `OverworldTerrain`, `PopulatorCaves`, `PopulatorOre`) & `Nether` native generators. |
+| `-Dnukkit.native.explosion=false` | `true` (when master is on) | Disable palette-level blast-resistance unpacking & native 1,352-ray 3D `Explosion.explodeA` marcher. |
 | `-Dnukkit.native.nbt=false` | `true` (when master is on) | Disable zero-allocation binary `NBTIO.transcode*` (`LE <-> BE <-> Network`) kernel. |
 | `-Dnukkit.native.voxel=false` | `true` (when master is on) | Disable 3D bit-voxel flood-fill & 2D Chamfer `(2, 3)` terrain morphology engine. |
-| `-Dnukkit.native.antixray3d=true` | `false` | Opt-in 3D 6-neighbor `[u64; 64]` bitboard Anti-Xray section obfuscation (`8.28×` faster than Java 3D neighbor scan). |
-| `-Dnukkit.native.network=true` | `false` | Opt-in `PacketBatcher` SoA batch movement/motion encoding & VarUInt framing. |
+| `-Dnukkit.native.antixray3d=true` | `false` | Opt-in 3D 6-neighbor `[u64; 64]` bitboard Anti-Xray section obfuscation (`8.28×` faster than Java 3D neighbor scan; treats section boundary faces as exposed when serialized standalone without `boundaryPlanes96`). |
+| `-Dnukkit.native.network=true` | `false` | Opt-in `PacketBatcher` SoA batch movement/motion encoding & pre-encoded slice VarUInt framing. |
 | `-Dnukkit.native.worldgen=true` | `false` | Opt-in standalone `NoiseGeneratorOctavesD` Perlin octaves (beneficial on ARM64 C2). |
 | `-Dnukkit.native.loadOnly=true` | `false` | Load the library for unit tests without turning on runtime flags globally. |
 
 ---
 
-## 4. Measured Performance Benchmarks (`ABI v11`)
+## 4. Measured Performance Benchmarks (`ABI v12`)
 
 All benchmarks below were measured using **4-pass alternating ABBA runs** (`Java -> Native -> Native -> Java`) on bare-metal **AMD Ryzen 9 9950X (Linux x86_64)** running **GraalVM CE 25.6.5.1** (and cross-checked on **OpenJDK 25 C2**), with `0-ULP` and wire-byte parity assertions verified alongside every kernel:
 
-| Subsystem / Workload | Pure Java | Rust FFM (`ABI v11`) | Speedup | Main-Thread GC Alloc Delta |
+| Subsystem / Workload | Pure Java | Rust FFM (`ABI v12`) | Speedup | Main-Thread GC Alloc Delta |
 | :--- | :---: | :---: | :---: | :---: |
+| **Explosion section blast-resistance unpack (`4,096` cells, `V1..V16`)** | `172.12 µs` | **`2.37 µs`** (`2.22 µs` best) | **72.51× – 74.35×** (`-98.6%` CPU) | **`-99.96%`** (`200,704 -> 72.5 B`) |
+| **Mega-warehouse hopper (`54`-slot double chest -> `5`-slot hopper tick)** | `9.62 µs` | **`0.371 µs`** (`0.206 µs` best) | **25.97× – 42.83×** (`-96.1%` CPU) | **`-100%`** (`11,226 -> 0.0 B`) |
 | **3D 6-Neighbor Anti-Xray section write (`16×16×16`, opt-in `antixray3d`)** | `124.02 µs` | **`14.98 µs`** (`13.20 µs` best) | **8.28× – 9.39×** (`-87.9%` CPU) | **`-99.95%`** (`2,489 -> 0.1 B`) |
 | **Spatial Sweep-and-Prune broadphase (`256` dense entities)** | `40.72 µs` | **`5.76 µs`** (`5.69 µs` best) | **7.07×** (`-85.9%` CPU) | `0.0 B` |
 | **Binary NBT transcode (`32` chest/furnace tiles `LE -> Network`)** | `51.39 µs` | **`11.51 µs`** | **4.47×** (`-77.6%` CPU) | **`-89.2%`** (`132.6 -> 14.3 KiB`, `9.3×` less GC) |
+| **Overworld `PopulatorCaves` (`17×17` chunk neighborhood)** | `815.96 µs/chunk` | **`213.32 µs/chunk`** (`208.87 µs` best) | **3.83× – 3.88×** (`-73.9%` CPU) | **`-83.9%`** (`53.5 -> 8.6 KiB`) |
+| **`NetherNet` `16 KiB` zero-copy direct `ByteBuf` (`deflate` lvl 6)** | `427.03 µs/batch` | **`125.96 µs/batch`** (`121.79 µs` best) | **3.39× – 3.46×** (`-70.5%` CPU) | Zero intermediate heap `byte[]` |
+| **Overworld `PopulatorOre` (all `11` vanilla ore veins/chunk)** | `1,142.83 µs/chunk` | **`355.18 µs/chunk`** (`351.73 µs` best) | **3.22×** (`-68.9%` CPU) | `24.0 B/chunk` (`0` FFM allocs) |
+| **Full Overworld chunk (`Climate` + 3D cave biomes + `Terrain` + `Caves` + `11` `Ores`)** | `5,701.8 µs/chunk` | **`1,990.7 µs/chunk`** | **2.86×** (`Normal.generateChunk` **2.63×**: `3.74 -> 1.42 ms`) | **`-62.1%`** (`69.0 -> 26.1 KiB`) |
 | **Chunk compaction (`StateBlockStorage.compress()`)** | baseline | Single-pass remap + pack | **2.4× – 3.8×** | Eliminates hash-map & grow reallocs |
 | **Chunk network serialization (`StateBlockStorage` V1..V16)** | baseline | SWAR/BMI2 single-pass | **2.2× – 3.4×** | Eliminates intermediate `BitArray`/palette scratch |
 | **2D -> 3D biome column packing (`fromBiomeColumns`)** | baseline | Rust direct bit-pack | **3.1×+** | Single output allocation |
-| **Zlib compress / decompress (`ZlibThreadLocal`, 4–32 KiB)** | baseline | `libdeflate` SIMD | **1.8× – 2.6×** | Zero extra copies |
 | **Fused RakNet crypto (`0xFE + Zlib + AES-256 + SHA-256`, AES-NI+SHA-NI)** | 3 separate passes | 1 fused native pass | **1.9× – 2.8×** | Direct write into pooled Netty `ByteBuf` |
-| **Full `Normal.generateChunk` (`65,536` blocks + Java `BiomeSelector`)** | `2,114.6 µs/chunk` | **`1,240.3 µs/chunk`** (`1,215 µs` best) | **1.70× – 1.79×** (`-41.3%` CPU; `OverworldTerrain` **>3.2×**) | `-4.2%` |
 | **Whole-column 24-section 3D Biomes (`NetworkChunkSerializer`)** | `10.37 µs/chunk` | **`6.43 µs/chunk`** (`6.30 µs` best) | **1.61× – 1.68×** (`-38.0%` CPU) | **`-44.9%`** (`145.1 -> 80.0 KiB`) |
 | **Batch 3D Slabs hitbox raycast (`64` history boxes)** | `0.524 µs` | **`0.327 µs`** | **1.60×** (`-37.6%` CPU) | Zero heap copies |
+| **Liquid optimal flow solver (`11×11` depth-4 ledge & sheet)** | `0.380 µs` | **`0.269 µs`** (`0.260 µs` best) | **1.41× – 1.44×** (`-29.2%` CPU) | Zero `Long2ByteOpenHashMap` allocs |
+| **`NetherNet` `16 KiB` zero-TLS stored block (`NO_COMPRESSION` lvl 0)** | `1.967 µs/batch` | **`1.379 µs/batch`** | **1.43×** (`-29.9%` CPU) | Zero `Deflater` / heap copy |
+| **Full `Nether.generateChunk` (`3×` 3D `SimplexF` + biomes + lava light)** | `6,003.2 µs/chunk` | **`4,397.9 µs/chunk`** (`4,391.9 µs` best) | **1.37×** (`-26.7%` CPU) | **`-18.7%`** (`27.9 -> 22.7 KiB`) |
 | **Slender projectile 10-substep sweep (`256` arrows)** | `106.5 µs` | **`80.6 µs`** | **1.31×** | Skips empty-substep block lists |
 | **3D Voxel morphology (`64×48×64 = 196,608` voxels, 3× BFS + 2D Chamfer)** | `927.3 µs` | **`764.8 µs`** (`756.4 µs` best) | **1.21× – 1.24×** (`-17.5%` CPU) | **`-99.984%`** (`3.07 MiB -> 504 B`, `6,388×` less GC) |
 
@@ -156,7 +171,7 @@ All benchmarks below were measured using **4-pass alternating ABBA runs** (`Java
 
 ## 5. Verification & Testing
 
-1. **Rust crate unit tests (29 tests across `zlib`, `chunk`, `crypto`, `sim`, `worldgen`, `network`, `nbt`, `voxel`):**
+1. **Rust crate unit tests (32 tests across `zlib`, `chunk`, `crypto`, `sim`, `worldgen`, `network`, `nbt`, `voxel`):**
    ```bash
    cd native/nukkit-native && cargo test --release --locked
    ```

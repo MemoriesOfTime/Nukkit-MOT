@@ -3819,6 +3819,144 @@ pub unsafe extern "C" fn nukkit_chunk_write_biomes_3d_batch(
     i32::try_from(pos).unwrap_or(-2)
 }
 
+/// Unpacks 4,096 paletted subchunk cells (`V1..V16`, Pow2 or Padded `BitArray`) directly into
+/// `out_res4096_ptr[0..4096]` using `pal_res_ptr[0..pal_len]` blast resistances (`Explosion`
+/// section-versioned resistance cache).
+///
+/// Returns `0` on success, `-1` on invalid arguments, or `-2` if any cell references a palette
+/// index `>= pal_len`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_chunk_unpack_blast_resistances(
+    words_ptr: *const u32,
+    words_len: i32,
+    bits_per_entry: i32,
+    pal_res_ptr: *const f64,
+    pal_len: i32,
+    out_res4096_ptr: *mut f64,
+) -> i32 {
+    if words_ptr.is_null()
+        || pal_res_ptr.is_null()
+        || out_res4096_ptr.is_null()
+        || words_len <= 0
+        || pal_len <= 0
+    {
+        return -1;
+    }
+    let (epw, expected_words): (usize, usize) = match bits_per_entry {
+        1 => (32, 128),
+        2 => (16, 256),
+        3 => (10, 410),
+        4 => (8, 512),
+        5 => (6, 683),
+        6 => (5, 820),
+        8 => (4, 1024),
+        16 => (2, 2048),
+        _ => return -1,
+    };
+    if (words_len as usize) < expected_words {
+        return -1;
+    }
+
+    let words = unsafe { std::slice::from_raw_parts(words_ptr, expected_words) };
+    let pal = unsafe { std::slice::from_raw_parts(pal_res_ptr, pal_len as usize) };
+    let out = unsafe { std::slice::from_raw_parts_mut(out_res4096_ptr, SECTION_SIZE) };
+    let plen = pal.len();
+
+    match bits_per_entry {
+        1 => {
+            if plen < 2 {
+                let r0 = pal[0];
+                for &w in words {
+                    if w != 0 {
+                        return -2;
+                    }
+                }
+                out.fill(r0);
+                return 0;
+            }
+            let r0 = pal[0];
+            let r1 = pal[1];
+            let mut idx = 0usize;
+            for &w in words {
+                let mut v = w;
+                for _ in 0..32 {
+                    out[idx] = if (v & 1) == 0 { r0 } else { r1 };
+                    v >>= 1;
+                    idx += 1;
+                }
+            }
+            0
+        }
+        2 => {
+            let mut idx = 0usize;
+            for &w in words {
+                let mut v = w;
+                for _ in 0..16 {
+                    let s = (v & 3) as usize;
+                    if s >= plen {
+                        return -2;
+                    }
+                    out[idx] = pal[s];
+                    v >>= 2;
+                    idx += 1;
+                }
+            }
+            0
+        }
+        4 => {
+            let mut idx = 0usize;
+            for &w in words {
+                let mut v = w;
+                for _ in 0..8 {
+                    let s = (v & 0xF) as usize;
+                    if s >= plen {
+                        return -2;
+                    }
+                    out[idx] = pal[s];
+                    v >>= 4;
+                    idx += 1;
+                }
+            }
+            0
+        }
+        8 => {
+            let mut idx = 0usize;
+            for &w in words {
+                let mut v = w;
+                for _ in 0..4 {
+                    let s = (v & 0xFF) as usize;
+                    if s >= plen {
+                        return -2;
+                    }
+                    out[idx] = pal[s];
+                    v >>= 8;
+                    idx += 1;
+                }
+            }
+            0
+        }
+        _ => {
+            let bits = bits_per_entry as u32;
+            let mask = (1u32 << bits) - 1;
+            let mut idx = 0usize;
+            for &w in words {
+                let mut v = w;
+                let rem = (SECTION_SIZE - idx).min(epw);
+                for _ in 0..rem {
+                    let s = (v & mask) as usize;
+                    if s >= plen {
+                        return -2;
+                    }
+                    out[idx] = pal[s];
+                    v >>= bits;
+                    idx += 1;
+                }
+            }
+            0
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4887,5 +5025,35 @@ mod tests {
 
         assert_eq!(batch_len as usize, expected.len());
         assert_eq!(&batch_out[..batch_len as usize], expected.as_slice());
+    }
+
+    #[test]
+    fn unpack_blast_resistances_handles_pow2_and_padded_versions() {
+        let pal = [0.0f64, 30.0, 6000.0, 18.0, 15.0];
+        for bits in [1i32, 2, 3, 4, 5, 6, 8, 16] {
+            let max_pal = pal.len().min(1usize << bits);
+            let epw = (32 / bits) as usize;
+            let word_cnt = (4096 + epw - 1) / epw;
+            let mut words = vec![0u32; word_cnt];
+            let mut expected = vec![0.0f64; 4096];
+            for idx in 0..4096usize {
+                let slot = (idx * 7 + 3) % max_pal;
+                expected[idx] = pal[slot];
+                words[idx / epw] |= (slot as u32) << (((idx % epw) as u32) * (bits as u32));
+            }
+            let mut actual = vec![-1.0f64; 4096];
+            let rc = unsafe {
+                nukkit_chunk_unpack_blast_resistances(
+                    words.as_ptr(),
+                    words.len() as i32,
+                    bits,
+                    pal.as_ptr(),
+                    max_pal as i32,
+                    actual.as_mut_ptr(),
+                )
+            };
+            assert_eq!(rc, 0, "bits={bits}");
+            assert_eq!(actual, expected, "bits={bits}");
+        }
     }
 }

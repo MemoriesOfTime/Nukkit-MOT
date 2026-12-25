@@ -44,7 +44,66 @@ public abstract class BaseInventory implements Inventory {
 
     protected final String title;
 
-    public final Map<Integer, Item> slots = new HashMap<>();
+    private static final java.util.concurrent.atomic.AtomicLong NEXT_NATIVE_INVENTORY_ID =
+            new java.util.concurrent.atomic.AtomicLong(1L);
+
+    private static final class SlotMatchScratch {
+        final long[] src64 = new long[64];
+        final long[] dst64 = new long[64];
+    }
+
+    private static final ThreadLocal<SlotMatchScratch> SLOT_MATCH_SCRATCH =
+            ThreadLocal.withInitial(SlotMatchScratch::new);
+
+    private final long nativeInventoryId = NEXT_NATIVE_INVENTORY_ID.getAndIncrement();
+    private int contentRevision = 1;
+
+    private final class RevisionedSlotMap extends HashMap<Integer, Item> {
+        @Override
+        public Item put(Integer key, Item value) {
+            contentRevision++;
+            return super.put(key, value);
+        }
+
+        @Override
+        public Item putIfAbsent(Integer key, Item value) {
+            contentRevision++;
+            return super.putIfAbsent(key, value);
+        }
+
+        @Override
+        public Item remove(Object key) {
+            contentRevision++;
+            return super.remove(key);
+        }
+
+        @Override
+        public boolean remove(Object key, Object value) {
+            boolean removed = super.remove(key, value);
+            if (removed) {
+                contentRevision++;
+            }
+            return removed;
+        }
+
+        @Override
+        public void clear() {
+            if (!this.isEmpty()) {
+                contentRevision++;
+            }
+            super.clear();
+        }
+
+        @Override
+        public void putAll(Map<? extends Integer, ? extends Item> m) {
+            if (!m.isEmpty()) {
+                contentRevision++;
+            }
+            super.putAll(m);
+        }
+    }
+
+    public final Map<Integer, Item> slots = new RevisionedSlotMap();
 
     protected final Set<Player> viewers = new HashSet<>();
 
@@ -95,6 +154,153 @@ public abstract class BaseInventory implements Inventory {
 
     public void setSize(int size) {
         this.size = size;
+        this.contentRevision++;
+    }
+
+    @ApiStatus.Internal
+    public final long getNativeInventoryId() {
+        return this.nativeInventoryId;
+    }
+
+    @ApiStatus.Internal
+    public final int getContentRevision() {
+        return this.contentRevision;
+    }
+
+    private static boolean isCanonicalHopperContainer(Inventory inv) {
+        if (inv == null) {
+            return false;
+        }
+        Class<?> cls = inv.getClass();
+        if (cls == DoubleChestInventory.class) {
+            DoubleChestInventory dc = (DoubleChestInventory) inv;
+            return dc.getLeftSide() != null && dc.getLeftSide().getClass() == ChestInventory.class
+                    && dc.getRightSide() != null && dc.getRightSide().getClass() == ChestInventory.class;
+        }
+        return cls == ChestInventory.class
+                || cls == HopperInventory.class
+                || cls == BarrelInventory.class
+                || cls == ShulkerBoxInventory.class
+                || cls == DispenserInventory.class
+                || cls == DropperInventory.class
+                || cls == CrafterInventory.class;
+    }
+
+    @ApiStatus.Internal
+    public static boolean readRevisionSignature(Inventory inventory, long[] outIds2, int[] outRevs2) {
+        if (!isCanonicalHopperContainer(inventory)) {
+            return false;
+        }
+        if (inventory instanceof DoubleChestInventory chest) {
+            BaseInventory left = chest.getLeftSide();
+            BaseInventory right = chest.getRightSide();
+            outIds2[0] = left.getNativeInventoryId();
+            outRevs2[0] = left.getContentRevision();
+            outIds2[1] = right.getNativeInventoryId();
+            outRevs2[1] = right.getContentRevision();
+            return true;
+        }
+        BaseInventory base = (BaseInventory) inventory;
+        outIds2[0] = base.getNativeInventoryId();
+        outRevs2[0] = base.getContentRevision();
+        outIds2[1] = 0L;
+        outRevs2[1] = 0;
+        return true;
+    }
+
+    private static long packItemSignature48(Item item) {
+        int id = item.getId();
+        int idBits = id == Item.STRING_IDENTIFIED_ITEM
+                ? (0x8000 | (item.getNamespaceId(ProtocolInfo.CURRENT_PROTOCOL).hashCode() & 0x7FFF))
+                : (id & 0xFFFF);
+        int metaBits = item.getDamage() & 0xFFFF;
+        long tagBits = item.hasCompoundTag() ? 2L : 1L;
+        return ((long) idBits) | (((long) metaBits) << 16) | (tagBits << 32);
+    }
+
+    private static Item getItemFastResolved(Inventory inventory, int index) {
+        if (inventory instanceof DoubleChestInventory chest) {
+            BaseInventory left = chest.getLeftSide();
+            int leftSize = left.getSize();
+            return index < leftSize ? left.getItemFast(index) : chest.getRightSide().getItemFast(index - leftSize);
+        }
+        return ((BaseInventory) inventory).getItemFast(index);
+    }
+
+    @ApiStatus.Internal
+    public static long candidateMoveSlotsMask(Inventory source, int startSlot, int endSlot, Inventory target) {
+        if (source == null || target == null
+                || startSlot < 0 || endSlot <= startSlot || endSlot > 64
+                || endSlot - startSlot <= 5
+                || !cn.nukkit.utils.nativeaccel.NukkitNative.isSimEnabled()
+                || !isCanonicalHopperContainer(source) || !isCanonicalHopperContainer(target)) {
+            return -1L;
+        }
+        int targetSize = target.getSize();
+        if (targetSize <= 0 || targetSize > 64) {
+            return -1L;
+        }
+        cn.nukkit.utils.nativeaccel.NukkitNativeBackend backend = cn.nukkit.utils.nativeaccel.NukkitNative.backend();
+        if (backend == null) {
+            return -1L;
+        }
+        SlotMatchScratch sc = SLOT_MATCH_SCRATCH.get();
+        long[] src = sc.src64;
+        long[] dst = sc.dst64;
+        for (int i = 0; i < startSlot; i++) {
+            src[i] = 0L;
+        }
+        int nonEmptySrc = 0;
+        for (int i = startSlot; i < endSlot; i++) {
+            Item item = getItemFastResolved(source, i);
+            if (item == null || item.isNull() || item.getCount() <= 0) {
+                src[i] = 0L;
+            } else {
+                nonEmptySrc++;
+                long cnt = Math.min(255, item.getCount());
+                src[i] = packItemSignature48(item) | (cnt << 48) | (64L << 56);
+            }
+        }
+        if (nonEmptySrc == 0) {
+            return 0L;
+        }
+        int reqMax = target.getMaxStackSize();
+        for (int j = 0; j < targetSize; j++) {
+            BaseInventory dstBacking;
+            int slotIdx;
+            if (target instanceof DoubleChestInventory chest) {
+                int leftSize = chest.getLeftSide().getSize();
+                if (j < leftSize) {
+                    dstBacking = chest.getLeftSide();
+                    slotIdx = j;
+                } else {
+                    dstBacking = chest.getRightSide();
+                    slotIdx = j - leftSize;
+                }
+            } else {
+                dstBacking = (BaseInventory) target;
+                slotIdx = j;
+            }
+            int backingMax = Math.min(reqMax, dstBacking.getMaxStackSize());
+            if (backingMax <= 0) {
+                dst[j] = 1L | (1L << 48) | (1L << 56);
+                continue;
+            }
+            Item existing = dstBacking.getItemFast(slotIdx);
+            if (existing == null || existing.isNull()) {
+                dst[j] = 0L;
+            } else {
+                int limit = Math.min(existing.getMaxStackSize(), backingMax);
+                if (limit <= 0 || existing.getCount() >= limit) {
+                    dst[j] = packItemSignature48(existing) | (64L << 48) | (64L << 56);
+                } else {
+                    long cnt = Math.min(254, existing.getCount());
+                    long maxS = Math.min(255, Math.max((int) cnt + 1, limit));
+                    dst[j] = packItemSignature48(existing) | (cnt << 48) | (maxS << 56);
+                }
+            }
+        }
+        return backend.simMatchInventorySlots(src, endSlot, dst, targetSize);
     }
 
     @Override
@@ -669,6 +875,7 @@ public abstract class BaseInventory implements Inventory {
     @Override
     public void setMaxStackSize(int maxStackSize) {
         this.maxStackSize = maxStackSize;
+        this.contentRevision++;
     }
 
     @Override
@@ -720,6 +927,7 @@ public abstract class BaseInventory implements Inventory {
 
     @Override
     public void onSlotChange(int index, Item before, boolean send) {
+        this.contentRevision++;
         if (send) {
             this.sendSlot(index, this.getViewers());
         }

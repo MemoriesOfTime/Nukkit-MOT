@@ -1177,4 +1177,77 @@ public class LevelDBChunk extends BaseChunk {
             this.setInternalSection(secY, section);
         }
     }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public void installGeneratedOverworldBiomes3d(
+            byte[] surface256, int[] secDesc, int[] allWords, int[] allPal) {
+        super.setBiomeIdArray(surface256);
+        int sectionCount = this.sections.length;
+        cn.nukkit.level.util.PalettedBlockStorage[] storages = new cn.nukkit.level.util.PalettedBlockStorage[sectionCount];
+        for (int s = 0; s < sectionCount; s++) {
+            int bits = secDesc[s * 5];
+            if (bits < 0) {
+                storages[s] = null;
+            } else {
+                storages[s] = cn.nukkit.level.util.PalettedBlockStorage.createFromNativeWordsAndPalette(
+                        bits,
+                        allWords, secDesc[s * 5 + 1], secDesc[s * 5 + 2],
+                        allPal, secDesc[s * 5 + 3], secDesc[s * 5 + 4]);
+            }
+        }
+        if (sectionCount > 0 && storages[0] == null) {
+            storages[0] = cn.nukkit.level.util.PalettedBlockStorage.fromBiomeColumns(surface256);
+        }
+        this.biomes3d = completeBiomeSections(storages);
+        this.setHeightmapOrBiomesDirty();
+        this.setChanged();
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public boolean canInstallGeneratedNetherSections() {
+        if (this.getClass() != LevelDBChunk.class || this.isPopulated() || !this.getBlockEntities().isEmpty()) {
+            return false;
+        }
+        int offset = this.getSectionOffset();
+        if (offset < 0 || offset + 8 > this.sections.length) {
+            return false;
+        }
+        for (int secY = 0; secY < 8; secY++) {
+            if (!(this.sections[offset + secY] instanceof EmptyChunkSection)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public void installGeneratedNetherSections(
+            byte[] biomes256, int[] secDesc40, int[] allWords4096, int[] allPal128,
+            byte[] light6144, int lightSecMask) {
+        cn.nukkit.level.format.leveldb.BlockStateMapping mapping = cn.nukkit.level.format.leveldb.BlockStateMapping.get();
+        boolean hasSkyLight = this.getChunkDimensionData().getDimensionId() == Level.DIMENSION_OVERWORLD;
+        for (int secY = 0; secY < 8; secY++) {
+            int bits = secDesc40[secY * 5];
+            int wOff = secDesc40[secY * 5 + 1];
+            int wLen = secDesc40[secY * 5 + 2];
+            int pOff = secDesc40[secY * 5 + 3];
+            int pLen = secDesc40[secY * 5 + 4];
+            boolean hasLight = secY < 3 && (lightSecMask & (1 << secY)) != 0;
+            if ((bits == 0 || pLen <= 1) && (pLen <= 0 || allPal128[pOff] == cn.nukkit.block.BlockID.AIR) && !hasLight) {
+                continue;
+            }
+            StateBlockStorage storage = StateBlockStorage.createGeneratedOwnedFromIds(
+                    bits, allWords4096, wOff, wLen, allPal128, pOff, pLen, mapping);
+            byte[] bl = null;
+            if (hasLight) {
+                bl = new byte[2048];
+                System.arraycopy(light6144, secY * 2048, bl, 0, 2048);
+            }
+            LevelDBChunkSection section = new LevelDBChunkSection(
+                    this, secY, new StateBlockStorage[]{ storage }, bl, null, null, hasLight, hasSkyLight);
+            section.setDirty();
+            this.setInternalSection(secY, section);
+        }
+        this.initializeBiomeColumns(biomes256);
+    }
 }

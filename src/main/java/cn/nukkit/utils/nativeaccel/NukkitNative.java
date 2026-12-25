@@ -32,9 +32,10 @@ public final class NukkitNative {
     // Opt-in only: GraalVM x86_64 JIT beats native scalar/4-wide Perlin noise (~0.300 vs 0.328 ms/chunk on 9950X),
     // while ARM64 C2 gains ~1.12x; keep off unless explicitly enabled with -Dnukkit.native.worldgen=true.
     private static final boolean WORLDGEN_PROP = parseBoolProp("nukkit.native.worldgen", false);
-    // Opt-in only: on underground stone explosions Java's lazy ExplosionScratch touches ~450 cells (~141 us)
-    // vs eager subchunk unpacking (~188 us); enable explicitly with -Dnukkit.native.explosion=true for open-air workloads.
-    private static final boolean EXPLOSION_PROP = parseBoolProp("nukkit.native.explosion", false);
+    // Enabled by default when native acceleration is active: ABI v12 unpacks canonical blast resistances
+    // directly from paletted StateBlockStorage words (cached across cascading TNT/bed rays by storage version)
+    // and marches all 1,352 rays in Rust without per-cell Java Block allocations.
+    private static final boolean EXPLOSION_PROP = parseBoolProp("nukkit.native.explosion", true);
     private static final boolean TERRAIN_PROP = parseBoolProp("nukkit.native.terrain", true);
     // Opt-in: extracting fields from polymorphic heap List<DataPacket> into SoA arrays adds marshaling overhead;
     // enable explicitly with -Dnukkit.native.network=true or invoke the SoA batch encoders directly.

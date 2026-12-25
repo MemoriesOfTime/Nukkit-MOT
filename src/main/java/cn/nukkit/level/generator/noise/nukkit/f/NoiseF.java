@@ -134,4 +134,19 @@ public abstract class NoiseF {
         this.offsetY = y;
         this.offsetZ = z;
     }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public final int[] rawPerm() {
+        return this.perm;
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public final void fillNativeParams6(float[] dst, int off) {
+        dst[off] = this.offsetX;
+        dst[off + 1] = this.offsetY;
+        dst[off + 2] = this.offsetZ;
+        dst[off + 3] = this.octaves;
+        dst[off + 4] = this.persistence;
+        dst[off + 5] = this.expansion;
+    }
 }

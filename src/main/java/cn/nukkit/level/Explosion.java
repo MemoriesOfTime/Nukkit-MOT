@@ -20,6 +20,12 @@ import cn.nukkit.event.entity.EntityExplodeEvent;
 import cn.nukkit.inventory.InventoryHolder;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemBlock;
+import cn.nukkit.level.format.ChunkSection;
+import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.level.format.generic.EmptyChunkSection;
+import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
+import cn.nukkit.level.format.leveldb.structure.LevelDBChunkSection;
+import cn.nukkit.level.format.leveldb.structure.StateBlockStorage;
 import cn.nukkit.level.particle.HugeExplodeSeedParticle;
 import cn.nukkit.level.util.ExplosionSource;
 import cn.nukkit.level.vibration.VibrationEvent;
@@ -27,10 +33,14 @@ import cn.nukkit.level.vibration.VibrationType;
 import cn.nukkit.math.*;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.utils.Hash;
+import cn.nukkit.utils.nativeaccel.NukkitNative;
+import cn.nukkit.utils.nativeaccel.NukkitNativeBackend;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -39,6 +49,66 @@ import java.util.concurrent.ThreadLocalRandom;
 public class Explosion {
 
     private static final int RAYS = 16;
+    private static final double AIR_RESISTANCE_SENTINEL = Double.NEGATIVE_INFINITY;
+    private static final double DENSE_SCRATCH_MAX_SIZE = 7.5d;
+    private static final int DENSE_GRID_BITS = 5;
+    private static final int DENSE_GRID_SIDE = 1 << DENSE_GRID_BITS; // 32
+    private static final int DENSE_GRID_MASK = DENSE_GRID_SIDE - 1;
+    private static final int DENSE_GRID_HALF = 15;
+    private static final int DENSE_GRID_VOLUME = DENSE_GRID_SIDE * DENSE_GRID_SIDE * DENSE_GRID_SIDE; // 32768
+    private static final ThreadLocal<ExplosionScratch> EXPLOSION_SCRATCH = ThreadLocal.withInitial(ExplosionScratch::new);
+
+    @SuppressWarnings("unchecked")
+    private static final class ExplosionScratch {
+        private static final int SEC_CACHE_SLOTS = 16;
+        final double[] resistance = new double[DENSE_GRID_VOLUME];
+        final int[] hitStamp = new int[DENSE_GRID_VOLUME];
+        final double[] rayForces = new double[1352];
+        final int[] hitOut = new int[DENSE_GRID_VOLUME];
+        final double[] palResScratch = new double[512];
+        final double[] layer1SecScratch = new double[4096];
+        final WeakReference<StateBlockStorage>[] secCacheKeys = new WeakReference[SEC_CACHE_SLOTS];
+        final int[] secCacheVersions = new int[SEC_CACHE_SLOTS];
+        final double[][] secCacheRes = new double[SEC_CACHE_SLOTS][4096];
+        int secCacheClock;
+        int generation;
+        boolean inUse;
+
+        ExplosionScratch() {
+            Arrays.fill(this.secCacheVersions, Integer.MIN_VALUE);
+        }
+
+        double[] resolveSectionResistances(StateBlockStorage storage) {
+            int ver = storage.getVersion();
+            for (int i = 0; i < SEC_CACHE_SLOTS; i++) {
+                WeakReference<StateBlockStorage> ref = this.secCacheKeys[i];
+                if (ref != null && this.secCacheVersions[i] == ver && ref.get() == storage) {
+                    return this.secCacheRes[i];
+                }
+            }
+            int slot = (this.secCacheClock++) & (SEC_CACHE_SLOTS - 1);
+            double[] target = this.secCacheRes[slot];
+            if (!storage.tryUnpackCanonicalBlastResistances(target, this.palResScratch, AIR_RESISTANCE_SENTINEL)) {
+                this.secCacheKeys[slot] = null;
+                this.secCacheVersions[slot] = Integer.MIN_VALUE;
+                return null;
+            }
+            this.secCacheKeys[slot] = new WeakReference<>(storage);
+            this.secCacheVersions[slot] = ver;
+            return target;
+        }
+
+        int nextGeneration() {
+            int next = this.generation + 1;
+            if (next <= 0) {
+                Arrays.fill(this.hitStamp, 0);
+                next = 1;
+            }
+            this.generation = next;
+            return next;
+        }
+    }
+
     private final double STEP_LEN = 0.3d;
 
     private final Level level;
@@ -174,6 +244,35 @@ public class Explosion {
         }
 
         ThreadLocalRandom random = ThreadLocalRandom.current();
+        if (!incendiary
+                && this.size <= DENSE_SCRATCH_MAX_SIZE
+                && this.getClass() == Explosion.class
+                && this.level != null
+                && this.level.getClass() == Level.class
+                && NukkitNative.isExplosionEnabled()) {
+            int minBlockY = this.level.getMinBlockY();
+            int maxBlockY = this.level.getMaxBlockY();
+            if (Math.abs(this.source.x) + this.size * 2d < 30_000_000d
+                    && Math.abs(this.source.z) + this.size * 2d < 30_000_000d
+                    && minBlockY >= -2048 && maxBlockY <= 2047) {
+                ExplosionScratch scratch = EXPLOSION_SCRATCH.get();
+                if (!scratch.inUse) {
+                    scratch.inUse = true;
+                    try {
+                        int nativeStatus = this.tryExplodeADenseNative(
+                                scratch, random, STEP_LEN * 0.75d, minBlockY, maxBlockY);
+                        if (nativeStatus > 0) {
+                            return true;
+                        }
+                        if (nativeStatus < 0) {
+                            return false;
+                        }
+                    } finally {
+                        scratch.inUse = false;
+                    }
+                }
+            }
+        }
         Vector3 vector = new Vector3(0, 0, 0);
         Vector3 vBlock = new Vector3(0, 0, 0);
 
@@ -243,6 +342,190 @@ public class Explosion {
             }
         }
         return true;
+    }
+
+    private int tryExplodeADenseNative(ExplosionScratch scratch, ThreadLocalRandom random,
+                                       double rayDecay, int minBlockY, int maxBlockY) {
+        NukkitNativeBackend backend = NukkitNative.backend();
+        if (backend == null
+                || !Double.isFinite(this.source.x)
+                || !Double.isFinite(this.source.y)
+                || !Double.isFinite(this.source.z)
+                || !Double.isFinite(rayDecay)
+                || rayDecay <= 0d
+                || minBlockY > maxBlockY) {
+            return 0;
+        }
+        int centerBx = NukkitMath.floorDouble(this.source.x);
+        int centerBy = NukkitMath.floorDouble(this.source.y);
+        int centerBz = NukkitMath.floorDouble(this.source.z);
+        int originX = centerBx - DENSE_GRID_HALF;
+        int originY = centerBy - DENSE_GRID_HALF;
+        int originZ = centerBz - DENSE_GRID_HALF;
+
+        int maxReach = Math.min(DENSE_GRID_HALF,
+                (int) Math.ceil((this.size * 1.3d / rayDecay + 1.0d) * STEP_LEN) + 1);
+        int bx0 = Math.max(originX, centerBx - maxReach);
+        int bx1 = Math.min(originX + DENSE_GRID_MASK, centerBx + maxReach);
+        int by0 = Math.max(minBlockY, Math.max(originY, centerBy - maxReach));
+        int by1 = Math.min(maxBlockY, Math.min(originY + DENSE_GRID_MASK, centerBy + maxReach));
+        int bz0 = Math.max(originZ, centerBz - maxReach);
+        int bz1 = Math.min(originZ + DENSE_GRID_MASK, centerBz + maxReach);
+
+        double[] denseRes = scratch.resistance;
+        if (by0 <= by1 && bx0 <= bx1 && bz0 <= bz1) {
+            int cxMin = bx0 >> 4;
+            int cxMax = bx1 >> 4;
+            int czMin = bz0 >> 4;
+            int czMax = bz1 >> 4;
+            int syMin = by0 >> 4;
+            int syMax = by1 >> 4;
+
+            for (int cx = cxMin; cx <= cxMax; cx++) {
+                int xLo = Math.max(bx0, cx << 4);
+                int xHi = Math.min(bx1, (cx << 4) | 15);
+                for (int cz = czMin; cz <= czMax; cz++) {
+                    int zLo = Math.max(bz0, cz << 4);
+                    int zHi = Math.min(bz1, (cz << 4) | 15);
+                    FullChunk chunk = this.level.getChunk(cx, cz, true);
+                    if (chunk == null || chunk.getClass() != LevelDBChunk.class) {
+                        return 0;
+                    }
+                    LevelDBChunk ldbChunk = (LevelDBChunk) chunk;
+                    for (int sy = syMin; sy <= syMax; sy++) {
+                        int yLo = Math.max(by0, sy << 4);
+                        int yHi = Math.min(by1, (sy << 4) | 15);
+                        ChunkSection sec = ldbChunk.getSection(sy);
+                        if (sec == null || sec.getClass() == EmptyChunkSection.class) {
+                            for (int bx = xLo; bx <= xHi; bx++) {
+                                int dxShift = (bx - originX) << 10;
+                                for (int bz = zLo; bz <= zHi; bz++) {
+                                    int colOff = dxShift | ((bz - originZ) << 5);
+                                    Arrays.fill(denseRes, colOff + (yLo - originY), colOff + (yHi - originY) + 1,
+                                            AIR_RESISTANCE_SENTINEL);
+                                }
+                            }
+                            continue;
+                        }
+                        if (sec.getClass() != LevelDBChunkSection.class) {
+                            return 0;
+                        }
+                        LevelDBChunkSection ldbSec = (LevelDBChunkSection) sec;
+                        int lx0 = xLo & 15;
+                        int lx1 = xHi & 15;
+                        int ly0 = yLo & 15;
+                        int ly1 = yHi & 15;
+                        int lz0 = zLo & 15;
+                        int lz1 = zHi & 15;
+                        int lenY = ly1 - ly0 + 1;
+                        StateBlockStorage st0 = ldbSec.storageForLayer(0);
+                        if (st0 == null) {
+                            for (int bx = xLo; bx <= xHi; bx++) {
+                                int dxShift = (bx - originX) << 10;
+                                for (int bz = zLo; bz <= zHi; bz++) {
+                                    int colOff = dxShift | ((bz - originZ) << 5);
+                                    Arrays.fill(denseRes, colOff + (yLo - originY), colOff + (yHi - originY) + 1,
+                                            AIR_RESISTANCE_SENTINEL);
+                                }
+                            }
+                            continue;
+                        }
+                        if (st0.getClass() != StateBlockStorage.class) {
+                            return 0;
+                        }
+                        double[] secRes0 = scratch.resolveSectionResistances(st0);
+                        if (secRes0 == null) {
+                            return 0;
+                        }
+                        StateBlockStorage st1 = ldbSec.storageForLayer(1);
+                        if (st1 == null) {
+                            int yOff = yLo - originY;
+                            for (int lx = lx0, bx = xLo; lx <= lx1; lx++, bx++) {
+                                int dxShift = (bx - originX) << 10;
+                                int sxShift = lx << 8;
+                                for (int lz = lz0, bz = zLo; lz <= lz1; lz++, bz++) {
+                                    System.arraycopy(
+                                            secRes0, sxShift | (lz << 4) | ly0,
+                                            denseRes, (dxShift | ((bz - originZ) << 5)) + yOff,
+                                            lenY);
+                                }
+                            }
+                        } else {
+                            if (st1.getClass() != StateBlockStorage.class) {
+                                return 0;
+                            }
+                            double[] secRes1 = scratch.layer1SecScratch;
+                            if (!st1.tryUnpackCanonicalBlastResistances(secRes1, scratch.palResScratch, AIR_RESISTANCE_SENTINEL)) {
+                                return 0;
+                            }
+                            int yOff = yLo - originY;
+                            for (int lx = lx0, bx = xLo; lx <= lx1; lx++, bx++) {
+                                int dxShift = (bx - originX) << 10;
+                                int sxShift = lx << 8;
+                                for (int lz = lz0, bz = zLo; lz <= lz1; lz++, bz++) {
+                                    int srcCol = sxShift | (lz << 4) | ly0;
+                                    int dstCol = (dxShift | ((bz - originZ) << 5)) + yOff;
+                                    for (int k = 0; k < lenY; k++) {
+                                        double r0 = secRes0[srcCol + k];
+                                        double r1 = secRes1[srcCol + k];
+                                        denseRes[dstCol + k] = r0 == AIR_RESISTANCE_SENTINEL ? r1
+                                                : (r1 == AIR_RESISTANCE_SENTINEL ? r0 : Math.max(r0, r1));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        int gen = scratch.nextGeneration();
+        int[] hitStamp = scratch.hitStamp;
+        if (!this.affectedBlocks.isEmpty()) {
+            for (Block existing : this.affectedBlocks) {
+                int dx = existing.getFloorX() - originX;
+                int dy = existing.getFloorY() - originY;
+                int dz = existing.getFloorZ() - originZ;
+                if (((dx | dy | dz) & ~DENSE_GRID_MASK) == 0) {
+                    hitStamp[(dx << 10) | (dz << 5) | dy] = gen;
+                }
+            }
+        }
+
+        double[] rayForces = scratch.rayForces;
+        double sz = this.size;
+        for (int r = 0; r < 1352; r++) {
+            rayForces[r] = sz * random.nextDouble(0.7, 1.3);
+        }
+
+        int[] hitOut = scratch.hitOut;
+        int hitCount = backend.simExplosionRays(
+                this.source.x, this.source.y, this.source.z,
+                rayDecay, minBlockY, maxBlockY,
+                originX, originY, originZ, gen,
+                denseRes, hitStamp, rayForces, hitOut, hitOut.length);
+        if (hitCount == -2) {
+            this.numericalRefusal = true;
+            return -1;
+        }
+        if (hitCount < 0) {
+            return 0;
+        }
+
+        for (int i = 0; i < hitCount; i++) {
+            int cellIdx = hitOut[i];
+            int bx = originX + (cellIdx >>> 10);
+            int bz = originZ + ((cellIdx >>> 5) & DENSE_GRID_MASK);
+            int by = originY + (cellIdx & DENSE_GRID_MASK);
+            Block block = this.level.getBlock(bx, by, bz, BlockLayer.NORMAL);
+            if (this.affectedBlocks.add(block)) {
+                Block layer1 = block.getLevelBlock(BlockLayer.WATERLOGGED);
+                if (!layer1.isAir()) {
+                    this.affectedBlocks.add(layer1);
+                }
+            }
+        }
+        return 1;
     }
 
     /**

@@ -211,8 +211,11 @@ final class PacketBatcher {
             return 0;
         }
         DataPacket first = list.get(start);
-        if (first == null || first.isEncoded || !DIRECT_BUFFER.get(first.getClass())) {
+        if (first == null || !DIRECT_BUFFER.get(first.getClass())) {
             return 0;
+        }
+        if (first.isEncoded) {
+            return tryBatchPreEncodedRun(scratch, batched, list, start, Math.min(total - start, NATIVE_PACKET_RUN_CAP));
         }
         Class<?> cls = first.getClass();
         if (cls == MoveEntityDeltaPacket.class) {
@@ -452,6 +455,57 @@ final class PacketBatcher {
         return pos - dstOff;
     }
 
+    private static int tryBatchPreEncodedRun(Scratch scratch, BinaryStream batched, List<DataPacket> list, int start, int limit) {
+        if (limit < 2) {
+            return 0;
+        }
+        scratch.ensureNativeArrays();
+        byte[] concat = scratch.nativePreConcat;
+        int[] offsets = scratch.nativeFlags;
+        int[] lengths = scratch.nativeEndOffsets;
+        int count = 0;
+        int concatPos = 0;
+        int framedTotal = 0;
+        int room = MAX_BATCH_BYTES - batched.getCount();
+        while (count < limit) {
+            DataPacket p = list.get(start + count);
+            if (p == null || (p instanceof BatchPacket) || !p.isEncoded || !DIRECT_BUFFER.get(p.getClass())) {
+                break;
+            }
+            byte[] raw = p.getBufferUnsafe();
+            int len = p.getCount();
+            if (raw == null || len < 0 || len > raw.length || concatPos + len > concat.length) {
+                break;
+            }
+            int entryBytes = varUIntBytes(len) + len;
+            if (batched.getCount() + framedTotal + entryBytes > MAX_BATCH_BYTES || framedTotal + entryBytes > room) {
+                break;
+            }
+            System.arraycopy(raw, 0, concat, concatPos, len);
+            offsets[count] = concatPos;
+            lengths[count] = len;
+            concatPos += len;
+            framedTotal += entryBytes;
+            count++;
+        }
+        if (count < 2) {
+            return 0;
+        }
+        scratch.nativeInUse = true;
+        try {
+            byte[] dst = ensureBatchedCapacity(batched, framedTotal);
+            int basePos = batched.getCount();
+            int written = framePreEncodedSlices(concat, offsets, lengths, count, dst, basePos, dst.length - basePos);
+            if (written <= 0) {
+                return 0;
+            }
+            batched.setCount(basePos + written);
+            return count;
+        } finally {
+            scratch.nativeInUse = false;
+        }
+    }
+
     private static final class Scratch {
         private BinaryStream idle;
         private boolean nativeInUse;
@@ -459,6 +513,7 @@ final class PacketBatcher {
         private long[] nativeTicks;
         private int[] nativeFlags;
         private byte[] nativeBytes;
+        private byte[] nativePreConcat;
         private int[] nativeXyzBits;
         private double[] nativeRotDeg;
         private int[] nativeEndOffsets;
@@ -469,6 +524,7 @@ final class PacketBatcher {
                 this.nativeTicks = new long[NATIVE_PACKET_RUN_CAP];
                 this.nativeFlags = new int[NATIVE_PACKET_RUN_CAP];
                 this.nativeBytes = new byte[NATIVE_PACKET_RUN_CAP];
+                this.nativePreConcat = new byte[64 * 1024];
                 this.nativeXyzBits = new int[NATIVE_PACKET_RUN_CAP * 3];
                 this.nativeRotDeg = new double[NATIVE_PACKET_RUN_CAP * 3];
                 this.nativeEndOffsets = new int[NATIVE_PACKET_RUN_CAP];

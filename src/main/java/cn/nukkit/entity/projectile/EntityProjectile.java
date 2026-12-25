@@ -187,6 +187,48 @@ public abstract class EntityProjectile extends Entity {
             Entity nearEntity = null;
             Vector3 nearHitVector = null;
 
+            if (list.length >= 8 && cn.nukkit.utils.nativeaccel.NukkitNative.isSimEnabled()) {
+                double[] boxes = new double[list.length * 6];
+                Entity[] filtered = new Entity[list.length];
+                int candCount = 0;
+                for (Entity entity : list) {
+                    if ((entity == this.shootingEntity && this.age < 5)
+                            || (entity instanceof Player player && player.getGamemode() == Player.SPECTATOR)) {
+                        continue;
+                    }
+                    AxisAlignedBB bb = entity.boundingBox;
+                    int b = candCount * 6;
+                    boxes[b] = bb.getMinX() - 0.3;
+                    boxes[b + 1] = bb.getMinY() - 0.3;
+                    boxes[b + 2] = bb.getMinZ() - 0.3;
+                    boxes[b + 3] = bb.getMaxX() + 0.3;
+                    boxes[b + 4] = bb.getMaxY() + 0.3;
+                    boxes[b + 5] = bb.getMaxZ() + 0.3;
+                    filtered[candCount++] = entity;
+                }
+                int[] hitIdx = new int[candCount];
+                int hitCount = candCount > 0 ? cn.nukkit.utils.CollisionHelper.raycastAabbBatch(
+                        this.x, this.y, this.z,
+                        this.motionX, this.motionY, this.motionZ,
+                        1.0, 1.0e-9, boxes, candCount, false, hitIdx, candCount) : 0;
+                if (hitCount >= 0) {
+                    for (int h = 0; h < hitCount; h++) {
+                        Entity entity = filtered[hitIdx[h]];
+                        MovingObjectPosition ob = entity.boundingBox.grow(0.3, 0.3, 0.3).calculateIntercept(this, moveVector);
+                        if (ob == null) {
+                            continue;
+                        }
+                        double distance = this.distanceSquared(ob.hitVector);
+                        if (distance < nearDistance) {
+                            nearDistance = distance;
+                            nearEntity = entity;
+                            nearHitVector = ob.hitVector;
+                        }
+                    }
+                    list = NO_COLLISION_CANDIDATES;
+                }
+            }
+
             for (Entity entity : list) {
                 if (/*!entity.canCollideWith(this) || */(entity == this.shootingEntity && this.age < 5) || (entity instanceof Player player && player.getGamemode() == Player.SPECTATOR)) {
                     continue;

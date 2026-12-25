@@ -15,6 +15,7 @@ public final class ZlibThreadLocal implements ZlibProvider {
 
     private static final int NATIVE_CRITICAL_MAX_INPUT = 256 * 1024;
     private static final int NATIVE_MAX_DECOMPRESSED = 1024 * 1024;
+    static final int MAX_RAW_STORED_BLOCK_LENGTH = 32763;
 
     private static final ThreadLocal<Inflater> INFLATER = ThreadLocal.withInitial(Inflater::new);
     private static final ThreadLocal<Deflater> DEFLATER = ThreadLocal.withInitial(Deflater::new);
@@ -25,6 +26,10 @@ public final class ZlibThreadLocal implements ZlibProvider {
 
     private static byte[] tryNativeDeflate(byte[] data, int length, int level, int format) {
         if (!NukkitNative.isZlibEnabled() || length < 0 || length > data.length || length > NATIVE_CRITICAL_MAX_INPUT) {
+            return null;
+        }
+        if (level == Deflater.NO_COMPRESSION
+                && (format != NukkitNativeBackend.ZLIB_FMT_RAW || length <= 0 || length > MAX_RAW_STORED_BLOCK_LENGTH)) {
             return null;
         }
         NukkitNativeBackend backend = NukkitNative.backend();

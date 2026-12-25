@@ -108,6 +108,24 @@ public class PalettedBlockStorage {
         return storage;
     }
 
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public static PalettedBlockStorage createFromNativeWordsAndPalette(
+            int bitsPerEntry,
+            int[] srcWords, int wordsOffset, int wordsLen,
+            int[] srcPalette, int paletteOffset, int paletteLen) {
+        if (bitsPerEntry == 0 || wordsLen == 0 || paletteLen <= 1) {
+            int defState = paletteLen > 0 ? srcPalette[paletteOffset] : 0;
+            return createWithDefaultState(BitArrayVersion.V0, defState);
+        }
+        BitArrayVersion ver = BitArrayVersion.get(bitsPerEntry, true);
+        int[] words = Arrays.copyOfRange(srcWords, wordsOffset, wordsOffset + wordsLen);
+        IntArrayList pal = new IntArrayList(Math.max(4, paletteLen));
+        pal.addElements(0, srcPalette, paletteOffset, paletteLen);
+        PalettedBlockStorage out = new PalettedBlockStorage(ver.createPalette(SIZE, words), pal);
+        out.externallyOwned = false;
+        return out;
+    }
+
     public static PalettedBlockStorage createWithDefaultState(int defaultState) {
         return createWithDefaultState(BitArrayVersion.V2, defaultState);
     }

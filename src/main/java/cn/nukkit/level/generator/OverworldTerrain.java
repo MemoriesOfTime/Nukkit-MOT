@@ -1,6 +1,7 @@
 package cn.nukkit.level.generator;
 
 import cn.nukkit.block.BlockID;
+import cn.nukkit.level.biome.BiomeSelector;
 import cn.nukkit.level.biome.BiomeSelector.Terrain;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
@@ -26,13 +27,19 @@ final class OverworldTerrain {
     private static final int[] WEIGHTS = {1, 4, 6, 4, 1};
 
     private final BiFunction<Integer, Integer, Terrain> sampler;
+    private final BiomeSelector nativeSelector;
     private final NoiseGeneratorOctavesD minimum;
     private final NoiseGeneratorOctavesD maximum;
     private final NoiseGeneratorOctavesD main;
     private final ThreadLocal<Grid> grids = ThreadLocal.withInitial(Grid::new);
 
     OverworldTerrain(NukkitRandom random, BiFunction<Integer, Integer, Terrain> sampler) {
+        this(random, sampler, null);
+    }
+
+    OverworldTerrain(NukkitRandom random, BiFunction<Integer, Integer, Terrain> sampler, BiomeSelector nativeSelector) {
         this.sampler = sampler;
+        this.nativeSelector = nativeSelector;
         // 保留旧生成器的随机数消耗顺序，后续的 scaleNoise 和 depthNoise 依赖它。
         // The public scaleNoise and depthNoise generators depend on this RNG order.
         minimum = new NoiseGeneratorOctavesD(random, 16);
@@ -217,12 +224,14 @@ final class OverworldTerrain {
         this.maximum.fillPackedCoords(ns.maxCoords);
 
         float[] samples162 = ns.samples162;
-        for (int i = 0; i < 81; i++) {
-            int wx = (gridX + i / 9 - 2) * 4;
-            int wz = (gridZ + i % 9 - 2) * 4;
-            Terrain sample = this.sampler.apply(wx, wz);
-            samples162[i * 2] = sample.baseHeight();
-            samples162[i * 2 + 1] = sample.variation();
+        if (this.nativeSelector == null || !this.nativeSelector.trySampleTerrainGrid81Native(gridX, gridZ, samples162)) {
+            for (int i = 0; i < 81; i++) {
+                int wx = (gridX + i / 9 - 2) * 4;
+                int wz = (gridZ + i % 9 - 2) * 4;
+                Terrain sample = this.sampler.apply(wx, wz);
+                samples162[i * 2] = sample.baseHeight();
+                samples162[i * 2 + 1] = sample.variation();
+            }
         }
 
         int rc = backend.worldgenOverworldTerrain(

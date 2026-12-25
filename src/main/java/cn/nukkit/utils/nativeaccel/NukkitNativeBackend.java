@@ -7,7 +7,7 @@ package cn.nukkit.utils.nativeaccel;
  */
 public abstract class NukkitNativeBackend {
 
-    public static final int EXPECTED_ABI_VERSION = 11;
+    public static final int EXPECTED_ABI_VERSION = 12;
 
     public static final long FEAT_ZLIB = 1L << 0;
     public static final long FEAT_CRYPTO = 1L << 1;
@@ -30,6 +30,12 @@ public abstract class NukkitNativeBackend {
     public static final int SEC_KIND_UNIFORM_WATER = 2;
     public static final int SEC_KIND_V1_AIR_STONE = 3;
     public static final int SEC_KIND_V2_AIR_STONE_WATER = 4;
+
+    public static final int CAVE_BIOME_FLAG_CAVE_FLOOR = 0x8000_0000;
+    public static final int CAVE_BIOME_FLAG_COVERED_STATIC = 0x4000_0000;
+    public static final int CAVE_BIOME_FLAG_COVERED_XZ_LUT = 0x2000_0000;
+    public static final int CAVE_BIOME_FLAG_COVERED_MESA_DYN = 0x1000_0000;
+    public static final int CAVE_CELL_DYNAMIC_SURFACE_BIT = 0x8000_0000;
 
     public static final long CAP_X86_AVX2 = 1L << 0;
     public static final long CAP_X86_AVX512F = 1L << 1;
@@ -223,6 +229,11 @@ public abstract class NukkitNativeBackend {
     public abstract int zlibCompress(
             byte[] src, int srcOff, int srcLen,
             byte[] dst, int dstOff, int dstCap,
+            int level, int format);
+
+    public abstract int zlibCompressToAddress(
+            byte[] src, int srcOff, int srcLen,
+            long dstAddr, int dstCap,
             int level, int format);
 
     public abstract int zlibDecompress(
@@ -447,4 +458,64 @@ public abstract class NukkitNativeBackend {
             int[] outGroundSupportDy,
             int[] outDistBlocks,
             byte[] outHasOpenBorderWater);
+
+    // ---------- ABI v12: Overworld 2nd Half, Nether, Liquid Flow, Explosion Unpack, Hopper Match ----------
+
+    public abstract int worldgenOverworldClimateSamples(
+            int gridX, int gridZ, int seaHeight,
+            byte[] climatePerms23552, double[] climateParams184,
+            float[] biomeMods768, float[] outSamples162);
+
+    public abstract int worldgenOverworldBiomes3d(
+            int baseX, int baseZ, int seaHeight,
+            int minY, int secOffset, int secCount,
+            byte[] climatePerms23552, double[] climateParams184,
+            float[] biomeMods768, int[] maxCaveY256,
+            byte[] outSurface256, int[] outSecDesc,
+            int[] outWords, int outWordsCap,
+            int[] outPal, int outPalCap);
+
+    public abstract int worldgenCarveCaves(
+            long levelSeed, int chunkX, int chunkZ,
+            int yBase, int yLen,
+            int[] cfg13, float[] sinTable65536,
+            int[] biomeInfo256, int[] xzLuts, int xzLutsLen,
+            byte[] biomes, int[] cells,
+            int[] outDirtyIndices, int outDirtyCap);
+
+    public abstract int worldgenOreVeinCoords(
+            long initialSeed, int clusterSize,
+            int x, int y, int z,
+            int levelMinY, int levelMaxY,
+            float[] sinTable65536,
+            int[] outXyz, int outCoordsCap,
+            long[] outSeed1);
+
+    public abstract int worldgenNetherChunk(
+            int chunkX, int chunkZ, int lavaHeight, long initialRngSeed,
+            byte[] tempPerms, double[] tempParams, int tempOctaves,
+            byte[] humPerms, double[] humParams, int humOctaves,
+            int[] simplexPerms1536, float[] simplexParams18,
+            byte[] outBiomes256, int[] outSecDesc40,
+            int[] outWords4096, int[] outPal128,
+            byte[] outLight6144, long[] outRngSeed1);
+
+    public abstract int chunkUnpackBlastResistances(
+            int[] words, int wordsLen, int bitsPerEntry,
+            double[] palRes, int palLen,
+            double[] outRes4096);
+
+    public abstract int simExplosionRays(
+            double sourceX, double sourceY, double sourceZ,
+            double rayDecay, int minBlockY, int maxBlockY,
+            int originX, int originY, int originZ, int genId,
+            double[] denseRes32768, int[] hitStamp32768,
+            double[] rayForces1352, int[] outHits, int outHitsCap);
+
+    public abstract int simLiquidFlowDirections(
+            byte[] status121, int maxCost, boolean skipAllBlocked);
+
+    public abstract long simMatchInventorySlots(
+            long[] srcSlots64, int srcLen,
+            long[] dstSlots64, int dstLen);
 }

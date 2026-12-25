@@ -88,6 +88,14 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
     private final MethodHandle mhNetFrameVaruintSlices;
     private final MethodHandle mhNbtTranscode;
     private final MethodHandle mhVoxelBuildTerrainProfile;
+    private final MethodHandle mhWorldgenOverworldClimateSamples;
+    private final MethodHandle mhWorldgenOverworldBiomes3d;
+    private final MethodHandle mhWorldgenCarveCaves;
+    private final MethodHandle mhWorldgenOreVeinCoords;
+    private final MethodHandle mhWorldgenNetherChunk;
+    private final MethodHandle mhChunkUnpackBlastResistances;
+    private final MethodHandle mhSimLiquidFlowDirections;
+    private final MethodHandle mhSimMatchInventorySlots;
 
     public NukkitNativeFfm() throws Throwable {
         Path resolved = resolveLibraryPath();
@@ -513,6 +521,65 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
                         ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
                         ValueLayout.ADDRESS),
                 criticalHeap);
+
+        // ABI v12: OverworldClimate + 3D Cave Biomes + Caves + Ores + Nether + Liquid Flow + Explosion Unpack + Hopper Match
+        this.mhWorldgenOverworldClimateSamples = bind(linker, lookup, "nukkit_worldgen_overworld_climate_samples",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS),
+                criticalHeap);
+        this.mhWorldgenOverworldBiomes3d = bind(linker, lookup, "nukkit_worldgen_overworld_biomes_3d",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
+                criticalHeap);
+        this.mhWorldgenCarveCaves = bind(linker, lookup, "nukkit_worldgen_carve_caves",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
+                criticalHeap);
+        this.mhWorldgenOreVeinCoords = bind(linker, lookup, "nukkit_worldgen_ore_vein_coords",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS),
+                criticalHeap);
+        this.mhWorldgenNetherChunk = bind(linker, lookup, "nukkit_worldgen_nether_chunk",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS),
+                criticalHeap);
+        this.mhChunkUnpackBlastResistances = bind(linker, lookup, "nukkit_chunk_unpack_blast_resistances",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS),
+                criticalHeap);
+        this.mhSimLiquidFlowDirections = bind(linker, lookup, "nukkit_sim_liquid_flow_directions",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT),
+                criticalHeap);
+        this.mhSimMatchInventorySlots = bind(linker, lookup, "nukkit_sim_match_inventory_slots",
+                FunctionDescriptor.of(ValueLayout.JAVA_LONG,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
+                criticalHeap);
     }
 
     private static MethodHandle bind(Linker linker, SymbolLookup lookup, String name,
@@ -754,7 +821,7 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
      * to pin arrays above {@link #MAX_CACHED_BYTES}.
      */
     private static final class CallSegments {
-        private static final int MAX_CACHED_BYTES = 256 * 1024;
+        private static final int MAX_CACHED_BYTES = 512 * 1024;
         static final int SLOT_CLIP_BB = 0;
         static final int SLOT_CLIP_DELTA = 1;
         static final int SLOT_ASTAR_OUT = 2;
@@ -789,7 +856,21 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
         static final int SLOT_EXP_HITS = 31;
         static final int SLOT_SCAN_PAIRS = 32;
         static final int SLOT_SCAN_META = 33;
-        static final int SLOT_COUNT = 34;
+        static final int SLOT_SIN_TABLE = 34;
+        static final int SLOT_LIQUID_STATUS = 35;
+        static final int SLOT_INV_SRC = 36;
+        static final int SLOT_INV_DST = 37;
+        static final int SLOT_BLAST_PAL = 38;
+        static final int SLOT_BLAST_OUT = 39;
+        static final int SLOT_ORE_XYZ = 40;
+        static final int SLOT_ORE_SEED = 41;
+        static final int SLOT_CAVE_CFG = 42;
+        static final int SLOT_CAVE_BIOME_INFO = 43;
+        static final int SLOT_CAVE_LUTS = 44;
+        static final int SLOT_CAVE_BIOMES = 45;
+        static final int SLOT_CAVE_CELLS = 46;
+        static final int SLOT_CAVE_DIRTY = 47;
+        static final int SLOT_COUNT = 48;
 
         final Object[] arrays = new Object[SLOT_COUNT];
         final MemorySegment[] segments = new MemorySegment[SLOT_COUNT];
@@ -806,6 +887,24 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
                 return MemorySegment.NULL;
             }
             if ((long) arr.length * Double.BYTES > MAX_CACHED_BYTES) {
+                return MemorySegment.ofArray(arr);
+            }
+            if (this.arrays[slot] != arr) {
+                MemorySegment seg = MemorySegment.ofArray(arr);
+                this.segments[slot] = seg;
+                this.arrays[slot] = arr;
+            }
+            return this.segments[slot];
+        }
+
+        MemorySegment floats(int slot, float[] arr, int minLen) {
+            if (arr == null || arr.length < minLen) {
+                throw new IndexOutOfBoundsException();
+            }
+            if (arr.length == 0) {
+                return MemorySegment.NULL;
+            }
+            if ((long) arr.length * Float.BYTES > MAX_CACHED_BYTES) {
                 return MemorySegment.ofArray(arr);
             }
             if (this.arrays[slot] != arr) {
@@ -948,6 +1047,24 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
             return (int) this.mhZlibCompress.invokeExact(
                     segs.bytes(CallSegments.SLOT_ZLIB_SRC, src, srcOff, srcLen), srcLen,
                     segs.bytes(CallSegments.SLOT_ZLIB_DST, dst, dstOff, dstCap), dstCap,
+                    level, format);
+        } catch (Throwable t) {
+            return ZLIB_ERR_INVALID_ARG;
+        }
+    }
+
+    @Override
+    public int zlibCompressToAddress(byte[] src, int srcOff, int srcLen, long dstAddr, int dstCap, int level, int format) {
+        if (dstAddr == 0L || dstCap <= 0 || srcLen < 0 || src == null
+                || srcOff < 0 || srcOff > src.length - srcLen) {
+            return ZLIB_ERR_INVALID_ARG;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            MemorySegment dstSeg = MemorySegment.ofAddress(dstAddr).reinterpret(dstCap);
+            return (int) this.mhZlibCompress.invokeExact(
+                    segs.bytes(CallSegments.SLOT_ZLIB_SRC, src, srcOff, srcLen), srcLen,
+                    dstSeg, dstCap,
                     level, format);
         } catch (Throwable t) {
             return ZLIB_ERR_INVALID_ARG;
@@ -2038,6 +2155,281 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
                     MemorySegment.ofArray(outHasOpenBorderWater));
         } catch (Throwable t) {
             return -1;
+        }
+    }
+
+    // ---------- ABI v12: Overworld 2nd Half, Nether, Liquid Flow, Explosion Unpack, Hopper Match ----------
+
+    @Override
+    public int worldgenOverworldClimateSamples(int gridX, int gridZ, int seaHeight,
+                                               byte[] climatePerms23552, double[] climateParams184,
+                                               float[] biomeMods768, float[] outSamples162) {
+        if (climatePerms23552 == null || climatePerms23552.length < 23 * 1024
+                || climateParams184 == null || climateParams184.length < 23 * 8
+                || biomeMods768 == null || biomeMods768.length < 256 * 3
+                || outSamples162 == null || outSamples162.length < 162
+                || biomeMods768 == outSamples162) {
+            return -1;
+        }
+        try {
+            return (int) this.mhWorldgenOverworldClimateSamples.invokeExact(
+                    gridX, gridZ, seaHeight,
+                    MemorySegment.ofArray(climatePerms23552),
+                    MemorySegment.ofArray(climateParams184),
+                    MemorySegment.ofArray(biomeMods768),
+                    MemorySegment.ofArray(outSamples162));
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    @Override
+    public int worldgenOverworldBiomes3d(int baseX, int baseZ, int seaHeight,
+                                         int minY, int secOffset, int secCount,
+                                         byte[] climatePerms23552, double[] climateParams184,
+                                         float[] biomeMods768, int[] maxCaveY256,
+                                         byte[] outSurface256, int[] outSecDesc,
+                                         int[] outWords, int outWordsCap,
+                                         int[] outPal, int outPalCap) {
+        if (climatePerms23552 == null || climatePerms23552.length < 23 * 1024
+                || climateParams184 == null || climateParams184.length < 23 * 8
+                || biomeMods768 == null || biomeMods768.length < 256 * 3
+                || outSurface256 == null || outSurface256.length < 256
+                || climatePerms23552 == outSurface256
+                || secCount < 0 || secCount > 32) {
+            return -1;
+        }
+        MemorySegment maxCaveSeg = MemorySegment.NULL;
+        MemorySegment descSeg = MemorySegment.NULL;
+        MemorySegment wordsSeg = MemorySegment.NULL;
+        MemorySegment palSeg = MemorySegment.NULL;
+        if (secCount > 0) {
+            if (maxCaveY256 == null || maxCaveY256.length < 256
+                    || outSecDesc == null || outSecDesc.length < secCount * 5
+                    || outWordsCap < 0 || outPalCap < 0
+                    || (outWordsCap > 0 && (outWords == null || outWords.length < outWordsCap))
+                    || (outPalCap > 0 && (outPal == null || outPal.length < outPalCap))
+                    || maxCaveY256 == outSecDesc || maxCaveY256 == outWords || maxCaveY256 == outPal
+                    || outSecDesc == outWords || outSecDesc == outPal
+                    || (outWords != null && outWords == outPal)) {
+                return -1;
+            }
+            maxCaveSeg = MemorySegment.ofArray(maxCaveY256);
+            descSeg = MemorySegment.ofArray(outSecDesc);
+            wordsSeg = outWordsCap == 0 ? MemorySegment.NULL : MemorySegment.ofArray(outWords);
+            palSeg = outPalCap == 0 ? MemorySegment.NULL : MemorySegment.ofArray(outPal);
+        }
+        try {
+            return (int) this.mhWorldgenOverworldBiomes3d.invokeExact(
+                    baseX, baseZ, seaHeight,
+                    minY, secOffset, secCount,
+                    MemorySegment.ofArray(climatePerms23552),
+                    MemorySegment.ofArray(climateParams184),
+                    MemorySegment.ofArray(biomeMods768),
+                    maxCaveSeg,
+                    MemorySegment.ofArray(outSurface256),
+                    descSeg,
+                    wordsSeg, secCount > 0 ? outWordsCap : 0,
+                    palSeg, secCount > 0 ? outPalCap : 0);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    @Override
+    public int worldgenCarveCaves(long levelSeed, int chunkX, int chunkZ,
+                                  int yBase, int yLen,
+                                  int[] cfg13, float[] sinTable65536,
+                                  int[] biomeInfo256, int[] xzLuts, int xzLutsLen,
+                                  byte[] biomes, int[] cells,
+                                  int[] outDirtyIndices, int outDirtyCap) {
+        if (yLen <= 0 || yLen > 384 || xzLutsLen < 0 || outDirtyCap < 0) {
+            return -1;
+        }
+        int totalCells = yLen * 256;
+        if (cfg13 == null || cfg13.length < 13
+                || sinTable65536 == null || sinTable65536.length < 65536
+                || biomeInfo256 == null || biomeInfo256.length < 256
+                || (xzLutsLen > 0 && (xzLuts == null || xzLuts.length < xzLutsLen))
+                || biomes == null || biomes.length < totalCells
+                || cells == null || cells.length < totalCells
+                || outDirtyIndices == null || outDirtyIndices.length < outDirtyCap
+                || cells == outDirtyIndices || cells == cfg13 || cells == biomeInfo256 || cells == xzLuts
+                || outDirtyIndices == cfg13 || outDirtyIndices == biomeInfo256 || outDirtyIndices == xzLuts) {
+            return -1;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            MemorySegment lutSeg = xzLutsLen == 0
+                    ? MemorySegment.NULL
+                    : segs.ints(CallSegments.SLOT_CAVE_LUTS, xzLuts, xzLutsLen);
+            return (int) this.mhWorldgenCarveCaves.invokeExact(
+                    levelSeed, chunkX, chunkZ,
+                    yBase, yLen,
+                    segs.ints(CallSegments.SLOT_CAVE_CFG, cfg13, 13),
+                    segs.floats(CallSegments.SLOT_SIN_TABLE, sinTable65536, 65536),
+                    segs.ints(CallSegments.SLOT_CAVE_BIOME_INFO, biomeInfo256, 256),
+                    lutSeg, xzLutsLen,
+                    segs.bytes(CallSegments.SLOT_CAVE_BIOMES, biomes, 0, totalCells),
+                    segs.ints(CallSegments.SLOT_CAVE_CELLS, cells, totalCells),
+                    segs.ints(CallSegments.SLOT_CAVE_DIRTY, outDirtyIndices, outDirtyCap), outDirtyCap);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    @Override
+    public int worldgenOreVeinCoords(long initialSeed, int clusterSize,
+                                     int x, int y, int z,
+                                     int levelMinY, int levelMaxY,
+                                     float[] sinTable65536,
+                                     int[] outXyz, int outCoordsCap,
+                                     long[] outSeed1) {
+        if (clusterSize < 0 || outCoordsCap <= 0
+                || sinTable65536 == null || sinTable65536.length < 65536
+                || outXyz == null || outXyz.length < (long) outCoordsCap * 3L
+                || outSeed1 == null || outSeed1.length < 1) {
+            return -1;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            return (int) this.mhWorldgenOreVeinCoords.invokeExact(
+                    initialSeed, clusterSize,
+                    x, y, z, levelMinY, levelMaxY,
+                    segs.floats(CallSegments.SLOT_SIN_TABLE, sinTable65536, 65536),
+                    segs.ints(CallSegments.SLOT_ORE_XYZ, outXyz, outCoordsCap * 3), outCoordsCap,
+                    segs.longs(CallSegments.SLOT_ORE_SEED, outSeed1, 1));
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    @Override
+    public int worldgenNetherChunk(int chunkX, int chunkZ, int lavaHeight, long initialRngSeed,
+                                   byte[] tempPerms, double[] tempParams, int tempOctaves,
+                                   byte[] humPerms, double[] humParams, int humOctaves,
+                                   int[] simplexPerms1536, float[] simplexParams18,
+                                   byte[] outBiomes256, int[] outSecDesc40,
+                                   int[] outWords4096, int[] outPal128,
+                                   byte[] outLight6144, long[] outRngSeed1) {
+        if (tempOctaves <= 0 || tempOctaves > 16
+                || humOctaves <= 0 || humOctaves > 16
+                || lavaHeight < 0 || lavaHeight > 46
+                || tempPerms == null || tempPerms.length < tempOctaves * 1024
+                || tempParams == null || tempParams.length < tempOctaves * 8
+                || humPerms == null || humPerms.length < humOctaves * 1024
+                || humParams == null || humParams.length < humOctaves * 8
+                || simplexPerms1536 == null || simplexPerms1536.length < 3 * 512
+                || simplexParams18 == null || simplexParams18.length < 18
+                || outBiomes256 == null || outBiomes256.length < 256
+                || outSecDesc40 == null || outSecDesc40.length < 40
+                || outWords4096 == null || outWords4096.length < 4096
+                || outPal128 == null || outPal128.length < 128
+                || outLight6144 == null || outLight6144.length < 6144
+                || outRngSeed1 == null || outRngSeed1.length < 1
+                || outBiomes256 == outLight6144 || outBiomes256 == tempPerms || outBiomes256 == humPerms
+                || outLight6144 == tempPerms || outLight6144 == humPerms
+                || outSecDesc40 == outWords4096 || outSecDesc40 == outPal128 || outSecDesc40 == simplexPerms1536
+                || outWords4096 == outPal128 || outWords4096 == simplexPerms1536
+                || outPal128 == simplexPerms1536) {
+            return -1;
+        }
+        try {
+            return (int) this.mhWorldgenNetherChunk.invokeExact(
+                    chunkX, chunkZ, lavaHeight, initialRngSeed,
+                    MemorySegment.ofArray(tempPerms), MemorySegment.ofArray(tempParams), tempOctaves,
+                    MemorySegment.ofArray(humPerms), MemorySegment.ofArray(humParams), humOctaves,
+                    MemorySegment.ofArray(simplexPerms1536), MemorySegment.ofArray(simplexParams18),
+                    MemorySegment.ofArray(outBiomes256), MemorySegment.ofArray(outSecDesc40),
+                    MemorySegment.ofArray(outWords4096), MemorySegment.ofArray(outPal128),
+                    MemorySegment.ofArray(outLight6144), MemorySegment.ofArray(outRngSeed1));
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    @Override
+    public int chunkUnpackBlastResistances(int[] words, int wordsLen, int bitsPerEntry,
+                                           double[] palRes, int palLen,
+                                           double[] outRes4096) {
+        if (words == null || wordsLen <= 0 || wordsLen > words.length
+                || palRes == null || palLen <= 0 || palLen > palRes.length
+                || outRes4096 == null || outRes4096.length < 4096
+                || palRes == outRes4096) {
+            return -1;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            return (int) this.mhChunkUnpackBlastResistances.invokeExact(
+                    segs.ints(CallSegments.SLOT_CHUNK_WORDS, words, wordsLen), wordsLen, bitsPerEntry,
+                    segs.doubles(CallSegments.SLOT_BLAST_PAL, palRes, palLen), palLen,
+                    segs.doubles(CallSegments.SLOT_BLAST_OUT, outRes4096, 4096));
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    @Override
+    public int simExplosionRays(double sourceX, double sourceY, double sourceZ,
+                                double rayDecay, int minBlockY, int maxBlockY,
+                                int originX, int originY, int originZ, int genId,
+                                double[] denseRes32768, int[] hitStamp32768,
+                                double[] rayForces1352, int[] outHits, int outHitsCap) {
+        if (denseRes32768 == null || denseRes32768.length < 32768
+                || hitStamp32768 == null || hitStamp32768.length < 32768
+                || rayForces1352 == null || rayForces1352.length < 1352
+                || outHits == null || outHitsCap <= 0 || outHitsCap > outHits.length
+                || hitStamp32768 == outHits
+                || denseRes32768 == rayForces1352) {
+            return -1;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            return (int) this.mhSimExplosionRays.invokeExact(
+                    sourceX, sourceY, sourceZ,
+                    rayDecay, minBlockY, maxBlockY,
+                    originX, originY, originZ, genId,
+                    segs.doubles(CallSegments.SLOT_EXP_RES, denseRes32768, 32768),
+                    segs.ints(CallSegments.SLOT_EXP_STAMP, hitStamp32768, 32768),
+                    segs.doubles(CallSegments.SLOT_EXP_FORCES, rayForces1352, 1352),
+                    segs.ints(CallSegments.SLOT_EXP_HITS, outHits, outHitsCap),
+                    outHitsCap);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    @Override
+    public int simLiquidFlowDirections(byte[] status121, int maxCost, boolean skipAllBlocked) {
+        if (status121 == null || status121.length < 121 || maxCost < 0 || maxCost > 4) {
+            return -1;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            return (int) this.mhSimLiquidFlowDirections.invokeExact(
+                    segs.bytes(CallSegments.SLOT_LIQUID_STATUS, status121, 0, 121),
+                    maxCost,
+                    skipAllBlocked ? 1 : 0);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    @Override
+    public long simMatchInventorySlots(long[] srcSlots64, int srcLen,
+                                       long[] dstSlots64, int dstLen) {
+        if (srcSlots64 == null || dstSlots64 == null
+                || srcLen <= 0 || srcLen > 64 || srcLen > srcSlots64.length
+                || dstLen <= 0 || dstLen > 64 || dstLen > dstSlots64.length) {
+            return 0L;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            return (long) this.mhSimMatchInventorySlots.invokeExact(
+                    segs.longs(CallSegments.SLOT_INV_SRC, srcSlots64, srcLen), srcLen,
+                    segs.longs(CallSegments.SLOT_INV_DST, dstSlots64, dstLen), dstLen);
+        } catch (Throwable t) {
+            return 0L;
         }
     }
 }
