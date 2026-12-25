@@ -32,6 +32,20 @@ public class ResourcePackManager {
     private final Set<ResourcePackLoader> loaders;
     private final Set<ResourcePackLoader> pluginLoaders = new LinkedHashSet<>();
     private final Map<ResourcePackLoader, List<ResourcePack>> packsByLoader = new LinkedHashMap<>();
+    /**
+     * 上次由 packs.yml 实际设置过 CDN 或密钥的包实例，用于只清理从配置中消失的字段。
+     * <p>
+     * Pack instances that received a CDN or key from the last packs.yml apply, so only
+     * fields removed from the config are cleared.
+     */
+    private final Set<ResourcePack> configuredCdnPacks = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<ResourcePack> configuredKeyPacks = Collections.newSetFromMap(new IdentityHashMap<>());
+    /**
+     * 最近一次 packs.yml 应用的优先级，重建索引时据此恢复排序。
+     * <p>
+     * Priorities from the last packs.yml apply, used to restore order on index rebuild.
+     */
+    private Map<UUID, Integer> packPriorities = Map.of();
     private File packConfigFile;
 
     public ResourcePackManager(ResourcePackLoader... loaders) {
@@ -78,14 +92,6 @@ public class ResourcePackManager {
         return this.allPacksById.get(id);
     }
 
-    public int getResourcePackCount() {
-        return this.resourcePacks.size();
-    }
-
-    public int getBehaviorPackCount() {
-        return this.behaviorPacks.size();
-    }
-
     public void registerPackLoader(ResourcePackLoader loader) {
         if (this.loaders.add(loader)) {
             this.pluginLoaders.add(loader);
@@ -119,6 +125,8 @@ public class ResourcePackManager {
         this.loaders.removeAll(this.pluginLoaders);
         this.pluginLoaders.clear();
         this.rebuildPackIndexes();
+        this.pruneConfiguredPacks();
+        this.applyPackPriorities();
     }
 
     /**
@@ -144,37 +152,31 @@ public class ResourcePackManager {
      * so no chunk read can be in flight while an old instance is closed).
      */
     public void reloadPacks() {
-        this.reloadPacks(true);
+        this.reloadPacksWithResult(true);
     }
 
     /**
-     * 本次重载实际重新读取的资源包与行为包数量。
+     * 本次重载实际重新读取的资源包、行为包数量及失败的加载器数量。
      * <p>
-     * Counts of resource packs and behaviour packs actually re-read by a reload.
+     * Counts of resource packs and behaviour packs actually re-read by a reload, and
+     * how many loaders failed.
      */
-    public record ReloadResult(int resourcePacks, int behaviorPacks) {
+    public record ReloadResult(int resourcePacks, int behaviorPacks, int failedLoaders) {
     }
 
     /**
-     * 重新加载资源包。{@code reloadPluginPacks} 为 {@code false} 时仅重载服务器
-     * 数据目录中的资源包和行为包，插件提供的资源包保持现有实例不重新读取。
+     * 重新加载资源包并返回本次实际重载的数量。{@code reloadPluginPacks} 为 {@code false}
+     * 时仅重载服务器数据目录中的资源包和行为包，插件提供的资源包保持现有实例不重新读取。
      * <p>
-     * Reloads packs. When {@code reloadPluginPacks} is {@code false}, only packs from
-     * the server data directories are reloaded; packs supplied by plugins keep their
-     * current instances and are not re-read.
-     */
-    public void reloadPacks(boolean reloadPluginPacks) {
-        this.reloadPacksWithResult(reloadPluginPacks);
-    }
-
-    /**
-     * 重新加载资源包并返回本次实际重载的数量。
-     * <p>
-     * Reloads packs and returns how many were actually re-read by this call.
+     * Reloads packs and returns how many were actually re-read by this call. When
+     * {@code reloadPluginPacks} is {@code false}, only packs from the server data
+     * directories are reloaded; packs supplied by plugins keep their current instances
+     * and are not re-read.
      */
     public ReloadResult reloadPacksWithResult(boolean reloadPluginPacks) {
         int reloadedResourcePacks = 0;
         int reloadedBehaviorPacks = 0;
+        int failedLoaders = 0;
         Map<ResourcePackLoader, List<ResourcePack>> nextPacksByLoader = new LinkedHashMap<>();
         for (ResourcePackLoader loader : this.loaders) {
             List<ResourcePack> loadedPacks;
@@ -195,6 +197,7 @@ public class ResourcePackManager {
                 } catch (RuntimeException e) {
                     log.error("Failed to reload resource packs from loader {}", loader.getClass().getName(), e);
                     loadedPacks = Collections.emptyList();
+                    failedLoaders++;
                 }
                 if (loadedPacks == null) {
                     loadedPacks = Collections.emptyList();
@@ -218,7 +221,7 @@ public class ResourcePackManager {
         this.applyPackConfig();
 
         log.info(Server.getInstance().getLanguage().translateString("nukkit.resources.success", String.valueOf(this.resourcePacks.size())));
-        return new ReloadResult(reloadedResourcePacks, reloadedBehaviorPacks);
+        return new ReloadResult(reloadedResourcePacks, reloadedBehaviorPacks, failedLoaders);
     }
 
     private void rebuildPackIndexes() {
@@ -267,6 +270,7 @@ public class ResourcePackManager {
      * Load and apply packs.yml configuration (CDN URLs, encryption keys, stack priority)
      */
     private void applyPackConfig() {
+        this.pruneConfiguredPacks();
         if (this.packConfigFile == null) {
             return;
         }
@@ -295,21 +299,8 @@ public class ResourcePackManager {
             log.warn("Invalid packs.yml structure: every top-level entry must be a pack section");
             return;
         }
-        // 配置被删除或条目被移除时，复用的资源包实例必须清掉旧的 CDN/密钥设置。
-        // Clear stale CDN/key settings on reused pack instances when config entries
-        // disappear; freshly loaded instances start empty and skip these calls.
-        for (List<ResourcePack> packs : this.packsByLoader.values()) {
-            for (ResourcePack pack : packs) {
-                String cdn = pack.getCDNUrl();
-                if (cdn != null && !cdn.isEmpty()) {
-                    pack.setCDNUrl("");
-                }
-                String key = pack.getEncryptionKey();
-                if (key != null && !key.isEmpty()) {
-                    pack.setEncryptionKey("");
-                }
-            }
-        }
+        Set<ResourcePack> nextCdnPacks = Collections.newSetFromMap(new IdentityHashMap<>());
+        Set<ResourcePack> nextKeyPacks = Collections.newSetFromMap(new IdentityHashMap<>());
         Map<UUID, Integer> priorities = new HashMap<>();
         for (String packId : config.getSections("").keySet()) {
             ResourcePack pack;
@@ -326,10 +317,12 @@ public class ResourcePackManager {
             String cdn = config.getString(packId + ".cdn");
             if (!cdn.isEmpty()) {
                 pack.setCDNUrl(cdn);
+                nextCdnPacks.add(pack);
             }
             String keyPath = packId + ".key";
             if (config.exists(keyPath)) {
                 pack.setEncryptionKey(config.getString(keyPath));
+                nextKeyPacks.add(pack);
             }
             String priorityPath = packId + ".priority";
             if (config.exists(priorityPath)) {
@@ -342,10 +335,48 @@ public class ResourcePackManager {
                 }
             }
         }
-        if (!priorities.isEmpty()) {
-            orderByPriority(this.resourcePacks, priorities);
-            orderByPriority(this.behaviorPacks, priorities);
+        // Reset fields whose config entries disappeared; other self-configured pack
+        // values are left untouched. The key is reset to null ("unconfigured") so a
+        // jar-embedded key takes over again.
+        for (ResourcePack pack : this.configuredCdnPacks) {
+            if (!nextCdnPacks.contains(pack)) {
+                pack.setCDNUrl("");
+            }
         }
+        for (ResourcePack pack : this.configuredKeyPacks) {
+            if (!nextKeyPacks.contains(pack)) {
+                pack.setEncryptionKey(null);
+            }
+        }
+        this.configuredCdnPacks.clear();
+        this.configuredCdnPacks.addAll(nextCdnPacks);
+        this.configuredKeyPacks.clear();
+        this.configuredKeyPacks.addAll(nextKeyPacks);
+        this.packPriorities = priorities;
+        this.applyPackPriorities();
+    }
+
+    /**
+     * 丢弃已不再加载的包（如被完整重载替换或移除的实例）的配置跟踪。
+     * <p>
+     * Drops tracking for packs that are no longer loaded, such as instances
+     * replaced or removed by a reload.
+     */
+    private void pruneConfiguredPacks() {
+        Set<ResourcePack> loadedPacks = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (List<ResourcePack> packs : this.packsByLoader.values()) {
+            loadedPacks.addAll(packs);
+        }
+        this.configuredCdnPacks.retainAll(loadedPacks);
+        this.configuredKeyPacks.retainAll(loadedPacks);
+    }
+
+    private void applyPackPriorities() {
+        if (this.packPriorities.isEmpty()) {
+            return;
+        }
+        orderByPriority(this.resourcePacks, this.packPriorities);
+        orderByPriority(this.behaviorPacks, this.packPriorities);
     }
 
     /**
