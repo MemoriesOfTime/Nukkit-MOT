@@ -786,7 +786,7 @@ public class LevelDBChunkSection implements ChunkSection {
     @Nullable
     public final StateBlockStorage storageForLayer(int layer) {
         StateBlockStorage[] storages = this.storages;
-        return layer >= 0 && layer < storages.length ? storages[layer] : null;
+        return layer < storages.length ? storages[layer] : null;
     }
 
     protected void createLayer(int layer) {
