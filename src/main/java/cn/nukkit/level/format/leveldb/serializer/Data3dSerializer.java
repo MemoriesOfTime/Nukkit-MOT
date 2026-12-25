@@ -19,10 +19,16 @@ public class Data3dSerializer {
 
     public static void serialize(WriteBatch db, LevelDBChunk chunk) {
         DimensionData dimensionData = chunk.getProvider().getLevel().getDimensionData();
+        short[] heightMap = chunk.getHeightMapArray();
+        byte[] nativeBytes = PalettedBlockStorage.tryWriteData3dBatchNativeToBytes(
+                heightMap, chunk, dimensionData.getMinSectionY(), dimensionData.getMaxSectionY());
+        if (nativeBytes != null) {
+            db.put(LevelDBKey.DATA_3D.getKey(chunk.getX(), chunk.getZ(), chunk.getProvider().getLevel().getDimension()), nativeBytes);
+            return;
+        }
 
         ByteBuf buffer  = PooledByteBufAllocator.DEFAULT.heapBuffer();
         try {
-            short[] heightMap = chunk.getHeightMapArray();
             for (int height : heightMap) {
                 buffer.writeShortLE(height);
             }
@@ -57,6 +63,12 @@ public class Data3dSerializer {
         int maxSectionY = dimensionData.getMaxSectionY();
         int sectionCount = maxSectionY - minSectionY + 1;
         PalettedBlockStorage[] biomes = new PalettedBlockStorage[sectionCount];
+
+        if (PalettedBlockStorage.tryReadData3dBatchNative(data3d, sectionCount, heightMap, biomes)) {
+            builder.heightMap(heightMap);
+            builder.biomes3d(biomes);
+            return;
+        }
 
         ByteBuf buffer = Unpooled.wrappedBuffer(data3d);
         try {

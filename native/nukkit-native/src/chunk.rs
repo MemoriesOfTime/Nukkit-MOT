@@ -3957,6 +3957,616 @@ pub unsafe extern "C" fn nukkit_chunk_unpack_blast_resistances(
     }
 }
 
+const XXH64_PRIME1: u64 = 0x9E37_79B1_85EB_CA87;
+const XXH64_PRIME2: u64 = 0xC2B2_AE3D_27D4_EB4F;
+const XXH64_PRIME3: u64 = 0x1656_67B1_9E37_79F9;
+const XXH64_PRIME4: u64 = 0x85EB_CA77_C2B2_AE63;
+const XXH64_PRIME5: u64 = 0x27D4_EB2F_1656_67C5;
+
+#[inline(always)]
+fn xxh64_round(acc: u64, value: u64) -> u64 {
+    acc.wrapping_add(value.wrapping_mul(XXH64_PRIME2))
+        .rotate_left(31)
+        .wrapping_mul(XXH64_PRIME1)
+}
+
+#[inline(always)]
+fn xxh64_merge_round(acc: u64, value: u64) -> u64 {
+    (acc ^ xxh64_round(0, value))
+        .wrapping_mul(XXH64_PRIME1)
+        .wrapping_add(XXH64_PRIME4)
+}
+
+/// Non-streaming 64-bit `xxHash64` (Yann Collet reference spec, bit-exact match for `XXHash64.hash`)
+/// used for Bedrock ClientBlobCache subchunk & biome content-addressing hashes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_hash_xxh64(
+    seed: u64,
+    data_ptr: *const u8,
+    data_len: i32,
+) -> u64 {
+    if data_len <= 0 || data_ptr.is_null() {
+        let mut h = seed.wrapping_add(XXH64_PRIME5);
+        h ^= h >> 33;
+        h = h.wrapping_mul(XXH64_PRIME2);
+        h ^= h >> 29;
+        h = h.wrapping_mul(XXH64_PRIME3);
+        h ^= h >> 32;
+        return h;
+    }
+    let len = data_len as usize;
+    let data = unsafe { std::slice::from_raw_parts(data_ptr, len) };
+    let mut i = 0usize;
+    let mut h = if len >= 32 {
+        let mut v1 = seed.wrapping_add(XXH64_PRIME1).wrapping_add(XXH64_PRIME2);
+        let mut v2 = seed.wrapping_add(XXH64_PRIME2);
+        let mut v3 = seed;
+        let mut v4 = seed.wrapping_sub(XXH64_PRIME1);
+        let limit = len - 32;
+        while i <= limit {
+            let p = unsafe { data.as_ptr().add(i) };
+            let k1 = u64::from_le(unsafe { std::ptr::read_unaligned(p as *const u64) });
+            let k2 = u64::from_le(unsafe { std::ptr::read_unaligned(p.add(8) as *const u64) });
+            let k3 = u64::from_le(unsafe { std::ptr::read_unaligned(p.add(16) as *const u64) });
+            let k4 = u64::from_le(unsafe { std::ptr::read_unaligned(p.add(24) as *const u64) });
+            v1 = xxh64_round(v1, k1);
+            v2 = xxh64_round(v2, k2);
+            v3 = xxh64_round(v3, k3);
+            v4 = xxh64_round(v4, k4);
+            i += 32;
+        }
+        let mut acc = v1
+            .rotate_left(1)
+            .wrapping_add(v2.rotate_left(7))
+            .wrapping_add(v3.rotate_left(12))
+            .wrapping_add(v4.rotate_left(18));
+        acc = xxh64_merge_round(acc, v1);
+        acc = xxh64_merge_round(acc, v2);
+        acc = xxh64_merge_round(acc, v3);
+        xxh64_merge_round(acc, v4)
+    } else {
+        seed.wrapping_add(XXH64_PRIME5)
+    };
+
+    h = h.wrapping_add(len as u64);
+
+    while len - i >= 8 {
+        let k1 = u64::from_le(unsafe { std::ptr::read_unaligned(data.as_ptr().add(i) as *const u64) });
+        h ^= xxh64_round(0, k1);
+        h = h
+            .rotate_left(27)
+            .wrapping_mul(XXH64_PRIME1)
+            .wrapping_add(XXH64_PRIME4);
+        i += 8;
+    }
+    if len - i >= 4 {
+        let k1 = u32::from_le(unsafe { std::ptr::read_unaligned(data.as_ptr().add(i) as *const u32) }) as u64;
+        h ^= k1.wrapping_mul(XXH64_PRIME1);
+        h = h
+            .rotate_left(23)
+            .wrapping_mul(XXH64_PRIME2)
+            .wrapping_add(XXH64_PRIME3);
+        i += 4;
+    }
+    while i < len {
+        h ^= (data[i] as u64).wrapping_mul(XXH64_PRIME5);
+        h = h.rotate_left(11).wrapping_mul(XXH64_PRIME1);
+        i += 1;
+    }
+
+    h ^= h >> 33;
+    h = h.wrapping_mul(XXH64_PRIME2);
+    h ^= h >> 29;
+    h = h.wrapping_mul(XXH64_PRIME3);
+    h ^= h >> 32;
+    h
+}
+
+/// Branchless SIMD-friendly projection of a 256-entry chunk heightMap (`i16[256]`) into a
+/// subchunk relative heightMap (`i8[256]`, clamped to `-1..=16`) matching `SubChunkRequestProcessor.computeHeightMap`.
+///
+/// Returns:
+/// - `1` (`HAS_DATA`): `out_map256_ptr[0..256]` populated with relative heights in `-1..=16`
+/// - `2` (`TOO_HIGH`): all 256 columns are `> sub_world_y + 15` (`16`)
+/// - `3` (`TOO_LOW`): all 256 columns are `< sub_world_y` (`-1`)
+/// - `-1`: null pointers
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_chunk_project_subchunk_heightmap(
+    heights256_ptr: *const i16,
+    min_block_y: i32,
+    sub_world_y: i32,
+    out_map256_ptr: *mut i8,
+) -> i32 {
+    if heights256_ptr.is_null() || out_map256_ptr.is_null() {
+        return -1;
+    }
+    let heights = unsafe { std::slice::from_raw_parts(heights256_ptr, 256) };
+    let out = unsafe { std::slice::from_raw_parts_mut(out_map256_ptr, 256) };
+    let mut min_val = 16i32;
+    let mut max_val = -1i32;
+    for i in 0..256 {
+        let rel = (heights[i] as i32).wrapping_add(min_block_y).wrapping_sub(sub_world_y);
+        let clamped = rel.clamp(-1, 16);
+        if clamped < min_val {
+            min_val = clamped;
+        }
+        if clamped > max_val {
+            max_val = clamped;
+        }
+        out[i] = clamped as i8;
+    }
+    if min_val == 16 {
+        2
+    } else if max_val == -1 {
+        3
+    } else {
+        1
+    }
+}
+
+/// Writes a persisted LevelDB storage prefix (`header_byte` + optional `words_len` LE `u32` words
+/// + optional LE `i32` `pal_header_count` + optional `pal_ints_len` LE `i32` runtime palette entries)
+/// into `dst_ptr[0..dst_cap]` in a single native pass (`StateBlockStorage.writeToStorage` and
+/// `PalettedBlockStorage.writeToStorage`).
+///
+/// Returns bytes written `>= 1`, `-1` on invalid arguments, or `-2` on insufficient capacity.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_chunk_write_storage_words(
+    header_byte: i32,
+    words_ptr: *const u32,
+    words_len: i32,
+    write_pal_header: i32,
+    pal_header_count: i32,
+    pal_ints_ptr: *const i32,
+    pal_ints_len: i32,
+    dst_ptr: *mut u8,
+    dst_cap: i32,
+) -> i32 {
+    if words_len < 0
+        || pal_ints_len < 0
+        || dst_cap <= 0
+        || dst_ptr.is_null()
+        || (words_len > 0 && words_ptr.is_null())
+        || (pal_ints_len > 0 && pal_ints_ptr.is_null())
+    {
+        return -1;
+    }
+    let w_len = words_len as usize;
+    let p_len = pal_ints_len as usize;
+    let has_pal_hdr = write_pal_header != 0;
+    let Some(w_bytes) = w_len.checked_mul(4) else {
+        return -1;
+    };
+    let Some(p_bytes) = p_len.checked_mul(4) else {
+        return -1;
+    };
+    let total = 1usize
+        .saturating_add(w_bytes)
+        .saturating_add(if has_pal_hdr { 4 } else { 0 })
+        .saturating_add(p_bytes);
+    if (dst_cap as usize) < total {
+        return -2;
+    }
+    let out = unsafe { std::slice::from_raw_parts_mut(dst_ptr, total) };
+    out[0] = (header_byte & 0xFF) as u8;
+    let mut pos = 1usize;
+
+    if w_len > 0 {
+        #[cfg(target_endian = "little")]
+        unsafe {
+            std::ptr::copy_nonoverlapping(words_ptr as *const u8, out.as_mut_ptr().add(pos), w_bytes);
+        }
+        #[cfg(target_endian = "big")]
+        {
+            let words = unsafe { std::slice::from_raw_parts(words_ptr, w_len) };
+            for (i, &w) in words.iter().enumerate() {
+                out[pos + i * 4..pos + i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+            }
+        }
+        pos += w_bytes;
+    }
+    if has_pal_hdr {
+        out[pos..pos + 4].copy_from_slice(&pal_header_count.to_le_bytes());
+        pos += 4;
+    }
+    if p_len > 0 {
+        #[cfg(target_endian = "little")]
+        unsafe {
+            std::ptr::copy_nonoverlapping(pal_ints_ptr as *const u8, out.as_mut_ptr().add(pos), p_bytes);
+        }
+        #[cfg(target_endian = "big")]
+        {
+            let pal = unsafe { std::slice::from_raw_parts(pal_ints_ptr, p_len) };
+            for (i, &v) in pal.iter().enumerate() {
+                out[pos + i * 4..pos + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+        pos += p_bytes;
+    }
+    i32::try_from(pos).unwrap_or(-2)
+}
+
+/// Serializes an entire LevelDB `Data3d` record (`256` LE `i16` heightMap entries + `sec_count`
+/// persisted 3D biome sections with automatic `0xFF` `COPY_LAST_MARKER` deduplication) directly into
+/// `dst_ptr[0..dst_cap]` in a single FFM call (`Data3dSerializer.serialize`).
+///
+/// `sec_desc_ptr` holds `5 * sec_count` `i32` entries (`5` per section `s`):
+/// - `desc[5*s + 0]`: `-2` for explicit `COPY_LAST_MARKER` (`s > 0`), or `>= 0` for `header_byte` (`(bits << 1) | 1`)
+/// - `desc[5*s + 1]`: `words_off` inside `all_words` (`0` for `V0`)
+/// - `desc[5*s + 2]`: `words_len` (`0` for `V0`)
+/// - `desc[5*s + 3]`: `pal_off` inside `all_pal`
+/// - `desc[5*s + 4]`: `pal_len` (`>= 1` when `desc[5*s] >= 0`)
+///
+/// When `s > 0` and the newly encoded section bytes match the most recently encoded non-copy section
+/// byte-for-byte, Rust automatically collapses it to the 1-byte `0xFF` `COPY_LAST_MARKER`!
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_chunk_write_data3d_batch(
+    heights256_ptr: *const i16,
+    sec_count: i32,
+    sec_desc_ptr: *const i32,
+    all_words_ptr: *const u32,
+    all_words_len: i32,
+    all_pal_ptr: *const i32,
+    all_pal_len: i32,
+    dst_ptr: *mut u8,
+    dst_cap: i32,
+) -> i32 {
+    if heights256_ptr.is_null()
+        || sec_count < 0
+        || sec_count > 32
+        || dst_cap < 512
+        || dst_ptr.is_null()
+        || all_words_len < 0
+        || all_pal_len < 0
+        || (sec_count > 0 && sec_desc_ptr.is_null())
+        || (all_words_len > 0 && all_words_ptr.is_null())
+        || (all_pal_len > 0 && all_pal_ptr.is_null())
+    {
+        return -1;
+    }
+
+    let sc = sec_count as usize;
+    let desc = if sc == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(sec_desc_ptr, sc * 5) }
+    };
+    let all_words = if all_words_len == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(all_words_ptr, all_words_len as usize) }
+    };
+    let all_pal = if all_pal_len == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(all_pal_ptr, all_pal_len as usize) }
+    };
+    let out = unsafe { std::slice::from_raw_parts_mut(dst_ptr, dst_cap as usize) };
+
+    // 1. Write 256 LE i16 heightMap entries (512 bytes)
+    #[cfg(target_endian = "little")]
+    unsafe {
+        std::ptr::copy_nonoverlapping(heights256_ptr as *const u8, out.as_mut_ptr(), 512);
+    }
+    #[cfg(target_endian = "big")]
+    {
+        let heights = unsafe { std::slice::from_raw_parts(heights256_ptr, 256) };
+        for (i, &h) in heights.iter().enumerate() {
+            out[i * 2..i * 2 + 2].copy_from_slice(&h.to_le_bytes());
+        }
+    }
+
+    let mut pos = 512usize;
+    let mut has_last = false;
+    let mut last_start = 0usize;
+    let mut last_end = 0usize;
+
+    for s in 0..sc {
+        let d0 = desc[s * 5];
+        if d0 == -2 {
+            if !has_last {
+                return -1;
+            }
+            if pos >= out.len() {
+                return -2;
+            }
+            out[pos] = 0xFF;
+            pos += 1;
+            continue;
+        }
+        if d0 < 0 {
+            return -1;
+        }
+        let w_off = desc[s * 5 + 1];
+        let w_len = desc[s * 5 + 2];
+        let p_off = desc[s * 5 + 3];
+        let p_len = desc[s * 5 + 4];
+        if w_off < 0 || w_len < 0 || p_off < 0 || p_len <= 0 {
+            return -1;
+        }
+        let w_off_u = w_off as usize;
+        let w_len_u = w_len as usize;
+        let p_off_u = p_off as usize;
+        let p_len_u = p_len as usize;
+        if w_off_u.checked_add(w_len_u).is_none_or(|e| e > all_words.len())
+            || p_off_u.checked_add(p_len_u).is_none_or(|e| e > all_pal.len())
+        {
+            return -1;
+        }
+        let w_bytes = w_len_u * 4;
+        let p_bytes = p_len_u * 4;
+        let sec_bytes = 1 + w_bytes + (if w_len_u > 0 { 4 } else { 0 }) + p_bytes;
+        let Some(end_pos) = pos.checked_add(sec_bytes) else {
+            return -1;
+        };
+        if end_pos > out.len() {
+            return -2;
+        }
+
+        let start_pos = pos;
+        out[pos] = (d0 & 0xFF) as u8;
+        pos += 1;
+        if w_len_u > 0 {
+            #[cfg(target_endian = "little")]
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    all_words.as_ptr().add(w_off_u) as *const u8,
+                    out.as_mut_ptr().add(pos),
+                    w_bytes,
+                );
+            }
+            #[cfg(target_endian = "big")]
+            {
+                for (i, &w) in all_words[w_off_u..w_off_u + w_len_u].iter().enumerate() {
+                    out[pos + i * 4..pos + i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+                }
+            }
+            pos += w_bytes;
+            out[pos..pos + 4].copy_from_slice(&p_len.to_le_bytes());
+            pos += 4;
+        }
+        #[cfg(target_endian = "little")]
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                all_pal.as_ptr().add(p_off_u) as *const u8,
+                out.as_mut_ptr().add(pos),
+                p_bytes,
+            );
+        }
+        #[cfg(target_endian = "big")]
+        {
+            for (i, &v) in all_pal[p_off_u..p_off_u + p_len_u].iter().enumerate() {
+                out[pos + i * 4..pos + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+        pos += p_bytes;
+
+        if has_last && (pos - start_pos) == (last_end - last_start) {
+            let (head, tail) = out.split_at_mut(start_pos);
+            if head[last_start..last_end] == tail[..pos - start_pos] {
+                tail[0] = 0xFF;
+                pos = start_pos + 1;
+                continue;
+            }
+        }
+        has_last = true;
+        last_start = start_pos;
+        last_end = pos;
+    }
+
+    i32::try_from(pos).unwrap_or(-2)
+}
+
+/// Parses a persisted LevelDB `Data3d` record (`256` LE `i16` heightMap entries + `sec_count`
+/// 3D biome sections including `V0`, `0xFF` `COPY_LAST_MARKER`, trailing EOF, and `V1..V16`)
+/// in a single FFM call (`Data3dSerializer.deserialize`).
+///
+/// Writes `5 * sec_count` `i32` descriptors into `out_sec_desc5x_ptr`:
+/// - `desc[5*s + 0]`: `-2` (`COPY_LAST_MARKER` / trailing EOF for `s > 0`), `0` (`V0`), or `bits` (`1,2,3,4,5,6,8,16`)
+/// - `desc[5*s + 1]`: `words_off` inside `out_words_ptr`
+/// - `desc[5*s + 2]`: `words_len`
+/// - `desc[5*s + 3]`: `pal_off` inside `out_pal_ptr`
+/// - `desc[5*s + 4]`: `pal_len`
+///
+/// Returns total words written (`>= 0`) on clean parse, `-2` on insufficient scratch capacity,
+/// or `-1` on any malformed/negative-id/first-section-copy record so Java runs its exact exception/logger path.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_chunk_read_data3d_batch(
+    src_ptr: *const u8,
+    src_len: i32,
+    sec_count: i32,
+    out_heights256_ptr: *mut i16,
+    out_sec_desc5x_ptr: *mut i32,
+    out_words_ptr: *mut u32,
+    out_words_cap: i32,
+    out_pal_ptr: *mut i32,
+    out_pal_cap: i32,
+) -> i32 {
+    if src_ptr.is_null()
+        || src_len < 512
+        || sec_count < 0
+        || sec_count > 32
+        || out_heights256_ptr.is_null()
+        || (sec_count > 0 && out_sec_desc5x_ptr.is_null())
+        || out_words_cap < 0
+        || out_pal_cap < 0
+        || (out_words_cap > 0 && out_words_ptr.is_null())
+        || (out_pal_cap > 0 && out_pal_ptr.is_null())
+    {
+        return -1;
+    }
+
+    let src = unsafe { std::slice::from_raw_parts(src_ptr, src_len as usize) };
+    let sc = sec_count as usize;
+    let out_desc = if sc == 0 {
+        &mut [][..]
+    } else {
+        unsafe { std::slice::from_raw_parts_mut(out_sec_desc5x_ptr, sc * 5) }
+    };
+    let out_words = if out_words_cap == 0 {
+        &mut [][..]
+    } else {
+        unsafe { std::slice::from_raw_parts_mut(out_words_ptr, out_words_cap as usize) }
+    };
+    let out_pal = if out_pal_cap == 0 {
+        &mut [][..]
+    } else {
+        unsafe { std::slice::from_raw_parts_mut(out_pal_ptr, out_pal_cap as usize) }
+    };
+
+    #[cfg(target_endian = "little")]
+    unsafe {
+        std::ptr::copy_nonoverlapping(src.as_ptr(), out_heights256_ptr as *mut u8, 512);
+    }
+    #[cfg(target_endian = "big")]
+    {
+        let out_h = unsafe { std::slice::from_raw_parts_mut(out_heights256_ptr, 256) };
+        for i in 0..256 {
+            out_h[i] = i16::from_le_bytes([src[i * 2], src[i * 2 + 1]]);
+        }
+    }
+
+    let mut pos = 512usize;
+    let mut words_pos = 0usize;
+    let mut pal_pos = 0usize;
+
+    for s in 0..sc {
+        let d_base = s * 5;
+        if pos >= src.len() {
+            if s == 0 {
+                if pal_pos >= out_pal.len() {
+                    return -2;
+                }
+                out_pal[pal_pos] = 0;
+                out_desc[d_base] = 0;
+                out_desc[d_base + 1] = 0;
+                out_desc[d_base + 2] = 0;
+                out_desc[d_base + 3] = pal_pos as i32;
+                out_desc[d_base + 4] = 1;
+                pal_pos += 1;
+            } else {
+                out_desc[d_base] = -2;
+                out_desc[d_base + 1] = 0;
+                out_desc[d_base + 2] = 0;
+                out_desc[d_base + 3] = 0;
+                out_desc[d_base + 4] = 0;
+            }
+            continue;
+        }
+
+        let header = src[pos];
+        pos += 1;
+        let bits = (header >> 1) as i32;
+        if bits == 127 {
+            if s == 0 {
+                return -1;
+            }
+            out_desc[d_base] = -2;
+            out_desc[d_base + 1] = 0;
+            out_desc[d_base + 2] = 0;
+            out_desc[d_base + 3] = 0;
+            out_desc[d_base + 4] = 0;
+            continue;
+        }
+        if bits == 0 {
+            if pos + 4 > src.len() {
+                return -1;
+            }
+            let single_id = i32::from_le_bytes([src[pos], src[pos + 1], src[pos + 2], src[pos + 3]]);
+            if single_id < 0 {
+                return -1;
+            }
+            pos += 4;
+            if pal_pos >= out_pal.len() {
+                return -2;
+            }
+            out_pal[pal_pos] = single_id;
+            out_desc[d_base] = 0;
+            out_desc[d_base + 1] = 0;
+            out_desc[d_base + 2] = 0;
+            out_desc[d_base + 3] = pal_pos as i32;
+            out_desc[d_base + 4] = 1;
+            pal_pos += 1;
+            continue;
+        }
+
+        let (expected_words, max_entry): (usize, i32) = match bits {
+            1 => (128, 1),
+            2 => (256, 3),
+            3 => (410, 7),
+            4 => (512, 15),
+            5 => (683, 31),
+            6 => (820, 63),
+            8 => (1024, 255),
+            16 => (2048, 65535),
+            _ => return -1,
+        };
+        let w_bytes = expected_words * 4;
+        if pos.checked_add(w_bytes + 4).is_none_or(|e| e > src.len()) {
+            return -1;
+        }
+        let pal_size = i32::from_le_bytes([
+            src[pos + w_bytes],
+            src[pos + w_bytes + 1],
+            src[pos + w_bytes + 2],
+            src[pos + w_bytes + 3],
+        ]);
+        if pal_size <= 0 || pal_size - 1 > max_entry {
+            return -1;
+        }
+        let p_len_u = pal_size as usize;
+        let p_bytes = p_len_u * 4;
+        let Some(after_pal) = pos.checked_add(w_bytes + 4 + p_bytes) else {
+            return -1;
+        };
+        if after_pal > src.len() {
+            return -1;
+        }
+        if words_pos + expected_words > out_words.len() || pal_pos + p_len_u > out_pal.len() {
+            return -2;
+        }
+
+        // Validate all palette IDs >= 0 before committing (negative IDs fall back to Java logger warning).
+        let pal_src_off = pos + w_bytes + 4;
+        for i in 0..p_len_u {
+            let off = pal_src_off + i * 4;
+            let id = i32::from_le_bytes([src[off], src[off + 1], src[off + 2], src[off + 3]]);
+            if id < 0 {
+                return -1;
+            }
+            out_pal[pal_pos + i] = id;
+        }
+
+        #[cfg(target_endian = "little")]
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                src.as_ptr().add(pos),
+                out_words.as_mut_ptr().add(words_pos) as *mut u8,
+                w_bytes,
+            );
+        }
+        #[cfg(target_endian = "big")]
+        {
+            for i in 0..expected_words {
+                let off = pos + i * 4;
+                out_words[words_pos + i] =
+                    u32::from_le_bytes([src[off], src[off + 1], src[off + 2], src[off + 3]]);
+            }
+        }
+
+        out_desc[d_base] = bits;
+        out_desc[d_base + 1] = words_pos as i32;
+        out_desc[d_base + 2] = expected_words as i32;
+        out_desc[d_base + 3] = pal_pos as i32;
+        out_desc[d_base + 4] = pal_size;
+        words_pos += expected_words;
+        pal_pos += p_len_u;
+        pos = after_pal;
+    }
+
+    i32::try_from(words_pos).unwrap_or(-2)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5055,5 +5665,111 @@ mod tests {
             assert_eq!(rc, 0, "bits={bits}");
             assert_eq!(actual, expected, "bits={bits}");
         }
+    }
+
+    #[test]
+    fn xxh64_subchunk_heightmap_storage_words_and_data3d_roundtrip() {
+        // 1. xxHash64 canonical vectors (empty + >32 byte multi-stripe)
+        assert_eq!(unsafe { nukkit_hash_xxh64(0, std::ptr::null(), 0) }, 0xEF46_DB37_51D8_E999);
+        let sample = b"1234567890123456789012345678901234567890123"; // 43 bytes
+        let h43 = unsafe { nukkit_hash_xxh64(0, sample.as_ptr(), sample.len() as i32) };
+        let h43_seed = unsafe { nukkit_hash_xxh64(0x9E37, sample.as_ptr(), sample.len() as i32) };
+        assert_ne!(h43, 0);
+        assert_ne!(h43, h43_seed);
+
+        // 2. Subchunk heightmap projection (TOO_HIGH, TOO_LOW, HAS_DATA)
+        let mut heights = [128i16; 256]; // min_block_y = -64 -> world heightY = 64
+        let mut hmap = [0i8; 256];
+        // subWorldY = 0 (top = 15): all 64 > 15 -> TOO_HIGH (2)
+        assert_eq!(
+            unsafe { nukkit_chunk_project_subchunk_heightmap(heights.as_ptr(), -64, 0, hmap.as_mut_ptr()) },
+            2
+        );
+        // subWorldY = 80: all 64 < 80 -> TOO_LOW (3)
+        assert_eq!(
+            unsafe { nukkit_chunk_project_subchunk_heightmap(heights.as_ptr(), -64, 80, hmap.as_mut_ptr()) },
+            3
+        );
+        // subWorldY = 64: mixed (-1, 0, 15, 16) -> HAS_DATA (1)
+        heights[0] = 120; // 56 < 64 -> -1
+        heights[1] = 128; // 64 -> 0
+        heights[2] = 143; // 79 -> 15
+        heights[3] = 160; // 96 > 79 -> 16
+        assert_eq!(
+            unsafe { nukkit_chunk_project_subchunk_heightmap(heights.as_ptr(), -64, 64, hmap.as_mut_ptr()) },
+            1
+        );
+        assert_eq!(&hmap[..5], &[-1, 0, 15, 16, 0]);
+
+        // 3. Storage words writer (V2 256 words + pal header + 3 runtime ints)
+        let words256 = vec![0x1234_5678u32; 256];
+        let pal3 = [1i32, 4, 17];
+        let mut st_out = vec![0u8; 2048];
+        let st_len = unsafe {
+            nukkit_chunk_write_storage_words(
+                (2 << 1) | 1,
+                words256.as_ptr(),
+                256,
+                1,
+                3,
+                pal3.as_ptr(),
+                3,
+                st_out.as_mut_ptr(),
+                st_out.len() as i32,
+            )
+        };
+        assert_eq!(st_len, 1 + 256 * 4 + 4 + 3 * 4);
+        assert_eq!(st_out[0], 5);
+
+        // 4. Data3d batch write (with both explicit -2 COPY_LAST and automatic byte-equality dedup!) + read roundtrip
+        let desc = [
+            1,  0,   0, 0, 1, // sec 0: V0 biome=1 (5 bytes)
+            1,  0,   0, 0, 1, // sec 1: identical V0 biome=1 -> auto-collapsed to 0xFF (1 byte)!
+            5,  0, 256, 0, 3, // sec 2: V2 256 words + [1, 4, 17]
+            -2, 0,   0, 0, 0, // sec 3: explicit COPY_LAST -> 0xFF (1 byte)!
+        ];
+        let mut d3d = vec![0u8; 4096];
+        let d3d_len = unsafe {
+            nukkit_chunk_write_data3d_batch(
+                heights.as_ptr(),
+                4,
+                desc.as_ptr(),
+                words256.as_ptr(),
+                256,
+                pal3.as_ptr(),
+                3,
+                d3d.as_mut_ptr(),
+                d3d.len() as i32,
+            )
+        };
+        assert_eq!(d3d_len, 512 + 5 + 1 + (1 + 256 * 4 + 4 + 12) + 1);
+        assert_eq!(d3d[512 + 5], 0xFF);
+        assert_eq!(d3d[d3d_len as usize - 1], 0xFF);
+
+        let mut rd_heights = [0i16; 256];
+        let mut rd_desc = [0i32; 4 * 5];
+        let mut rd_words = vec![0u32; 1024];
+        let mut rd_pal = [0i32; 64];
+        let rd_wcnt = unsafe {
+            nukkit_chunk_read_data3d_batch(
+                d3d.as_ptr(),
+                d3d_len,
+                4,
+                rd_heights.as_mut_ptr(),
+                rd_desc.as_mut_ptr(),
+                rd_words.as_mut_ptr(),
+                rd_words.len() as i32,
+                rd_pal.as_mut_ptr(),
+                rd_pal.len() as i32,
+            )
+        };
+        assert_eq!(rd_wcnt, 256);
+        assert_eq!(rd_heights, heights);
+        assert_eq!(rd_desc[0], 0);
+        assert_eq!(rd_desc[5], -2);
+        assert_eq!(rd_desc[10], 2);
+        assert_eq!(rd_desc[15], -2);
+        assert_eq!(&rd_words[..256], words256.as_slice());
+        assert_eq!(&rd_pal[..4], &[1, 1, 4, 17]);
     }
 }

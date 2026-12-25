@@ -191,7 +191,7 @@ pub unsafe extern "C" fn nukkit_cipher_compress_encrypt(
         || (src_len > 0 && src_ptr.is_null())
         || prefix < -1
         || prefix > 255
-        || !matches!(format, 0 | 1)
+        || !matches!(format, 0 | 1 | 3 | 0xFF)
     {
         return ERR_INVALID_ARG;
     }
@@ -226,9 +226,26 @@ pub unsafe extern "C" fn nukkit_cipher_compress_encrypt(
     };
     let dst = unsafe { std::slice::from_raw_parts_mut(dst_ptr, cap) };
 
-    // Step 1: Compress (or emit RFC 1951 final stored block when level == 0 && format == 0)
+    // Step 1: Compress (or emit RFC 1951 final stored block / raw uncompressed payload)
     // BEFORE touching cipher keystream state.
-    let comp_len = if level == 0 {
+    let comp_len = if format == 0xFF {
+        if max_comp_cap < total_in {
+            return ERR_INSUFFICIENT_SPACE;
+        }
+        let out = &mut dst[comp_off..comp_off + total_in];
+        if !hdr.is_empty() {
+            out[..hdr.len()].copy_from_slice(hdr);
+        }
+        if !src.is_empty() {
+            out[hdr.len()..total_in].copy_from_slice(src);
+        }
+        total_in
+    } else if format == 3 {
+        match crate::zlib::compress_slices_into(hdr, src, &mut dst[comp_off..comp_off + max_comp_cap], 1, 3) {
+            Ok(n) => n,
+            Err(code) => return code,
+        }
+    } else if level == 0 {
         if format != 0 || total_in == 0 || total_in > MAX_RAW_STORED_BLOCK_LENGTH {
             return ERR_INVALID_ARG;
         }
@@ -475,6 +492,25 @@ pub unsafe extern "C" fn nukkit_cipher_decrypt_verify_decompress(
                     }
                 }
             }
+            0x01 => match crate::zlib::decompress_slice_into(body, dst, 3) {
+                Ok(n) => match i32::try_from(n) {
+                    Ok(ni) => {
+                        out_status[0] = DEC_STATUS_DECOMPRESSED;
+                        out_status[1] = 3;
+                        ni
+                    }
+                    Err(_) => {
+                        out_status[0] = DEC_STATUS_FALLBACK_INPLACE;
+                        out_status[1] = 0;
+                        0
+                    }
+                },
+                Err(_) => {
+                    out_status[0] = DEC_STATUS_FALLBACK_INPLACE;
+                    out_status[1] = 0;
+                    0
+                }
+            },
             0xFF => {
                 if body.len() <= dst.len() {
                     if let Ok(ni) = i32::try_from(body.len()) {
@@ -497,7 +533,7 @@ pub unsafe extern "C" fn nukkit_cipher_decrypt_verify_decompress(
     } else {
         let body = &buf[..pt_len];
         match default_fmt {
-            0 | 1 => match crate::zlib::decompress_slice_into(body, dst, default_fmt) {
+            0 | 1 | 3 => match crate::zlib::decompress_slice_into(body, dst, default_fmt) {
                 Ok(n) => match i32::try_from(n) {
                     Ok(ni) => {
                         out_status[0] = DEC_STATUS_DECOMPRESSED;
@@ -939,6 +975,73 @@ mod tests {
             unsafe {
                 nukkit_cipher_destroy(enc);
                 nukkit_cipher_destroy(dec);
+            }
+        }
+    }
+
+    #[test]
+    fn fused_snappy_and_none_compress_encrypt_and_decrypt_verify_decompress_roundtrip() {
+        let key = [0x3Du8; 32];
+        let hdr = [0x6Fu8, 0x02u8];
+        let payload = b"Bedrock v1.26.60 Snappy & Uncompressed RakNet batch payload! ".repeat(20);
+
+        for use_ctr in [1, 0] {
+            for &(format, prefix, prefixed, default_fmt) in &[
+                (3i32, 0x01i32, 1i32, 0i32),    // 1.20.60+ Snappy prefixed (0x01)
+                (3, -1, 0, 3),                  // pre-1.20.60 Snappy unprefixed
+                (0xFF, 0xFF, 1, 0),             // 1.20.60+ NONE prefixed (0xFF)
+                (0xFF, -1, 0, 0xFF),            // unprefixed NONE
+            ] {
+                let enc = unsafe { nukkit_cipher_create(key.as_ptr(), 32, use_ctr, 1) };
+                let dec = unsafe { nukkit_cipher_create(key.as_ptr(), 32, use_ctr, 0) };
+                assert!(!enc.is_null() && !dec.is_null());
+
+                for counter in 0..4i64 {
+                    let mut wire = vec![0u8; 4096];
+                    let wlen = unsafe {
+                        nukkit_cipher_compress_encrypt(
+                            enc,
+                            hdr.as_ptr(),
+                            hdr.len() as i32,
+                            payload.as_ptr(),
+                            payload.len() as i32,
+                            wire.as_mut_ptr(),
+                            wire.len() as i32,
+                            1,
+                            format,
+                            prefix,
+                            counter,
+                        )
+                    };
+                    assert!(wlen > 10);
+                    wire.truncate(wlen as usize);
+                    assert_eq!(wire[0], 0xFE);
+
+                    let mut out = vec![0u8; hdr.len() + payload.len() + 64];
+                    let mut status = [-1i32; 2];
+                    let dlen = unsafe {
+                        nukkit_cipher_decrypt_verify_decompress(
+                            dec,
+                            wire[1..].as_mut_ptr(),
+                            (wire.len() - 1) as i32,
+                            counter,
+                            prefixed,
+                            default_fmt,
+                            out.as_mut_ptr(),
+                            out.len() as i32,
+                            status.as_mut_ptr(),
+                        )
+                    };
+                    assert_eq!(status, [DEC_STATUS_DECOMPRESSED, format]);
+                    assert_eq!(dlen as usize, hdr.len() + payload.len());
+                    assert_eq!(&out[..hdr.len()], &hdr);
+                    assert_eq!(&out[hdr.len()..dlen as usize], payload.as_slice());
+                }
+
+                unsafe {
+                    nukkit_cipher_destroy(enc);
+                    nukkit_cipher_destroy(dec);
+                }
             }
         }
     }

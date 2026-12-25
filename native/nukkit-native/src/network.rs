@@ -570,6 +570,209 @@ pub unsafe extern "C" fn nukkit_net_frame_varuint_slices(
     i32::try_from(pos).unwrap_or(ERR_INSUFFICIENT_SPACE)
 }
 
+#[inline(always)]
+fn zigzag32(v: i32) -> u32 {
+    ((v << 1) ^ (v >> 31)) as u32
+}
+
+#[inline(always)]
+fn zigzag64(v: i64) -> u64 {
+    ((v << 1) ^ (v >> 63)) as u64
+}
+
+#[inline(always)]
+fn write_le_u16_unchecked(out: &mut [u8], idx: usize, v: u16) -> usize {
+    let bytes = v.to_le_bytes();
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out.as_mut_ptr().add(idx), 2);
+    }
+    idx + 2
+}
+
+/// Encodes `count` modern Bedrock `EntityMetadata` entries (`protocol >= v1_19_50_20`, optional
+/// `extra_type_byte` on `protocol >= v1_26_40`) in ascending key order directly into `out[0..out_cap]`.
+///
+/// Arguments:
+/// - `count`: number of entries (`>= 0`)
+/// - `keys_types2x_ptr`: `i32[2 * count]` interleaved `[key, type]`
+/// - `vals_ptr`: `i64[count]` primary scalar payload per entry:
+///   * `0` (`DATA_TYPE_BYTE`): low 8 bits
+///   * `1` (`DATA_TYPE_SHORT`): low 16 bits (LE `i16`)
+///   * `2` (`DATA_TYPE_INT`): pre-resolved `i32` (written as zigzag `SignedVarInt`)
+///   * `3` (`DATA_TYPE_FLOAT`): `Float.floatToIntBits(f)` in low 32 bits (LE `u32`)
+///   * `4` (`DATA_TYPE_STRING`): `((off as i64) << 32) | ((len as u32) as i64)` into `str_bytes`
+///   * `6` (`DATA_TYPE_POS`): unused (`aux3x[3*i .. 3*i+3]` holds `[x, y, z]` `i32`)
+///   * `7` (`DATA_TYPE_LONG`): `i64` (written as zigzag `SignedVarLong`)
+///   * `8` (`DATA_TYPE_VECTOR3F`): unused (`aux3x[3*i .. 3*i+3]` holds `Float.floatToIntBits` for `[x, y, z]`)
+/// - `aux3x_ptr`: `i32[3 * count]` auxiliary triples for `POS` and `VECTOR3F` (may be null if unused)
+/// - `str_bytes_ptr`, `str_bytes_len`: concatenated UTF-8 bytes for `STRING` entries
+/// - `extra_type_byte`: non-zero for `protocol >= v1_26_40` (emits extra raw `(type as u8)` after `UnsignedVarInt(type)`)
+/// - `out_ptr`, `out_cap`: destination byte buffer
+///
+/// Returns total bytes written `>= 1`, `ERR_INVALID_ARG` (`-1`, e.g. `DATA_TYPE_NBT = 5`), or `ERR_INSUFFICIENT_SPACE` (`-2`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_net_encode_entity_metadata(
+    count: i32,
+    keys_types2x_ptr: *const i32,
+    vals_ptr: *const i64,
+    aux3x_ptr: *const i32,
+    str_bytes_ptr: *const u8,
+    str_bytes_len: i32,
+    extra_type_byte: i32,
+    out_ptr: *mut u8,
+    out_cap: i32,
+) -> i32 {
+    if count < 0 || str_bytes_len < 0 || out_cap < 0 || out_ptr.is_null() {
+        return ERR_INVALID_ARG;
+    }
+    if str_bytes_len > 0 && str_bytes_ptr.is_null() {
+        return ERR_INVALID_ARG;
+    }
+    let n = count as usize;
+    if n > 0 && (keys_types2x_ptr.is_null() || vals_ptr.is_null()) {
+        return ERR_INVALID_ARG;
+    }
+    let out = unsafe { std::slice::from_raw_parts_mut(out_ptr, out_cap as usize) };
+    let count_hdr = unsigned_varint_size(count as u32);
+    if out.len() < count_hdr {
+        return ERR_INSUFFICIENT_SPACE;
+    }
+    let mut pos = write_unsigned_varint_unchecked(out, 0, count as u32);
+    if n == 0 {
+        return pos as i32;
+    }
+
+    let Some(n2) = n.checked_mul(2) else {
+        return ERR_INVALID_ARG;
+    };
+    let Some(n3) = n.checked_mul(3) else {
+        return ERR_INVALID_ARG;
+    };
+    let kt = unsafe { std::slice::from_raw_parts(keys_types2x_ptr, n2) };
+    let vals = unsafe { std::slice::from_raw_parts(vals_ptr, n) };
+    let aux = if aux3x_ptr.is_null() {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(aux3x_ptr, n3) }
+    };
+    let str_bytes = if str_bytes_len == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(str_bytes_ptr, str_bytes_len as usize) }
+    };
+    let extra = extra_type_byte != 0;
+
+    for i in 0..n {
+        let key = kt[i * 2];
+        let ty = kt[i * 2 + 1];
+        if key < 0 || ty < 0 {
+            return ERR_INVALID_ARG;
+        }
+        let key_u = key as u32;
+        let ty_u = ty as u32;
+        let val = vals[i];
+
+        let val_len = match ty {
+            0 => 1usize,
+            1 => 2usize,
+            2 => unsigned_varint_size(zigzag32(val as i32)),
+            3 => 4usize,
+            4 => {
+                let s_off = (val >> 32) as i32;
+                let s_len = (val & 0xFFFF_FFFF) as i32;
+                if s_off < 0 || s_len < 0 {
+                    return ERR_INVALID_ARG;
+                }
+                let s_off_u = s_off as usize;
+                let s_len_u = s_len as usize;
+                if s_off_u.checked_add(s_len_u).is_none_or(|e| e > str_bytes.len()) {
+                    return ERR_INVALID_ARG;
+                }
+                unsigned_varint_size(s_len as u32) + s_len_u
+            }
+            6 => {
+                if aux.len() < n3 {
+                    return ERR_INVALID_ARG;
+                }
+                let b3 = i * 3;
+                unsigned_varint_size(zigzag32(aux[b3]))
+                    + unsigned_varint_size(zigzag32(aux[b3 + 1]))
+                    + unsigned_varint_size(zigzag32(aux[b3 + 2]))
+            }
+            7 => unsigned_varlong_size(zigzag64(val)),
+            8 => {
+                if aux.len() < n3 {
+                    return ERR_INVALID_ARG;
+                }
+                12usize
+            }
+            _ => return ERR_INVALID_ARG,
+        };
+
+        let hdr_len = unsigned_varint_size(key_u) + unsigned_varint_size(ty_u) + usize::from(extra);
+        let Some(needed_end) = pos.checked_add(hdr_len + val_len) else {
+            return ERR_INVALID_ARG;
+        };
+        if needed_end > out.len() {
+            return ERR_INSUFFICIENT_SPACE;
+        }
+
+        pos = write_unsigned_varint_unchecked(out, pos, key_u);
+        pos = write_unsigned_varint_unchecked(out, pos, ty_u);
+        if extra {
+            unsafe {
+                *out.get_unchecked_mut(pos) = (ty_u & 0xFF) as u8;
+            }
+            pos += 1;
+        }
+
+        match ty {
+            0 => {
+                unsafe {
+                    *out.get_unchecked_mut(pos) = (val & 0xFF) as u8;
+                }
+                pos += 1;
+            }
+            1 => {
+                pos = write_le_u16_unchecked(out, pos, (val & 0xFFFF) as u16);
+            }
+            2 => {
+                pos = write_unsigned_varint_unchecked(out, pos, zigzag32(val as i32));
+            }
+            3 => {
+                pos = write_le_u32_unchecked(out, pos, val as u32);
+            }
+            4 => {
+                let s_off_u = ((val >> 32) as i32) as usize;
+                let s_len_u = ((val & 0xFFFF_FFFF) as i32) as usize;
+                pos = write_unsigned_varint_unchecked(out, pos, s_len_u as u32);
+                if s_len_u > 0 {
+                    out[pos..pos + s_len_u].copy_from_slice(&str_bytes[s_off_u..s_off_u + s_len_u]);
+                    pos += s_len_u;
+                }
+            }
+            6 => {
+                let b3 = i * 3;
+                pos = write_unsigned_varint_unchecked(out, pos, zigzag32(aux[b3]));
+                pos = write_unsigned_varint_unchecked(out, pos, zigzag32(aux[b3 + 1]));
+                pos = write_unsigned_varint_unchecked(out, pos, zigzag32(aux[b3 + 2]));
+            }
+            7 => {
+                pos = write_unsigned_varlong_unchecked(out, pos, zigzag64(val));
+            }
+            8 => {
+                let b3 = i * 3;
+                pos = write_le_u32_unchecked(out, pos, aux[b3] as u32);
+                pos = write_le_u32_unchecked(out, pos, aux[b3 + 1] as u32);
+                pos = write_le_u32_unchecked(out, pos, aux[b3 + 2] as u32);
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    i32::try_from(pos).unwrap_or(ERR_INSUFFICIENT_SPACE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -735,5 +938,111 @@ mod tests {
                 assert_eq!(mot_len, 36);
             }
         }
+    }
+
+    #[test]
+    fn entity_metadata_encodes_all_eight_types_and_rejects_nbt_and_overflow() {
+        let name_bytes = b"Zombie Boss";
+        let kt = [
+            0, 7,   // key 0: LONG (DATA_FLAGS = -1)
+            2, 2,   // key 2: INT (variant = -5)
+            4, 4,   // key 4: STRING ("Zombie Boss")
+            7, 1,   // key 7: SHORT (air = 400)
+            8, 0,   // key 8: BYTE (potion ambient = 1)
+            38, 3,  // key 38: FLOAT (scale = 1.25f)
+            54, 8,  // key 54: VECTOR3F (0.6, 1.95, 0.6)
+            56, 6,  // key 56: POS (-10, 64, 250)
+        ];
+        let str_packed = (0i64 << 32) | (name_bytes.len() as i64);
+        let vals = [
+            -1i64,
+            -5i64,
+            str_packed,
+            400i64,
+            1i64,
+            1.25f32.to_bits() as i64,
+            0i64,
+            0i64,
+        ];
+        let mut aux = [0i32; 8 * 3];
+        aux[6 * 3] = 0.6f32.to_bits() as i32;
+        aux[6 * 3 + 1] = 1.95f32.to_bits() as i32;
+        aux[6 * 3 + 2] = 0.6f32.to_bits() as i32;
+        aux[7 * 3] = -10;
+        aux[7 * 3 + 1] = 64;
+        aux[7 * 3 + 2] = 250;
+
+        let mut out_v120 = [0u8; 256];
+        let len_v120 = unsafe {
+            nukkit_net_encode_entity_metadata(
+                8,
+                kt.as_ptr(),
+                vals.as_ptr(),
+                aux.as_ptr(),
+                name_bytes.as_ptr(),
+                name_bytes.len() as i32,
+                0,
+                out_v120.as_mut_ptr(),
+                out_v120.len() as i32,
+            )
+        };
+        assert!(len_v120 > 30);
+
+        let mut out_v2168 = [0u8; 256];
+        let len_v2168 = unsafe {
+            nukkit_net_encode_entity_metadata(
+                8,
+                kt.as_ptr(),
+                vals.as_ptr(),
+                aux.as_ptr(),
+                name_bytes.as_ptr(),
+                name_bytes.len() as i32,
+                1,
+                out_v2168.as_mut_ptr(),
+                out_v2168.len() as i32,
+            )
+        };
+        // v1_26_40+ emits exactly 1 extra byte per entry -> +8 bytes
+        assert_eq!(len_v2168, len_v120 + 8);
+        assert_eq!(out_v120[0], 8);
+        assert_eq!(out_v2168[0], 8);
+
+        // Tight capacity check
+        assert_eq!(
+            unsafe {
+                nukkit_net_encode_entity_metadata(
+                    8,
+                    kt.as_ptr(),
+                    vals.as_ptr(),
+                    aux.as_ptr(),
+                    name_bytes.as_ptr(),
+                    name_bytes.len() as i32,
+                    1,
+                    out_v2168.as_mut_ptr(),
+                    len_v2168 - 1,
+                )
+            },
+            ERR_INSUFFICIENT_SPACE
+        );
+
+        // DATA_TYPE_NBT (5) must return ERR_INVALID_ARG (-1) for clean Java fallback
+        let nbt_kt = [10i32, 5i32];
+        let nbt_val = [0i64];
+        assert_eq!(
+            unsafe {
+                nukkit_net_encode_entity_metadata(
+                    1,
+                    nbt_kt.as_ptr(),
+                    nbt_val.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    1,
+                    out_v2168.as_mut_ptr(),
+                    out_v2168.len() as i32,
+                )
+            },
+            ERR_INVALID_ARG
+        );
     }
 }

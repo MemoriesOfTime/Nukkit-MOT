@@ -96,6 +96,14 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
     private final MethodHandle mhChunkUnpackBlastResistances;
     private final MethodHandle mhSimLiquidFlowDirections;
     private final MethodHandle mhSimMatchInventorySlots;
+    private final MethodHandle mhSnappyUncompressedLen;
+    private final MethodHandle mhHashXxh64;
+    private final MethodHandle mhChunkProjectSubchunkHeightmap;
+    private final MethodHandle mhChunkWriteStorageWords;
+    private final MethodHandle mhChunkWriteData3dBatch;
+    private final MethodHandle mhChunkReadData3dBatch;
+    private final MethodHandle mhWorldSyncChunkBatch;
+    private final MethodHandle mhNetEncodeEntityMetadata;
 
     public NukkitNativeFfm() throws Throwable {
         Path resolved = resolveLibraryPath();
@@ -580,6 +588,60 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
                         ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
                         ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
                 criticalHeap);
+
+        // ABI v13: Pure-Rust Snappy, xxHash64, SubChunk HeightMap, LevelDB Storage Words & Data3d, WorldMirror Chunk Batch, EntityMetadata
+        this.mhSnappyUncompressedLen = bind(linker, lookup, "nukkit_snappy_uncompressed_len",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
+                criticalHeap);
+        this.mhHashXxh64 = bind(linker, lookup, "nukkit_hash_xxh64",
+                FunctionDescriptor.of(ValueLayout.JAVA_LONG,
+                        ValueLayout.JAVA_LONG, ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
+                criticalHeap);
+        this.mhChunkProjectSubchunkHeightmap = bind(linker, lookup, "nukkit_chunk_project_subchunk_heightmap",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS),
+                criticalHeap);
+        this.mhChunkWriteStorageWords = bind(linker, lookup, "nukkit_chunk_write_storage_words",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
+                criticalHeap);
+        this.mhChunkWriteData3dBatch = bind(linker, lookup, "nukkit_chunk_write_data3d_batch",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS,
+                        ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
+                criticalHeap);
+        this.mhChunkReadData3dBatch = bind(linker, lookup, "nukkit_chunk_read_data3d_batch",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
+                criticalHeap);
+        this.mhWorldSyncChunkBatch = bind(linker, lookup, "nukkit_sim_world_sync_chunk_batch",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT),
+                criticalHeap);
+        this.mhNetEncodeEntityMetadata = bind(linker, lookup, "nukkit_net_encode_entity_metadata",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
+                criticalHeap);
     }
 
     private static MethodHandle bind(Linker linker, SymbolLookup lookup, String name,
@@ -870,7 +932,13 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
         static final int SLOT_CAVE_BIOMES = 45;
         static final int SLOT_CAVE_CELLS = 46;
         static final int SLOT_CAVE_DIRTY = 47;
-        static final int SLOT_COUNT = 48;
+        static final int SLOT_HM_SHORTS = 48;
+        static final int SLOT_SYNC_DESC = 49;
+        static final int SLOT_META_KT = 50;
+        static final int SLOT_META_VALS = 51;
+        static final int SLOT_META_AUX = 52;
+        static final int SLOT_META_STR = 53;
+        static final int SLOT_COUNT = 54;
 
         final Object[] arrays = new Object[SLOT_COUNT];
         final MemorySegment[] segments = new MemorySegment[SLOT_COUNT];
@@ -905,6 +973,24 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
                 return MemorySegment.NULL;
             }
             if ((long) arr.length * Float.BYTES > MAX_CACHED_BYTES) {
+                return MemorySegment.ofArray(arr);
+            }
+            if (this.arrays[slot] != arr) {
+                MemorySegment seg = MemorySegment.ofArray(arr);
+                this.segments[slot] = seg;
+                this.arrays[slot] = arr;
+            }
+            return this.segments[slot];
+        }
+
+        MemorySegment shorts(int slot, short[] arr, int minLen) {
+            if (arr == null || arr.length < minLen) {
+                throw new IndexOutOfBoundsException();
+            }
+            if (arr.length == 0) {
+                return MemorySegment.NULL;
+            }
+            if ((long) arr.length * Short.BYTES > MAX_CACHED_BYTES) {
                 return MemorySegment.ofArray(arr);
             }
             if (this.arrays[slot] != arr) {
@@ -1028,6 +1114,10 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
             case ZLIB_FMT_RAW -> extra = 64;
             case ZLIB_FMT_ZLIB -> extra = 80;
             case ZLIB_FMT_GZIP -> extra = 128;
+            case ZLIB_FMT_SNAPPY -> {
+                long b = 32L + inLen + (inLen / 6L);
+                return b > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) b;
+            }
             default -> {
                 return ZLIB_ERR_INVALID_ARG;
             }
@@ -1045,6 +1135,31 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
         try {
             CallSegments segs = CALL_SEGMENTS.get();
             return (int) this.mhZlibCompress.invokeExact(
+                    segs.bytes(CallSegments.SLOT_ZLIB_SRC, src, srcOff, srcLen), srcLen,
+                    segs.bytes(CallSegments.SLOT_ZLIB_DST, dst, dstOff, dstCap), dstCap,
+                    level, format);
+        } catch (Throwable t) {
+            return ZLIB_ERR_INVALID_ARG;
+        }
+    }
+
+    @Override
+    public int zlibCompressPrefixed(byte[] hdr, int hdrLen,
+                                    byte[] src, int srcOff, int srcLen,
+                                    byte[] dst, int dstOff, int dstCap,
+                                    int level, int format) {
+        if (dst == null || dstCap <= 0
+                || hdrLen < 0 || (hdrLen > 0 && (hdr == null || hdrLen > hdr.length || hdr == dst))
+                || src == null || src == dst || srcOff < 0 || srcLen < 0 || srcOff > src.length - srcLen) {
+            return ZLIB_ERR_INVALID_ARG;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            MemorySegment hdrSeg = hdrLen == 0
+                    ? MemorySegment.NULL
+                    : segs.bytes(CallSegments.SLOT_ZLIB_HDR, hdr, 0, hdrLen);
+            return (int) this.mhZlibCompressPrefixed.invokeExact(
+                    hdrSeg, hdrLen,
                     segs.bytes(CallSegments.SLOT_ZLIB_SRC, src, srcOff, srcLen), srcLen,
                     segs.bytes(CallSegments.SLOT_ZLIB_DST, dst, dstOff, dstCap), dstCap,
                     level, format);
@@ -2430,6 +2545,265 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
                     segs.longs(CallSegments.SLOT_INV_DST, dstSlots64, dstLen), dstLen);
         } catch (Throwable t) {
             return 0L;
+        }
+    }
+
+    // ---------- ABI v13: Snappy, xxHash64, SubChunk HeightMap, Storage Words, Data3d, WorldMirror Batch, EntityMetadata ----------
+
+    @Override
+    public int snappyUncompressedLen(byte[] src, int srcOff, int srcLen) {
+        if (src == null || srcLen <= 0) {
+            return ZLIB_ERR_BAD_DATA;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            return (int) this.mhSnappyUncompressedLen.invokeExact(
+                    segs.bytes(CallSegments.SLOT_ZLIB_SRC, src, srcOff, srcLen), srcLen);
+        } catch (Throwable t) {
+            return ZLIB_ERR_INVALID_ARG;
+        }
+    }
+
+    @Override
+    public long hashXxh64(long seed, byte[] data, int off, int len) {
+        if (data == null || off < 0 || len < 0 || off > data.length - len) {
+            throw new IndexOutOfBoundsException();
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            MemorySegment seg = len == 0
+                    ? MemorySegment.NULL
+                    : segs.bytes(CallSegments.SLOT_CHUNK_BYTES, data, off, len);
+            return (long) this.mhHashXxh64.invokeExact(seed, seg, len);
+        } catch (Throwable t) {
+            throw new IllegalStateException("nukkit_hash_xxh64 failed", t);
+        }
+    }
+
+    @Override
+    public int chunkProjectSubchunkHeightmap(short[] heights256, int minBlockY, int subWorldY, byte[] outMap256) {
+        if (heights256 == null || heights256.length < 256 || outMap256 == null || outMap256.length < 256) {
+            return -1;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            return (int) this.mhChunkProjectSubchunkHeightmap.invokeExact(
+                    segs.shorts(CallSegments.SLOT_HM_SHORTS, heights256, 256),
+                    minBlockY,
+                    subWorldY,
+                    segs.bytes(CallSegments.SLOT_CHUNK_OUT, outMap256, 0, 256));
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    @Override
+    public int chunkWriteStorageWordsToAddress(int headerByte,
+                                               int[] words, int wordsLen,
+                                               boolean writePalHeader, int palHeaderCount,
+                                               int[] palInts, int palIntsLen,
+                                               long dstAddr, int dstCap) {
+        if (dstAddr == 0L || dstCap <= 0 || wordsLen < 0 || palIntsLen < 0
+                || (wordsLen > 0 && (words == null || wordsLen > words.length))
+                || (palIntsLen > 0 && (palInts == null || palIntsLen > palInts.length))) {
+            return -1;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            MemorySegment wordsSeg = wordsLen == 0
+                    ? MemorySegment.NULL
+                    : segs.ints(CallSegments.SLOT_CHUNK_WORDS, words, wordsLen);
+            MemorySegment palSeg = palIntsLen == 0
+                    ? MemorySegment.NULL
+                    : segs.ints(CallSegments.SLOT_CHUNK_IDS, palInts, palIntsLen);
+            return (int) this.mhChunkWriteStorageWords.invokeExact(
+                    headerByte,
+                    wordsSeg, wordsLen,
+                    writePalHeader ? 1 : 0, palHeaderCount,
+                    palSeg, palIntsLen,
+                    MemorySegment.ofAddress(dstAddr), dstCap);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    @Override
+    public int chunkWriteStorageWordsToArray(int headerByte,
+                                             int[] words, int wordsLen,
+                                             boolean writePalHeader, int palHeaderCount,
+                                             int[] palInts, int palIntsLen,
+                                             byte[] dst, int dstOff, int dstCap) {
+        if (dst == null || dstCap <= 0 || wordsLen < 0 || palIntsLen < 0
+                || (wordsLen > 0 && (words == null || wordsLen > words.length))
+                || (palIntsLen > 0 && (palInts == null || palIntsLen > palInts.length))) {
+            return -1;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            MemorySegment wordsSeg = wordsLen == 0
+                    ? MemorySegment.NULL
+                    : segs.ints(CallSegments.SLOT_CHUNK_WORDS, words, wordsLen);
+            MemorySegment palSeg = palIntsLen == 0
+                    ? MemorySegment.NULL
+                    : segs.ints(CallSegments.SLOT_CHUNK_IDS, palInts, palIntsLen);
+            return (int) this.mhChunkWriteStorageWords.invokeExact(
+                    headerByte,
+                    wordsSeg, wordsLen,
+                    writePalHeader ? 1 : 0, palHeaderCount,
+                    palSeg, palIntsLen,
+                    segs.bytes(CallSegments.SLOT_CHUNK_OUT, dst, dstOff, dstCap), dstCap);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    @Override
+    public int chunkWriteData3dBatchToArray(short[] heights256,
+                                            int secCount, int[] secDesc5x,
+                                            int[] allWords, int allWordsLen,
+                                            int[] allPal, int allPalLen,
+                                            byte[] dst, int dstOff, int dstCap) {
+        if (heights256 == null || heights256.length < 256
+                || dst == null || dstOff < 0 || dstCap < 512 || dstOff > dst.length - dstCap
+                || secCount < 0 || secCount > 32 || allWordsLen < 0 || allPalLen < 0
+                || (secCount > 0 && (secDesc5x == null || secDesc5x.length < secCount * 5))
+                || (allWordsLen > 0 && (allWords == null || allWordsLen > allWords.length))
+                || (allPalLen > 0 && (allPal == null || allPalLen > allPal.length))
+                || (secDesc5x != null && (secDesc5x == allWords || secDesc5x == allPal))
+                || (allWords != null && allWords == allPal)) {
+            return -1;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            MemorySegment descSeg = secCount == 0
+                    ? MemorySegment.NULL
+                    : segs.ints(CallSegments.SLOT_CHUNK_ORDER, secDesc5x, secCount * 5);
+            MemorySegment wordsSeg = allWordsLen == 0
+                    ? MemorySegment.NULL
+                    : segs.ints(CallSegments.SLOT_CHUNK_WORDS, allWords, allWordsLen);
+            MemorySegment palSeg = allPalLen == 0
+                    ? MemorySegment.NULL
+                    : segs.ints(CallSegments.SLOT_CHUNK_IDS, allPal, allPalLen);
+            return (int) this.mhChunkWriteData3dBatch.invokeExact(
+                    segs.shorts(CallSegments.SLOT_HM_SHORTS, heights256, 256),
+                    secCount, descSeg,
+                    wordsSeg, allWordsLen,
+                    palSeg, allPalLen,
+                    segs.bytes(CallSegments.SLOT_CHUNK_OUT, dst, dstOff, dstCap), dstCap);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    @Override
+    public int chunkReadData3dBatch(byte[] src, int srcOff, int srcLen,
+                                    int secCount,
+                                    short[] outHeights256, int[] outSecDesc5x,
+                                    int[] outWords, int outWordsCap,
+                                    int[] outPal, int outPalCap) {
+        if (src == null || srcLen < 512 || secCount < 0 || secCount > 32
+                || outHeights256 == null || outHeights256.length < 256
+                || (secCount > 0 && (outSecDesc5x == null || outSecDesc5x.length < secCount * 5))
+                || outWordsCap < 0 || outPalCap < 0
+                || (outWordsCap > 0 && (outWords == null || outWordsCap > outWords.length))
+                || (outPalCap > 0 && (outPal == null || outPalCap > outPal.length))
+                || (outSecDesc5x != null && (outSecDesc5x == outWords || outSecDesc5x == outPal))
+                || (outWords != null && outWords == outPal)) {
+            return -1;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            MemorySegment descSeg = secCount == 0
+                    ? MemorySegment.NULL
+                    : segs.ints(CallSegments.SLOT_CHUNK_ORDER, outSecDesc5x, secCount * 5);
+            MemorySegment wordsSeg = outWordsCap == 0
+                    ? MemorySegment.NULL
+                    : segs.ints(CallSegments.SLOT_CHUNK_DST_WORDS, outWords, outWordsCap);
+            MemorySegment palSeg = outPalCap == 0
+                    ? MemorySegment.NULL
+                    : segs.ints(CallSegments.SLOT_CHUNK_IDS, outPal, outPalCap);
+            return (int) this.mhChunkReadData3dBatch.invokeExact(
+                    segs.bytes(CallSegments.SLOT_CHUNK_BYTES, src, srcOff, srcLen), srcLen,
+                    secCount,
+                    segs.shorts(CallSegments.SLOT_HM_SHORTS, outHeights256, 256),
+                    descSeg,
+                    wordsSeg, outWordsCap,
+                    palSeg, outPalCap);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    @Override
+    public int simWorldSyncChunkBatch(long world, int cx, int cz,
+                                      int secCount, int[] secDesc7x,
+                                      int[] allWords, int allWordsLen,
+                                      byte[] allPal, int allPalLen,
+                                      boolean finalize) {
+        if (world == 0L || secCount < 0 || secCount > 32 || allWordsLen < 0 || allPalLen < 0
+                || (secCount > 0 && (secDesc7x == null || secDesc7x.length < secCount * 7))
+                || (allWordsLen > 0 && (allWords == null || allWordsLen > allWords.length))
+                || (allPalLen > 0 && (allPal == null || allPalLen > allPal.length))
+                || (secDesc7x != null && secDesc7x == allWords)) {
+            return -1;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            MemorySegment descSeg = secCount == 0
+                    ? MemorySegment.NULL
+                    : segs.ints(CallSegments.SLOT_SYNC_DESC, secDesc7x, secCount * 7);
+            MemorySegment wordsSeg = allWordsLen == 0
+                    ? MemorySegment.NULL
+                    : segs.ints(CallSegments.SLOT_SYNC_WORDS, allWords, allWordsLen);
+            MemorySegment palSeg = allPalLen == 0
+                    ? MemorySegment.NULL
+                    : segs.bytes(CallSegments.SLOT_SYNC_CLASSES, allPal, 0, allPalLen);
+            return (int) this.mhWorldSyncChunkBatch.invokeExact(
+                    MemorySegment.ofAddress(world), cx, cz,
+                    secCount, descSeg,
+                    wordsSeg, allWordsLen,
+                    palSeg, allPalLen,
+                    finalize ? 1 : 0);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    @Override
+    public int netEncodeEntityMetadata(int count,
+                                       int[] keysTypes2x, long[] vals, int[] aux3x,
+                                       byte[] strBytes, int strBytesLen,
+                                       boolean extraTypeByte,
+                                       byte[] out, int outOff, int outCap) {
+        if (count < 0 || strBytesLen < 0 || out == null || outCap <= 0
+                || (count > 0 && (keysTypes2x == null || keysTypes2x.length < count * 2
+                        || vals == null || vals.length < count))
+                || (aux3x != null && count > 0 && (aux3x.length < count * 3 || aux3x == keysTypes2x))
+                || (strBytesLen > 0 && (strBytes == null || strBytesLen > strBytes.length || strBytes == out))) {
+            return -1;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            MemorySegment ktSeg = count == 0
+                    ? MemorySegment.NULL
+                    : segs.ints(CallSegments.SLOT_META_KT, keysTypes2x, count * 2);
+            MemorySegment valsSeg = count == 0
+                    ? MemorySegment.NULL
+                    : segs.longs(CallSegments.SLOT_META_VALS, vals, count);
+            MemorySegment auxSeg = (aux3x == null || count == 0)
+                    ? MemorySegment.NULL
+                    : segs.ints(CallSegments.SLOT_META_AUX, aux3x, count * 3);
+            MemorySegment strSeg = strBytesLen == 0
+                    ? MemorySegment.NULL
+                    : segs.bytes(CallSegments.SLOT_META_STR, strBytes, 0, strBytesLen);
+            return (int) this.mhNetEncodeEntityMetadata.invokeExact(
+                    count,
+                    ktSeg, valsSeg, auxSeg,
+                    strSeg, strBytesLen,
+                    extraTypeByte ? 1 : 0,
+                    segs.bytes(CallSegments.SLOT_CHUNK_OUT, out, outOff, outCap), outCap);
+        } catch (Throwable t) {
+            return -1;
         }
     }
 }

@@ -7,7 +7,7 @@ package cn.nukkit.utils.nativeaccel;
  */
 public abstract class NukkitNativeBackend {
 
-    public static final int EXPECTED_ABI_VERSION = 12;
+    public static final int EXPECTED_ABI_VERSION = 13;
 
     public static final long FEAT_ZLIB = 1L << 0;
     public static final long FEAT_CRYPTO = 1L << 1;
@@ -49,6 +49,8 @@ public abstract class NukkitNativeBackend {
     public static final int ZLIB_FMT_RAW = 0;
     public static final int ZLIB_FMT_ZLIB = 1;
     public static final int ZLIB_FMT_GZIP = 2;
+    public static final int ZLIB_FMT_SNAPPY = 3;
+    public static final int ZLIB_FMT_NONE = 0xFF;
 
     public static final int ZLIB_ERR_INVALID_ARG = -1;
     public static final int ZLIB_ERR_INSUFFICIENT_SPACE = -2;
@@ -227,6 +229,12 @@ public abstract class NukkitNativeBackend {
     public abstract int zlibCompressBound(int inLen, int format);
 
     public abstract int zlibCompress(
+            byte[] src, int srcOff, int srcLen,
+            byte[] dst, int dstOff, int dstCap,
+            int level, int format);
+
+    public abstract int zlibCompressPrefixed(
+            byte[] hdr, int hdrLen,
             byte[] src, int srcOff, int srcLen,
             byte[] dst, int dstOff, int dstCap,
             int level, int format);
@@ -518,4 +526,55 @@ public abstract class NukkitNativeBackend {
     public abstract long simMatchInventorySlots(
             long[] srcSlots64, int srcLen,
             long[] dstSlots64, int dstLen);
+
+    // ---------- ABI v13: Snappy, xxHash64, SubChunk HeightMap, Storage Words, Data3d, WorldMirror Batch, EntityMetadata ----------
+
+    public abstract int snappyUncompressedLen(byte[] src, int srcOff, int srcLen);
+
+    public abstract long hashXxh64(long seed, byte[] data, int off, int len);
+
+    public abstract int chunkProjectSubchunkHeightmap(
+            short[] heights256, int minBlockY, int subWorldY, byte[] outMap256);
+
+    public abstract int chunkWriteStorageWordsToAddress(
+            int headerByte,
+            int[] words, int wordsLen,
+            boolean writePalHeader, int palHeaderCount,
+            int[] palInts, int palIntsLen,
+            long dstAddr, int dstCap);
+
+    public abstract int chunkWriteStorageWordsToArray(
+            int headerByte,
+            int[] words, int wordsLen,
+            boolean writePalHeader, int palHeaderCount,
+            int[] palInts, int palIntsLen,
+            byte[] dst, int dstOff, int dstCap);
+
+    public abstract int chunkWriteData3dBatchToArray(
+            short[] heights256,
+            int secCount, int[] secDesc5x,
+            int[] allWords, int allWordsLen,
+            int[] allPal, int allPalLen,
+            byte[] dst, int dstOff, int dstCap);
+
+    public abstract int chunkReadData3dBatch(
+            byte[] src, int srcOff, int srcLen,
+            int secCount,
+            short[] outHeights256, int[] outSecDesc5x,
+            int[] outWords, int outWordsCap,
+            int[] outPal, int outPalCap);
+
+    public abstract int simWorldSyncChunkBatch(
+            long world, int cx, int cz,
+            int secCount, int[] secDesc7x,
+            int[] allWords, int allWordsLen,
+            byte[] allPal, int allPalLen,
+            boolean finalize);
+
+    public abstract int netEncodeEntityMetadata(
+            int count,
+            int[] keysTypes2x, long[] vals, int[] aux3x,
+            byte[] strBytes, int strBytesLen,
+            boolean extraTypeByte,
+            byte[] out, int outOff, int outCap);
 }

@@ -577,16 +577,25 @@ public class RakNetPlayerSession extends SimpleChannelInboundHandler<RakMessage>
             int level = Server.getInstance().networkCompressionLevel;
             NativeCipherPair pair = (this.encryptionCipher != null && NukkitNative.isZlibEnabled())
                     ? this.nativeCiphers : null;
-            if (pair != null && (provider == CompressionProvider.ZLIB || provider == CompressionProvider.ZLIB_RAW)) {
+            if (pair != null && (provider == CompressionProvider.ZLIB
+                    || provider == CompressionProvider.ZLIB_RAW
+                    || provider == CompressionProvider.SNAPPY
+                    || provider == CompressionProvider.NONE)) {
                 boolean ci = this.shouldUsePrefixedCompression();
                 int srcLen = batched.getCount();
                 if ((!ci || provider.supportsPrefix()) && srcLen > 0 && srcLen <= 256 * 1024) {
                     int fmt = provider == CompressionProvider.ZLIB_RAW
                             ? NukkitNativeBackend.ZLIB_FMT_RAW
-                            : NukkitNativeBackend.ZLIB_FMT_ZLIB;
+                            : provider == CompressionProvider.ZLIB
+                                    ? NukkitNativeBackend.ZLIB_FMT_ZLIB
+                                    : provider == CompressionProvider.SNAPPY
+                                            ? NukkitNativeBackend.ZLIB_FMT_SNAPPY
+                                            : NukkitNativeBackend.ZLIB_FMT_NONE;
                     int effectiveLevel = (provider == CompressionProvider.ZLIB_RAW
                             && srcLen < Server.getInstance().networkCompressionThreshold) ? 0 : level;
-                    int bound = pair.backend.zlibCompressBound(srcLen, fmt);
+                    int bound = fmt == NukkitNativeBackend.ZLIB_FMT_NONE
+                            ? srcLen
+                            : pair.backend.zlibCompressBound(srcLen, fmt);
                     if (bound > 0) {
                         int prefixByte = ci ? (provider.getPrefix() & 0xFF) : -1;
                         int headerBytes = 1 + (ci ? 1 : 0);
@@ -608,12 +617,12 @@ public class RakNetPlayerSession extends SimpleChannelInboundHandler<RakMessage>
                                                 batched.getBufferUnsafe(), 0, srcLen,
                                                 finalPayload.memoryAddress() + wIdx, outCap,
                                                 effectiveLevel, fmt, prefixByte, counter);
-                                        if (written > headerBytes + 8 && written <= outCap) {
+                                        if (written >= headerBytes + 8 && written <= outCap) {
                                             this.encryptCounter.set(counter + 1);
                                         }
                                     }
                                 }
-                                if (written > headerBytes + 8 && written <= outCap) {
+                                if (written >= headerBytes + 8 && written <= outCap) {
                                     finalPayload.writerIndex(wIdx + written);
                                     sent = true;
                                     this.channel.writeAndFlush(finalPayload);

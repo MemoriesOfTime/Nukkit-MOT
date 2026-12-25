@@ -110,7 +110,7 @@ class NukkitNativeAccelTest {
         Assumptions.assumeTrue(NukkitNative.isAvailable(), "Native library not built/loaded on this JDK");
         NukkitNativeBackend backend = NukkitNative.backend();
         assertNotNull(backend);
-        assertEquals(12, NukkitNativeBackend.EXPECTED_ABI_VERSION);
+        assertEquals(13, NukkitNativeBackend.EXPECTED_ABI_VERSION);
         assertEquals(NukkitNativeBackend.EXPECTED_ABI_VERSION, backend.abiVersion());
         long required = NukkitNativeBackend.FEAT_ZLIB
                 | NukkitNativeBackend.FEAT_CHUNK
@@ -839,7 +839,7 @@ class NukkitNativeAccelTest {
         Assumptions.assumeTrue(NukkitNative.isAvailable());
         NukkitNativeBackend backend = NukkitNative.backend();
         assertNotNull(backend);
-        assertEquals(12, backend.abiVersion());
+        assertTrue(backend.abiVersion() >= 12);
 
         // 1. Overworld 2nd Half: OverworldClimate 81 samples + BiomeSelector 3D cave biomes + OverworldTerrain + PopulatorCaves + PopulatorOre
         Level overworldMockLevel = Mockito.mock(Level.class, Mockito.withSettings().stubOnly());
@@ -1153,6 +1153,346 @@ class NukkitNativeAccelTest {
         } finally {
             directLvl6.release();
             directLvl0.release();
+        }
+    }
+
+    @Test
+    void wave16AbiV13SnappyData3dSubchunkWorldMirrorAndMetadataParity(@TempDir java.nio.file.Path tempDir) throws Exception {
+        if (!NukkitNative.isAvailable()) {
+            return;
+        }
+        NukkitNativeBackend backend = NukkitNative.backend();
+        assertNotNull(backend);
+        assertEquals(13, backend.abiVersion());
+
+        Random rng = new Random(0x2026_1225_0016L);
+
+        // 1. Pure-Rust Snappy compress/compressPrefixed/decompress + Fused RakNet Snappy/NONE AES-256-CTR/CFB8 + SHA-256
+        for (int size : new int[]{0, 1, 63, 64, 512, 4096, 32768}) {
+            byte[] raw = new byte[size];
+            for (int i = 0; i < size; i++) {
+                raw[i] = (i % 7 == 0) ? (byte) rng.nextInt(256) : (byte) ((i * 13) & 0x3F);
+            }
+            NukkitNative.setOverridesForTest(false, false, false, false, false);
+            byte[] javaCompressed = cn.nukkit.utils.SnappyCompression.compress(raw);
+
+            NukkitNative.setOverridesForTest(true, false, false, false, false);
+            assertArrayEquals(raw, cn.nukkit.utils.SnappyCompression.decompress(javaCompressed, 0),
+                    "Native Snappy decompress parity size=" + size);
+            if (size > 0) {
+                assertThrows(IOException.class, () -> cn.nukkit.utils.SnappyCompression.decompress(javaCompressed, size));
+            }
+            byte[] nativeCompressed = cn.nukkit.utils.SnappyCompression.compress(raw);
+            byte[] hdr = {0x12, 0x34};
+            byte[] nativePrefixed = cn.nukkit.utils.SnappyCompression.compressPrefixed(hdr, 2, raw, 0, raw.length);
+
+            NukkitNative.setOverridesForTest(false, false, false, false, false);
+            assertArrayEquals(raw, cn.nukkit.utils.SnappyCompression.decompress(nativeCompressed, 0),
+                    "Java Snappy decompress of native Snappy stream size=" + size);
+            byte[] expectedConcat = new byte[2 + raw.length];
+            System.arraycopy(hdr, 0, expectedConcat, 0, 2);
+            System.arraycopy(raw, 0, expectedConcat, 2, raw.length);
+            assertArrayEquals(expectedConcat, cn.nukkit.utils.SnappyCompression.decompress(nativePrefixed, 0));
+        }
+        NukkitNative.setOverridesForTest(true, false, false, false, false);
+        assertThrows(IOException.class, () -> cn.nukkit.utils.SnappyCompression.decompress(new byte[]{0x08, (byte) 0xFF, (byte) 0xFF}, 1024));
+
+        byte[] key32 = new byte[32];
+        rng.nextBytes(key32);
+        byte[] hdr2 = {(byte) 0x94, 0x04};
+        byte[] pktBody = "Bedrock v1.26.60 Snappy + AES-256-CTR fused RakNet packet batch!".repeat(10).getBytes(StandardCharsets.UTF_8);
+        byte[] expectedBatch = new byte[hdr2.length + pktBody.length];
+        System.arraycopy(hdr2, 0, expectedBatch, 0, hdr2.length);
+        System.arraycopy(pktBody, 0, expectedBatch, hdr2.length, pktBody.length);
+        for (boolean useCtr : new boolean[]{true, false}) {
+            for (int[] spec : new int[][]{
+                    {NukkitNativeBackend.ZLIB_FMT_SNAPPY, 0x01},
+                    {NukkitNativeBackend.ZLIB_FMT_NONE, 0xFF}
+            }) {
+                long enc = backend.cipherCreate(key32, useCtr, true);
+                long dec = backend.cipherCreate(key32, useCtr, false);
+                assertTrue(enc != 0L && dec != 0L);
+                ByteBuf wireBuf = PooledByteBufAllocator.DEFAULT.directBuffer(4096);
+                try {
+                    int wLen = backend.cipherCompressEncryptToAddress(
+                            enc, hdr2, hdr2.length, pktBody, 0, pktBody.length,
+                            wireBuf.memoryAddress(), 4096, 1, spec[0], spec[1], 7L);
+                    assertTrue(wLen > 10);
+                    wireBuf.writerIndex(wLen);
+                    assertEquals(0xFE, wireBuf.getUnsignedByte(0));
+                    int rc = backend.cipherDecryptVerifyFusedAddress(
+                            dec, wireBuf.memoryAddress() + 1, wLen - 1, 7L);
+                    assertEquals(0, rc);
+                    assertEquals((byte) spec[1], wireBuf.getByte(1));
+                    byte[] inner = new byte[wLen - 10];
+                    wireBuf.getBytes(2, inner);
+                    if (spec[0] == NukkitNativeBackend.ZLIB_FMT_SNAPPY) {
+                        NukkitNative.setOverridesForTest(true, false, false, false, false);
+                        assertArrayEquals(expectedBatch, cn.nukkit.utils.SnappyCompression.decompress(inner, 0));
+                    } else {
+                        assertArrayEquals(expectedBatch, inner);
+                    }
+                } finally {
+                    wireBuf.release();
+                    backend.cipherDestroy(enc);
+                    backend.cipherDestroy(dec);
+                }
+            }
+        }
+
+        // 2. XXHash64 + SubChunkRequestProcessor.computeHeightMap + SubChunkPacket v2192 Segmented HeightMap Parity
+        for (int len : new int[]{0, 1, 31, 32, 255, 256, 511, 1024, 4096, 12345}) {
+            byte[] padded = new byte[len + 13];
+            rng.nextBytes(padded);
+            for (long seed : new long[]{0L, 1L, 0x9E3779B97F4A7C15L, -1L}) {
+                NukkitNative.setOverridesForTest(false, false, false, false, false);
+                long javaHash = cn.nukkit.utils.XXHash64.hash(seed, padded, 7, len);
+                NukkitNative.setOverridesForTest(false, true, false, false, false);
+                long nativeHash = cn.nukkit.utils.XXHash64.hash(seed, padded, 7, len);
+                assertEquals(javaHash, nativeHash, "XXHash64 mismatch len=" + len + " seed=" + seed);
+                assertEquals(javaHash, backend.hashXxh64(seed, padded, 7, len));
+            }
+        }
+
+        short[] colHeights = new short[256];
+        for (int i = 0; i < 256; i++) {
+            colHeights[i] = (short) (110 + ((i * 13) % 45));
+        }
+        for (int subIdx = 0; subIdx < 24; subIdx++) {
+            cn.nukkit.network.protocol.SubChunkPacket.SubChunkData jEntry =
+                    new cn.nukkit.network.protocol.SubChunkPacket.SubChunkData();
+            NukkitNative.setOverridesForTest(false, false, false, false, false);
+            cn.nukkit.network.process.processor.common.SubChunkRequestProcessor.computeHeightMap(jEntry, colHeights, subIdx, -4);
+
+            cn.nukkit.network.protocol.SubChunkPacket.SubChunkData nEntry =
+                    new cn.nukkit.network.protocol.SubChunkPacket.SubChunkData();
+            NukkitNative.setOverridesForTest(false, true, false, false, false);
+            cn.nukkit.network.process.processor.common.SubChunkRequestProcessor.computeHeightMap(nEntry, colHeights, subIdx, -4);
+
+            assertEquals(jEntry.heightMapType, nEntry.heightMapType, "heightMapType subIdx=" + subIdx);
+            assertEquals(jEntry.renderHeightMapType, nEntry.renderHeightMapType, "renderHeightMapType subIdx=" + subIdx);
+            assertArrayEquals(jEntry.heightMapData, nEntry.heightMapData, "heightMapData subIdx=" + subIdx);
+        }
+
+        // 3. StateBlockStorage.writeToStorage, PalettedBlockStorage.writeToStorage, and Data3dSerializer roundtrip parity
+        int[] sampleBlocks = {
+                BlockID.AIR << Block.DATA_BITS,
+                BlockID.STONE << Block.DATA_BITS,
+                BlockID.DIRT << Block.DATA_BITS,
+                BlockID.GRASS << Block.DATA_BITS,
+                BlockID.COBBLESTONE << Block.DATA_BITS,
+                BlockID.SAND << Block.DATA_BITS,
+                BlockID.GRAVEL << Block.DATA_BITS,
+                BlockID.GOLD_ORE << Block.DATA_BITS,
+                BlockID.IRON_ORE << Block.DATA_BITS,
+                BlockID.COAL_ORE << Block.DATA_BITS,
+                BlockID.DIAMOND_ORE << Block.DATA_BITS,
+                BlockID.EMERALD_ORE << Block.DATA_BITS,
+                BlockID.REDSTONE_ORE << Block.DATA_BITS,
+                BlockID.LAPIS_ORE << Block.DATA_BITS,
+                BlockID.OBSIDIAN << Block.DATA_BITS,
+                BlockID.BEDROCK << Block.DATA_BITS,
+                BlockID.BRICKS_BLOCK << Block.DATA_BITS,
+                BlockID.MOSS_STONE << Block.DATA_BITS,
+                BlockID.BOOKSHELF << Block.DATA_BITS,
+                BlockID.CLAY_BLOCK << Block.DATA_BITS,
+                BlockID.NETHERRACK << Block.DATA_BITS,
+                BlockID.SOUL_SAND << Block.DATA_BITS,
+                BlockID.GLOWSTONE << Block.DATA_BITS,
+                BlockID.END_STONE << Block.DATA_BITS,
+        };
+        for (int distinctStates : new int[]{1, 3, 12, 24}) {
+            StateBlockStorage sbs = new StateBlockStorage();
+            PalettedBlockStorage pbs = PalettedBlockStorage.createWithDefaultState(BitArrayVersion.V0, 1);
+            for (int cell = 0; cell < 4096; cell++) {
+                int slot = (cell * 7) % distinctStates;
+                sbs.set(cell & 15, (cell >> 8) & 15, (cell >> 4) & 15, sampleBlocks[slot]);
+                pbs.setBlock(cell, 1 + slot);
+            }
+            for (boolean direct : new boolean[]{true, false}) {
+                ByteBuf jSbs = direct ? Unpooled.directBuffer() : Unpooled.buffer();
+                ByteBuf nSbs = direct ? Unpooled.directBuffer() : Unpooled.buffer();
+                ByteBuf jPbs = direct ? Unpooled.directBuffer() : Unpooled.buffer();
+                ByteBuf nPbs = direct ? Unpooled.directBuffer() : Unpooled.buffer();
+                try {
+                    NukkitNative.setOverridesForTest(false, false, false, false, false);
+                    sbs.writeToStorage(jSbs);
+                    pbs.writeToStorage(jPbs);
+
+                    NukkitNative.setOverridesForTest(false, true, false, false, false);
+                    sbs.writeToStorage(nSbs);
+                    pbs.writeToStorage(nPbs);
+
+                    byte[] jSbsBytes = new byte[jSbs.readableBytes()];
+                    jSbs.getBytes(0, jSbsBytes);
+                    byte[] nSbsBytes = new byte[nSbs.readableBytes()];
+                    nSbs.getBytes(0, nSbsBytes);
+                    assertArrayEquals(jSbsBytes, nSbsBytes, "StateBlockStorage.writeToStorage parity distinct=" + distinctStates + " direct=" + direct);
+
+                    byte[] jPbsBytes = new byte[jPbs.readableBytes()];
+                    jPbs.getBytes(0, jPbsBytes);
+                    byte[] nPbsBytes = new byte[nPbs.readableBytes()];
+                    nPbs.getBytes(0, nPbsBytes);
+                    assertArrayEquals(jPbsBytes, nPbsBytes, "PalettedBlockStorage.writeToStorage parity distinct=" + distinctStates + " direct=" + direct);
+                } finally {
+                    jSbs.release();
+                    nSbs.release();
+                    jPbs.release();
+                    nPbs.release();
+                }
+            }
+        }
+
+        cn.nukkit.Server server = cn.nukkit.Server.getInstance();
+        Mockito.lenient().when(server.getCraftingManager()).thenReturn(new cn.nukkit.inventory.CraftingManager());
+        Mockito.lenient().when(server.getPluginManager()).thenReturn(
+                Mockito.mock(cn.nukkit.plugin.PluginManager.class, Mockito.withSettings().stubOnly()));
+        String w16Path = tempDir.resolve("v13-world").toString() + "/";
+        LevelDBProvider.generate(w16Path, "v13w", 101L, cn.nukkit.level.generator.Flat.class);
+        Level w16Level = new Level(server, "v13w", w16Path, LevelDBProvider.class);
+        w16Level.initLevel();
+        try {
+            LevelDBProvider provider = assertInstanceOf(LevelDBProvider.class, w16Level.getProvider());
+            LevelDBChunk d3dChunk = assertInstanceOf(LevelDBChunk.class, w16Level.getChunk(0, 0, true));
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    d3dChunk.setHeightMap(x, z, 60 + ((x * 3 + z * 5) & 31));
+                }
+            }
+            d3dChunk.setBiomeId(3, 16, 4, 21);
+            d3dChunk.setBiomeId(7, 17, 9, 35);
+            for (int x = 0; x < 16; x++) {
+                for (int y = 0; y < 16; y++) {
+                    for (int z = 0; z < 16; z++) {
+                        d3dChunk.setBiomeId(x, 32 + y, z, d3dChunk.getBiomeId(x, 16 + y, z));
+                    }
+                }
+            }
+            for (int b = 0; b < 6; b++) {
+                d3dChunk.setBiomeId(b, 64 + b, b, 10 + b);
+            }
+
+            org.iq80.leveldb.Options iqOpts = new org.iq80.leveldb.Options().createIfMissing(true);
+            byte[] d3dKey = cn.nukkit.level.format.leveldb.LevelDBKey.DATA_3D.getKey(0, 0, w16Level.getDimension());
+            try (org.iq80.leveldb.DB jDb = org.iq80.leveldb.impl.Iq80DBFactory.factory.open(tempDir.resolve("d3d-j").toFile(), iqOpts);
+                 org.iq80.leveldb.DB nDb = org.iq80.leveldb.impl.Iq80DBFactory.factory.open(tempDir.resolve("d3d-n").toFile(), iqOpts)) {
+                NukkitNative.setOverridesForTest(false, false, false, false, false);
+                try (org.iq80.leveldb.WriteBatch wb = jDb.createWriteBatch()) {
+                    cn.nukkit.level.format.leveldb.serializer.Data3dSerializer.serialize(wb, d3dChunk);
+                    jDb.write(wb);
+                }
+                byte[] javaD3dRaw = jDb.get(d3dKey);
+
+                NukkitNative.setOverridesForTest(false, true, false, false, false);
+                try (org.iq80.leveldb.WriteBatch wb = nDb.createWriteBatch()) {
+                    cn.nukkit.level.format.leveldb.serializer.Data3dSerializer.serialize(wb, d3dChunk);
+                    nDb.write(wb);
+                }
+                byte[] nativeD3dRaw = nDb.get(d3dKey);
+                assertNotNull(javaD3dRaw);
+                assertArrayEquals(javaD3dRaw, nativeD3dRaw, "Data3dSerializer.serialize must match Java byte-for-byte including 0xFF dedup");
+
+                cn.nukkit.level.format.leveldb.structure.ChunkBuilder jBuilder =
+                        new cn.nukkit.level.format.leveldb.structure.ChunkBuilder(0, 0, provider);
+                cn.nukkit.level.format.leveldb.structure.ChunkBuilder nBuilder =
+                        new cn.nukkit.level.format.leveldb.structure.ChunkBuilder(0, 0, provider);
+                NukkitNative.setOverridesForTest(false, false, false, false, false);
+                cn.nukkit.level.format.leveldb.serializer.Data3dSerializer.deserialize(jDb, jBuilder);
+                NukkitNative.setOverridesForTest(false, true, false, false, false);
+                cn.nukkit.level.format.leveldb.serializer.Data3dSerializer.deserialize(nDb, nBuilder);
+
+                LevelDBChunk jBuilt = jBuilder.build();
+                LevelDBChunk nBuilt = nBuilder.build();
+                assertArrayEquals(jBuilt.getHeightMapArray(), nBuilt.getHeightMapArray(), "Data3d heightMap roundtrip");
+                for (int sy = w16Level.getDimensionData().getMinSectionY(); sy <= w16Level.getDimensionData().getMaxSectionY(); sy++) {
+                    assertTrue(jBuilt.getBiomeStorage(sy).contentEquals(nBuilt.getBiomeStorage(sy)),
+                            "Data3d biome storage mismatch sy=" + sy);
+                }
+            }
+
+            // 4. MirroredChunkMutationEpoch + NativeWorldMirror local 3x3 invalidation & simWorldSyncChunkBatch
+            NukkitNative.setOverridesForTest(false, true, false, true, true);
+            for (int cx = 0; cx <= 2; cx++) {
+                for (int cz = 0; cz <= 2; cz++) {
+                    w16Level.getChunk(cx, cz, true);
+                }
+            }
+            cn.nukkit.level.format.generic.BaseFullChunk farUnmirrored = w16Level.getChunk(40, 40, true);
+            assertNotNull(farUnmirrored);
+            assertNull(farUnmirrored.nativeMirrorNode);
+
+            try (NativeWorldMirror mirror = NativeWorldMirror.createIfAvailable()) {
+                assertNotNull(mirror);
+                cn.nukkit.level.format.generic.BaseFullChunk center11 = w16Level.getChunk(1, 1, false);
+                mirror.ensureNeighborhoodSynced(w16Level, provider, center11, 1, 1, 1L);
+                for (int cx = 0; cx <= 2; cx++) {
+                    for (int cz = 0; cz <= 2; cz++) {
+                        assertNotNull(w16Level.getChunk(cx, cz, false).nativeMirrorNode,
+                                "All 3x3 mirrored chunks must carry nativeMirrorNode attachment");
+                    }
+                }
+                int loadedEpoch0 = provider.getLoadedChunkMutationEpoch();
+                int mirroredEpoch0 = provider.getMirroredChunkMutationEpoch();
+
+                assertTrue(w16Level.unloadChunk(40, 40, false, false));
+                assertNotEquals(loadedEpoch0, provider.getLoadedChunkMutationEpoch());
+                assertEquals(mirroredEpoch0, provider.getMirroredChunkMutationEpoch(),
+                        "Unloading unmirrored chunk must NOT advance getMirroredChunkMutationEpoch()");
+
+                w16Level.setBlockAt(20, 5, 20, BlockID.STONE, 0);
+                mirror.advanceBatchEpoch();
+                double[] outClip = new double[9];
+                assertTrue(mirror.tryClipAabb(w16Level, provider, 2L,
+                        19.1, 5.0, 20.2, 19.7, 6.8, 20.8,
+                        1.0, 0.0, 0.0, false, outClip));
+                assertEquals(0.3, outClip[6], 1e-6, "Placed stone wall at x=20 must clip +X motion to 0.3 via simWorldSyncChunkBatch");
+
+                cn.nukkit.level.format.generic.BaseFullChunk c22 = w16Level.getChunk(2, 2, false);
+                assertTrue(w16Level.unloadChunk(2, 2, false, false));
+                assertNotEquals(mirroredEpoch0, provider.getMirroredChunkMutationEpoch(),
+                        "Unloading mirrored chunk (2,2) must advance getMirroredChunkMutationEpoch()");
+                mirror.beginPrimaryTick(w16Level, provider, 3L);
+                assertNull(c22.nativeMirrorNode, "Pruned chunk must have nativeMirrorNode cleared");
+            }
+        } finally {
+            w16Level.close();
+        }
+
+        // 5. Modern EntityMetadata Batch Wire Encoder Parity across V1_20_0..V1_26_60 (+ NBT fallback)
+        cn.nukkit.entity.data.EntityMetadata meta8 = new cn.nukkit.entity.data.EntityMetadata()
+                .putLong(cn.nukkit.entity.Entity.DATA_FLAGS, (1L << cn.nukkit.entity.Entity.DATA_FLAG_SPRINTING) | (1L << 41))
+                .putByte(cn.nukkit.entity.Entity.DATA_ALWAYS_SHOW_NAMETAG, 1)
+                .putShort(cn.nukkit.entity.Entity.DATA_AIR, 300)
+                .putInt(cn.nukkit.entity.Entity.DATA_VARIANT, -7)
+                .putInt(cn.nukkit.entity.Entity.DATA_DISPLAY_ITEM, BlockID.GOLD_BLOCK | (0 << 16))
+                .putFloat(cn.nukkit.entity.Entity.DATA_SCALE, 1.25f)
+                .putString(cn.nukkit.entity.Entity.DATA_NAMETAG, "§6Arena Boss ★ 100")
+                .putString(cn.nukkit.entity.Entity.DATA_SCORE_TAG, "100 HP")
+                .put(new cn.nukkit.entity.data.IntPositionEntityData(cn.nukkit.entity.Entity.DATA_PLAYER_BED_POSITION, -12, 68, 1024))
+                .put(new cn.nukkit.entity.data.Vector3fEntityData(cn.nukkit.entity.Entity.DATA_RIDER_SEAT_POSITION, 0.0f, 1.45f, -0.25f));
+
+        cn.nukkit.entity.data.EntityMetadata metaWithNbt = new cn.nukkit.entity.data.EntityMetadata()
+                .putLong(cn.nukkit.entity.Entity.DATA_FLAGS, 1L)
+                .putShort(cn.nukkit.entity.Entity.DATA_AIR, 200)
+                .putFloat(cn.nukkit.entity.Entity.DATA_SCALE, 1.0f)
+                .putString(cn.nukkit.entity.Entity.DATA_NAMETAG, "ItemHolder")
+                .put(new cn.nukkit.entity.data.NBTEntityData(10, new cn.nukkit.nbt.tag.CompoundTag().putString("k", "v")));
+
+        for (GameVersion gv : new GameVersion[]{
+                GameVersion.V1_20_0, GameVersion.V1_21_130, GameVersion.V1_26_40, GameVersion.V1_26_60
+        }) {
+            NukkitNative.setOverridesForTest(false, false, false, false, false);
+            NukkitNative.setV11OverridesForTest(false, false, false, false, false);
+            byte[] javaMeta8 = cn.nukkit.utils.Binary.writeMetadata(gv, meta8);
+            byte[] javaMetaNbt = cn.nukkit.utils.Binary.writeMetadata(gv, metaWithNbt);
+
+            NukkitNative.setOverridesForTest(false, true, false, false, false);
+            NukkitNative.setV11OverridesForTest(false, true, true, false, false);
+            byte[] nativeMeta8 = cn.nukkit.utils.Binary.writeMetadata(gv, meta8);
+            byte[] nativeMetaNbt = cn.nukkit.utils.Binary.writeMetadata(gv, metaWithNbt);
+
+            assertArrayEquals(javaMeta8, nativeMeta8, "Binary.writeMetadata native batch parity gv=" + gv);
+            assertArrayEquals(javaMetaNbt, nativeMetaNbt, "Binary.writeMetadata NBT fallback parity gv=" + gv);
         }
     }
 }

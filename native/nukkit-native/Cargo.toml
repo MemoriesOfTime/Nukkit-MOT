@@ -11,6 +11,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 libdeflater = "1.22"
+snap = "1.1"
 aes = "0.8"
 ctr = "0.9"
 cipher = "0.4"

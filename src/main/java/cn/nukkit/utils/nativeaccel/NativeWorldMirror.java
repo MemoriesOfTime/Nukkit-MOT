@@ -46,6 +46,85 @@ public final class NativeWorldMirror implements AutoCloseable {
         byte classify(BlockStateSnapshot snapshot);
     }
 
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public static final class BatchSyncScratch {
+        private static final int MAX_RETAINED_WORDS = 16 * 1024;
+        private static final int MAX_RETAINED_PAL = 2048;
+        private static final int MAX_RETAINED_SNAPS = 256;
+
+        public final int[] secDesc = new int[32 * 7];
+        public int[] allWords = new int[4096];
+        public byte[] allPal = new byte[256];
+        private BlockStateSnapshot[] snapScratch = new BlockStateSnapshot[64];
+        public int secCount;
+        public int wordsPos;
+        public int palPos;
+
+        void reset() {
+            this.secCount = 0;
+            this.wordsPos = 0;
+            this.palPos = 0;
+        }
+
+        public void ensureWordsCapacity(int needed) {
+            if (needed > this.allWords.length) {
+                this.allWords = Arrays.copyOf(this.allWords, Math.max(needed, this.allWords.length << 1));
+            }
+        }
+
+        public void ensurePalCapacity(int needed) {
+            if (needed > this.allPal.length) {
+                this.allPal = Arrays.copyOf(this.allPal, Math.max(needed, this.allPal.length << 1));
+            }
+        }
+
+        public BlockStateSnapshot[] ensureSnapScratch(int needed) {
+            if (needed > this.snapScratch.length) {
+                this.snapScratch = new BlockStateSnapshot[Math.max(needed, this.snapScratch.length << 1)];
+            }
+            return this.snapScratch;
+        }
+
+        public void appendSingleton(int sy, byte cellClass) {
+            int base = this.secCount * 7;
+            this.secDesc[base] = sy;
+            this.secDesc[base + 1] = 0;
+            this.secDesc[base + 2] = 0;
+            this.secDesc[base + 3] = 0;
+            this.secDesc[base + 4] = cellClass & 0xFF;
+            this.secDesc[base + 5] = 0;
+            this.secDesc[base + 6] = 0;
+            this.secCount++;
+        }
+
+        public void commitPacked(int sy, int mode, int wOff, int wLen, int bits, int pOff, int pLen) {
+            int base = this.secCount * 7;
+            this.secDesc[base] = sy;
+            this.secDesc[base + 1] = mode;
+            this.secDesc[base + 2] = wOff;
+            this.secDesc[base + 3] = wLen;
+            this.secDesc[base + 4] = bits;
+            this.secDesc[base + 5] = pOff;
+            this.secDesc[base + 6] = pLen;
+            this.wordsPos = wOff + wLen;
+            this.palPos = pOff + pLen;
+            this.secCount++;
+        }
+
+        void trimAfterUse() {
+            Arrays.fill(this.snapScratch, null);
+            if (this.allWords.length > MAX_RETAINED_WORDS) {
+                this.allWords = new int[4096];
+            }
+            if (this.allPal.length > MAX_RETAINED_PAL) {
+                this.allPal = new byte[256];
+            }
+            if (this.snapScratch.length > MAX_RETAINED_SNAPS) {
+                this.snapScratch = new BlockStateSnapshot[64];
+            }
+        }
+    }
+
     private static final class NativeHandleState implements Runnable {
         final NukkitNativeBackend backend;
         final AtomicLong handle;
@@ -384,6 +463,7 @@ public final class NativeWorldMirror implements AutoCloseable {
     private final ReentrantReadWriteLock rwLock = new ReentrantReadWriteLock();
     private final Long2ObjectOpenHashMap<SyncedChunk> syncedChunks = new Long2ObjectOpenHashMap<>(64);
     private final LongArrayList pruneScratch = new LongArrayList(16);
+    private final BatchSyncScratch batchSyncScratch = new BatchSyncScratch();
     private byte[] paletteScratch = new byte[64];
     private int lastProviderEpoch = Integer.MIN_VALUE;
     /** False when the provider cannot vouch for loaded-chunk identity (epoch 0): every check revalidates. */
@@ -440,14 +520,26 @@ public final class NativeWorldMirror implements AutoCloseable {
      * An unchanged non-zero epoch guarantees every mirrored {@code chunkRef} is still the loaded chunk,
      * so steady-state checks need only one volatile revision read per chunk (no map or level lookups).
      */
+    private void invalidateLocalNeighborhood(int cx, int cz) {
+        this.lastSyncedChunk = null;
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                SyncedChunk nb = this.syncedChunks.get(Level.chunkHash(cx + dx, cz + dz));
+                if (nb != null) {
+                    nb.neighGen = -1;
+                    nb.validatedEpoch = Long.MIN_VALUE;
+                }
+            }
+        }
+    }
+
     private void pruneIfEpochChanged(Level level, LevelDBProvider provider) {
-        int curEpoch = provider.getLoadedChunkMutationEpoch();
+        int curEpoch = provider.getMirroredChunkMutationEpoch();
         if (curEpoch != 0 && curEpoch == this.lastProviderEpoch) {
             return;
         }
         this.lastProviderEpoch = curEpoch;
         this.epochTrusted = curEpoch != 0;
-        this.pruneGen++;
         this.lastSyncedChunk = null;
         if (this.syncedChunks.isEmpty()) {
             return;
@@ -462,17 +554,26 @@ public final class NativeWorldMirror implements AutoCloseable {
         if (this.pruneScratch.isEmpty()) {
             return;
         }
+        int pruneCount = this.pruneScratch.size();
         this.rwLock.writeLock().lock();
         try {
             long h = this.handleState.handle.get();
-            if (h == 0L) {
-                return;
-            }
-            for (int i = 0, n = this.pruneScratch.size(); i < n; i++) {
+            for (int i = 0; i < pruneCount; i++) {
                 SyncedChunk removed = this.syncedChunks.remove(this.pruneScratch.getLong(i));
                 if (removed != null) {
-                    this.backend.simWorldRemoveChunk(h, removed.cx, removed.cz, removed.minSy, removed.maxSy);
+                    if (removed.chunkRef.nativeMirrorNode == removed) {
+                        removed.chunkRef.nativeMirrorNode = null;
+                    }
+                    if (h != 0L) {
+                        this.backend.simWorldRemoveChunk(h, removed.cx, removed.cz, removed.minSy, removed.maxSy);
+                    }
+                    if (pruneCount <= 8) {
+                        invalidateLocalNeighborhood(removed.cx, removed.cz);
+                    }
                 }
+            }
+            if (pruneCount > 8) {
+                this.pruneGen++;
             }
         } finally {
             this.rwLock.writeLock().unlock();
@@ -486,7 +587,7 @@ public final class NativeWorldMirror implements AutoCloseable {
      */
     public void ensureNeighborhoodSynced(Level level, LevelDBProvider provider, BaseFullChunk center,
                                          int cx, int cz, long currentTick) {
-        int curEpoch = provider.getLoadedChunkMutationEpoch();
+        int curEpoch = provider.getMirroredChunkMutationEpoch();
         if (curEpoch != 0 && curEpoch == this.lastProviderEpoch && this.epochTrusted) {
             long epoch = this.batchEpoch;
             if (center == this.lastSyncedChunk && this.lastSyncedBatchEpoch == epoch
@@ -622,12 +723,15 @@ public final class NativeWorldMirror implements AutoCloseable {
     private void removeSyncedChunkLocked(int cx, int cz, long key, SyncedChunk existing) {
         this.rwLock.writeLock().lock();
         try {
+            if (existing.chunkRef.nativeMirrorNode == existing) {
+                existing.chunkRef.nativeMirrorNode = null;
+            }
             long h = this.handleState.handle.get();
             if (h != 0L) {
                 this.backend.simWorldRemoveChunk(h, cx, cz, existing.minSy, existing.maxSy);
             }
             this.syncedChunks.remove(key);
-            this.pruneGen++;
+            invalidateLocalNeighborhood(cx, cz);
         } finally {
             this.rwLock.writeLock().unlock();
         }
@@ -697,15 +801,102 @@ public final class NativeWorldMirror implements AutoCloseable {
             boolean changed = false;
             if (sc == null || sc.chunkRef != chunk || sc.minSy != minSy || sc.maxSy != maxSy) {
                 if (sc != null) {
+                    if (sc.chunkRef.nativeMirrorNode == sc) {
+                        sc.chunkRef.nativeMirrorNode = null;
+                    }
                     this.backend.simWorldRemoveChunk(h, sc.cx, sc.cz, sc.minSy, sc.maxSy);
-                    this.pruneGen++;
+                    invalidateLocalNeighborhood(sc.cx, sc.cz);
                 }
                 sc = new SyncedChunk(this, key, chunk.getX(), chunk.getZ(), minSy, maxSy, chunk);
+                chunk.nativeMirrorNode = sc;
                 this.syncedChunks.put(key, sc);
                 changed = true;
+            } else if (chunk.nativeMirrorNode != sc) {
+                chunk.nativeMirrorNode = sc;
             }
             int cx = sc.cx;
             int cz = sc.cz;
+            int secSpan = maxSy - minSy + 1;
+            if (secSpan > 0 && secSpan <= 32) {
+                BatchSyncScratch bsc = this.batchSyncScratch;
+                bsc.reset();
+                try {
+                    for (int sy = minSy; sy <= maxSy; sy++) {
+                        int idx = sy - minSy;
+                        ChunkSection section = chunk.getSection(sy);
+                        if (section == null || section.getClass() == EmptyChunkSection.class) {
+                            if (sc.sectionVersions[idx] != VER_EMPTY_SECTION || sc.sectionStorages[idx] != null) {
+                                bsc.appendSingleton(sy, NukkitNativeBackend.CELL_AIR);
+                                sc.sectionVersions[idx] = VER_EMPTY_SECTION;
+                                sc.sectionStorages[idx] = null;
+                                changed = true;
+                            }
+                            continue;
+                        }
+                        if (section.getClass() != LevelDBChunkSection.class) {
+                            if (sc.sectionVersions[idx] != VER_SPECIAL_SECTION || sc.sectionStorages[idx] != null) {
+                                bsc.appendSingleton(sy, NukkitNativeBackend.CELL_SPECIAL_FALLBACK);
+                                sc.sectionVersions[idx] = VER_SPECIAL_SECTION;
+                                sc.sectionStorages[idx] = null;
+                                changed = true;
+                            }
+                            continue;
+                        }
+                        LevelDBChunkSection ldbSec = (LevelDBChunkSection) section;
+                        if (ldbSec.hasNonEmptyLayer1()) {
+                            if (sc.sectionVersions[idx] != VER_SPECIAL_SECTION || sc.sectionStorages[idx] != null) {
+                                bsc.appendSingleton(sy, NukkitNativeBackend.CELL_SPECIAL_FALLBACK);
+                                sc.sectionVersions[idx] = VER_SPECIAL_SECTION;
+                                sc.sectionStorages[idx] = null;
+                                changed = true;
+                            }
+                            continue;
+                        }
+                        StateBlockStorage storage = ldbSec.layer0StorageOrNull();
+                        if (storage == null) {
+                            if (sc.sectionVersions[idx] != VER_EMPTY_SECTION || sc.sectionStorages[idx] != null) {
+                                bsc.appendSingleton(sy, NukkitNativeBackend.CELL_AIR);
+                                sc.sectionVersions[idx] = VER_EMPTY_SECTION;
+                                sc.sectionStorages[idx] = null;
+                                changed = true;
+                            }
+                            continue;
+                        }
+                        int curVer = storage.getVersion();
+                        if (sc.sectionStorages[idx] == storage && curVer == sc.sectionVersions[idx]) {
+                            continue;
+                        }
+                        changed = true;
+                        int stagedVer = storage.stageForNativeChunkBatch(bsc, sy, NativeWorldMirror::classifySnapshot);
+                        if (stagedVer == Integer.MIN_VALUE) {
+                            bsc.appendSingleton(sy, NukkitNativeBackend.CELL_SPECIAL_FALLBACK);
+                            sc.sectionVersions[idx] = VER_SPECIAL_SECTION;
+                            sc.sectionStorages[idx] = null;
+                        } else {
+                            sc.sectionVersions[idx] = stagedVer;
+                            sc.sectionStorages[idx] = storage;
+                        }
+                    }
+                    if (bsc.secCount > 0 || changed) {
+                        int rc = this.backend.simWorldSyncChunkBatch(
+                                h, cx, cz, bsc.secCount, bsc.secDesc,
+                                bsc.allWords, bsc.wordsPos,
+                                bsc.allPal, bsc.palPos,
+                                changed);
+                        if (rc == 0) {
+                            sc.lastMutationRevision = rev;
+                            return;
+                        }
+                        Arrays.fill(sc.sectionVersions, VER_UNSYNCED);
+                        Arrays.fill(sc.sectionStorages, null);
+                    } else {
+                        sc.lastMutationRevision = rev;
+                        return;
+                    }
+                } finally {
+                    bsc.trimAfterUse();
+                }
+            }
             for (int sy = minSy; sy <= maxSy; sy++) {
                 int idx = sy - minSy;
                 ChunkSection section = chunk.getSection(sy);
@@ -921,7 +1112,7 @@ public final class NativeWorldMirror implements AutoCloseable {
             if (h == 0L) {
                 return -1;
             }
-            if (this.epochTrusted && provider.getLoadedChunkMutationEpoch() != this.lastProviderEpoch) {
+            if (this.epochTrusted && provider.getMirroredChunkMutationEpoch() != this.lastProviderEpoch) {
                 return -1;
             }
             for (int cx = cx0; cx <= cx1; cx++) {
@@ -992,6 +1183,11 @@ public final class NativeWorldMirror implements AutoCloseable {
     public void close() {
         this.rwLock.writeLock().lock();
         try {
+            for (SyncedChunk sc : this.syncedChunks.values()) {
+                if (sc.chunkRef.nativeMirrorNode == sc) {
+                    sc.chunkRef.nativeMirrorNode = null;
+                }
+            }
             this.syncedChunks.clear();
             this.pruneGen++;
             this.lastSyncedChunk = null;

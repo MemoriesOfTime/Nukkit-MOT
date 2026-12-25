@@ -159,9 +159,17 @@ public class SubChunkPacket extends DataPacket {
             this.put(heightMapData);
             return;
         }
+        if (heightMapData != null && heightMapData.length >= HEIGHT_MAP_LENGTH) {
+            for (int offset = 0; offset < HEIGHT_MAP_LENGTH; offset += 16) {
+                this.putUnsignedVarInt(16);
+                this.put(heightMapData, offset, 16);
+            }
+            return;
+        }
+        byte[] safe = heightMapData != null ? heightMapData : NO_DATA;
         for (int offset = 0; offset < HEIGHT_MAP_LENGTH; offset += 16) {
             this.putUnsignedVarInt(16);
-            this.put(Arrays.copyOfRange(heightMapData, offset, offset + 16));
+            this.put(Arrays.copyOfRange(safe, offset, offset + 16));
         }
     }
 

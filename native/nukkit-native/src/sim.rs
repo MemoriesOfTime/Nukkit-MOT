@@ -546,6 +546,41 @@ impl WorldMirror {
         }
     }
 
+    fn get_or_create_column(&mut self, cx: i32, cz: i32, initial_sy: i32) -> &mut ChunkColumn {
+        if (self.len + self.tombstones + 1) * 10 >= self.slots.len() * 7 {
+            self.rehash(self.slots.len() * 2);
+        }
+        let key = pack_chunk_key(cx, cz);
+        let mut idx = hash_u64(key) & self.mask;
+        let mut first_tomb: Option<usize> = None;
+        let found_idx = loop {
+            let slot = &self.slots[idx];
+            if slot.occupied {
+                if slot.key == key {
+                    break idx;
+                }
+            } else if slot.tombstone {
+                if first_tomb.is_none() {
+                    first_tomb = Some(idx);
+                }
+            } else {
+                let dst = first_tomb.unwrap_or(idx);
+                if first_tomb.is_some() {
+                    self.tombstones -= 1;
+                }
+                let s = &mut self.slots[dst];
+                s.key = key;
+                s.occupied = true;
+                s.tombstone = false;
+                s.col = Some(ChunkColumn::new(initial_sy, SectionStorage::Singleton(CELL_AIR)));
+                self.len += 1;
+                break dst;
+            }
+            idx = (idx + 1) & self.mask;
+        };
+        self.slots[found_idx].col.as_mut().unwrap()
+    }
+
     fn remove_section(&mut self, cx: i32, cz: i32, sy: i32) {
         let key = pack_chunk_key(cx, cz);
         let mut idx = hash_u64(key) & self.mask;
@@ -828,6 +863,307 @@ pub unsafe extern "C" fn nukkit_sim_world_sync_packed(
             }
             cell_idx += 1;
         }
+    }
+    0
+}
+
+#[inline]
+fn unpack_packed_into_column(
+    col: &mut ChunkColumn,
+    sy: i32,
+    words: &[u32],
+    bits_u: u32,
+    epw: usize,
+    pal: &[u8],
+) {
+    let plen = pal.len();
+    let first_cls = pal[0];
+    let mut uniform = true;
+    for &c in &pal[1..] {
+        if c != first_cls {
+            uniform = false;
+            break;
+        }
+    }
+    if uniform && (first_cls == CELL_SPECIAL_FALLBACK || (bits_u < 32 && plen >= (1usize << bits_u))) {
+        col.set_section(sy, SectionStorage::Singleton(first_cls));
+        return;
+    }
+
+    let dense = col.get_or_init_dense(sy);
+    match bits_u {
+        1 if plen >= 2 => {
+            let c0 = pal[0];
+            let c1 = pal[1];
+            let nc0 = !is_passable_clean(c0);
+            let nc1 = !is_passable_clean(c1);
+            let sp0 = c0 == CELL_SPECIAL_FALLBACK;
+            let sp1 = c1 == CELL_SPECIAL_FALLBACK;
+            for (wi, &w_in) in words[..128].iter().enumerate() {
+                let base_cell = wi * 32;
+                let base_col = wi * 2;
+                for half in 0..2usize {
+                    let bits16 = ((w_in >> (half * 16)) & 0xFFFF) as u16;
+                    let mut col_nc = 0u16;
+                    let mut col_sp = 0u16;
+                    if nc0 {
+                        col_nc |= !bits16;
+                    }
+                    if nc1 {
+                        col_nc |= bits16;
+                    }
+                    if sp0 {
+                        col_sp |= !bits16;
+                    }
+                    if sp1 {
+                        col_sp |= bits16;
+                    }
+                    let cell_off = base_cell + half * 16;
+                    let mut b = bits16;
+                    for ly in 0..16usize {
+                        unsafe {
+                            *dense.cells.get_unchecked_mut(cell_off + ly) =
+                                if (b & 1) == 0 { c0 } else { c1 };
+                        }
+                        b >>= 1;
+                    }
+                    unsafe {
+                        *dense.non_clean_mask.get_unchecked_mut(base_col + half) = col_nc;
+                        *dense.special_mask.get_unchecked_mut(base_col + half) = col_sp;
+                    }
+                }
+            }
+        }
+        2 => {
+            let mut lut = [CELL_SPECIAL_FALLBACK; 4];
+            for (i, &c) in pal.iter().take(4).enumerate() {
+                lut[i] = c;
+            }
+            for (wi, &w_in) in words[..256].iter().enumerate() {
+                let cell_off = wi * 16;
+                let mut v = w_in;
+                let mut col_nc = 0u16;
+                let mut col_sp = 0u16;
+                for ly in 0..16usize {
+                    let cls = lut[(v & 3) as usize];
+                    v >>= 2;
+                    unsafe {
+                        *dense.cells.get_unchecked_mut(cell_off + ly) = cls;
+                    }
+                    if !is_passable_clean(cls) {
+                        let bit = 1u16 << ly;
+                        col_nc |= bit;
+                        if cls == CELL_SPECIAL_FALLBACK {
+                            col_sp |= bit;
+                        }
+                    }
+                }
+                unsafe {
+                    *dense.non_clean_mask.get_unchecked_mut(wi) = col_nc;
+                    *dense.special_mask.get_unchecked_mut(wi) = col_sp;
+                }
+            }
+        }
+        4 => {
+            let mut lut = [CELL_SPECIAL_FALLBACK; 16];
+            for (i, &c) in pal.iter().take(16).enumerate() {
+                lut[i] = c;
+            }
+            for col_i in 0..256usize {
+                let w0 = words[col_i * 2];
+                let w1 = words[col_i * 2 + 1];
+                let combined = (w0 as u64) | ((w1 as u64) << 32);
+                let cell_off = col_i * 16;
+                let mut v = combined;
+                let mut col_nc = 0u16;
+                let mut col_sp = 0u16;
+                for ly in 0..16usize {
+                    let cls = lut[(v & 0xF) as usize];
+                    v >>= 4;
+                    unsafe {
+                        *dense.cells.get_unchecked_mut(cell_off + ly) = cls;
+                    }
+                    if !is_passable_clean(cls) {
+                        let bit = 1u16 << ly;
+                        col_nc |= bit;
+                        if cls == CELL_SPECIAL_FALLBACK {
+                            col_sp |= bit;
+                        }
+                    }
+                }
+                unsafe {
+                    *dense.non_clean_mask.get_unchecked_mut(col_i) = col_nc;
+                    *dense.special_mask.get_unchecked_mut(col_i) = col_sp;
+                }
+            }
+        }
+        _ => {
+            let mask = ((1u64 << bits_u) - 1) as u32;
+            let mut cell_idx = 0usize;
+            let mut col_nc = 0u16;
+            let mut col_sp = 0u16;
+            for &word_in in words {
+                let mut word = word_in;
+                let limit = 4096usize.min(cell_idx + epw);
+                while cell_idx < limit {
+                    let local = (word & mask) as usize;
+                    word >>= bits_u;
+                    let cls = if local < plen {
+                        unsafe { *pal.get_unchecked(local) }
+                    } else {
+                        CELL_SPECIAL_FALLBACK
+                    };
+                    unsafe {
+                        *dense.cells.get_unchecked_mut(cell_idx) = cls;
+                    }
+                    let ly = cell_idx & 15;
+                    if !is_passable_clean(cls) {
+                        let bit = 1u16 << ly;
+                        col_nc |= bit;
+                        if cls == CELL_SPECIAL_FALLBACK {
+                            col_sp |= bit;
+                        }
+                    }
+                    if ly == 15 {
+                        let c = cell_idx >> 4;
+                        unsafe {
+                            *dense.non_clean_mask.get_unchecked_mut(c) = col_nc;
+                            *dense.special_mask.get_unchecked_mut(c) = col_sp;
+                        }
+                        col_nc = 0;
+                        col_sp = 0;
+                    }
+                    cell_idx += 1;
+                }
+            }
+        }
+    }
+}
+
+/// Synchronizes `sec_count` (`1..=32`) sections of a single chunk `(cx, cz)` into `WorldMirror`
+/// in ONE FFM call and ONE hash-table probe, optionally rebuilding column sky-shade/surface caches!
+///
+/// `sec_desc7x_ptr` holds `7 * sec_count` `i32` entries (`7` per section `s`):
+/// - `desc[7*s + 0]`: `sy` (`-2048..=2048`)
+/// - `desc[7*s + 1]`: `mode` (`0` = Singleton, `1` = Pow2 packed, `2` = Padded packed)
+/// - `desc[7*s + 2]`: `words_off` inside `all_words` (for `mode 1 | 2`)
+/// - `desc[7*s + 3]`: `words_len` (for `mode 1 | 2`)
+/// - `desc[7*s + 4]`: `cell_class` (`0..=255`) for `mode 0`, or `bits` (`1..=16`) for `mode 1 | 2`
+/// - `desc[7*s + 5]`: `pal_off` inside `all_pal` (for `mode 1 | 2`)
+/// - `desc[7*s + 6]`: `pal_len` (for `mode 1 | 2`)
+///
+/// Returns `0` on success or `-1` on invalid arguments (leaving `WorldMirror` untouched on `-1`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_sim_world_sync_chunk_batch(
+    world: *mut WorldMirror,
+    cx: i32,
+    cz: i32,
+    sec_count: i32,
+    sec_desc7x_ptr: *const i32,
+    all_words_ptr: *const u32,
+    all_words_len: i32,
+    all_pal_ptr: *const u8,
+    all_pal_len: i32,
+    finalize: i32,
+) -> i32 {
+    if world.is_null()
+        || sec_count < 0
+        || sec_count > 32
+        || all_words_len < 0
+        || all_pal_len < 0
+        || (sec_count > 0 && sec_desc7x_ptr.is_null())
+        || (all_words_len > 0 && all_words_ptr.is_null())
+        || (all_pal_len > 0 && all_pal_ptr.is_null())
+    {
+        return -1;
+    }
+    if sec_count == 0 {
+        if finalize != 0 {
+            unsafe { (*world).finalize_chunk(cx, cz) };
+        }
+        return 0;
+    }
+
+    let sc = sec_count as usize;
+    let desc = unsafe { std::slice::from_raw_parts(sec_desc7x_ptr, sc * 7) };
+    let all_words = if all_words_len == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(all_words_ptr, all_words_len as usize) }
+    };
+    let all_pal = if all_pal_len == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(all_pal_ptr, all_pal_len as usize) }
+    };
+
+    // Pass 1: Validate all section descriptors before mutating WorldMirror.
+    for s in 0..sc {
+        let base = s * 7;
+        let sy = desc[base];
+        let mode = desc[base + 1];
+        if !(-2048..=2048).contains(&sy) {
+            return -1;
+        }
+        match mode {
+            0 => {}
+            1 | 2 => {
+                let w_off = desc[base + 2];
+                let w_len = desc[base + 3];
+                let bits = desc[base + 4];
+                let p_off = desc[base + 5];
+                let p_len = desc[base + 6];
+                if w_off < 0 || w_len <= 0 || p_off < 0 || p_len <= 0 || bits <= 0 || bits > 16 {
+                    return -1;
+                }
+                let bits_u = bits as u32;
+                let epw = (32 / bits_u) as usize;
+                if epw == 0 || (mode == 1 && (32 % bits_u) != 0) {
+                    return -1;
+                }
+                let needed_words = 4096usize.div_ceil(epw);
+                if (w_len as usize) < needed_words {
+                    return -1;
+                }
+                if (w_off as usize).checked_add(needed_words).is_none_or(|e| e > all_words.len())
+                    || (p_off as usize).checked_add(p_len as usize).is_none_or(|e| e > all_pal.len())
+                {
+                    return -1;
+                }
+            }
+            _ => return -1,
+        }
+    }
+
+    // Pass 2: Single hash lookup on WorldMirror for all sections + optional finalize!
+    let w = unsafe { &mut *world };
+    let col = w.get_or_create_column(cx, cz, desc[0]);
+    for s in 0..sc {
+        let base = s * 7;
+        let sy = desc[base];
+        let mode = desc[base + 1];
+        if mode == 0 {
+            let cls = (desc[base + 4] & 0xFF) as u8;
+            col.set_section(sy, SectionStorage::Singleton(cls));
+        } else {
+            let w_off = desc[base + 2] as usize;
+            let bits_u = desc[base + 4] as u32;
+            let epw = (32 / bits_u) as usize;
+            let needed_words = 4096usize.div_ceil(epw);
+            let p_off = desc[base + 5] as usize;
+            let p_len = desc[base + 6] as usize;
+            unpack_packed_into_column(
+                col,
+                sy,
+                &all_words[w_off..w_off + needed_words],
+                bits_u,
+                epw,
+                &all_pal[p_off..p_off + p_len],
+            );
+        }
+    }
+    if finalize != 0 {
+        col.recompute_caches();
     }
     0
 }
@@ -8286,5 +8622,117 @@ mod tests {
         ];
         let mask = unsafe { nukkit_sim_match_inventory_slots(src.as_ptr(), 54, dst.as_ptr(), 5) };
         assert_eq!(mask, (1u64 << 41) | (1u64 << 53));
+    }
+
+    #[test]
+    fn sync_chunk_batch_matches_per_section_sync_across_1_2_3_4_8_bit_and_singletons() {
+        let w_ref = nukkit_sim_world_create();
+        let w_bat = nukkit_sim_world_create();
+
+        // Build 4 sections: sy=-4 singleton bedrock (SOLID), sy=0 1-bit [AIR, SOLID],
+        // sy=1 4-bit [AIR, SOLID, SPECIAL], sy=2 3-bit padded [AIR, SOLID, SOLID, AIR, SPECIAL]
+        let mut words_1b = vec![0xAAAA_5555u32; 128];
+        words_1b[7] = 0xFFFF_0000;
+        let pal_1b = [CELL_AIR, CELL_SOLID_STD];
+
+        let mut words_4b = vec![0x0102_0100u32; 512];
+        words_4b[19] = 0x2211_0012;
+        let pal_4b = [CELL_AIR, CELL_SOLID_STD, CELL_SPECIAL_FALLBACK];
+
+        let mut words_3b = vec![0x1249_2492u32; 410];
+        words_3b[409] = 0x0000_0024;
+        let pal_3b = [CELL_AIR, CELL_SOLID_STD, CELL_SOLID_STD, CELL_AIR, CELL_SPECIAL_FALLBACK];
+
+        unsafe {
+            assert_eq!(nukkit_sim_world_sync_singleton(w_ref, 3, -5, -4, 1, CELL_SOLID_STD), 0);
+            assert_eq!(
+                nukkit_sim_world_sync_packed(
+                    w_ref, 3, -5, 0, 1, words_1b.as_ptr(), 128, 1, 1, pal_1b.as_ptr(), 2
+                ),
+                0
+            );
+            assert_eq!(
+                nukkit_sim_world_sync_packed(
+                    w_ref, 3, -5, 1, 1, words_4b.as_ptr(), 512, 4, 1, pal_4b.as_ptr(), 3
+                ),
+                0
+            );
+            assert_eq!(
+                nukkit_sim_world_sync_packed(
+                    w_ref, 3, -5, 2, 1, words_3b.as_ptr(), 410, 3, 0, pal_3b.as_ptr(), 5
+                ),
+                0
+            );
+            nukkit_sim_world_finalize_chunk(w_ref, 3, -5);
+        }
+
+        let mut all_words = Vec::new();
+        let w1_off = all_words.len() as i32;
+        all_words.extend_from_slice(&words_1b);
+        let w4_off = all_words.len() as i32;
+        all_words.extend_from_slice(&words_4b);
+        let w3_off = all_words.len() as i32;
+        all_words.extend_from_slice(&words_3b);
+
+        let mut all_pal = Vec::new();
+        let p1_off = all_pal.len() as i32;
+        all_pal.extend_from_slice(&pal_1b);
+        let p4_off = all_pal.len() as i32;
+        all_pal.extend_from_slice(&pal_4b);
+        let p3_off = all_pal.len() as i32;
+        all_pal.extend_from_slice(&pal_3b);
+
+        let desc = [
+            -4, 0, 0,      0,   CELL_SOLID_STD as i32, 0,      0,
+             0, 1, w1_off, 128, 1,                     p1_off, 2,
+             1, 1, w4_off, 512, 4,                     p4_off, 3,
+             2, 2, w3_off, 410, 3,                     p3_off, 5,
+        ];
+        let rc = unsafe {
+            nukkit_sim_world_sync_chunk_batch(
+                w_bat,
+                3,
+                -5,
+                4,
+                desc.as_ptr(),
+                all_words.as_ptr(),
+                all_words.len() as i32,
+                all_pal.as_ptr(),
+                all_pal.len() as i32,
+                1,
+            )
+        };
+        assert_eq!(rc, 0);
+
+        let col_ref = unsafe { (&*w_ref).get_column(3, -5).unwrap() };
+        let col_bat = unsafe { (&*w_bat).get_column(3, -5).unwrap() };
+        assert_eq!(col_ref.caches_ready, col_bat.caches_ready);
+        assert_eq!(col_ref.top_solid_y, col_bat.top_solid_y);
+        assert_eq!(col_ref.surface_state, col_bat.surface_state);
+        for sy in [-4, 0, 1, 2] {
+            for lx in 0..16 {
+                for lz in 0..16 {
+                    let cidx = (lx << 4) | lz;
+                    assert_eq!(
+                        col_ref.section_col_masks(sy, cidx, 0xFFFF),
+                        col_bat.section_col_masks(sy, cidx, 0xFFFF),
+                        "mask mismatch sy={sy} lx={lx} lz={lz}"
+                    );
+                    for ly in 0..16 {
+                        let y = (sy << 4) + ly;
+                        assert_eq!(
+                            col_ref.cell(lx, y, lz),
+                            col_bat.cell(lx, y, lz),
+                            "cell mismatch sy={sy} lx={lx} ly={ly} lz={lz}"
+                        );
+                    }
+                }
+            }
+        }
+
+        unsafe {
+            nukkit_sim_world_destroy(w_ref);
+            nukkit_sim_world_destroy(w_bat);
+        }
     }
 }
