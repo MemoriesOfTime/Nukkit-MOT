@@ -8,9 +8,11 @@ import cn.nukkit.block.Block;
 import cn.nukkit.entity.mob.*;
 import cn.nukkit.entity.passive.EntityHorse;
 import cn.nukkit.entity.passive.EntityStrider;
+import cn.nukkit.entity.projectile.EntityEnderPearl;
 import cn.nukkit.event.entity.EntityDamageByBlockEvent;
 import cn.nukkit.event.entity.EntityDamageByEntityEvent;
 import cn.nukkit.event.entity.EntityDamageEvent;
+import cn.nukkit.event.player.PlayerTeleportEvent.TeleportCause;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemID;
 import cn.nukkit.item.enchantment.Enchantment;
@@ -25,17 +27,22 @@ import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.DoubleTag;
 import cn.nukkit.nbt.tag.FloatTag;
 import cn.nukkit.nbt.tag.ListTag;
+import cn.nukkit.network.SourceInterface;
+import cn.nukkit.network.protocol.DataPacket;
 import cn.nukkit.potion.Effect;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import java.lang.reflect.Field;
+import java.net.InetSocketAddress;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -69,6 +76,77 @@ public class ArmorDamageReductionTest {
     public void testNoArmorFullDamage() {
         assertEquals(4.0f, finalDamage(4f, 0, 0, 0), 0.001f);
         assertEquals(10.0f, finalDamage(10f, 0, 0, 0), 0.001f);
+    }
+
+    @ParameterizedTest(name = "Feather Falling {0}, {1} Protection IV pieces, {2} HP loss")
+    @CsvSource({
+            "0, 0, 5", "0, 1, 4.2", "0, 4, 1.8",
+            "1, 0, 4.4", "2, 0, 3.8", "3, 0, 3.2", "4, 0, 2.6",
+            "4, 1, 1.8", "4, 2, 1", "4, 4, 1"
+    })
+    void pearlAndEightBlockFallApplyFeatherFallingOnce(int featherFalling, int protectionPieces, float expected) {
+        Player thrower = newFallTarget(featherFalling, protectionPieces);
+        landPearl(thrower);
+        Player falling = newFallTarget(featherFalling, protectionPieces);
+        falling.fall(8);
+
+        assertAll(
+                () -> assertEquals(20f - expected, thrower.getHealth(), 0.001f, "Ender pearl"),
+                () -> assertEquals(20f - expected, falling.getHealth(), 0.001f, "Eight-block fall"),
+                () -> assertEquals(EntityDamageEvent.DamageCause.FALL, falling.getLastDamageCause().getCause()),
+                () -> assertEquals(5f, falling.getLastDamageCause().getDamage(), "Unmodified fall base"));
+    }
+
+    @ParameterizedTest(name = "Legacy pearl={0}, base={1} HP")
+    @CsvSource({"true, 5", "false, 2.6"})
+    void legacyFeatherFallingKeepsOriginalBaseAndRandomEpf(boolean pearl, float base) {
+        withLegacyArmor(() -> {
+            Player player = newFallTarget(4, 0);
+            if (pearl) {
+                landPearl(player);
+            } else {
+                player.fall(8);
+            }
+
+            EntityDamageEvent event = player.getLastDamageCause();
+            assertEquals(base, event.getDamage(), 0.001f);
+            assertEquals(8f, player.getInventory().getBootsFast()
+                    .getEnchantment(Enchantment.ID_PROTECTION_FALL).getProtectionFactor(event));
+            float loss = 20f - player.getHealth();
+            assertTrue(IntStream.rangeClosed(4, 8).anyMatch(epf -> Math.abs(loss - base * (1 - epf * 0.04f)) < 0.001f),
+                    "Unexpected legacy damage: " + loss);
+        });
+    }
+
+    private static Player newFallTarget(int featherFalling, int protectionPieces) {
+        Level level = newMockLevel();
+        Mockito.when(level.getBlock(any(), anyInt(), anyInt(), anyInt(), anyInt(), anyBoolean()))
+                .thenReturn(Block.get(Block.STONE));
+        Player player = Mockito.spy(new Player(mock(SourceInterface.class), 1L,
+                new InetSocketAddress("127.0.0.1", 19132)));
+        Mockito.doReturn(true).when(player).dataPacket(any(DataPacket.class));
+        player.init(newMockChunk(level), baseNbt());
+        int[] ids = {ItemID.DIAMOND_HELMET, ItemID.DIAMOND_CHESTPLATE, ItemID.DIAMOND_LEGGINGS, ItemID.DIAMOND_BOOTS};
+        Item[] armor = new Item[ids.length];
+        for (int i = 0; i < ids.length; i++) {
+            armor[i] = i >= ids.length - protectionPieces ? prot4(ids[i]) : Item.get(ids[i]);
+        }
+        if (featherFalling > 0) {
+            armor[3].addEnchantment(Enchantment.getEnchantment(Enchantment.ID_PROTECTION_FALL).setLevel(featherFalling));
+        }
+        player.getInventory().setArmorContents(armor);
+        return player;
+    }
+
+    private static void landPearl(Player player) {
+        Mockito.doReturn(true).when(player).teleport(any(Vector3.class), eq(TeleportCause.ENDER_PEARL));
+        EntityEnderPearl pearl = new EntityEnderPearl(player.chunk, baseNbt(), player);
+        pearl.onCollideWithEntity(mock(Entity.class));
+        Mockito.verify(player).teleport(any(Vector3.class), eq(TeleportCause.ENDER_PEARL));
+        EntityDamageByEntityEvent event = assertInstanceOf(EntityDamageByEntityEvent.class, player.getLastDamageCause());
+        assertSame(pearl, event.getDamager());
+        assertEquals(EntityDamageEvent.DamageCause.FALL, event.getCause());
+        assertEquals(5f, event.getDamage());
     }
 
     @Test

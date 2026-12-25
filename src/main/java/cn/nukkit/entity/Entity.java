@@ -2725,15 +2725,7 @@ public abstract class Entity extends Location implements Metadatable {
                         }
                     }
 
-                    if (this instanceof Player player) {
-                        PlayerInventory inv = player.getInventory();
-                        if (inv != null) {
-                            final int level = inv.getBootsFast().getEnchantmentLevel(Enchantment.ID_PROTECTION_FALL);
-                            if (level != 0) {
-                                damage -= damage / 100 * (level * 12);
-                            }
-                        }
-                    }
+                    damage = applyLegacyFeatherFalling(damage);
 
                     if (damage > 0 && (!(this instanceof Player) || level.getGameRules().getBoolean(GameRule.FALL_DAMAGE))) {
                         if (!this.isSneaking()) {
@@ -2760,6 +2752,19 @@ public abstract class Entity extends Location implements Metadatable {
                 }
             }
         }
+    }
+
+    private float applyLegacyFeatherFalling(float damage) {
+        // 旧版在随机 EPF 结算前还会额外减伤，原版只在附魔结算时计算一次。
+        if (!(this instanceof Player player) || this.server.getServerConfig().gameFeatureSettings().vanillaArmorReduction()) {
+            return damage;
+        }
+        PlayerInventory inv = player.getInventory();
+        if (inv == null) {
+            return damage;
+        }
+        int level = inv.getBootsFast().getEnchantmentLevel(Enchantment.ID_PROTECTION_FALL);
+        return level == 0 ? damage : damage - damage / 100 * (level * 12);
     }
 
     protected boolean canTrampleFarmland() {
