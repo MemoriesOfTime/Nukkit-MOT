@@ -148,6 +148,14 @@ public class ResourcePackManager {
     }
 
     /**
+     * 本次重载实际重新读取的资源包与行为包数量。
+     * <p>
+     * Counts of resource packs and behaviour packs actually re-read by a reload.
+     */
+    public record ReloadResult(int resourcePacks, int behaviorPacks) {
+    }
+
+    /**
      * 重新加载资源包。{@code reloadPluginPacks} 为 {@code false} 时仅重载服务器
      * 数据目录中的资源包和行为包，插件提供的资源包保持现有实例不重新读取。
      * <p>
@@ -156,21 +164,48 @@ public class ResourcePackManager {
      * current instances and are not re-read.
      */
     public void reloadPacks(boolean reloadPluginPacks) {
-        // 先关闭待重载 loader 的旧实例再加载：释放快照句柄后才能删除并重建快照文件。
-        // Close old instances of reloaded loaders before loading so their snapshot
-        // handles are released before loaders delete and recreate snapshot files.
-        for (Map.Entry<ResourcePackLoader, List<ResourcePack>> entry : this.packsByLoader.entrySet()) {
-            if (shouldReloadLoader(entry.getKey(), reloadPluginPacks)) {
-                for (ResourcePack pack : entry.getValue()) {
-                    closePackQuietly(pack);
-                }
-            }
-        }
+        this.reloadPacksWithResult(reloadPluginPacks);
+    }
+
+    /**
+     * 重新加载资源包并返回本次实际重载的数量。
+     * <p>
+     * Reloads packs and returns how many were actually re-read by this call.
+     */
+    public ReloadResult reloadPacksWithResult(boolean reloadPluginPacks) {
+        int reloadedResourcePacks = 0;
+        int reloadedBehaviorPacks = 0;
         Map<ResourcePackLoader, List<ResourcePack>> nextPacksByLoader = new LinkedHashMap<>();
         for (ResourcePackLoader loader : this.loaders) {
             List<ResourcePack> loadedPacks;
-            if (shouldReloadLoader(loader, reloadPluginPacks)) {
-                loadedPacks = loader.loadPacks();
+            if (this.shouldReloadLoader(loader, reloadPluginPacks)) {
+                // 仅关闭当前 loader 自己的旧实例后再加载：释放该 loader 的快照句柄，
+                // 同时某个 loader 失败不会让其他 loader 的现有资源包一起失效。
+                // Close only this loader's old instances before loading: releases its
+                // snapshot handles, and a failure in one loader cannot invalidate packs
+                // owned by other loaders.
+                List<ResourcePack> oldPacks = this.packsByLoader.get(loader);
+                if (oldPacks != null) {
+                    for (ResourcePack pack : oldPacks) {
+                        closePackQuietly(pack);
+                    }
+                }
+                try {
+                    loadedPacks = loader.loadPacks();
+                } catch (RuntimeException e) {
+                    log.error("Failed to reload resource packs from loader {}", loader.getClass().getName(), e);
+                    loadedPacks = Collections.emptyList();
+                }
+                if (loadedPacks == null) {
+                    loadedPacks = Collections.emptyList();
+                }
+                for (ResourcePack pack : loadedPacks) {
+                    if (pack.isBehaviourPack()) {
+                        reloadedBehaviorPacks++;
+                    } else {
+                        reloadedResourcePacks++;
+                    }
+                }
             } else {
                 loadedPacks = this.packsByLoader.getOrDefault(loader, Collections.emptyList());
             }
@@ -183,6 +218,7 @@ public class ResourcePackManager {
         this.applyPackConfig();
 
         log.info(Server.getInstance().getLanguage().translateString("nukkit.resources.success", String.valueOf(this.resourcePacks.size())));
+        return new ReloadResult(reloadedResourcePacks, reloadedBehaviorPacks);
     }
 
     private void rebuildPackIndexes() {
@@ -203,12 +239,16 @@ public class ResourcePackManager {
         }));
     }
 
-    private static boolean shouldReloadLoader(ResourcePackLoader loader, boolean reloadPluginPacks) {
-        // 仅服务器数据目录的加载器会在 reloadpack 时重载；
-        // 插件加载器仅在完整 reload 时重载。
-        // Only server data-directory loaders reload on reloadpack; plugin loaders
+    private boolean shouldReloadLoader(ResourcePackLoader loader, boolean reloadPluginPacks) {
+        // 仅内建的服务器数据目录加载器会在 reloadpack 时重载；通过 registerPackLoader
+        // 动态注册的插件加载器（即使继承 ZippedResourcePackLoader）仅在完整 reload 时重载。
+        // Only built-in server data-directory loaders reload on reloadpack; plugin loaders
+        // registered through registerPackLoader (even ZippedResourcePackLoader subclasses)
         // reload only on a full reload.
-        return reloadPluginPacks || loader.getType() == ResourcePackLoader.Type.SERVER;
+        if (reloadPluginPacks) {
+            return true;
+        }
+        return !this.pluginLoaders.contains(loader) && loader.getType() == ResourcePackLoader.Type.SERVER;
     }
 
     private static void closePackQuietly(ResourcePack pack) {
@@ -254,6 +294,21 @@ public class ResourcePackManager {
         if (!hasValidPackConfigStructure(config)) {
             log.warn("Invalid packs.yml structure: every top-level entry must be a pack section");
             return;
+        }
+        // 配置被删除或条目被移除时，复用的资源包实例必须清掉旧的 CDN/密钥设置。
+        // Clear stale CDN/key settings on reused pack instances when config entries
+        // disappear; freshly loaded instances start empty and skip these calls.
+        for (List<ResourcePack> packs : this.packsByLoader.values()) {
+            for (ResourcePack pack : packs) {
+                String cdn = pack.getCDNUrl();
+                if (cdn != null && !cdn.isEmpty()) {
+                    pack.setCDNUrl("");
+                }
+                String key = pack.getEncryptionKey();
+                if (key != null && !key.isEmpty()) {
+                    pack.setEncryptionKey("");
+                }
+            }
         }
         Map<UUID, Integer> priorities = new HashMap<>();
         for (String packId : config.getSections("").keySet()) {

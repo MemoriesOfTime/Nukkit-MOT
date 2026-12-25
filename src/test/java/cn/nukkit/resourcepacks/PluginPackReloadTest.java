@@ -147,6 +147,93 @@ class PluginPackReloadTest {
         assertNotNull(manager.getPackById(PLUGIN_PACK_ID));
     }
 
+    @Test
+    void loaderFailureDoesNotInvalidatePacksFromOtherLoaders() throws IOException {
+        UUID flakyId = UUID.fromString("cccccccc-cccc-cccc-cccc-cccccccccccc");
+        UUID stableId = UUID.fromString("dddddddd-dddd-dddd-dddd-dddddddddddd");
+        createDataPack(tempDir.toFile(), "flaky-pack", flakyId, "Flaky Pack");
+        createDataPack(tempDir.toFile(), "stable-pack", stableId, "Stable Pack");
+
+        FlakyLoader flakyLoader = new FlakyLoader(tempDir.resolve("flaky-pack.zip"));
+        CountingPluginLoader stableLoader = new CountingPluginLoader(tempDir.resolve("stable-pack.zip"));
+        Set<ResourcePackLoader> loaders = new LinkedHashSet<>();
+        loaders.add(flakyLoader);
+        loaders.add(stableLoader);
+        ResourcePackManager manager = new ResourcePackManager(loaders, tempDir.resolve("packs.yml").toFile());
+
+        ResourcePack oldFlaky = manager.getPackById(flakyId);
+        ResourcePack oldStable = manager.getPackById(stableId);
+        assertNotNull(oldFlaky);
+        assertNotNull(oldStable);
+
+        flakyLoader.fail = true;
+        ResourcePackManager.ReloadResult result = assertDoesNotThrow(() -> manager.reloadPacksWithResult(true));
+
+        assertEquals(1, result.resourcePacks(), "only the healthy loader's pack counts as reloaded");
+        assertEquals(0, result.behaviorPacks());
+        assertEquals(1, manager.getResourcePackCount());
+        assertNull(manager.getPackById(flakyId));
+        ResourcePack newStable = manager.getPackById(stableId);
+        assertNotNull(newStable);
+        assertNotSame(oldStable, newStable);
+        assertFalse(((ZippedResourcePack) newStable).isSnapshotClosed(), "healthy pack must still be served");
+        assertTrue(((ZippedResourcePack) oldFlaky).isSnapshotClosed(), "failed loader's old pack must be closed");
+    }
+
+    @Test
+    void pluginRegisteredZippedLoaderIsNotReloadedByReloadPack() throws IOException {
+        UUID customId = UUID.fromString("eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee");
+        File resourcePacksDir = Files.createDirectories(tempDir.resolve("resource_packs")).toFile();
+        File pluginDir = Files.createDirectories(tempDir.resolve("plugins")).toFile();
+        File customDir = Files.createDirectories(tempDir.resolve("plugin_custom_packs")).toFile();
+        createDataPack(customDir, "custom", customId, "Custom Pack");
+
+        ResourcePackManager manager = newManager(resourcePacksDir, pluginDir);
+        CountingZippedLoader loader = new CountingZippedLoader(customDir);
+        manager.registerPackLoader(loader);
+        manager.reloadPacks();
+
+        assertEquals(1, loader.loadCount);
+        assertEquals(ResourcePackLoader.Type.SERVER, loader.getType(),
+                "subclassing ZippedResourcePackLoader reports SERVER type");
+        ResourcePack firstPack = manager.getPackById(customId);
+        assertNotNull(firstPack);
+
+        manager.reloadPacks(false);
+
+        assertEquals(1, loader.loadCount, "plugin-registered zipped loader must not reload on reloadpack");
+        assertSame(firstPack, manager.getPackById(customId));
+
+        manager.reloadPacks(true);
+
+        assertEquals(2, loader.loadCount, "full reload must still refresh plugin-registered loader");
+        assertNotSame(firstPack, manager.getPackById(customId));
+    }
+
+    @Test
+    void removingPackConfigClearsCdnAndKeyFromReusedPluginPack() throws IOException {
+        File resourcePacksDir = Files.createDirectories(tempDir.resolve("resource_packs")).toFile();
+        File pluginDir = Files.createDirectories(tempDir.resolve("plugins")).toFile();
+        createPluginJar(new File(pluginDir, "TestPlugin.jar").toPath(), PLUGIN_PACK_ID, "Plugin Pack v1");
+        File packConfig = tempDir.resolve("packs.yml").toFile();
+        Files.writeString(packConfig.toPath(),
+                PLUGIN_PACK_ID + ":\n  cdn: https://example.invalid/pack.mcpack\n  key: secret\n",
+                StandardCharsets.UTF_8);
+
+        ResourcePackManager manager = newManager(resourcePacksDir, pluginDir);
+        ResourcePack pluginPack = manager.getPackById(PLUGIN_PACK_ID);
+        assertNotNull(pluginPack);
+        assertEquals("https://example.invalid/pack.mcpack", pluginPack.getCDNUrl());
+        assertEquals("secret", pluginPack.getEncryptionKey());
+
+        Files.delete(packConfig.toPath());
+        manager.reloadPacks(false);
+
+        assertSame(pluginPack, manager.getPackById(PLUGIN_PACK_ID), "plugin pack instance is reused");
+        assertEquals("", pluginPack.getCDNUrl(), "stale CDN URL must be cleared");
+        assertEquals("", pluginPack.getEncryptionKey(), "stale encryption key must be cleared");
+    }
+
     private static final class CountingPluginLoader implements ResourcePackLoader {
         private final Path packFile;
         private int loadCount;
@@ -159,6 +246,37 @@ class PluginPackReloadTest {
         public List<ResourcePack> loadPacks() {
             this.loadCount++;
             return List.of(new ZippedResourcePack(this.packFile.toFile()));
+        }
+    }
+
+    private static final class FlakyLoader implements ResourcePackLoader {
+        private final Path packFile;
+        private boolean fail;
+
+        private FlakyLoader(Path packFile) {
+            this.packFile = packFile;
+        }
+
+        @Override
+        public List<ResourcePack> loadPacks() {
+            if (this.fail) {
+                throw new IllegalStateException("simulated loader failure");
+            }
+            return List.of(new ZippedResourcePack(this.packFile.toFile()));
+        }
+    }
+
+    private static final class CountingZippedLoader extends ZippedResourcePackLoader {
+        private int loadCount;
+
+        private CountingZippedLoader(File path) {
+            super(path);
+        }
+
+        @Override
+        public List<ResourcePack> loadPacks() {
+            this.loadCount++;
+            return super.loadPacks();
         }
     }
 

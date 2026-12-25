@@ -25,11 +25,11 @@ public class ReloadPackCommand extends VanillaCommand {
         sender.sendMessage(new TranslationContainer("nukkit.command.reloadpack.reloading"));
 
         ResourcePackManager manager = sender.getServer().getResourcePackManager();
-        manager.reloadPacks(false);
+        ResourcePackManager.ReloadResult result = manager.reloadPacksWithResult(false);
 
         sender.sendMessage(new TranslationContainer("nukkit.command.reloadpack.reloaded",
-                String.valueOf(manager.getResourcePackCount()),
-                String.valueOf(manager.getBehaviorPackCount())));
+                String.valueOf(result.resourcePacks()),
+                String.valueOf(result.behaviorPacks())));
 
         if (!sender.getServer().getOnlinePlayers().isEmpty()) {
             sender.sendMessage(new TranslationContainer("nukkit.command.reloadpack.rejoin"));

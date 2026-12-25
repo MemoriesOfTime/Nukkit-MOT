@@ -28,13 +28,15 @@ class ReloadPackCommandTest {
         when(sender.hasPermission("nukkit.command.reloadpack")).thenReturn(true);
         when(server.getResourcePackManager()).thenReturn(manager);
         when(server.getOnlinePlayers()).thenReturn(Collections.emptyMap());
-        when(manager.getResourcePackCount()).thenReturn(2);
-        when(manager.getBehaviorPackCount()).thenReturn(1);
+        when(manager.reloadPacksWithResult(false)).thenReturn(new ResourcePackManager.ReloadResult(2, 1));
 
         assertTrue(new ReloadPackCommand("reloadpack").execute(sender, "reloadpack", new String[0]));
 
-        verify(manager).reloadPacks(false);
+        verify(manager).reloadPacksWithResult(false);
+        verify(manager, never()).reloadPacks(false);
         verify(manager, never()).reloadPacks();
+        verify(manager, never()).getResourcePackCount();
+        verify(manager, never()).getBehaviorPackCount();
     }
 
     @Test
