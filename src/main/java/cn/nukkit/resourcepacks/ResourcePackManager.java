@@ -30,6 +30,7 @@ public class ResourcePackManager {
     private final Map<UUID, ResourcePack> behaviorPacksById = new Object2ObjectLinkedOpenHashMap<>();
     private final Set<ResourcePack> behaviorPacks = new LinkedHashSet<>();
     private final Set<ResourcePackLoader> loaders;
+    private final Set<ResourcePackLoader> pluginLoaders = new LinkedHashSet<>();
     private final Map<ResourcePackLoader, List<ResourcePack>> packsByLoader = new LinkedHashMap<>();
     private File packConfigFile;
 
@@ -86,7 +87,38 @@ public class ResourcePackManager {
     }
 
     public void registerPackLoader(ResourcePackLoader loader) {
-        this.loaders.add(loader);
+        if (this.loaders.add(loader)) {
+            this.pluginLoaders.add(loader);
+        }
+    }
+
+    /**
+     * 移除所有通过 {@link #registerPackLoader(ResourcePackLoader)} 注册的插件加载器，
+     * 并关闭其已加载的资源包。供完整重载在重新启用插件前调用，避免旧插件加载器跨次累积
+     * 并钉住已卸载插件的类加载器。
+     * <p>
+     * Removes all plugin loaders registered through
+     * {@link #registerPackLoader(ResourcePackLoader)} and closes the packs they loaded.
+     * A full reload calls this before re-enabling plugins so stale loaders do not
+     * accumulate across reloads or pin unloaded plugin class loaders.
+     */
+    public void clearPluginPackLoaders() {
+        if (this.pluginLoaders.isEmpty()) {
+            return;
+        }
+        Iterator<Map.Entry<ResourcePackLoader, List<ResourcePack>>> iterator = this.packsByLoader.entrySet().iterator();
+        while (iterator.hasNext()) {
+            Map.Entry<ResourcePackLoader, List<ResourcePack>> entry = iterator.next();
+            if (this.pluginLoaders.contains(entry.getKey())) {
+                for (ResourcePack pack : entry.getValue()) {
+                    closePackQuietly(pack);
+                }
+                iterator.remove();
+            }
+        }
+        this.loaders.removeAll(this.pluginLoaders);
+        this.pluginLoaders.clear();
+        this.rebuildPackIndexes();
     }
 
     /**
@@ -146,12 +178,20 @@ public class ResourcePackManager {
         }
         this.packsByLoader.clear();
         this.packsByLoader.putAll(nextPacksByLoader);
+        this.rebuildPackIndexes();
+
+        this.applyPackConfig();
+
+        log.info(Server.getInstance().getLanguage().translateString("nukkit.resources.success", String.valueOf(this.resourcePacks.size())));
+    }
+
+    private void rebuildPackIndexes() {
         this.allPacksById.clear();
         this.resourcePacksById.clear();
         this.resourcePacks.clear();
         this.behaviorPacksById.clear();
         this.behaviorPacks.clear();
-        nextPacksByLoader.values().forEach(loadedPacks -> loadedPacks.forEach(pack -> {
+        this.packsByLoader.values().forEach(loadedPacks -> loadedPacks.forEach(pack -> {
             this.allPacksById.put(pack.getPackId(), pack);
             if (pack.isBehaviourPack()) {
                 this.behaviorPacksById.put(pack.getPackId(), pack);
@@ -161,10 +201,6 @@ public class ResourcePackManager {
                 this.resourcePacks.add(pack);
             }
         }));
-
-        this.applyPackConfig();
-
-        log.info(Server.getInstance().getLanguage().translateString("nukkit.resources.success", String.valueOf(this.resourcePacks.size())));
     }
 
     private static boolean shouldReloadLoader(ResourcePackLoader loader, boolean reloadPluginPacks) {

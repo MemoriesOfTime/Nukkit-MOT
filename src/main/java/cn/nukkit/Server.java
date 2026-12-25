@@ -1454,6 +1454,10 @@ public class Server {
         }
 
         this.pluginManager.clearPlugins();
+        // Drop loaders registered by the plugins that were just disabled; re-enabled
+        // plugins will register fresh instances. Old loaders would otherwise accumulate
+        // on every reload and pin unloaded plugin class loaders.
+        this.resourcePackManager.clearPluginPackLoaders();
         this.commandMap.clearCommands();
 
         // Reload server.properties

@@ -23,8 +23,7 @@ public interface ResourcePackLoader {
     }
 
     /**
-     * @return 加载器来源类型，自定义加载器默认视为插件来源
-     * @return loader source type; custom loaders default to plugin-provided
+     * @return 加载器来源类型，自定义加载器默认视为插件来源。Loader source type; custom loaders default to plugin-provided.
      */
     default Type getType() {
         return Type.PLUGIN;

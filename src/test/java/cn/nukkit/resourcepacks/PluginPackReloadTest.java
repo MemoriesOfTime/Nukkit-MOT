@@ -5,6 +5,7 @@ import cn.nukkit.MockServer;
 import cn.nukkit.Server;
 import cn.nukkit.lang.BaseLang;
 import cn.nukkit.resourcepacks.loader.JarPluginResourcePackLoader;
+import cn.nukkit.resourcepacks.loader.ResourcePackLoader;
 import cn.nukkit.resourcepacks.loader.ZippedResourcePackLoader;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -18,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.zip.ZipEntry;
@@ -107,6 +109,57 @@ class PluginPackReloadTest {
         manager.reloadPacks();
         assertNull(manager.getPackById(PLUGIN_PACK_ID));
         assertEquals(0, manager.getResourcePackCount());
+    }
+
+    @Test
+    void clearingPluginLoadersPreventsAccumulationAcrossServerReloads() throws IOException {
+        File resourcePacksDir = Files.createDirectories(tempDir.resolve("resource_packs")).toFile();
+        File pluginDir = Files.createDirectories(tempDir.resolve("plugins")).toFile();
+        createDataPack(tempDir.toFile(), "custom-plugin-pack", PLUGIN_PACK_ID, "Custom Plugin Pack");
+        Path pluginPackFile = tempDir.resolve("custom-plugin-pack.zip");
+
+        ResourcePackManager manager = newManager(resourcePacksDir, pluginDir);
+        CountingPluginLoader firstLoader = new CountingPluginLoader(pluginPackFile);
+        manager.registerPackLoader(firstLoader);
+        manager.reloadPacks();
+
+        assertEquals(1, firstLoader.loadCount);
+        ResourcePack firstPack = manager.getPackById(PLUGIN_PACK_ID);
+        assertNotNull(firstPack);
+        assertEquals(1, manager.getResourcePackCount());
+
+        manager.reloadPacks(false);
+        assertEquals(1, firstLoader.loadCount, "reloadpack must not re-read plugin loaders");
+
+        // 模拟 Server.reload(): 旧插件停用后清理其 loader 并关闭旧包，随后插件重新注册新 loader。
+        manager.clearPluginPackLoaders();
+        assertNull(manager.getPackById(PLUGIN_PACK_ID));
+        assertEquals(0, manager.getResourcePackCount());
+        assertTrue(((ZippedResourcePack) firstPack).isSnapshotClosed(), "old plugin pack must be closed");
+
+        CountingPluginLoader secondLoader = new CountingPluginLoader(pluginPackFile);
+        manager.registerPackLoader(secondLoader);
+        manager.reloadPacks();
+
+        assertEquals(1, firstLoader.loadCount, "old plugin loader must not be invoked again");
+        assertEquals(1, secondLoader.loadCount);
+        assertEquals(1, manager.getResourcePackCount());
+        assertNotNull(manager.getPackById(PLUGIN_PACK_ID));
+    }
+
+    private static final class CountingPluginLoader implements ResourcePackLoader {
+        private final Path packFile;
+        private int loadCount;
+
+        private CountingPluginLoader(Path packFile) {
+            this.packFile = packFile;
+        }
+
+        @Override
+        public List<ResourcePack> loadPacks() {
+            this.loadCount++;
+            return List.of(new ZippedResourcePack(this.packFile.toFile()));
+        }
     }
 
     private ResourcePackManager newManager(File resourcePacksDir, File pluginDir) {
