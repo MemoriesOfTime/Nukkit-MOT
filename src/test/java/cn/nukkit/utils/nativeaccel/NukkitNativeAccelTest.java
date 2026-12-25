@@ -42,6 +42,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import cn.nukkit.network.protocol.MoveEntityDeltaPacket;
+import cn.nukkit.network.protocol.ProtocolInfo;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mockito;
 
@@ -49,22 +51,19 @@ import javax.crypto.Cipher;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import java.io.IOException;
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.security.KeyPair;
-import java.security.KeyPairGenerator;
 import java.security.MessageDigest;
-import java.security.spec.ECGenParameterSpec;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -400,6 +399,7 @@ class NukkitNativeAccelTest {
             RakChannelConfig cfg = Mockito.mock(RakChannelConfig.class);
             Mockito.when(cfg.getProtocolVersion()).thenReturn(11);
             RakChildChannel ch = Mockito.mock(RakChildChannel.class);
+            Mockito.when(ch.isActive()).thenReturn(true);
             Mockito.when(ch.config()).thenReturn(cfg);
             Mockito.when(ch.eventLoop()).thenReturn(loop);
             io.netty.channel.ChannelFuture closeFut = Mockito.mock(io.netty.channel.ChannelFuture.class);
@@ -430,16 +430,34 @@ class NukkitNativeAccelTest {
             NukkitNative.setOverridesForTest(true, false, true, false, false);
             session.setEncryption(aesKey, dummyEnc, dummyDec);
 
-            BinaryStream batched = new BinaryStream();
-            byte[] rawBatchBody = "Framed movement & chunk batch payload for RakNet 0xFE test!".repeat(8)
-                    .getBytes(StandardCharsets.UTF_8);
-            batched.putUnsignedVarInt(rawBatchBody.length);
-            batched.put(rawBatchBody);
-            byte[] expectedRawStream = batched.getBuffer();
+            cn.nukkit.Player mockPlayer = Mockito.mock(cn.nukkit.Player.class);
+            mockPlayer.protocol = ProtocolInfo.CURRENT_PROTOCOL;
+            Mockito.when(mockPlayer.getGameVersion()).thenReturn(GameVersion.getLastVersion());
+            session.setPlayer(mockPlayer);
 
-            Method sendPackets = RakNetPlayerSession.class.getDeclaredMethod("sendPackets", BinaryStream.class, boolean.class);
-            sendPackets.setAccessible(true);
-            sendPackets.invoke(session, batched, false);
+            MoveEntityDeltaPacket pkt = new MoveEntityDeltaPacket();
+            pkt.protocol = ProtocolInfo.CURRENT_PROTOCOL;
+            pkt.gameVersion = GameVersion.getLastVersion();
+            pkt.eid = 42L;
+            pkt.flags = 0x3F;
+            pkt.x = 120.5f;
+            pkt.y = 65.0f;
+            pkt.z = -340.25f;
+            pkt.pitchDelta = 15.0;
+            pkt.yawDelta = 90.0;
+            pkt.headYawDelta = 90.0;
+            pkt.tryEncode();
+            byte[] encodedPkt = pkt.getBuffer();
+
+            BinaryStream expectedBatch = new BinaryStream();
+            expectedBatch.putUnsignedVarInt(encodedPkt.length);
+            expectedBatch.put(encodedPkt);
+            byte[] expectedRawStream = expectedBatch.getBuffer();
+
+            pkt.isEncoded = false;
+            CountDownLatch flushed = new CountDownLatch(1);
+            session.sendImmediatePacket(pkt, flushed::countDown);
+            assertTrue(flushed.await(5, TimeUnit.SECONDS), "QUEUED_FLUSH callback must complete");
 
             ByteBuf sent = captured.get();
             assertNotNull(sent, "Fused native RakNetPlayerSession.sendPackets must write direct ByteBuf");
