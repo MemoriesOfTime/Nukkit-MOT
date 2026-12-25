@@ -1106,10 +1106,75 @@ public class LevelDBChunk extends BaseChunk {
             if (modified) {
                 this.setChanged();
             }
+            NATIVE_SKYLIGHT_RUNS.incrementAndGet();
         } finally {
             if (borrowed) {
                 sc.inUse = false;
             }
+        }
+    }
+
+    private static final java.util.concurrent.atomic.AtomicLong NATIVE_SKYLIGHT_RUNS =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public static long nativeSkyLightRunsForTest() {
+        return NATIVE_SKYLIGHT_RUNS.get();
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public boolean canInstallGeneratedOverworldSections() {
+        if (this.getClass() != LevelDBChunk.class || this.isPopulated() || !this.getBlockEntities().isEmpty()) {
+            return false;
+        }
+        int offset = this.getSectionOffset();
+        if (offset < 0 || offset + 16 > this.sections.length) {
+            return false;
+        }
+        for (int secY = 0; secY < 16; secY++) {
+            if (!(this.sections[offset + secY] instanceof EmptyChunkSection)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public void installGeneratedOverworldSections(int[] words4096, int[] secKinds16) {
+        cn.nukkit.level.format.leveldb.BlockStateMapping mapping = cn.nukkit.level.format.leveldb.BlockStateMapping.get();
+        BlockStateSnapshot airSnap = mapping.getState(cn.nukkit.block.BlockID.AIR, 0);
+        BlockStateSnapshot stoneSnap = mapping.getState(cn.nukkit.block.BlockID.STONE, 0);
+        BlockStateSnapshot waterSnap = mapping.getState(cn.nukkit.block.BlockID.STILL_WATER, 0);
+        boolean hasSkyLight = this.getChunkDimensionData().getDimensionId() == Level.DIMENSION_OVERWORLD;
+        for (int secY = 0; secY < 16; secY++) {
+            int kind = secKinds16[secY];
+            StateBlockStorage storage;
+            switch (kind) {
+                case NukkitNativeBackend.SEC_KIND_EMPTY_AIR -> {
+                    continue;
+                }
+                case NukkitNativeBackend.SEC_KIND_UNIFORM_STONE ->
+                        storage = StateBlockStorage.createFilled(stoneSnap);
+                case NukkitNativeBackend.SEC_KIND_UNIFORM_WATER ->
+                        storage = StateBlockStorage.createFilled(waterSnap);
+                case NukkitNativeBackend.SEC_KIND_V1_AIR_STONE -> {
+                    cn.nukkit.level.util.BitArray arr = cn.nukkit.level.util.BitArrayVersion.V1.createPalette(4096);
+                    System.arraycopy(words4096, secY << 8, arr.getWords(), 0, 128);
+                    storage = StateBlockStorage.createGeneratedOwned(arr, airSnap, stoneSnap, null);
+                }
+                case NukkitNativeBackend.SEC_KIND_V2_AIR_STONE_WATER -> {
+                    cn.nukkit.level.util.BitArray arr = cn.nukkit.level.util.BitArrayVersion.V2.createPalette(4096);
+                    System.arraycopy(words4096, secY << 8, arr.getWords(), 0, 256);
+                    storage = StateBlockStorage.createGeneratedOwned(arr, airSnap, stoneSnap, waterSnap);
+                }
+                default -> {
+                    continue;
+                }
+            }
+            LevelDBChunkSection section = new LevelDBChunkSection(
+                    this, secY, new StateBlockStorage[]{ storage }, null, null, null, false, hasSkyLight);
+            section.setDirty();
+            this.setInternalSection(secY, section);
         }
     }
 }

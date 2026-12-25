@@ -231,6 +231,98 @@ class PacketBatcherTest {
         }
     }
 
+    @Test
+    void nativeBatchMovementAndMotionRunsMatchJavaByteForByteAndFrameSlices() {
+        if (!cn.nukkit.utils.nativeaccel.NukkitNative.isAvailable()) {
+            return;
+        }
+        try {
+            for (int proto : new int[]{
+                    cn.nukkit.network.protocol.ProtocolInfo.v1_20_0_23,
+                    cn.nukkit.network.protocol.ProtocolInfo.v1_26_40,
+                    cn.nukkit.network.protocol.ProtocolInfo.v1_26_60}) {
+                List<DataPacket> javaList = buildMixedMovementBatch(proto);
+                List<DataPacket> rustList = buildMixedMovementBatch(proto);
+
+                cn.nukkit.utils.nativeaccel.NukkitNative.setV11OverridesForTest(false, false, false, false, false);
+                List<byte[]> javaOut = collect(javaList, true);
+
+                cn.nukkit.utils.nativeaccel.NukkitNative.setV11OverridesForTest(false, true, false, false, false);
+                List<byte[]> rustOut = collect(rustList, true);
+
+                assertEquals(javaOut.size(), rustOut.size());
+                for (int b = 0; b < javaOut.size(); b++) {
+                    assertArrayEquals(javaOut.get(b), rustOut.get(b), "PacketBatcher wire mismatch proto=" + proto);
+                }
+                for (int i = 0; i < javaList.size(); i++) {
+                    assertTrue(rustList.get(i).isEncoded);
+                    assertArrayEquals(javaList.get(i).getBuffer(), rustList.get(i).getBuffer());
+                }
+            }
+
+            byte[] concat = new byte[512];
+            new Random(99).nextBytes(concat);
+            int[] offs = {0, 20, 180};
+            int[] lens = {20, 150, 260};
+            byte[] jFramed = new byte[512];
+            byte[] rFramed = new byte[512];
+            cn.nukkit.utils.nativeaccel.NukkitNative.setV11OverridesForTest(false, false, false, false, false);
+            int jLen = PacketBatcher.framePreEncodedSlices(concat, offs, lens, 3, jFramed, 0, jFramed.length);
+            cn.nukkit.utils.nativeaccel.NukkitNative.setV11OverridesForTest(false, true, false, false, false);
+            int rLen = PacketBatcher.framePreEncodedSlices(concat, offs, lens, 3, rFramed, 0, rFramed.length);
+            assertEquals(jLen, rLen);
+            assertArrayEquals(Arrays.copyOf(jFramed, jLen), Arrays.copyOf(rFramed, rLen));
+        } finally {
+            cn.nukkit.utils.nativeaccel.NukkitNative.resetOverridesForTest();
+        }
+    }
+
+    private static List<DataPacket> buildMixedMovementBatch(int proto) {
+        List<DataPacket> list = new ArrayList<>();
+        for (int i = 0; i < 12; i++) {
+            cn.nukkit.network.protocol.MoveEntityDeltaPacket d = new cn.nukkit.network.protocol.MoveEntityDeltaPacket();
+            d.protocol = proto;
+            d.eid = 100L + i;
+            d.flags = 0x3F | ((i & 1) != 0 ? cn.nukkit.network.protocol.MoveEntityDeltaPacket.FLAG_ON_GROUND : 0);
+            d.x = i * 1.5f;
+            d.y = 65.0f;
+            d.z = -i * 2.25f;
+            d.pitchDelta = i * 3.0;
+            d.yawDelta = i * 15.0;
+            d.headYawDelta = -i * 10.0;
+            d.forceMove = (i & 2) != 0;
+            d.forceCompletion = (i & 4) != 0;
+            list.add(d);
+        }
+        list.add(new RawPacket(48, 0));
+        for (int i = 0; i < 8; i++) {
+            cn.nukkit.network.protocol.MoveEntityAbsolutePacket a = new cn.nukkit.network.protocol.MoveEntityAbsolutePacket();
+            a.protocol = proto;
+            a.eid = 500L + i;
+            a.x = 10.0 + i;
+            a.y = 70.5;
+            a.z = -20.0 - i;
+            a.pitch = 12.0;
+            a.yaw = 90.0 + i * 5.0;
+            a.headYaw = 95.0 + i * 5.0;
+            a.onGround = true;
+            a.teleport = (i & 2) != 0;
+            a.forceCompletion = (i & 1) != 0;
+            list.add(a);
+        }
+        for (int i = 0; i < 8; i++) {
+            cn.nukkit.network.protocol.SetEntityMotionPacket m = new cn.nukkit.network.protocol.SetEntityMotionPacket();
+            m.protocol = proto;
+            m.eid = 900L + i;
+            m.motionX = 0.15f * i;
+            m.motionY = -0.08f;
+            m.motionZ = -0.12f * i;
+            m.tick = 4200L + i;
+            list.add(m);
+        }
+        return list;
+    }
+
     private static List<byte[]> collect(Collection<DataPacket> packets, boolean candidate) {
         List<byte[]> result = new ArrayList<>();
         Consumer<BinaryStream> sink = stream -> result.add(stream.getBuffer());

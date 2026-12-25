@@ -539,4 +539,137 @@ public class NBTIO {
         write(tag, tmpFile);
         Files.move(tmpFile.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
     }
+
+    // ---------- ABI v11: Zero-Allocation Binary NBT Transcoder ----------
+
+    private static final class NativeTranscodeScratch {
+        byte[] buf = new byte[4096];
+        final int[] consumed1 = new int[1];
+        boolean inUse;
+    }
+
+    private static final ThreadLocal<NativeTranscodeScratch> TRANSCODE_SCRATCH =
+            ThreadLocal.withInitial(NativeTranscodeScratch::new);
+
+    private static int toNativeNbtFormat(ByteOrder order, boolean network) {
+        if (network) {
+            return cn.nukkit.utils.nativeaccel.NukkitNativeBackend.NBT_FMT_NETWORK;
+        }
+        return order == ByteOrder.LITTLE_ENDIAN
+                ? cn.nukkit.utils.nativeaccel.NukkitNativeBackend.NBT_FMT_LE
+                : cn.nukkit.utils.nativeaccel.NukkitNativeBackend.NBT_FMT_BE;
+    }
+
+    public static byte[] transcodeLeToNetwork(byte[] leBytes, boolean allowMultiRoot) throws IOException {
+        java.util.Objects.requireNonNull(leBytes, "leBytes");
+        return transcode(leBytes, 0, leBytes.length,
+                ByteOrder.LITTLE_ENDIAN, false, ByteOrder.LITTLE_ENDIAN, true, allowMultiRoot);
+    }
+
+    public static byte[] transcodeNetworkToLe(byte[] networkBytes, boolean allowMultiRoot) throws IOException {
+        java.util.Objects.requireNonNull(networkBytes, "networkBytes");
+        return transcode(networkBytes, 0, networkBytes.length,
+                ByteOrder.LITTLE_ENDIAN, true, ByteOrder.LITTLE_ENDIAN, false, allowMultiRoot);
+    }
+
+    public static byte[] transcode(byte[] data, ByteOrder srcOrder, boolean srcNetwork,
+                                   ByteOrder dstOrder, boolean dstNetwork, boolean allowMultiRoot) throws IOException {
+        java.util.Objects.requireNonNull(data, "data");
+        return transcode(data, 0, data.length, srcOrder, srcNetwork, dstOrder, dstNetwork, allowMultiRoot);
+    }
+
+    public static byte[] transcode(byte[] data, int offset, int length,
+                                   ByteOrder srcOrder, boolean srcNetwork,
+                                   ByteOrder dstOrder, boolean dstNetwork,
+                                   boolean allowMultiRoot) throws IOException {
+        java.util.Objects.requireNonNull(data, "data");
+        java.util.Objects.requireNonNull(srcOrder, "srcOrder");
+        java.util.Objects.requireNonNull(dstOrder, "dstOrder");
+        if (offset < 0 || length < 0 || offset > data.length - length) {
+            throw new IndexOutOfBoundsException("offset=" + offset + " length=" + length + " data.length=" + data.length);
+        }
+        if (length == 0 && allowMultiRoot) {
+            return new byte[0];
+        }
+        if (cn.nukkit.utils.nativeaccel.NukkitNative.isNbtEnabled()) {
+            cn.nukkit.utils.nativeaccel.NukkitNativeBackend backend =
+                    cn.nukkit.utils.nativeaccel.NukkitNative.backend();
+            if (backend != null) {
+                int srcFmt = toNativeNbtFormat(srcOrder, srcNetwork);
+                int dstFmt = toNativeNbtFormat(dstOrder, dstNetwork);
+                NativeTranscodeScratch sc = TRANSCODE_SCRATCH.get();
+                if (!sc.inUse) {
+                    sc.inUse = true;
+                    try {
+                        long est = Math.max(256L, (long) length + (length >> 1) + 64L);
+                        if (est <= MAX_RETAINED_OUT_BYTES) {
+                            if (sc.buf.length < (int) est) {
+                                sc.buf = new byte[(int) est];
+                            }
+                            int rc = backend.nbtTranscode(
+                                    data, offset, length, srcFmt,
+                                    sc.buf, 0, sc.buf.length, dstFmt,
+                                    allowMultiRoot, 512, sc.consumed1);
+                            if (rc >= 0) {
+                                return java.util.Arrays.copyOf(sc.buf, rc);
+                            }
+                            if (rc != -2) {
+                                throw new IOException("Malformed binary NBT payload (code " + rc + ")");
+                            }
+                        }
+                        int exact = backend.nbtTranscode(
+                                data, offset, length, srcFmt,
+                                null, 0, 0, dstFmt,
+                                allowMultiRoot, 512, sc.consumed1);
+                        if (exact < 0) {
+                            throw new IOException("Malformed binary NBT payload (code " + exact + ")");
+                        }
+                        byte[] out = new byte[exact];
+                        int written = backend.nbtTranscode(
+                                data, offset, length, srcFmt,
+                                out, 0, exact, dstFmt,
+                                allowMultiRoot, 512, sc.consumed1);
+                        if (written != exact) {
+                            throw new IOException("Binary NBT transcode size mismatch: " + written + " vs " + exact);
+                        }
+                        return out;
+                    } finally {
+                        if (sc.buf.length > MAX_RETAINED_OUT_BYTES) {
+                            sc.buf = new byte[4096];
+                        }
+                        sc.inUse = false;
+                    }
+                }
+            }
+        }
+        return transcodeJavaFallback(data, offset, length, srcOrder, srcNetwork, dstOrder, dstNetwork, allowMultiRoot);
+    }
+
+    private static byte[] transcodeJavaFallback(byte[] data, int offset, int length,
+                                                ByteOrder srcOrder, boolean srcNetwork,
+                                                ByteOrder dstOrder, boolean dstNetwork,
+                                                boolean allowMultiRoot) throws IOException {
+        if (length == 0) {
+            if (allowMultiRoot) {
+                return new byte[0];
+            }
+            throw new EOFException("Empty NBT payload");
+        }
+        java.io.ByteArrayInputStream raw = new java.io.ByteArrayInputStream(data, offset, length);
+        try (NBTInputStream in = new NBTInputStream(raw, srcOrder, srcNetwork)) {
+            if (!allowMultiRoot) {
+                Tag tag = Tag.readNamedTag(in);
+                return write(tag, dstOrder, dstNetwork);
+            }
+            java.util.List<CompoundTag> tags = new java.util.ArrayList<>();
+            while (raw.available() > 0) {
+                Tag tag = Tag.readNamedTag(in);
+                if (!(tag instanceof CompoundTag compound)) {
+                    throw new IOException("Root tag must be a named compound tag");
+                }
+                tags.add(compound);
+            }
+            return write(tags, dstOrder, dstNetwork);
+        }
+    }
 }

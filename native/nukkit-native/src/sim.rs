@@ -5811,7 +5811,7 @@ pub unsafe extern "C" fn nukkit_sim_astar_walker(
             ws.nodes[idx].closed = true;
             expanded += 1;
 
-            if (cur.x - gx).abs() <= 1 && (cur.z - gz).abs() <= 1 && (cur.y - gy).abs() <= 1 {
+            if cur.x == gx && cur.y == gy && cur.z == gz {
                 goal_idx = Some(idx);
                 break;
             }
@@ -5893,7 +5893,9 @@ pub unsafe extern "C" fn nukkit_sim_astar_walker(
             }
         }
 
-        let end_idx = goal_idx.unwrap_or(best_idx);
+        let Some(end_idx) = goal_idx else {
+            return if best_idx == 0 { ASTAR_CERTIFIED_UNREACHABLE } else { -1 };
+        };
         if end_idx == 0 {
             return 0;
         }
@@ -6504,6 +6506,530 @@ pub unsafe extern "C" fn nukkit_sim_explosion_rays(
     }
 
     hit_count as i32
+}
+
+// ---------- SIMD Spatial Sweep-and-Prune Broadphase & Batch 3D Raycast / LOS Kernels (ABI v11) ----------
+
+struct SpatialScratch {
+    order: Vec<u32>,
+    pairs: Vec<(u32, u32)>,
+}
+
+impl SpatialScratch {
+    const fn new() -> Self {
+        Self {
+            order: Vec::new(),
+            pairs: Vec::new(),
+        }
+    }
+}
+
+thread_local! {
+    static SPATIAL_SCRATCH: RefCell<SpatialScratch> = const { RefCell::new(SpatialScratch::new()) };
+}
+
+/// Strict `AxisAlignedBB.intersectsWith` parity (`maxX > other.minX && minX < other.maxX ...`, strict `<`/`>`).
+/// Note: when `eps != 0.0`, matches `intersectsWith(bb, epsilon)` (`other.maxX - minX > eps && maxX - other.minX > eps`).
+#[inline(always)]
+fn boxes_intersect_eps(a: &[f64; 6], b: &[f64; 6], eps: f64) -> bool {
+    if eps == 0.0 {
+        b[3] > a[0] && b[0] < a[3] && b[4] > a[1] && b[1] < a[4] && b[5] > a[2] && b[2] < a[5]
+    } else {
+        b[3] - a[0] > eps
+            && a[3] - b[0] > eps
+            && b[4] - a[1] > eps
+            && a[4] - b[1] > eps
+            && b[5] - a[2] > eps
+            && a[5] - b[2] > eps
+    }
+}
+
+/// Sweep-and-Prune O(N log N + K) broadphase entity-entity collision pair finder over `n` flat AABBs
+/// (`bbs_ptr` = `6 * n` `f64`s `[minX, minY, minZ, maxX, maxY, maxZ]`).
+///
+/// Emits colliding `(i, j)` pairs with `0 <= i < j < n` sorted lexicographically by `(i, j)` into
+/// `out_pairs_ptr` (`2 * max_pairs` `i32`s) so entity cramming / projectile collision iteration order
+/// is 100% deterministic and identical to nested loops!
+///
+/// Returns number of pairs `>= 0`, `-1` on invalid arguments / non-finite box, or `-2` if `max_pairs` is exceeded.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_sim_spatial_collide_pairs(
+    bbs_ptr: *const f64,
+    n: i32,
+    eps: f64,
+    out_pairs_ptr: *mut i32,
+    max_pairs: i32,
+) -> i32 {
+    if n < 0 || max_pairs < 0 || !eps.is_finite() {
+        return -1;
+    }
+    if n <= 1 {
+        return 0;
+    }
+    if bbs_ptr.is_null() || (max_pairs > 0 && out_pairs_ptr.is_null()) {
+        return -1;
+    }
+    let count = n as usize;
+    let Some(count6) = count.checked_mul(6) else {
+        return -1;
+    };
+    let bbs = unsafe { std::slice::from_raw_parts(bbs_ptr, count6) };
+    let cap = max_pairs as usize;
+    let out_pairs = if cap == 0 {
+        &mut [][..]
+    } else {
+        unsafe { std::slice::from_raw_parts_mut(out_pairs_ptr, cap.saturating_mul(2)) }
+    };
+
+    for i in 0..count {
+        let base = i * 6;
+        if !(bbs[base] + bbs[base + 1] + bbs[base + 2] + bbs[base + 3] + bbs[base + 4] + bbs[base + 5]).is_finite() {
+            return -1;
+        }
+    }
+
+    // Small N fast path: direct upper-triangle scan avoids sort overhead and naturally emits lexicographic (i, j).
+    if count <= 24 {
+        let mut found = 0usize;
+        for i in 0..count {
+            let bi = i * 6;
+            let a = [bbs[bi], bbs[bi + 1], bbs[bi + 2], bbs[bi + 3], bbs[bi + 4], bbs[bi + 5]];
+            for j in (i + 1)..count {
+                let bj = j * 6;
+                let b = [bbs[bj], bbs[bj + 1], bbs[bj + 2], bbs[bj + 3], bbs[bj + 4], bbs[bj + 5]];
+                if boxes_intersect_eps(&a, &b, eps) {
+                    if found >= cap {
+                        return -2;
+                    }
+                    out_pairs[found * 2] = i as i32;
+                    out_pairs[found * 2 + 1] = j as i32;
+                    found += 1;
+                }
+            }
+        }
+        return found as i32;
+    }
+
+    SPATIAL_SCRATCH.with(|cell| {
+        let mut sc = cell.borrow_mut();
+        sc.order.clear();
+        sc.order.extend(0..(count as u32));
+        sc.order.sort_unstable_by(|&ia, &ib| {
+            let xa = unsafe { *bbs.get_unchecked((ia as usize) * 6) };
+            let xb = unsafe { *bbs.get_unchecked((ib as usize) * 6) };
+            xa.total_cmp(&xb).then_with(|| ia.cmp(&ib))
+        });
+
+        sc.pairs.clear();
+        let order_len = sc.order.len();
+        for pos_a in 0..order_len {
+            let ia = unsafe { *sc.order.get_unchecked(pos_a) } as usize;
+            let ba = ia * 6;
+            let a = [bbs[ba], bbs[ba + 1], bbs[ba + 2], bbs[ba + 3], bbs[ba + 4], bbs[ba + 5]];
+            // Sweep along sorted minX: once `b.minX >= a.maxX - eps_stop`, no subsequent box can overlap `a`!
+            for pos_b in (pos_a + 1)..order_len {
+                let ib = unsafe { *sc.order.get_unchecked(pos_b) } as usize;
+                let bb = ib * 6;
+                let b_min_x = unsafe { *bbs.get_unchecked(bb) };
+                if eps == 0.0 {
+                    if b_min_x >= a[3] {
+                        break;
+                    }
+                } else if a[3] - b_min_x <= eps {
+                    break;
+                }
+                let b = [b_min_x, bbs[bb + 1], bbs[bb + 2], bbs[bb + 3], bbs[bb + 4], bbs[bb + 5]];
+                if boxes_intersect_eps(&a, &b, eps) {
+                    if sc.pairs.len() >= cap {
+                        return -2;
+                    }
+                    let (lo, hi) = if ia < ib {
+                        (ia as u32, ib as u32)
+                    } else {
+                        (ib as u32, ia as u32)
+                    };
+                    sc.pairs.push((lo, hi));
+                }
+            }
+        }
+
+        sc.pairs.sort_unstable();
+        let total_found = sc.pairs.len();
+        for (k, &(lo, hi)) in sc.pairs.iter().enumerate() {
+            out_pairs[k * 2] = lo as i32;
+            out_pairs[k * 2 + 1] = hi as i32;
+        }
+        if sc.order.capacity() > 16384 {
+            sc.order = Vec::new();
+        }
+        if sc.pairs.capacity() > 32768 {
+            sc.pairs = Vec::new();
+        }
+        total_found as i32
+    })
+}
+
+/// Filters `n` candidate AABBs (`cand_bbs_ptr`, `6 * n` `f64`s) against a single query box
+/// `[q_min_x, q_min_y, q_min_z, q_max_x, q_max_y, q_max_z]`, writing matching candidate indices
+/// `0..n-1` in ascending order into `out_indices_ptr[0..out_cap]`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_sim_filter_colliding_boxes(
+    q_min_x: f64,
+    q_min_y: f64,
+    q_min_z: f64,
+    q_max_x: f64,
+    q_max_y: f64,
+    q_max_z: f64,
+    cand_bbs_ptr: *const f64,
+    n: i32,
+    eps: f64,
+    out_indices_ptr: *mut i32,
+    out_cap: i32,
+) -> i32 {
+    if n < 0 || out_cap < 0 || !eps.is_finite() {
+        return -1;
+    }
+    if n == 0 {
+        return 0;
+    }
+    if cand_bbs_ptr.is_null() || (out_cap > 0 && out_indices_ptr.is_null()) {
+        return -1;
+    }
+    let q = [q_min_x, q_min_y, q_min_z, q_max_x, q_max_y, q_max_z];
+    if !(q_min_x + q_min_y + q_min_z + q_max_x + q_max_y + q_max_z).is_finite() {
+        return -1;
+    }
+    let count = n as usize;
+    let Some(count6) = count.checked_mul(6) else {
+        return -1;
+    };
+    let cands = unsafe { std::slice::from_raw_parts(cand_bbs_ptr, count6) };
+    let cap = out_cap as usize;
+    let out = if cap == 0 {
+        &mut [][..]
+    } else {
+        unsafe { std::slice::from_raw_parts_mut(out_indices_ptr, cap) }
+    };
+
+    let mut hits = 0usize;
+    for i in 0..count {
+        let base = i * 6;
+        let b = [
+            cands[base],
+            cands[base + 1],
+            cands[base + 2],
+            cands[base + 3],
+            cands[base + 4],
+            cands[base + 5],
+        ];
+        if boxes_intersect_eps(&q, &b, eps) {
+            if hits >= cap {
+                return -2;
+            }
+            out[hits] = i as i32;
+            hits += 1;
+        }
+    }
+    hits as i32
+}
+
+/// Exact IEEE-754 3D Slabs segment-vs-AABB intersection (`0-ULP` match with `HitboxRule.intersects`).
+#[inline(always)]
+fn ray_intersects_aabb_slabs(
+    start_x: f64,
+    start_y: f64,
+    start_z: f64,
+    dir_x: f64,
+    dir_y: f64,
+    dir_z: f64,
+    length: f64,
+    eps: f64,
+    min_x: f64,
+    min_y: f64,
+    min_z: f64,
+    max_x: f64,
+    max_y: f64,
+    max_z: f64,
+) -> bool {
+    if !(length > 0.0) {
+        return false;
+    }
+    let mut near = 0.0f64;
+    let mut far = length;
+
+    if dir_x.abs() < eps {
+        if start_x < min_x || start_x > max_x {
+            return false;
+        }
+    } else {
+        let first = (min_x - start_x) / dir_x;
+        let second = (max_x - start_x) / dir_x;
+        let lo = if first < second { first } else { second };
+        let hi = if first > second { first } else { second };
+        if lo > near {
+            near = lo;
+        }
+        if hi < far {
+            far = hi;
+        }
+        if near > far {
+            return false;
+        }
+    }
+
+    if dir_y.abs() < eps {
+        if start_y < min_y || start_y > max_y {
+            return false;
+        }
+    } else {
+        let first = (min_y - start_y) / dir_y;
+        let second = (max_y - start_y) / dir_y;
+        let lo = if first < second { first } else { second };
+        let hi = if first > second { first } else { second };
+        if lo > near {
+            near = lo;
+        }
+        if hi < far {
+            far = hi;
+        }
+        if near > far {
+            return false;
+        }
+    }
+
+    if dir_z.abs() < eps {
+        return start_z >= min_z && start_z <= max_z;
+    }
+    let first = (min_z - start_z) / dir_z;
+    let second = (max_z - start_z) / dir_z;
+    let lo = if first < second { first } else { second };
+    let hi = if first > second { first } else { second };
+    if lo > near {
+        near = lo;
+    }
+    if hi < far {
+        far = hi;
+    }
+    near <= far
+}
+
+/// Batch 3D Slabs ray-vs-AABB intersection tester (`0-ULP` parity with `HitboxRule.intersects` /
+/// `PositionTrail.anyHitboxOnLine` and projectile hitbox queries).
+///
+/// - `boxes_ptr`: `6 * n` `f64`s (`[minX, minY, minZ, maxX, maxY, maxZ]` per box).
+/// - When `stop_on_first != 0`: `out_hits_ptr` may be null; returns the 0-based index of the FIRST
+///   intersected box (`0..n-1`), or `-1` if no box intersects (`-2` on invalid arguments).
+/// - When `stop_on_first == 0`: writes all intersected indices into `out_hits_ptr[0..out_cap]` and
+///   returns total hit count (`0..=n`), `-2` on invalid args, or `-3` if `out_cap` is exceeded.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_sim_raycast_aabb_batch(
+    start_x: f64,
+    start_y: f64,
+    start_z: f64,
+    dir_x: f64,
+    dir_y: f64,
+    dir_z: f64,
+    length: f64,
+    eps: f64,
+    boxes_ptr: *const f64,
+    n: i32,
+    stop_on_first: i32,
+    out_hits_ptr: *mut i32,
+    out_cap: i32,
+) -> i32 {
+    if n < 0 || !eps.is_finite() || eps < 0.0 {
+        return -2;
+    }
+    if n == 0 || !(length > 0.0) {
+        return if stop_on_first != 0 { -1 } else { 0 };
+    }
+    if boxes_ptr.is_null() {
+        return -2;
+    }
+    if stop_on_first == 0 && (out_cap < 0 || (out_cap > 0 && out_hits_ptr.is_null())) {
+        return -2;
+    }
+
+    let count = n as usize;
+    let Some(count6) = count.checked_mul(6) else {
+        return -2;
+    };
+    let boxes = unsafe { std::slice::from_raw_parts(boxes_ptr, count6) };
+
+    if stop_on_first != 0 {
+        for i in 0..count {
+            let b = i * 6;
+            if ray_intersects_aabb_slabs(
+                start_x,
+                start_y,
+                start_z,
+                dir_x,
+                dir_y,
+                dir_z,
+                length,
+                eps,
+                boxes[b],
+                boxes[b + 1],
+                boxes[b + 2],
+                boxes[b + 3],
+                boxes[b + 4],
+                boxes[b + 5],
+            ) {
+                return i as i32;
+            }
+        }
+        return -1;
+    }
+
+    let cap = out_cap as usize;
+    let out = if cap == 0 {
+        &mut [][..]
+    } else {
+        unsafe { std::slice::from_raw_parts_mut(out_hits_ptr, cap) }
+    };
+    let mut hits = 0usize;
+    for i in 0..count {
+        let b = i * 6;
+        if ray_intersects_aabb_slabs(
+            start_x,
+            start_y,
+            start_z,
+            dir_x,
+            dir_y,
+            dir_z,
+            length,
+            eps,
+            boxes[b],
+            boxes[b + 1],
+            boxes[b + 2],
+            boxes[b + 3],
+            boxes[b + 4],
+            boxes[b + 5],
+        ) {
+            if hits >= cap {
+                return -3;
+            }
+            out[hits] = i as i32;
+            hits += 1;
+        }
+    }
+    hits as i32
+}
+
+/// Amanatides-Woo 3D voxel line-of-sight traversal over `WorldMirror` matching `WallRule.trace`
+/// (`0-ULP` IEEE-754 stepping, excluding start and end voxel cells).
+///
+/// Return codes:
+/// - `0`: `CLEAR` (no full-cube solid wall between start and end)
+/// - `1`: `BLOCKED` (writes `[wallX, wallY, wallZ]` into `out_wall3_ptr` when non-null)
+/// - `-1`: `FALLBACK_JAVA` (ray enters an unmirrored chunk or a `CELL_SPECIAL_FALLBACK` partial/custom block)
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_sim_amanatides_woo_wall(
+    world: *const WorldMirror,
+    start_x: f64,
+    start_y: f64,
+    start_z: f64,
+    end_x: f64,
+    end_y: f64,
+    end_z: f64,
+    world_min_y: i32,
+    world_max_y: i32,
+    out_wall3_ptr: *mut i32,
+) -> i32 {
+    if world.is_null()
+        || world_min_y > world_max_y
+        || !(start_x + start_y + start_z + end_x + end_y + end_z).is_finite()
+    {
+        return -1;
+    }
+
+    let mut dir_x = end_x - start_x;
+    let mut dir_y = end_y - start_y;
+    let mut dir_z = end_z - start_z;
+    let length = (dir_x * dir_x + dir_y * dir_y + dir_z * dir_z).sqrt();
+    if length < 1.0e-9 {
+        return 0;
+    }
+    dir_x /= length;
+    dir_y /= length;
+    dir_z /= length;
+
+    let mut x = floor_d(start_x);
+    let mut y = floor_d(start_y);
+    let mut z = floor_d(start_z);
+    let end_cx = floor_d(end_x);
+    let end_cy = floor_d(end_y);
+    let end_cz = floor_d(end_z);
+
+    let step_x = if dir_x > 0.0 { 1 } else if dir_x < 0.0 { -1 } else { 0 };
+    let step_y = if dir_y > 0.0 { 1 } else if dir_y < 0.0 { -1 } else { 0 };
+    let step_z = if dir_z > 0.0 { 1 } else if dir_z < 0.0 { -1 } else { 0 };
+
+    #[inline(always)]
+    fn boundary(start: f64, dir: f64, cell: i32, step: i32) -> f64 {
+        if step == 0 {
+            f64::INFINITY
+        } else {
+            let edge = if step > 0 { (cell as f64) + 1.0 } else { cell as f64 };
+            (edge - start) / dir
+        }
+    }
+
+    let mut max_x = boundary(start_x, dir_x, x, step_x);
+    let mut max_y = boundary(start_y, dir_y, y, step_y);
+    let mut max_z = boundary(start_z, dir_z, z, step_z);
+    let delta_x = if step_x == 0 { f64::INFINITY } else { (1.0 / dir_x).abs() };
+    let delta_y = if step_y == 0 { f64::INFINITY } else { (1.0 / dir_y).abs() };
+    let delta_z = if step_z == 0 { f64::INFINITY } else { (1.0 / dir_z).abs() };
+
+    let budget = (end_cx - x)
+        .saturating_abs()
+        .saturating_add((end_cy - y).saturating_abs())
+        .saturating_add((end_cz - z).saturating_abs())
+        .saturating_add(3);
+    if budget > 4096 {
+        return -1;
+    }
+
+    let w = unsafe { &*world };
+    let mut sc = ChunkCache::new(w);
+
+    for _ in 0..budget {
+        let travelled;
+        if max_x < max_y && max_x < max_z {
+            travelled = max_x;
+            x += step_x;
+            max_x += delta_x;
+        } else if max_y < max_z {
+            travelled = max_y;
+            y += step_y;
+            max_y += delta_y;
+        } else {
+            travelled = max_z;
+            z += step_z;
+            max_z += delta_z;
+        }
+        if travelled >= length || (x == end_cx && y == end_cy && z == end_cz) {
+            return 0;
+        }
+        if y < world_min_y || y > world_max_y {
+            continue;
+        }
+        let c = sc.cell(x, y, z);
+        if c == CELL_SPECIAL_FALLBACK {
+            return -1;
+        }
+        if is_solid_full(c) {
+            if !out_wall3_ptr.is_null() {
+                let out_wall = unsafe { std::slice::from_raw_parts_mut(out_wall3_ptr, 3) };
+                out_wall[0] = x;
+                out_wall[1] = y;
+                out_wall[2] = z;
+            }
+            return 1;
+        }
+    }
+    0
 }
 
 #[cfg(test)]
@@ -7460,6 +7986,87 @@ mod tests {
         };
         assert_eq!(special_rc, -1, "touching CELL_SPECIAL_FALLBACK must return -1 for exact Java fallback");
 
+        unsafe { nukkit_sim_world_destroy(w) };
+    }
+
+    #[test]
+    fn spatial_sap_and_raycast_batch_and_amanatides_woo_exact_parity() {
+        // 1. Test SAP against O(N^2) reference on 80 overlapping and scattered entity AABBs
+        let n = 80usize;
+        let mut bbs = Vec::with_capacity(n * 6);
+        for i in 0..n {
+            let cx = ((i * 7) % 13) as f64 * 0.45;
+            let cy = 64.0 + ((i % 3) as f64) * 0.5;
+            let cz = ((i * 11) % 13) as f64 * 0.45;
+            bbs.extend_from_slice(&[cx - 0.3, cy, cz - 0.3, cx + 0.3, cy + 1.8, cz + 0.3]);
+        }
+
+        let mut expected_pairs = Vec::new();
+        for i in 0..n {
+            let a = [bbs[i * 6], bbs[i * 6 + 1], bbs[i * 6 + 2], bbs[i * 6 + 3], bbs[i * 6 + 4], bbs[i * 6 + 5]];
+            for j in (i + 1)..n {
+                let b = [bbs[j * 6], bbs[j * 6 + 1], bbs[j * 6 + 2], bbs[j * 6 + 3], bbs[j * 6 + 4], bbs[j * 6 + 5]];
+                if boxes_intersect_eps(&a, &b, 0.0) {
+                    expected_pairs.push(i as i32);
+                    expected_pairs.push(j as i32);
+                }
+            }
+        }
+
+        let mut actual_pairs = vec![0i32; 4096 * 2];
+        let pair_cnt = unsafe {
+            nukkit_sim_spatial_collide_pairs(
+                bbs.as_ptr(),
+                n as i32,
+                0.0,
+                actual_pairs.as_mut_ptr(),
+                4096,
+            )
+        };
+        assert!(pair_cnt > 0);
+        assert_eq!(pair_cnt as usize * 2, expected_pairs.len());
+        assert_eq!(&actual_pairs[..pair_cnt as usize * 2], expected_pairs.as_slice());
+
+        // 2. Test batch raycast (stop_on_first and collect-all)
+        let boxes = [
+            10.0, 64.0, 10.0, 11.2, 66.4, 11.2, // miss
+            2.4, 63.9, -0.6, 3.6, 66.3, 0.6,    // hit #1 (index 1)
+            4.0, 63.9, -0.6, 5.2, 66.3, 0.6,    // hit #2 (index 2)
+        ];
+        let first_hit = unsafe {
+            nukkit_sim_raycast_aabb_batch(
+                0.0, 65.62, 0.0,
+                1.0, 0.0, 0.0,
+                6.0, 1.0e-9,
+                boxes.as_ptr(), 3, 1, std::ptr::null_mut(), 0,
+            )
+        };
+        assert_eq!(first_hit, 1);
+
+        let mut all_hits = [0i32; 3];
+        let total_hits = unsafe {
+            nukkit_sim_raycast_aabb_batch(
+                0.0, 65.62, 0.0,
+                1.0, 0.0, 0.0,
+                6.0, 1.0e-9,
+                boxes.as_ptr(), 3, 0, all_hits.as_mut_ptr(), 3,
+            )
+        };
+        assert_eq!(total_hits, 2);
+        assert_eq!(&all_hits[..2], &[1, 2]);
+
+        // 3. Test Amanatides-Woo wall LOS on `build_flat_arena_world()` (wall at x == 0, y = 64..67)
+        let w = build_flat_arena_world();
+        let mut wall_xyz = [0i32; 3];
+        let clear_rc = unsafe {
+            nukkit_sim_amanatides_woo_wall(w, 5.5, 65.62, 5.5, 9.5, 65.0, 5.5, -64, 319, wall_xyz.as_mut_ptr())
+        };
+        assert_eq!(clear_rc, 0);
+        let blocked_rc = unsafe {
+            nukkit_sim_amanatides_woo_wall(w, -1.5, 65.62, 5.5, 2.5, 65.0, 5.5, -64, 319, wall_xyz.as_mut_ptr())
+        };
+        assert_eq!(blocked_rc, 1);
+        assert_eq!(wall_xyz, [0, 65, 5]);
         unsafe { nukkit_sim_world_destroy(w) };
     }
 }

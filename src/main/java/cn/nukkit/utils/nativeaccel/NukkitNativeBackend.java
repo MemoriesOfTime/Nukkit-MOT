@@ -7,13 +7,29 @@ package cn.nukkit.utils.nativeaccel;
  */
 public abstract class NukkitNativeBackend {
 
-    public static final int EXPECTED_ABI_VERSION = 10;
+    public static final int EXPECTED_ABI_VERSION = 11;
 
     public static final long FEAT_ZLIB = 1L << 0;
     public static final long FEAT_CRYPTO = 1L << 1;
     public static final long FEAT_CHUNK = 1L << 2;
     public static final long FEAT_WORLDGEN = 1L << 3;
     public static final long FEAT_SIM = 1L << 4;
+    public static final long FEAT_NETWORK = 1L << 5;
+    public static final long FEAT_NBT = 1L << 6;
+    public static final long FEAT_VOXEL = 1L << 7;
+
+    public static final int NBT_FMT_LE = 0;
+    public static final int NBT_FMT_BE = 1;
+    public static final int NBT_FMT_NETWORK = 2;
+
+    public static final byte XRAY_PAL_OPAQUE = 1 << 0;
+    public static final byte XRAY_PAL_ORE = 1 << 1;
+
+    public static final int SEC_KIND_EMPTY_AIR = 0;
+    public static final int SEC_KIND_UNIFORM_STONE = 1;
+    public static final int SEC_KIND_UNIFORM_WATER = 2;
+    public static final int SEC_KIND_V1_AIR_STONE = 3;
+    public static final int SEC_KIND_V2_AIR_STONE_WATER = 4;
 
     public static final long CAP_X86_AVX2 = 1L << 0;
     public static final long CAP_X86_AVX512F = 1L << 1;
@@ -200,8 +216,6 @@ public abstract class NukkitNativeBackend {
 
     public abstract long cpuCaps();
 
-    public abstract String libraryPath();
-
     // ---------- Zlib ----------
 
     public abstract int zlibCompressBound(int inLen, int format);
@@ -211,30 +225,8 @@ public abstract class NukkitNativeBackend {
             byte[] dst, int dstOff, int dstCap,
             int level, int format);
 
-    public abstract int zlibCompressToAddress(
-            byte[] src, int srcOff, int srcLen,
-            long dstAddr, int dstCap,
-            int level, int format);
-
-    public abstract int zlibCompressPrefixed(
-            byte[] hdr, int hdrLen,
-            byte[] body, int bodyOff, int bodyLen,
-            byte[] dst, int dstOff, int dstCap,
-            int level, int format);
-
-    public abstract int zlibCompressPrefixedToAddress(
-            byte[] hdr, int hdrLen,
-            byte[] body, int bodyOff, int bodyLen,
-            long dstAddr, int dstCap,
-            int level, int format);
-
     public abstract int zlibDecompress(
             byte[] src, int srcOff, int srcLen,
-            byte[] dst, int dstOff, int dstCap,
-            int format);
-
-    public abstract int zlibDecompressFromAddress(
-            long srcAddr, int srcLen,
             byte[] dst, int dstOff, int dstCap,
             int format);
 
@@ -249,12 +241,6 @@ public abstract class NukkitNativeBackend {
 
     public abstract int chunkReadWordsLeFromArray(byte[] srcBytes, int srcOff, int[] dstWords, int wordCount);
 
-    public abstract int chunkFillPairsCuboid(
-            int[] srcWords, int srcWordsLen, int srcBits, boolean isPow2,
-            long[] palettePairs, int paletteLen,
-            int x0, int y0, int z0, int x1, int y1, int z1,
-            long[] out, int base, int strideX, int strideZ);
-
     public abstract int chunkRepackWords(
             int[] srcWords, int srcWordsLen, int srcBits,
             int[] dstWords, int dstWordsLen, int dstBits);
@@ -264,12 +250,6 @@ public abstract class NukkitNativeBackend {
             int[] equivalence, int paletteLen,
             int[] dstWords, int dstWordsCap,
             int[] dstOrder, int dstOrderCap);
-
-    public abstract int chunkSeedBlockLight(
-            int[] srcWords, int srcWordsLen, int srcBits, int singletonIdx,
-            byte[] palEmission, int palLen,
-            int lyLo, int lyHi, int yOffsetFromMin, boolean hasExistingBl,
-            byte[] blIo2048, int[] outQueue4096, int[] outMeta2);
 
     public abstract int chunkPopulateSkyLight(
             int[] srcWords, int srcWordsLen, int srcBits, int singletonIdx,
@@ -285,13 +265,6 @@ public abstract class NukkitNativeBackend {
             int secBaseY, int loY, int hiY,
             long[] unresolvedIo4, int[] heightsOut256);
 
-    public abstract long chunkPopulateBlockLight(
-            int secCount, int[] secMeta,
-            int[] allWords, int allWordsLen,
-            byte[] allPal, int allPalLen,
-            int airFilter,
-            byte[] blIo, int blIoLen);
-
     public abstract int chunkPackBiomeColumns2d(
             byte[] cols256,
             int[] dstWords, int dstWordsCap,
@@ -304,15 +277,24 @@ public abstract class NukkitNativeBackend {
             int[] palette, int paletteLen,
             byte[] dst, int dstOff, int dstCap);
 
-    public abstract int chunkScanLeveldbSubchunkFromAddress(
-            long srcAddr, int srcLen,
-            int expectedWords, int[] dstWords,
-            int maxPaletteScan, int[] outEndHashPairs, int[] outMeta2);
+    public abstract int chunkComputeHiddenOresMask64(
+            int[] srcWords, int srcWordsLen, int srcBits,
+            byte[] palFlags, int paletteLen,
+            short[] boundaryPlanes96, boolean borderOpaqueDefault,
+            long[] outHidden64);
 
-    public abstract int chunkScanLeveldbSubchunkFromArray(
-            byte[] srcBytes, int srcOff, int srcLen,
-            int expectedWords, int[] dstWords,
-            int maxPaletteScan, int[] outEndHashPairs, int[] outMeta2);
+    public abstract int chunkWriteNetworkSectionXray64(
+            int[] srcWords, int srcWordsLen, int srcBits,
+            int[] localNetIds, byte[] palFlags, int paletteLen,
+            int airNetId, int replacementNetId,
+            short[] boundaryPlanes96, boolean borderOpaqueDefault,
+            byte[] out, int outOff, int outCap);
+
+    public abstract int chunkWriteBiomes3dBatch(
+            int secCount, int[] secDesc5x,
+            int[] allWords, int allWordsLen,
+            int[] allPal, int allPalLen,
+            byte[] dst, int dstOff, int dstCap);
 
     // ---------- Crypto ----------
 
@@ -331,38 +313,15 @@ public abstract class NukkitNativeBackend {
             long dstAddr, int dstCap,
             int level, int format, int prefix, long counter);
 
-    public abstract int cipherCompressEncryptToArray(
-            long encHandle,
-            byte[] hdr, int hdrLen,
-            byte[] src, int srcOff, int srcLen,
-            byte[] dst, int dstOff, int dstCap,
-            int level, int format, int prefix, long counter);
-
     public abstract int cipherDecryptVerifyFusedAddress(long handle, long bufAddr, int totalLen, long counter);
 
     public abstract int cipherDecryptVerifyFusedArray(long handle, byte[] buf, int off, int totalLen, long counter);
-
-    public abstract int cipherDecryptVerifyDecompressAddress(
-            long decHandle, long bufAddr, int totalLen, long counter,
-            boolean prefixed, int defaultFmt,
-            byte[] dst, int dstOff, int dstCap,
-            int[] outStatus2);
-
-    public abstract int cipherDecryptVerifyDecompressArray(
-            long decHandle, byte[] buf, int bufOff, int totalLen, long counter,
-            boolean prefixed, int defaultFmt,
-            byte[] dst, int dstOff, int dstCap,
-            int[] outStatus2);
 
     // ---------- WorldMirror & Sim ----------
 
     public abstract long simWorldCreate();
 
     public abstract void simWorldDestroy(long world);
-
-    public abstract void simWorldClear(long world);
-
-    public abstract void simWorldRemoveSection(long world, int cx, int cz, int sy);
 
     public abstract void simWorldRemoveChunk(long world, int cx, int cz, int minSy, int maxSy);
 
@@ -381,78 +340,6 @@ public abstract class NukkitNativeBackend {
             boolean yFirst, int worldMinY, int worldMaxY,
             double[] outDeltas3);
 
-    public abstract int simClearRay(
-            long world, double fx, double fy, double fz,
-            double tx, double ty, double tz);
-
-    public abstract int simStepWalkersBatch(
-            long world, int first, int n,
-            double[] pos, double[] mot, double[] bb,
-            double[] target, double[] params, double[] yaw,
-            int[] stayMove, int[] inFlags, int[] outFlags,
-            double[] players, int[] playerFlags, int nPlayers,
-            double activationRangeSq, int worldMinY, int worldMaxY,
-            long tickRngSeed);
-
-    public abstract int simStepWalkersBatchV2(
-            long world, int first, int n,
-            double[] pos, double[] mot, double[] bb,
-            double[] target, double[] yaw,
-            int[] stayMove, int[] inFlags, int[] outFlags,
-            double[] players, int[] playerFlags, int nPlayers,
-            long playersEpoch,
-            double activationRangeSq, int worldMinY, int worldMaxY,
-            long tickRngSeed);
-
-    public abstract int simStepWalkersBatchV3(
-            long world, int first, int n,
-            double[] pos, double[] mot, double[] bb,
-            double[] target, double[] followPos, double[] yaw,
-            int[] stayMove, int[] inFlags, int[] outFlags,
-            double[] players, int[] playerFlags, int nPlayers,
-            long playersEpoch,
-            double activationRangeSq, int worldMinY, int worldMaxY,
-            long tickRngSeed);
-
-    public abstract int simStepPickupsBatch(
-            long world, int first, int n,
-            double[] pos, double[] mot, double[] bb,
-            double[] ySize, double[] attract,
-            int[] inFlags, int[] outFlags,
-            int worldMinY, int worldMaxY);
-
-    public abstract int simStepFallingBlocksBatch(
-            long world, int first, int n,
-            double[] pos, double[] mot, double[] bb,
-            double[] ySize, double[] clippedOut,
-            int[] aliveTime, int[] inFlags, int[] outFlags,
-            int worldMinY, int worldMaxY,
-            int dimMinHeight, int dimMaxHeight);
-
-    public abstract int simStepProjectilesBatch(
-            long world, int first, int n,
-            double[] pos, double[] mot, double[] bb,
-            double[] ySize, double[] rot,
-            int[] hitBlock, int[] inFlags, int[] outFlags,
-            int worldMinY, int worldMaxY);
-
-    public abstract int simStepTntBatch(
-            long world, int first, int n,
-            double[] pos, double[] mot, double[] bb,
-            double[] ySize, double[] clippedOut,
-            int[] inFlags, int[] outFlags,
-            int worldMinY, int worldMaxY);
-
-    public abstract int simStepJumpersBatch(
-            long world, int first, int n,
-            double[] pos, double[] mot, double[] bb,
-            double[] target, double[] followPos, double[] yaw,
-            int[] stayMove, int[] inFlags, int[] outFlags,
-            double[] players, int[] playerFlags, int nPlayers,
-            long playersEpoch,
-            double activationRangeSq, int worldMinY, int worldMaxY,
-            long tickRngSeed);
-
     public abstract int simSweepSlenderProjectile(
             long world,
             double origMinX, double origMinY, double origMinZ,
@@ -466,20 +353,6 @@ public abstract class NukkitNativeBackend {
             int gx, int gy, int gz,
             int maxSearchNodes, int[] outXyz, int maxWaypoints);
 
-    public abstract int simAstarSafeWalker(
-            long world,
-            int sx, int sy, int sz,
-            int gx, int gy, int gz,
-            int needTwoHigh, int maxSearchNodes,
-            int[] outXyz, int maxWaypoints);
-
-    public abstract int simExplosionRays(
-            double sourceX, double sourceY, double sourceZ,
-            double rayDecay, int minBlockY, int maxBlockY,
-            int originX, int originY, int originZ, int genId,
-            double[] denseRes32768, int[] hitStamp32768,
-            double[] rayForces1352, int[] outHits, int outHitsCap);
-
     // ---------- Worldgen ----------
 
     public abstract int worldgenOctavesD(
@@ -488,4 +361,90 @@ public abstract class NukkitNativeBackend {
             int xOffset, int yOffset, int zOffset,
             int xSize, int ySize, int zSize,
             double xScale, double yScale, double zScale);
+
+    public abstract int worldgenOverworldTerrain(
+            int chunkX, int chunkZ, int seaHeight,
+            int[] depthPerms, float[] depthCoords, int depthOctaves,
+            float[] depth25Override,
+            int[] mainPerms, double[] mainCoords, int mainOctaves,
+            int[] minPerms, double[] minCoords, int minOctaves,
+            int[] maxPerms, double[] maxCoords, int maxOctaves,
+            float[] samples162,
+            int[] outWords4096, int[] outSecKinds16, int[] outTopY256);
+
+    // ---------- Spatial SAP & Batch Raycast / LOS ----------
+
+    public abstract int simSpatialCollidePairs(
+            double[] bbs, int n, double eps,
+            int[] outPairs, int maxPairs);
+
+    public abstract int simFilterCollidingBoxes(
+            double qMinX, double qMinY, double qMinZ,
+            double qMaxX, double qMaxY, double qMaxZ,
+            double[] candBbs, int n, double eps,
+            int[] outIndices, int outCap);
+
+    public abstract int simRaycastAabbBatch(
+            double startX, double startY, double startZ,
+            double dirX, double dirY, double dirZ,
+            double length, double eps,
+            double[] boxes, int n, boolean stopOnFirst,
+            int[] outHits, int outCap);
+
+    public abstract int simAmanatidesWooWall(
+            long world,
+            double startX, double startY, double startZ,
+            double endX, double endY, double endZ,
+            int worldMinY, int worldMaxY,
+            int[] outWall3);
+
+    // ---------- Network Packet Batch Encoders & Framers ----------
+
+    public abstract int netEncodeMoveDeltaBatch(
+            int pid, int n,
+            long[] eids, int[] flags, byte[] boolMasks,
+            int[] xyzBits, double[] rotDeg,
+            int bucket, boolean withVaruintFrame,
+            byte[] out, int outOff, int outCap,
+            int[] outEndOffsets);
+
+    public abstract int netEncodeMoveAbsBatch(
+            int pid, int n,
+            long[] eids, byte[] moveFlags,
+            int[] xyzBits, double[] rotDeg,
+            boolean withVaruintFrame,
+            byte[] out, int outOff, int outCap,
+            int[] outEndOffsets);
+
+    public abstract int netEncodeMotionBatch(
+            int pid, int n,
+            long[] eids, int[] motionBits, long[] ticks,
+            int bucket, boolean withVaruintFrame,
+            byte[] out, int outOff, int outCap,
+            int[] outEndOffsets);
+
+    public abstract int netFrameVaruintSlices(
+            byte[] src, int srcOff, int srcLen,
+            int[] offsets, int[] lengths, int count,
+            byte[] dst, int dstOff, int dstCap);
+
+    // ---------- Binary NBT Transcoder ----------
+
+    public abstract int nbtTranscode(
+            byte[] src, int srcOff, int srcLen, int srcFmt,
+            byte[] dst, int dstOff, int dstCap, int dstFmt,
+            boolean allowMultiRoot, int maxDepth,
+            int[] outConsumed1);
+
+    // ---------- 3D Voxel Flood-Fill & Morphology ----------
+
+    public abstract int voxelBuildTerrainProfile(
+            int sx, int sy, int sz, int groundSliceY,
+            byte[] cellStates,
+            byte[] outCellKind,
+            byte[] outHasArch,
+            int[] outArchMinDy,
+            int[] outGroundSupportDy,
+            int[] outDistBlocks,
+            byte[] outHasOpenBorderWater);
 }

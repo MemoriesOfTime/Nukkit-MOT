@@ -25,6 +25,9 @@ public class PalettedBlockStorage {
         final int[] words = new int[1024];
         final int[] palette = new int[256];
         final int[] meta = new int[3];
+        int[] batchMeta = new int[32 * 4];
+        int[] batchWords = new int[32 * 256];
+        int[] batchPal = new int[32 * 16];
     }
 
     private static final ThreadLocal<NativeBiomeScratch> NATIVE_SCRATCH =
@@ -288,6 +291,100 @@ public class PalettedBlockStorage {
 
     public void writeTo(BinaryStream stream) {
         this.writeTo(stream, null);
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public static boolean tryWriteBiomes3dBatchNative(
+            PalettedBlockStorage[] storages,
+            int count,
+            BinaryStream stream,
+            GameVersion gameVersion) {
+        if (count <= 0 || count > 32 || storages == null || storages.length < count
+                || stream == null || stream.getClass() != BinaryStream.class
+                || !NukkitNative.isChunkEnabled()) {
+            return false;
+        }
+        NukkitNativeBackend backend = NukkitNative.backend();
+        if (backend == null) {
+            return false;
+        }
+        NativeBiomeScratch sc = NATIVE_SCRATCH.get();
+        if (sc.inUse) {
+            return false;
+        }
+        sc.inUse = true;
+        try {
+            if (sc.batchMeta.length < count * 5) {
+                sc.batchMeta = new int[count * 5];
+            }
+            int[] desc = sc.batchMeta;
+            int[] allWords = sc.batchWords;
+            int[] allPal = sc.batchPal;
+            int wordsPos = 0;
+            int palPos = 0;
+            int reserveBytes = 0;
+            for (int i = 0; i < count; i++) {
+                PalettedBlockStorage s = storages[i];
+                if (s == null || s.getClass() != PalettedBlockStorage.class) {
+                    return false;
+                }
+                BitArray ba = s.bitArray;
+                if (ba == null || ba.size() != SIZE) {
+                    return false;
+                }
+                Class<?> baCls = ba.getClass();
+                if (baCls != SingletonBitArray.class && baCls != Pow2BitArray.class && baCls != PaddedBitArray.class) {
+                    return false;
+                }
+                int palLen = s.palette.size();
+                if (palLen <= 0) {
+                    return false;
+                }
+                BitArrayVersion ver = ba.getVersion();
+                int headerByte = s.getPaletteHeader(ver, true);
+                int wOff = wordsPos;
+                int wLen = 0;
+                if (ver != BitArrayVersion.V0) {
+                    int[] w = ba.getWords();
+                    wLen = w.length;
+                    if (wordsPos + wLen > allWords.length) {
+                        allWords = Arrays.copyOf(allWords, Math.max(wordsPos + wLen, allWords.length << 1));
+                        sc.batchWords = allWords;
+                    }
+                    System.arraycopy(w, 0, allWords, wordsPos, wLen);
+                    wordsPos += wLen;
+                }
+                int pOff = palPos;
+                if (palPos + palLen > allPal.length) {
+                    allPal = Arrays.copyOf(allPal, Math.max(palPos + palLen, allPal.length << 1));
+                    sc.batchPal = allPal;
+                }
+                for (int p = 0; p < palLen; p++) {
+                    allPal[palPos + p] = cn.nukkit.level.biome.Biome.getBiomeIdOrCorrect(gameVersion, s.palette.getInt(p));
+                }
+                palPos += palLen;
+                int dBase = i * 5;
+                desc[dBase] = headerByte;
+                desc[dBase + 1] = wOff;
+                desc[dBase + 2] = wLen;
+                desc[dBase + 3] = pOff;
+                desc[dBase + 4] = palLen;
+                reserveBytes += 1 + (wLen << 2) + (palLen + 1) * MAX_VAR_INT_BYTES;
+            }
+            stream.reserve(reserveBytes);
+            int startCount = stream.getCount();
+            byte[] buf = stream.getBufferUnsafe();
+            int written = backend.chunkWriteBiomes3dBatch(
+                    count, desc, allWords, wordsPos, allPal, palPos,
+                    buf, startCount, buf.length - startCount);
+            if (written < 0) {
+                return false;
+            }
+            stream.setCount(startCount + written);
+            return true;
+        } finally {
+            sc.inUse = false;
+        }
     }
 
     public void writeTo(BinaryStream stream, Int2IntFunction idConvert) {

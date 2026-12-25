@@ -259,8 +259,16 @@ public class NetworkChunkSerializer {
             int first = DimensionData.networkMinSectionY(dimension);
             int min = -chunk.getSectionOffset();
             int max = Math.min(min + chunk.getSections().length - 1, dimension.getMaxSectionY());
-            // 旧存档下方的空层和旧客户端额外请求的顶层复用最近的有效调色板。
-            // Pad below legacy storage and above the dimension with the nearest valid palette.
+            if (sections > 0 && sections <= 64 && cn.nukkit.utils.nativeaccel.NukkitNative.isChunkEnabled()) {
+                PalettedBlockStorage[] batch = new PalettedBlockStorage[sections];
+                for (int i = 0; i < sections; i++) {
+                    int y = Math.max(min, Math.min(first + i, max));
+                    batch[i] = chunk.getBiomeStorage(y);
+                }
+                if (PalettedBlockStorage.tryWriteBiomes3dBatchNative(batch, sections, stream, version)) {
+                    return;
+                }
+            }
             for (int i = 0; i < sections; i++) {
                 int y = Math.max(min, Math.min(first + i, max));
                 chunk.getBiomeStorage(y).writeTo(stream, id -> Biome.getBiomeIdOrCorrect(version, id));

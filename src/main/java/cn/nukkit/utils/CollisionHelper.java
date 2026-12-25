@@ -1523,4 +1523,231 @@ public record CollisionHelper(Entity entity, CollisionHelper.ScanCache scanCache
                 false
         );
     }
+
+    // ---------- ABI v11: Spatial SAP, Filter, Batch Raycast & Amanatides-Woo Wall LOS ----------
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public static int findCollidingPairs(double[] bbs, int n, double eps, int[] outPairs, int maxPairs) {
+        if (n < 0 || maxPairs < 0 || !Double.isFinite(eps)) {
+            return -1;
+        }
+        if (n <= 1) {
+            return 0;
+        }
+        if (bbs == null || bbs.length < (long) n * 6L
+                || (maxPairs > 0 && (outPairs == null || outPairs.length < (long) maxPairs * 2L))) {
+            return -1;
+        }
+        if (cn.nukkit.utils.nativeaccel.NukkitNative.isSimEnabled()) {
+            cn.nukkit.utils.nativeaccel.NukkitNativeBackend backend = cn.nukkit.utils.nativeaccel.NukkitNative.backend();
+            if (backend != null) {
+                int rc = backend.simSpatialCollidePairs(bbs, n, eps, outPairs, maxPairs);
+                if (rc != -1) {
+                    return rc;
+                }
+            }
+        }
+        int found = 0;
+        for (int i = 0; i < n; i++) {
+            int bi = i * 6;
+            double a0 = bbs[bi], a1 = bbs[bi + 1], a2 = bbs[bi + 2], a3 = bbs[bi + 3], a4 = bbs[bi + 4], a5 = bbs[bi + 5];
+            if (!Double.isFinite(a0 + a1 + a2 + a3 + a4 + a5)) {
+                return -1;
+            }
+            for (int j = i + 1; j < n; j++) {
+                int bj = j * 6;
+                double b0 = bbs[bj], b1 = bbs[bj + 1], b2 = bbs[bj + 2], b3 = bbs[bj + 3], b4 = bbs[bj + 4], b5 = bbs[bj + 5];
+                boolean hit = eps == 0.0
+                        ? (b3 > a0 && b0 < a3 && b4 > a1 && b1 < a4 && b5 > a2 && b2 < a5)
+                        : (b3 - a0 > eps && a3 - b0 > eps && b4 - a1 > eps && a4 - b1 > eps && b5 - a2 > eps && a5 - b2 > eps);
+                if (hit) {
+                    if (found >= maxPairs) {
+                        return -2;
+                    }
+                    outPairs[found * 2] = i;
+                    outPairs[found * 2 + 1] = j;
+                    found++;
+                }
+            }
+        }
+        return found;
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public static int filterCollidingBoxes(double qMinX, double qMinY, double qMinZ,
+                                           double qMaxX, double qMaxY, double qMaxZ,
+                                           double[] candBbs, int n, double eps,
+                                           int[] outIndices, int outCap) {
+        if (n < 0 || outCap < 0 || !Double.isFinite(eps) || !Double.isFinite(qMinX + qMinY + qMinZ + qMaxX + qMaxY + qMaxZ)) {
+            return -1;
+        }
+        if (n == 0) {
+            return 0;
+        }
+        if (candBbs == null || candBbs.length < (long) n * 6L
+                || (outCap > 0 && (outIndices == null || outIndices.length < outCap))) {
+            return -1;
+        }
+        if (cn.nukkit.utils.nativeaccel.NukkitNative.isSimEnabled()) {
+            cn.nukkit.utils.nativeaccel.NukkitNativeBackend backend = cn.nukkit.utils.nativeaccel.NukkitNative.backend();
+            if (backend != null) {
+                int rc = backend.simFilterCollidingBoxes(qMinX, qMinY, qMinZ, qMaxX, qMaxY, qMaxZ,
+                        candBbs, n, eps, outIndices, outCap);
+                if (rc != -1) {
+                    return rc;
+                }
+            }
+        }
+        int hits = 0;
+        for (int i = 0; i < n; i++) {
+            int b = i * 6;
+            double b0 = candBbs[b], b1 = candBbs[b + 1], b2 = candBbs[b + 2], b3 = candBbs[b + 3], b4 = candBbs[b + 4], b5 = candBbs[b + 5];
+            boolean hit = eps == 0.0
+                    ? (b3 > qMinX && b0 < qMaxX && b4 > qMinY && b1 < qMaxY && b5 > qMinZ && b2 < qMaxZ)
+                    : (b3 - qMinX > eps && qMaxX - b0 > eps && b4 - qMinY > eps && qMaxY - b1 > eps && b5 - qMinZ > eps && qMaxZ - b2 > eps);
+            if (hit) {
+                if (hits >= outCap) {
+                    return -2;
+                }
+                outIndices[hits++] = i;
+            }
+        }
+        return hits;
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public static int raycastAabbBatch(double startX, double startY, double startZ,
+                                       double dirX, double dirY, double dirZ,
+                                       double length, double eps,
+                                       double[] boxes, int n, boolean stopOnFirst,
+                                       int[] outHits, int outCap) {
+        if (n < 0 || !Double.isFinite(eps) || eps < 0.0) {
+            return -2;
+        }
+        if (n > 0 && (boxes == null || boxes.length < (long) n * 6L)) {
+            return -2;
+        }
+        if (!stopOnFirst && (outCap < 0 || (outCap > 0 && (outHits == null || outHits.length < outCap)))) {
+            return -2;
+        }
+        if (n == 0 || !(length > 0.0)) {
+            return stopOnFirst ? -1 : 0;
+        }
+        if (cn.nukkit.utils.nativeaccel.NukkitNative.isSimEnabled()) {
+            cn.nukkit.utils.nativeaccel.NukkitNativeBackend backend = cn.nukkit.utils.nativeaccel.NukkitNative.backend();
+            if (backend != null) {
+                int rc = backend.simRaycastAabbBatch(startX, startY, startZ, dirX, dirY, dirZ,
+                        length, eps, boxes, n, stopOnFirst, outHits, outCap);
+                if (rc != -2) {
+                    return rc;
+                }
+            }
+        }
+        int hits = 0;
+        for (int i = 0; i < n; i++) {
+            int b = i * 6;
+            if (rayIntersectsAabbSlabsJava(startX, startY, startZ, dirX, dirY, dirZ, length, eps,
+                    boxes[b], boxes[b + 1], boxes[b + 2], boxes[b + 3], boxes[b + 4], boxes[b + 5])) {
+                if (stopOnFirst) {
+                    return i;
+                }
+                if (hits >= outCap) {
+                    return -3;
+                }
+                outHits[hits++] = i;
+            }
+        }
+        return stopOnFirst ? -1 : hits;
+    }
+
+    private static boolean rayIntersectsAabbSlabsJava(double startX, double startY, double startZ,
+                                                      double dirX, double dirY, double dirZ,
+                                                      double length, double eps,
+                                                      double minX, double minY, double minZ,
+                                                      double maxX, double maxY, double maxZ) {
+        if (!(length > 0.0)) {
+            return false;
+        }
+        double near = 0.0;
+        double far = length;
+        if (Math.abs(dirX) < eps) {
+            if (startX < minX || startX > maxX) return false;
+        } else {
+            double first = (minX - startX) / dirX;
+            double second = (maxX - startX) / dirX;
+            double lo = Math.min(first, second);
+            double hi = Math.max(first, second);
+            near = Math.max(near, lo);
+            far = Math.min(far, hi);
+            if (near > far) return false;
+        }
+        if (Math.abs(dirY) < eps) {
+            if (startY < minY || startY > maxY) return false;
+        } else {
+            double first = (minY - startY) / dirY;
+            double second = (maxY - startY) / dirY;
+            double lo = Math.min(first, second);
+            double hi = Math.max(first, second);
+            near = Math.max(near, lo);
+            far = Math.min(far, hi);
+            if (near > far) return false;
+        }
+        if (Math.abs(dirZ) < eps) {
+            return startZ >= minZ && startZ <= maxZ;
+        }
+        double first = (minZ - startZ) / dirZ;
+        double second = (maxZ - startZ) / dirZ;
+        double lo = Math.min(first, second);
+        double hi = Math.max(first, second);
+        near = Math.max(near, lo);
+        far = Math.min(far, hi);
+        return near <= far;
+    }
+
+    /**
+     * Fast off-heap Amanatides-Woo 3D voxel line-of-sight query on the primary thread.
+     * Returns {@code 0} (clear), {@code 1} (blocked — writes {@code outWall3[0..3]} when non-null),
+     * or {@code -1} when callers should fall back to their full Java block/shape inspection.
+     */
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public static int traceAmanatidesWooWallNative(Level level,
+                                                   double startX, double startY, double startZ,
+                                                   double endX, double endY, double endZ,
+                                                   int[] outWall3) {
+        if (!cn.nukkit.utils.nativeaccel.NukkitNative.isSimEnabled()
+                || level == null || level.getClass() != Level.class
+                || level.getProvider() == null || level.getProvider().getClass() != LevelDBProvider.class
+                ) {
+            return -1;
+        }
+        cn.nukkit.utils.nativeaccel.NativeWorldMirror mirror = level.getOrCreateNativeWorldMirror();
+        if (mirror == null) {
+            return -1;
+        }
+        return mirror.tryAmanatidesWooWallPrimary(
+                level, (LevelDBProvider) level.getProvider(), (level.getServer() != null ? level.getServer().getTick() : 0L),
+                startX, startY, startZ, endX, endY, endZ, outWall3);
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public static int buildVoxelTerrainProfileNative(
+            int sx, int sy, int sz, int groundSliceY,
+            byte[] cellStates,
+            byte[] outCellKind,
+            byte[] outHasArch,
+            int[] outArchMinDy,
+            int[] outGroundSupportDy,
+            int[] outDistBlocks,
+            byte[] outHasOpenBorderWater) {
+        if (!cn.nukkit.utils.nativeaccel.NukkitNative.isVoxelEnabled()) {
+            return -1;
+        }
+        cn.nukkit.utils.nativeaccel.NukkitNativeBackend backend = cn.nukkit.utils.nativeaccel.NukkitNative.backend();
+        if (backend == null) {
+            return -1;
+        }
+        return backend.voxelBuildTerrainProfile(
+                sx, sy, sz, groundSliceY, cellStates,
+                outCellKind, outHasArch, outArchMinDy, outGroundSupportDy, outDistBlocks, outHasOpenBorderWater);
+    }
 }

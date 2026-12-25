@@ -3,10 +3,13 @@ package cn.nukkit.level.generator;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.level.biome.BiomeSelector.Terrain;
 import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
 import cn.nukkit.level.generator.noise.vanilla.d.NoiseGeneratorOctavesD;
 import cn.nukkit.level.generator.noise.vanilla.f.NoiseGeneratorOctavesF;
 import cn.nukkit.math.MathHelper;
 import cn.nukkit.math.NukkitRandom;
+import cn.nukkit.utils.nativeaccel.NukkitNative;
+import cn.nukkit.utils.nativeaccel.NukkitNativeBackend;
 
 import java.util.function.BiFunction;
 
@@ -40,6 +43,12 @@ final class OverworldTerrain {
     void generate(FullChunk chunk, NoiseGeneratorOctavesF depthNoise) {
         Grid grid = grids.get();
         int gridX = chunk.getX() << 2, gridZ = chunk.getZ() << 2;
+        if (NukkitNative.isTerrainEnabled()
+                && chunk.getClass() == LevelDBChunk.class
+                && ((LevelDBChunk) chunk).canInstallGeneratedOverworldSections()
+                && tryGenerateNative((LevelDBChunk) chunk, depthNoise, grid, gridX, gridZ)) {
+            return;
+        }
         grid.sampleDepth(depthNoise, gridX, gridZ);
         // 保留原来的缩放精度，用 double 计算坐标，避免远处的整数溢出和公共边舍入差。
         // Keep the original scales but use double coordinates to avoid overflow and mismatched edges.
@@ -66,6 +75,16 @@ final class OverworldTerrain {
         private final double[] minimum = new double[main.length];
         private final double[] maximum = new double[main.length];
         private final float[] density = new float[main.length];
+        private NativeScratch nativeScratch;
+
+        NativeScratch ensureNativeScratch() {
+            NativeScratch ns = this.nativeScratch;
+            if (ns == null) {
+                ns = new NativeScratch();
+                this.nativeScratch = ns;
+            }
+            return ns;
+        }
 
         private void sampleDepth(NoiseGeneratorOctavesF noise, int x, int z) {
             // 插件仍按整片网格调用。内置浮点噪声按绝对坐标采样，避免先缩放再加偏移的舍入差。
@@ -151,5 +170,72 @@ final class OverworldTerrain {
             double far = lerp(tx, density[i + 33], density[i + 6 * 33]);
             return lerp((z & 3) * 0.25, near, far);
         }
+    }
+
+    private static final class NativeScratch {
+        final float[] depthCoords = new float[16 * 3];
+        final double[] mainCoords = new double[8 * 3];
+        final double[] minCoords = new double[16 * 3];
+        final double[] maxCoords = new double[16 * 3];
+        final float[] samples162 = new float[81 * 2];
+        final int[] outWords4096 = new int[16 * 256];
+        final int[] outSecKinds16 = new int[16];
+        final int[] outTopY256 = new int[256];
+    }
+
+    private boolean tryGenerateNative(LevelDBChunk ldbChunk, NoiseGeneratorOctavesF depthNoise,
+                                      Grid grid, int gridX, int gridZ) {
+        NukkitNativeBackend backend = NukkitNative.backend();
+        int[] mainPerms = this.main.packedPerms();
+        int[] minPerms = this.minimum.packedPerms();
+        int[] maxPerms = this.maximum.packedPerms();
+        if (backend == null || mainPerms == null || minPerms == null || maxPerms == null || depthNoise == null) {
+            return false;
+        }
+        NativeScratch ns = grid.ensureNativeScratch();
+        int[] depthPerms = null;
+        float[] depthCoords = null;
+        int depthOctaves = 0;
+        float[] depthOverride = null;
+        if (depthNoise.getClass() == NoiseGeneratorOctavesF.class
+                && depthNoise.packedPerms() != null
+                && depthNoise.getOctaves() * 3 <= ns.depthCoords.length) {
+            depthPerms = depthNoise.packedPerms();
+            depthOctaves = depthNoise.getOctaves();
+            depthNoise.fillPackedCoords(ns.depthCoords);
+            depthCoords = ns.depthCoords;
+        } else {
+            grid.sampleDepth(depthNoise, gridX, gridZ);
+            if (grid.depth == null || grid.depth.length < 25) {
+                return false;
+            }
+            depthOverride = grid.depth;
+        }
+
+        this.main.fillPackedCoords(ns.mainCoords);
+        this.minimum.fillPackedCoords(ns.minCoords);
+        this.maximum.fillPackedCoords(ns.maxCoords);
+
+        float[] samples162 = ns.samples162;
+        for (int i = 0; i < 81; i++) {
+            int wx = (gridX + i / 9 - 2) * 4;
+            int wz = (gridZ + i % 9 - 2) * 4;
+            Terrain sample = this.sampler.apply(wx, wz);
+            samples162[i * 2] = sample.baseHeight();
+            samples162[i * 2 + 1] = sample.variation();
+        }
+
+        int rc = backend.worldgenOverworldTerrain(
+                ldbChunk.getX(), ldbChunk.getZ(), Normal.seaHeight,
+                depthPerms, depthCoords, depthOctaves, depthOverride,
+                mainPerms, ns.mainCoords, this.main.getOctaves(),
+                minPerms, ns.minCoords, this.minimum.getOctaves(),
+                maxPerms, ns.maxCoords, this.maximum.getOctaves(),
+                samples162, ns.outWords4096, ns.outSecKinds16, ns.outTopY256);
+        if (rc != 0) {
+            return false;
+        }
+        ldbChunk.installGeneratedOverworldSections(ns.outWords4096, ns.outSecKinds16);
+        return true;
     }
 }

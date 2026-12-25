@@ -832,32 +832,6 @@ public final class NativeWorldMirror implements AutoCloseable {
      * Exact 3D DDA line-of-sight query on the primary thread.
      * Returns {@code 1} (clear), {@code 0} (blocked), or {@code -1} (special/unloaded -> Java fallback).
      */
-    public int tryClearRayPrimary(Level level, LevelDBProvider provider, long currentTick,
-                                  double fx, double fy, double fz, double tx, double ty, double tz) {
-        int cx0 = ((int) Math.floor(Math.min(fx, tx))) >> 4;
-        int cx1 = ((int) Math.floor(Math.max(fx, tx))) >> 4;
-        int cz0 = ((int) Math.floor(Math.min(fz, tz))) >> 4;
-        int cz1 = ((int) Math.floor(Math.max(fz, tz))) >> 4;
-        if (cx1 - cx0 > 4 || cz1 - cz0 > 4) {
-            return -1;
-        }
-        beginPrimaryTick(level, provider, currentTick);
-        for (int cx = cx0; cx <= cx1; cx++) {
-            for (int cz = cz0; cz <= cz1; cz++) {
-                ensureChunkSynced(level, provider, cx, cz, currentTick);
-            }
-        }
-        this.rwLock.readLock().lock();
-        try {
-            long h = this.handleState.handle.get();
-            if (h == 0L) {
-                return -1;
-            }
-            return this.backend.simClearRay(h, fx, fy, fz, tx, ty, tz);
-        } finally {
-            this.rwLock.readLock().unlock();
-        }
-    }
 
     /**
      * Exact 10-substep swept AABB block-collision pre-sweep for {@code EntitySlenderProjectile.move}
@@ -907,12 +881,38 @@ public final class NativeWorldMirror implements AutoCloseable {
     }
 
     /**
-     * Non-blocking off-heap A* search safe to call from background {@code RouteFinderThreadPool} threads.
-     * Only reads already-synced mirrored sections under {@link ReentrantReadWriteLock.ReadLock#tryLock()};
-     * returns {@code -1} immediately if the mirror is being updated or any touched section is unsynced/special.
+     * Off-heap A* search with strict chunk-revision and loaded-identity freshness validation.
+     * When called on the primary server thread, automatically synchronizes the touched chunk neighborhood first.
+     * When called on background {@code RouteFinderThreadPool} threads, validates under {@code readLock().tryLock()}
+     * that every mirrored chunk in the search window is still loaded and unmodified since its last sync,
+     * returning {@code -1} immediately on any mismatch so Java A* runs on live world state.
      */
-    public int tryAstarWalkerAsync(int sx, int sy, int sz, int gx, int gy, int gz,
-                                   int maxSearchNodes, int[] outXyz, int maxWaypoints) {
+    public int tryAstarWalker(Level level, int sx, int sy, int sz, int gx, int gy, int gz,
+                              int maxSearchNodes, int[] outXyz, int maxWaypoints) {
+        if (level == null || !(level.getProvider() instanceof LevelDBProvider provider)) {
+            return -1;
+        }
+        int pad = 16;
+        int cx0 = (Math.min(sx, gx) - pad) >> 4;
+        int cx1 = (Math.max(sx, gx) + pad) >> 4;
+        int cz0 = (Math.min(sz, gz) - pad) >> 4;
+        int cz1 = (Math.max(sz, gz) + pad) >> 4;
+        if (cx1 - cx0 > 6 || cz1 - cz0 > 6) {
+            return -1;
+        }
+        cn.nukkit.Server srv = level.getServer();
+        boolean onPrimary = srv != null && srv.isPrimaryThread();
+        if (onPrimary && !this.rwLock.isWriteLocked()) {
+            long tick = srv != null ? srv.getTick() : 0L;
+            beginPrimaryTick(level, provider, tick);
+            for (int cx = cx0; cx <= cx1; cx++) {
+                for (int cz = cz0; cz <= cz1; cz++) {
+                    if (level.getChunkIfLoaded(cx, cz) instanceof LevelDBChunk) {
+                        ensureChunkSynced(level, provider, cx, cz, tick);
+                    }
+                }
+            }
+        }
         if (!this.rwLock.readLock().tryLock()) {
             return -1;
         }
@@ -920,6 +920,28 @@ public final class NativeWorldMirror implements AutoCloseable {
             long h = this.handleState.handle.get();
             if (h == 0L) {
                 return -1;
+            }
+            if (this.epochTrusted && provider.getLoadedChunkMutationEpoch() != this.lastProviderEpoch) {
+                return -1;
+            }
+            for (int cx = cx0; cx <= cx1; cx++) {
+                for (int cz = cz0; cz <= cz1; cz++) {
+                    BaseFullChunk loaded = level.getChunkIfLoaded(cx, cz);
+                    SyncedChunk sc = this.syncedChunks.get(Level.chunkHash(cx, cz));
+                    if (loaded == null) {
+                        if (sc != null) {
+                            return -1;
+                        }
+                        continue;
+                    }
+                    if (sc == null || sc.chunkRef != loaded) {
+                        return -1;
+                    }
+                    if (sc.chunkRef.getChanges() != sc.lastMutationRevision
+                            && hasAnySectionVersionChange(sc.chunkRef, sc, sc.minSy, sc.maxSy)) {
+                        return -1;
+                    }
+                }
             }
             return this.backend.simAstarWalker(h, sx, sy, sz, gx, gy, gz, maxSearchNodes, outXyz, maxWaypoints);
         } finally {
@@ -928,21 +950,39 @@ public final class NativeWorldMirror implements AutoCloseable {
     }
 
     /**
-     * Non-blocking off-heap Safe-Routing A* search ({@code mobAiSafeRoutes = true}) for actors
-     * with {@code width * scale < 1.0} and {@code height * scale <= 2.0}.
+     * Primary-thread Amanatides-Woo 3D voxel DDA wall line-of-sight trace over synchronized mirrored sections.
+     * Returns {@code 0} when clear, {@code 1} when blocked (writing hit block coords into {@code outHit3}),
+     * or {@code -1} on unloaded/special fallback.
      */
-    public int tryAstarSafeWalkerAsync(int sx, int sy, int sz, int gx, int gy, int gz,
-                                       boolean needTwoHigh, int maxSearchNodes, int[] outXyz, int maxWaypoints) {
-        if (!this.rwLock.readLock().tryLock()) {
+    public int tryAmanatidesWooWallPrimary(Level level, LevelDBProvider provider, long currentTick,
+                                           double startX, double startY, double startZ,
+                                           double endX, double endY, double endZ,
+                                           int[] outWall3) {
+        if (level == null || provider == null || !Double.isFinite(startX + startY + startZ + endX + endY + endZ)) {
             return -1;
         }
+        int cx0 = ((int) Math.floor(Math.min(startX, endX))) >> 4;
+        int cx1 = ((int) Math.floor(Math.max(startX, endX))) >> 4;
+        int cz0 = ((int) Math.floor(Math.min(startZ, endZ))) >> 4;
+        int cz1 = ((int) Math.floor(Math.max(startZ, endZ))) >> 4;
+        if (cx1 - cx0 > 4 || cz1 - cz0 > 4) {
+            return -1;
+        }
+        beginPrimaryTick(level, provider, currentTick);
+        for (int cx = cx0; cx <= cx1; cx++) {
+            for (int cz = cz0; cz <= cz1; cz++) {
+                ensureChunkSynced(level, provider, cx, cz, currentTick);
+            }
+        }
+        this.rwLock.readLock().lock();
         try {
             long h = this.handleState.handle.get();
             if (h == 0L) {
                 return -1;
             }
-            return this.backend.simAstarSafeWalker(
-                    h, sx, sy, sz, gx, gy, gz, needTwoHigh ? 1 : 0, maxSearchNodes, outXyz, maxWaypoints);
+            return this.backend.simAmanatidesWooWall(
+                    h, startX, startY, startZ, endX, endY, endZ,
+                    level.getMinBlockY(), level.getMaxBlockY(), outWall3);
         } finally {
             this.rwLock.readLock().unlock();
         }

@@ -589,12 +589,14 @@ public class RakNetPlayerSession extends SimpleChannelInboundHandler<RakMessage>
                     int bound = pair.backend.zlibCompressBound(srcLen, fmt);
                     if (bound > 0) {
                         int prefixByte = ci ? (provider.getPrefix() & 0xFF) : -1;
-                        int outCap = (ci ? 1 : 0) + bound + 8;
-                        ByteBuf finalPayload = PooledByteBufAllocator.DEFAULT.directBuffer(1 + outCap);
+                        int headerBytes = 1 + (ci ? 1 : 0);
+                        int outCap = headerBytes + bound + 8;
+                        ByteBuf finalPayload = PooledByteBufAllocator.DEFAULT.directBuffer(outCap);
                         boolean sent = false;
                         try {
-                            if (finalPayload.hasMemoryAddress() && finalPayload.nioBufferCount() == 1) {
-                                finalPayload.writeByte(0xfe);
+                            if (finalPayload.hasMemoryAddress() && finalPayload.nioBufferCount() == 1
+                                    && finalPayload.writableBytes() >= outCap) {
+                                int wIdx = finalPayload.writerIndex();
                                 int written = -1;
                                 long counter = 0L;
                                 synchronized (pair.state) {
@@ -604,15 +606,15 @@ public class RakNetPlayerSession extends SimpleChannelInboundHandler<RakMessage>
                                         written = pair.backend.cipherCompressEncryptToAddress(
                                                 encHandle, null, 0,
                                                 batched.getBufferUnsafe(), 0, srcLen,
-                                                finalPayload.memoryAddress() + 1, outCap,
+                                                finalPayload.memoryAddress() + wIdx, outCap,
                                                 effectiveLevel, fmt, prefixByte, counter);
-                                        if (written > 0) {
+                                        if (written > headerBytes + 8 && written <= outCap) {
                                             this.encryptCounter.set(counter + 1);
                                         }
                                     }
                                 }
-                                if (written > 0) {
-                                    finalPayload.writerIndex(1 + written);
+                                if (written > headerBytes + 8 && written <= outCap) {
+                                    finalPayload.writerIndex(wIdx + written);
                                     sent = true;
                                     this.channel.writeAndFlush(finalPayload);
                                     return;

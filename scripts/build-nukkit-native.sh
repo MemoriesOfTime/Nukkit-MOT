@@ -60,12 +60,19 @@ export CARGO_TARGET_DIR="$TARGET_DIR"
 
 mkdir -p "$TARGET_DIR" "$OUT_ROOT/${OS_TAG}-${ARCH_TAG}"
 
-(
+if ! (
   cd "$CRATE_DIR"
   if ! cargo build --release --locked --offline --quiet 2>/dev/null; then
     cargo build --release --locked --quiet
   fi
-)
+); then
+  if [ "${NUKKIT_REQUIRE_NATIVE_BUILD:-0}" = "1" ]; then
+    echo "[nukkit-native] error: cargo build failed and NUKKIT_REQUIRE_NATIVE_BUILD=1" >&2
+    exit 1
+  fi
+  echo "[nukkit-native] warning: cargo build failed; skipping native library (pure-Java fallback remains active)" >&2
+  exit 0
+fi
 
 BUILT_LIB="$TARGET_DIR/release/libnukkit_native.${LIB_EXT}"
 DEST_LIB="$OUT_ROOT/${OS_TAG}-${ARCH_TAG}/libnukkit_native.${LIB_EXT}"

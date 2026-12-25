@@ -79,7 +79,15 @@ public class StateBlockStorage {
         int[] networkIds = new int[32];
         int[] networkIndex = new int[32];
         int[] networkPalette = new int[32];
+        byte[] xrayFlags = new byte[32];
         Int2IntOpenHashMap paletteLookup;
+
+        byte[] ensureXrayFlags(int size) {
+            if (xrayFlags.length < size) {
+                xrayFlags = new byte[Math.max(size, xrayFlags.length << 1)];
+            }
+            return xrayFlags;
+        }
 
         int[] ensureIds(int size) {
             if (networkIds.length < size) {
@@ -164,6 +172,32 @@ public class StateBlockStorage {
 
         this.blockIds = null;
         this.blockData = null;
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public static StateBlockStorage createFilled(BlockStateSnapshot singleState) {
+        StateBlockStorage s = new StateBlockStorage(BitArrayVersion.V0);
+        s.palette.clear();
+        s.palette.add(singleState);
+        s.bitArray.set(0, 0);
+        return s;
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public static StateBlockStorage createGeneratedOwned(
+            BitArray ownedArray,
+            BlockStateSnapshot s0,
+            BlockStateSnapshot s1,
+            BlockStateSnapshot s2OrNull) {
+        StateBlockStorage s = new StateBlockStorage(BitArrayVersion.V0);
+        s.bitArray = ownedArray;
+        s.palette.clear();
+        s.palette.add(s0);
+        s.palette.add(s1);
+        if (s2OrNull != null) {
+            s.palette.add(s2OrNull);
+        }
+        return s;
     }
 
     protected StateBlockStorage(BitArray bitArray, List<BlockStateSnapshot> palette, byte[] blockIds, NibbleArray blockData) {
@@ -494,7 +528,8 @@ public class StateBlockStorage {
         // No upper protocol bound: from v1_16_100 on the layer bytes depend on the protocol only through the
         // block palette, the hash-ID mode and the network ids, and all three are part of the cache key below.
         // A future protocol that changes the layer encoding itself must add its own key component.
-        if (!this.networkCacheable || getClass() != StateBlockStorage.class || protocol.getProtocol() < ProtocolInfo.v1_20_0_23) {
+        if (!this.networkCacheable || getClass() != StateBlockStorage.class || protocol.getProtocol() < ProtocolInfo.v1_20_0_23
+                || (antiXray && NukkitNative.isChunkEnabled() && NukkitNative.isAntiXray3dEnabled())) {
             this.writeToUncached(protocol, stream, antiXray);
             return;
         }
@@ -749,23 +784,41 @@ public class StateBlockStorage {
                 && stream.getClass() == BinaryStream.class) {
             NukkitNativeBackend nativeBackend = NukkitNative.backend();
             if (nativeBackend != null) {
+                boolean useXray3d = antiXray && NukkitNative.isAntiXray3dEnabled();
                 int[] resolvedIds;
+                byte[] xrayFlags = null;
                 boolean idsOk = true;
-                if (networkIds != null && networkIdCount >= paletteSize) {
+                if (!useXray3d && networkIds != null && networkIdCount >= paletteSize) {
                     resolvedIds = networkIds;
                 } else {
                     resolvedIds = scratch.ensureIds(paletteSize);
+                    xrayFlags = useXray3d ? scratch.ensureXrayFlags(paletteSize) : null;
                     for (int p = 0; p < paletteSize; p++) {
                         BlockStateSnapshot snap = this.palette.get(p);
                         if (snap == null) {
                             idsOk = false;
                             break;
                         }
-                        resolvedIds[p] = networkId(blockPalette, useHash, antiXray, snap);
+                        if (useXray3d) {
+                            resolvedIds[p] = networkId(blockPalette, useHash, false, snap);
+                            int lid = snap.getLegacyId();
+                            byte fl = 0;
+                            if (lid >= 0 && lid < Block.MAX_BLOCK_ID) {
+                                if (!Block.isBlockTransparentById(lid)) {
+                                    fl |= NukkitNativeBackend.XRAY_PAL_OPAQUE;
+                                }
+                                if (Level.xrayableBlocks[lid]) {
+                                    fl |= NukkitNativeBackend.XRAY_PAL_ORE;
+                                }
+                            }
+                            xrayFlags[p] = fl;
+                        } else {
+                            resolvedIds[p] = networkId(blockPalette, useHash, antiXray, snap);
+                        }
                     }
                 }
                 if (idsOk) {
-                    int maxNetPalette = paletteSize + 1;
+                    int maxNetPalette = paletteSize + (useXray3d ? 2 : 1);
                     int maxOutWords = maxNetPalette <= 4 ? 256
                             : maxNetPalette <= 8 ? 410
                             : maxNetPalette <= 16 ? 512
@@ -776,10 +829,20 @@ public class StateBlockStorage {
                     stream.reserve(reserveBytes);
                     int startCount = stream.getCount();
                     byte[] outBuf = stream.getBufferUnsafe();
-                    int written = nativeBackend.chunkWriteNetworkSection(
-                            srcWords, srcWords.length, srcBits,
-                            resolvedIds, paletteSize, air,
-                            outBuf, startCount, outBuf.length - startCount);
+                    int written;
+                    if (useXray3d) {
+                        int stoneNetId = networkId(blockPalette, useHash, false, Block.STONE << Block.DATA_BITS);
+                        written = nativeBackend.chunkWriteNetworkSectionXray64(
+                                srcWords, srcWords.length, srcBits,
+                                resolvedIds, xrayFlags, paletteSize,
+                                air, stoneNetId, null, true,
+                                outBuf, startCount, outBuf.length - startCount);
+                    } else {
+                        written = nativeBackend.chunkWriteNetworkSection(
+                                srcWords, srcWords.length, srcBits,
+                                resolvedIds, paletteSize, air,
+                                outBuf, startCount, outBuf.length - startCount);
+                    }
                     if (written >= 0) {
                         stream.setCount(startCount + written);
                         return;
@@ -1676,55 +1739,42 @@ public class StateBlockStorage {
         }
     }
 
-    int trySeedBlockLightNative(NukkitNativeBackend backend,
-                                int lyLo, int lyHi, int yOffsetFromMin, boolean hasExistingBl,
-                                byte[] palScratch, byte[] blIo2048, int[] outQueue4096, int[] outMeta2) {
-        if (this.getClass() != StateBlockStorage.class || !this.networkCacheable) {
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public int computeHiddenOresMask64Native(long[] outMask64) {
+        if (outMask64 == null || outMask64.length < 64 || !NukkitNative.isChunkEnabled()) {
+            return -1;
+        }
+        NukkitNativeBackend backend = NukkitNative.backend();
+        if (backend == null) {
             return -1;
         }
         long stamp = this.cellsLock.readLock();
         try {
-            List<BlockStateSnapshot> pal = this.palette;
             BitArray cells = this.bitArray;
-            if (pal == null || cells == null || cells.size() != SECTION_SIZE) {
-                return -1;
-            }
-            int palSize = pal.size();
-            if (palSize <= 0 || palSize > SECTION_SIZE) {
+            List<BlockStateSnapshot> pal = this.palette;
+            if (cells == null || pal == null || cells.size() != SECTION_SIZE) {
                 return -1;
             }
             Class<?> cls = cells.getClass();
-            int srcBits;
-            int singletonIdx = -1;
-            int[] words = null;
-            int wordsLen = 0;
-            if (cls == SingletonBitArray.class) {
-                srcBits = 0;
-                singletonIdx = cells.get(0);
-            } else if (cls == Pow2BitArray.class || cls == PaddedBitArray.class) {
-                srcBits = cells.getVersion().getId();
-                words = cells.getWords();
-                wordsLen = words.length;
-            } else {
+            if (cls != Pow2BitArray.class && cls != PaddedBitArray.class) {
                 return -1;
             }
-            byte[] emission = palScratch.length >= palSize ? palScratch : new byte[palSize];
-            for (int i = 0; i < palSize; i++) {
-                BlockStateSnapshot snap = pal.get(i);
-                if (snap == null) {
-                    return -1;
+            int palSize = pal.size();
+            byte[] flags = new byte[palSize];
+            for (int p = 0; p < palSize; p++) {
+                BlockStateSnapshot snap = pal.get(p);
+                if (snap == null) return -1;
+                int lid = snap.getLegacyId();
+                byte fl = 0;
+                if (lid >= 0 && lid < Block.MAX_BLOCK_ID) {
+                    if (!Block.isBlockTransparentById(lid)) fl |= NukkitNativeBackend.XRAY_PAL_OPAQUE;
+                    if (Level.xrayableBlocks[lid]) fl |= NukkitNativeBackend.XRAY_PAL_ORE;
                 }
-                int em = Block.getBlockLight(snap.getLegacyId());
-                if (em < 0 || em > 15) {
-                    return -1;
-                }
-                emission[i] = (byte) em;
+                flags[p] = fl;
             }
-            return backend.chunkSeedBlockLight(
-                    words, wordsLen, srcBits, singletonIdx,
-                    emission, palSize,
-                    lyLo, lyHi, yOffsetFromMin, hasExistingBl,
-                    blIo2048, outQueue4096, outMeta2);
+            int[] words = cells.getWords();
+            return backend.chunkComputeHiddenOresMask64(words, words.length, cells.getVersion().getId(), flags, palSize, null, true, outMask64);
         } finally {
             this.cellsLock.unlockRead(stamp);
         }

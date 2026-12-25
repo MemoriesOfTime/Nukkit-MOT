@@ -3280,6 +3280,545 @@ pub unsafe extern "C" fn nukkit_chunk_scan_leveldb_subchunk(
     0
 }
 
+// ---------- 64-Bit Bitmask 3D Anti-Xray & Whole-Column 3D Biome Batch Serializer (ABI v11) ----------
+
+pub const XRAY_PAL_OPAQUE: u8 = 1 << 0;
+pub const XRAY_PAL_ORE: u8 = 1 << 1;
+
+const COL_Y_LO_MASK: u64 = 0x0001_0001_0001_0001;
+const COL_Y_HI_MASK: u64 = 0x8000_8000_8000_8000;
+
+/// Computes the 4,096-bit (`64 x u64`, indexed by `cell = (x << 8) | (z << 4) | y`, so
+/// word `w = cell >> 6 = (x << 2) | (z >> 2)` and bit `b = cell & 63 = ((z & 3) << 4) | y`)
+/// hidden-ore bitmask for a 16x16x16 section in ~64 bitwise `u64` operations.
+///
+/// A cell bit in `out_hidden64` is `1` iff:
+/// 1. Its palette entry has `XRAY_PAL_ORE` (`bit 1`) set in `pal_flags`, AND
+/// 2. All 6 orthogonal neighbors `(x-1, x+1, y-1, y+1, z-1, z+1)` are opaque (`XRAY_PAL_OPAQUE`).
+///
+/// Optional `boundary_planes96_ptr` (`96 x u16` = 6 faces x 16 strips):
+/// - `[0..16]`: `-X` face (`x = -1`), strip `[z]` holds 16 Y-opacity bits
+/// - `[16..32]`: `+X` face (`x = 16`), strip `[z]` holds 16 Y-opacity bits
+/// - `[32..48]`: `-Z` face (`z = -1`), strip `[x]` holds 16 Y-opacity bits
+/// - `[48..64]`: `+Z` face (`z = 16`), strip `[x]` holds 16 Y-opacity bits
+/// - `[64..80]`: `-Y` face (`y = -1`), strip `[x]` holds 16 Z-opacity bits
+/// - `[80..96]`: `+Y` face (`y = 16`), strip `[x]` holds 16 Z-opacity bits
+/// When `boundary_planes96_ptr` is null, section boundary neighbors use `border_opaque_default != 0`.
+///
+/// Returns count of hidden ore cells (`0..=4096`), `-1` on invalid arguments, or `-3` on corrupt cell index.
+#[inline]
+fn compute_section_hidden_ore_mask64(
+    src_words: &[u32],
+    src_bits_u: u32,
+    src_entries: usize,
+    src_mask: u32,
+    pal_flags: &[u8],
+    boundary_planes: Option<&[u16; 96]>,
+    border_opaque: bool,
+    out_hidden: &mut [u64; 64],
+) -> i32 {
+    let pal_len = pal_flags.len();
+    let mut opaque = [0u64; 64];
+    let mut ore = [0u64; 64];
+    let mut any_ore = 0u64;
+
+    let mut cell_idx = 0usize;
+    for &sw in src_words {
+        let limit = SECTION_SIZE.min(cell_idx + src_entries);
+        let mut word = sw;
+        while cell_idx < limit {
+            let local = (word & src_mask) as usize;
+            word >>= src_bits_u;
+            if local >= pal_len {
+                return -3;
+            }
+            let fl = unsafe { *pal_flags.get_unchecked(local) };
+            if fl != 0 {
+                let w64 = cell_idx >> 6;
+                let bit = 1u64 << (cell_idx & 63);
+                if (fl & XRAY_PAL_OPAQUE) != 0 {
+                    unsafe {
+                        *opaque.get_unchecked_mut(w64) |= bit;
+                    }
+                }
+                if (fl & XRAY_PAL_ORE) != 0 {
+                    unsafe {
+                        *ore.get_unchecked_mut(w64) |= bit;
+                    }
+                    any_ore |= bit;
+                }
+            }
+            cell_idx += 1;
+        }
+    }
+
+    if any_ore == 0 {
+        out_hidden.fill(0);
+        return 0;
+    }
+
+    let def_u64 = if border_opaque { u64::MAX } else { 0u64 };
+    let def_u16 = if border_opaque { 0xFFFFu16 } else { 0u16 };
+
+    #[inline(always)]
+    fn pack_4cols(c0: u16, c1: u16, c2: u16, c3: u16) -> u64 {
+        (c0 as u64) | ((c1 as u64) << 16) | ((c2 as u64) << 32) | ((c3 as u64) << 48)
+    }
+
+    #[inline(always)]
+    fn spread_4z_to_lo(z_bits4: u16) -> u64 {
+        ((z_bits4 & 1) as u64)
+            | ((((z_bits4 >> 1) & 1) as u64) << 16)
+            | ((((z_bits4 >> 2) & 1) as u64) << 32)
+            | ((((z_bits4 >> 3) & 1) as u64) << 48)
+    }
+
+    let mut hidden_total = 0i32;
+    for x in 0..16usize {
+        let base = x * 4;
+        let north_y16 = boundary_planes.map_or(def_u16, |bp| bp[32 + x]);
+        let south_y16 = boundary_planes.map_or(def_u16, |bp| bp[48 + x]);
+        let below_z16 = boundary_planes.map_or(def_u16, |bp| bp[64 + x]);
+        let above_z16 = boundary_planes.map_or(def_u16, |bp| bp[80 + x]);
+
+        for q in 0..4usize {
+            let idx = base + q;
+            let ore_w = ore[idx];
+            if ore_w == 0 {
+                out_hidden[idx] = 0;
+                continue;
+            }
+            let cur = opaque[idx];
+
+            let xm = if x > 0 {
+                opaque[idx - 4]
+            } else if let Some(bp) = boundary_planes {
+                let z0 = q * 4;
+                pack_4cols(bp[z0], bp[z0 + 1], bp[z0 + 2], bp[z0 + 3])
+            } else {
+                def_u64
+            };
+
+            let xp = if x < 15 {
+                opaque[idx + 4]
+            } else if let Some(bp) = boundary_planes {
+                let z0 = 16 + q * 4;
+                pack_4cols(bp[z0], bp[z0 + 1], bp[z0 + 2], bp[z0 + 3])
+            } else {
+                def_u64
+            };
+
+            let prev_col = if q > 0 {
+                opaque[idx - 1] >> 48
+            } else {
+                north_y16 as u64
+            };
+            let zm = (cur << 16) | prev_col;
+
+            let next_col = if q < 3 {
+                opaque[idx + 1] & 0xFFFF
+            } else {
+                south_y16 as u64
+            };
+            let zp = (cur >> 16) | (next_col << 48);
+
+            let bz4 = (below_z16 >> (q * 4)) & 0xF;
+            let ym = ((cur << 1) & !COL_Y_LO_MASK) | spread_4z_to_lo(bz4);
+
+            let az4 = (above_z16 >> (q * 4)) & 0xF;
+            let yp = ((cur >> 1) & !COL_Y_HI_MASK) | (spread_4z_to_lo(az4) << 15);
+
+            let h = ore_w & xm & xp & ym & yp & zm & zp;
+            out_hidden[idx] = h;
+            hidden_total += h.count_ones() as i32;
+        }
+    }
+
+    hidden_total
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_chunk_compute_hidden_ores_mask64(
+    src_words_ptr: *const u32,
+    src_words_len: i32,
+    src_bits: i32,
+    pal_flags_ptr: *const u8,
+    palette_len: i32,
+    boundary_planes96_ptr: *const u16,
+    border_opaque_default: i32,
+    out_hidden64_ptr: *mut u64,
+) -> i32 {
+    if src_words_ptr.is_null()
+        || pal_flags_ptr.is_null()
+        || out_hidden64_ptr.is_null()
+        || src_words_len <= 0
+        || palette_len <= 0
+        || src_bits <= 0
+        || src_bits > 16
+    {
+        return -1;
+    }
+    let src_bits_u = src_bits as u32;
+    let src_entries = (32 / src_bits_u) as usize;
+    let src_mask = ((1u64 << src_bits_u) - 1) as u32;
+    let needed_words = SECTION_SIZE.div_ceil(src_entries);
+    if (src_words_len as usize) < needed_words {
+        return -1;
+    }
+    let src_words = unsafe { std::slice::from_raw_parts(src_words_ptr, needed_words) };
+    let pal_flags = unsafe { std::slice::from_raw_parts(pal_flags_ptr, palette_len as usize) };
+    let bp = if boundary_planes96_ptr.is_null() {
+        None
+    } else {
+        Some(unsafe { &*(boundary_planes96_ptr as *const [u16; 96]) })
+    };
+    let out_hidden = unsafe { &mut *(out_hidden64_ptr as *mut [u64; 64]) };
+    compute_section_hidden_ore_mask64(
+        src_words,
+        src_bits_u,
+        src_entries,
+        src_mask,
+        pal_flags,
+        bp,
+        border_opaque_default != 0,
+        out_hidden,
+    )
+}
+
+/// Fused 64-bit bitmask 3D Anti-Xray occlusion + single-pass Bedrock network subchunk writer.
+///
+/// Replaces ONLY `XRAY_PAL_ORE` cells whose 6 orthogonal neighbors are all `XRAY_PAL_OPAQUE`
+/// with `replacement_net_id` (e.g. stone or deepslate runtime/hash ID), while preserving
+/// surface-exposed ores and maintaining exact Bedrock network palette rules (`air_net_id` at slot 0,
+/// first-use discovery order across cells `0..4096`, alias merging, minimum `V2..V16` width).
+///
+/// When zero hidden ores exist in the section, delegates directly to `nukkit_chunk_write_network_section`
+/// so non-ore sections incur zero extra repacking overhead.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_chunk_write_network_section_xray64(
+    src_words_ptr: *const u32,
+    src_words_len: i32,
+    src_bits: i32,
+    local_net_ids_ptr: *const i32,
+    pal_flags_ptr: *const u8,
+    palette_len: i32,
+    air_net_id: i32,
+    replacement_net_id: i32,
+    boundary_planes96_ptr: *const u16,
+    border_opaque_default: i32,
+    out_ptr: *mut u8,
+    out_cap: i32,
+) -> i32 {
+    if src_words_ptr.is_null()
+        || local_net_ids_ptr.is_null()
+        || pal_flags_ptr.is_null()
+        || out_ptr.is_null()
+        || src_words_len <= 0
+        || palette_len <= 0
+        || out_cap <= 0
+        || src_bits <= 0
+        || src_bits > 16
+    {
+        return -1;
+    }
+    let src_bits_u = src_bits as u32;
+    let src_entries = (32 / src_bits_u) as usize;
+    let src_mask = ((1u64 << src_bits_u) - 1) as u32;
+    let needed_words = SECTION_SIZE.div_ceil(src_entries);
+    if (src_words_len as usize) < needed_words {
+        return -1;
+    }
+
+    let src_words = unsafe { std::slice::from_raw_parts(src_words_ptr, needed_words) };
+    let local_net_ids = unsafe { std::slice::from_raw_parts(local_net_ids_ptr, palette_len as usize) };
+    let pal_flags = unsafe { std::slice::from_raw_parts(pal_flags_ptr, palette_len as usize) };
+    let bp = if boundary_planes96_ptr.is_null() {
+        None
+    } else {
+        Some(unsafe { &*(boundary_planes96_ptr as *const [u16; 96]) })
+    };
+
+    let mut hidden = [0u64; 64];
+    let hidden_count = compute_section_hidden_ore_mask64(
+        src_words,
+        src_bits_u,
+        src_entries,
+        src_mask,
+        pal_flags,
+        bp,
+        border_opaque_default != 0,
+        &mut hidden,
+    );
+    if hidden_count < 0 {
+        return hidden_count;
+    }
+    if hidden_count == 0 {
+        return unsafe {
+            nukkit_chunk_write_network_section(
+                src_words_ptr,
+                src_words_len,
+                src_bits,
+                local_net_ids_ptr,
+                palette_len,
+                air_net_id,
+                out_ptr,
+                out_cap,
+            )
+        };
+    }
+
+    let out = unsafe { std::slice::from_raw_parts_mut(out_ptr, out_cap as usize) };
+    let pal_len = palette_len as usize;
+
+    CHUNK_SCRATCH.with(|cell| {
+        let mut sc = cell.borrow_mut();
+        sc.reset(pal_len + 1);
+        sc.net_palette.push(air_net_id);
+        let mut use_ht = false;
+        let mut repl_slot: i32 = -1;
+
+        // Pass 1: discover network palette slots in exact 0..4096 cell order, taking `hidden` into account.
+        let mut cell_idx = 0usize;
+        for &sw in src_words {
+            let limit = SECTION_SIZE.min(cell_idx + src_entries);
+            let mut word = sw;
+            while cell_idx < limit {
+                let local = (word & src_mask) as usize;
+                word >>= src_bits_u;
+                let is_hidden = ((hidden[cell_idx >> 6] >> (cell_idx & 63)) & 1) != 0;
+                if is_hidden {
+                    if repl_slot < 0 {
+                        let slot = if use_ht {
+                            sc.ht_get_or_insert(replacement_net_id)
+                        } else if let Some(p) = sc.net_palette.iter().position(|&x| x == replacement_net_id) {
+                            p
+                        } else {
+                            let p = sc.net_palette.len();
+                            sc.net_palette.push(replacement_net_id);
+                            if sc.net_palette.len() > LINEAR_PALETTE_LIMIT {
+                                sc.init_ht(pal_len + 2);
+                                use_ht = true;
+                            }
+                            p
+                        };
+                        repl_slot = slot as i32;
+                    }
+                } else if sc.net_index[local] < 0 {
+                    let net_id = local_net_ids[local];
+                    let slot = if use_ht {
+                        sc.ht_get_or_insert(net_id)
+                    } else if let Some(p) = sc.net_palette.iter().position(|&x| x == net_id) {
+                        p
+                    } else {
+                        let p = sc.net_palette.len();
+                        sc.net_palette.push(net_id);
+                        if sc.net_palette.len() > LINEAR_PALETTE_LIMIT {
+                            sc.init_ht(pal_len + 2);
+                            use_ht = true;
+                        }
+                        p
+                    };
+                    sc.net_index[local] = slot as i32;
+                }
+                cell_idx += 1;
+            }
+        }
+
+        let net_pal_size = sc.net_palette.len();
+        let (dst_bits, dst_entries, out_word_count) = select_network_version(net_pal_size);
+        let word_bytes = out_word_count * 4;
+        let worst_needed = 1 + word_bytes + (net_pal_size + 1) * 5;
+        if out.len() < worst_needed {
+            return -2;
+        }
+
+        out[0] = (dst_bits << 1) | 1;
+        let mut pos = 1usize;
+
+        let dst_bits_u = dst_bits as u32;
+        let repl_u = repl_slot.max(0) as u32;
+        let mut src_w_idx = 0usize;
+        let mut src_slot = 0usize;
+        let mut src_word = src_words[0];
+        let mut c_idx = 0usize;
+
+        for _ in 0..out_word_count {
+            let mut out_word = 0u32;
+            let mut dst_shift = 0u32;
+            let limit = SECTION_SIZE.min(c_idx + dst_entries);
+            while c_idx < limit {
+                if src_slot == src_entries {
+                    src_w_idx += 1;
+                    src_word = src_words[src_w_idx];
+                    src_slot = 0;
+                }
+                let local = (src_word & src_mask) as usize;
+                src_word >>= src_bits_u;
+                src_slot += 1;
+
+                let is_hidden = ((hidden[c_idx >> 6] >> (c_idx & 63)) & 1) != 0;
+                let mapped = if is_hidden {
+                    repl_u
+                } else {
+                    sc.net_index[local].max(0) as u32
+                };
+                out_word |= mapped << dst_shift;
+                dst_shift += dst_bits_u;
+                c_idx += 1;
+            }
+            out[pos..pos + 4].copy_from_slice(&out_word.to_le_bytes());
+            pos += 4;
+        }
+
+        if !put_zigzag_varint(out, &mut pos, net_pal_size as i32) {
+            return -2;
+        }
+        for &net_id in &sc.net_palette {
+            if !put_zigzag_varint(out, &mut pos, net_id) {
+                return -2;
+            }
+        }
+        pos as i32
+    })
+}
+
+/// Serializes an entire column of `sec_count` (`1..=32`) 3D biome `PalettedBlockStorage` sections
+/// into `dst_ptr[0..dst_cap]` in a single FFM call (`NetworkChunkSerializer.BiomePayload`).
+///
+/// `sec_desc_ptr` holds `5 * sec_count` `i32` entries (`5` per section `s`):
+/// - `desc[5*s + 0]`: if `>= 0`, `header_byte` (`(bits << 1) | 1`); if `< 0`, back-reference to copy
+///   already-encoded section `ref_sec = (-desc[5*s] - 1)` (`0 <= ref_sec < s`) verbatim!
+/// - `desc[5*s + 1]`: `words_off` inside `all_words` (`0` for `V0`)
+/// - `desc[5*s + 2]`: `words_len` (`0` for `V0`)
+/// - `desc[5*s + 3]`: `pal_off` inside `all_pal`
+/// - `desc[5*s + 4]`: `pal_len` (`>= 1`)
+///
+/// Returns total bytes written (`>= 0`), `-1` on invalid arguments, or `-2` on insufficient capacity.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_chunk_write_biomes_3d_batch(
+    sec_count: i32,
+    sec_desc_ptr: *const i32,
+    all_words_ptr: *const u32,
+    all_words_len: i32,
+    all_pal_ptr: *const i32,
+    all_pal_len: i32,
+    dst_ptr: *mut u8,
+    dst_cap: i32,
+) -> i32 {
+    if sec_count < 0 || sec_count > 32 || dst_cap < 0 || all_words_len < 0 || all_pal_len < 0 {
+        return -1;
+    }
+    if sec_count == 0 {
+        return 0;
+    }
+    if sec_desc_ptr.is_null()
+        || dst_ptr.is_null()
+        || (all_words_len > 0 && all_words_ptr.is_null())
+        || (all_pal_len > 0 && all_pal_ptr.is_null())
+    {
+        return -1;
+    }
+
+    let sc = sec_count as usize;
+    let desc = unsafe { std::slice::from_raw_parts(sec_desc_ptr, sc * 5) };
+    let all_words = if all_words_len == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(all_words_ptr, all_words_len as usize) }
+    };
+    let all_pal = if all_pal_len == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(all_pal_ptr, all_pal_len as usize) }
+    };
+    let out = unsafe { std::slice::from_raw_parts_mut(dst_ptr, dst_cap as usize) };
+
+    let mut sec_starts = [0usize; 32];
+    let mut sec_lens = [0usize; 32];
+    let mut pos = 0usize;
+
+    for s in 0..sc {
+        let d0 = desc[s * 5];
+        if d0 < 0 {
+            let ref_idx = (-d0 - 1) as usize;
+            if ref_idx >= s {
+                return -1;
+            }
+            let r_start = sec_starts[ref_idx];
+            let r_len = sec_lens[ref_idx];
+            let Some(end_pos) = pos.checked_add(r_len) else {
+                return -1;
+            };
+            if end_pos > out.len() {
+                return -2;
+            }
+            out.copy_within(r_start..r_start + r_len, pos);
+            sec_starts[s] = pos;
+            sec_lens[s] = r_len;
+            pos = end_pos;
+            continue;
+        }
+
+        let w_off = desc[s * 5 + 1];
+        let w_len = desc[s * 5 + 2];
+        let p_off = desc[s * 5 + 3];
+        let p_len = desc[s * 5 + 4];
+        if w_off < 0 || w_len < 0 || p_off < 0 || p_len <= 0 {
+            return -1;
+        }
+        let w_off_u = w_off as usize;
+        let w_len_u = w_len as usize;
+        let p_off_u = p_off as usize;
+        let p_len_u = p_len as usize;
+        if w_off_u.checked_add(w_len_u).is_none_or(|e| e > all_words.len())
+            || p_off_u.checked_add(p_len_u).is_none_or(|e| e > all_pal.len())
+        {
+            return -1;
+        }
+
+        let start_pos = pos;
+        let word_bytes = w_len_u * 4;
+        if pos.checked_add(1 + word_bytes).is_none_or(|e| e > out.len()) {
+            return -2;
+        }
+        out[pos] = (d0 & 0xFF) as u8;
+        pos += 1;
+
+        if w_len_u > 0 {
+            #[cfg(target_endian = "little")]
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    all_words.as_ptr().add(w_off_u) as *const u8,
+                    out.as_mut_ptr().add(pos),
+                    word_bytes,
+                );
+            }
+            #[cfg(target_endian = "big")]
+            {
+                for (i, &w) in all_words[w_off_u..w_off_u + w_len_u].iter().enumerate() {
+                    let off = pos + i * 4;
+                    out[off..off + 4].copy_from_slice(&w.to_le_bytes());
+                }
+            }
+            pos += word_bytes;
+            if !put_zigzag_varint(out, &mut pos, p_len) {
+                return -2;
+            }
+        }
+
+        for &id in &all_pal[p_off_u..p_off_u + p_len_u] {
+            if !put_zigzag_varint(out, &mut pos, id) {
+                return -2;
+            }
+        }
+
+        sec_starts[s] = start_pos;
+        sec_lens[s] = pos - start_pos;
+    }
+
+    i32::try_from(pos).unwrap_or(-2)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4213,5 +4752,140 @@ mod tests {
             )
         };
         assert_eq!(bad, -1);
+    }
+
+    #[test]
+    fn xray64_hides_only_6neighbor_buried_ores_and_preserves_exposed_ores() {
+        // Palette: 0 = air (flags=0, net=0), 1 = stone (flags=OPAQUE, net=10), 2 = diamond_ore (flags=OPAQUE|ORE, net=99)
+        let net_ids = [0i32, 10i32, 99i32];
+        let pal_flags = [0u8, XRAY_PAL_OPAQUE, XRAY_PAL_OPAQUE | XRAY_PAL_ORE];
+
+        // Fill 4-bit section with stone (local=1), carve an air cave at (5,5,5),
+        // place exposed ore at (5,5,6) (adjacent to air at (5,5,5)),
+        // and place buried ore at (10,10,10) (all 6 neighbors are stone/ore).
+        let mut words = vec![0x1111_1111u32; 512];
+        let set_cell = |w: &mut [u32], x: usize, y: usize, z: usize, v: u32| {
+            let c = (x << 8) | (z << 4) | y;
+            let wi = c >> 3;
+            let sh = (c & 7) * 4;
+            w[wi] = (w[wi] & !(0xF << sh)) | ((v & 0xF) << sh);
+        };
+        set_cell(&mut words, 5, 5, 5, 0); // air cave
+        set_cell(&mut words, 5, 5, 6, 2); // exposed ore -> MUST stay 99
+        set_cell(&mut words, 10, 10, 10, 2); // buried ore -> MUST become 10 (stone)
+
+        let mut hidden = [0u64; 64];
+        let h_cnt = unsafe {
+            nukkit_chunk_compute_hidden_ores_mask64(
+                words.as_ptr(),
+                words.len() as i32,
+                4,
+                pal_flags.as_ptr(),
+                3,
+                std::ptr::null(),
+                1,
+                hidden.as_mut_ptr(),
+            )
+        };
+        assert_eq!(h_cnt, 1, "exactly 1 buried ore should be marked hidden");
+        let buried_c = (10usize << 8) | (10usize << 4) | 10usize;
+        let exposed_c = (5usize << 8) | (6usize << 4) | 5usize;
+        assert_eq!((hidden[buried_c >> 6] >> (buried_c & 63)) & 1, 1);
+        assert_eq!((hidden[exposed_c >> 6] >> (exposed_c & 63)) & 1, 0);
+
+        // Verify network wire output matches reference section where buried ore was replaced by stone!
+        let mut ref_words = words.clone();
+        set_cell(&mut ref_words, 10, 10, 10, 1);
+        let expected_wire = reference_write_section(&ref_words, 4, &net_ids, 0);
+
+        let mut actual_wire = vec![0u8; 4096];
+        let written = unsafe {
+            nukkit_chunk_write_network_section_xray64(
+                words.as_ptr(),
+                words.len() as i32,
+                4,
+                net_ids.as_ptr(),
+                pal_flags.as_ptr(),
+                3,
+                0,
+                10,
+                std::ptr::null(),
+                1,
+                actual_wire.as_mut_ptr(),
+                actual_wire.len() as i32,
+            )
+        };
+        assert_eq!(written as usize, expected_wire.len());
+        assert_eq!(&actual_wire[..written as usize], expected_wire.as_slice());
+    }
+
+    #[test]
+    fn biomes_3d_batch_matches_per_section_paletted_writes_and_backrefs() {
+        // Section 0: V0 uniform plains (id=1)
+        // Section 1: back-ref to section 0 (-1)
+        // Section 2: V2 256 words with palette [1, 4, 17]
+        // Section 3: back-ref to section 2 (-3)
+        let mut words_s2 = vec![0u32; 256];
+        for (i, slot) in words_s2.iter_mut().enumerate() {
+            *slot = ((i % 3) as u32).wrapping_mul(0x5555_5555);
+        }
+        let all_pal = [1i32, 1i32, 4i32, 17i32];
+        let h_v0 = 1i32; // (0 << 1) | 1
+        let h_v2 = (2 << 1) | 1;
+        let desc = [
+            h_v0, 0, 0, 0, 1,
+            -1,   0, 0, 0, 0,
+            h_v2, 0, 256, 1, 3,
+            -3,   0, 0, 0, 0,
+        ];
+
+        let mut batch_out = vec![0u8; 4096];
+        let batch_len = unsafe {
+            nukkit_chunk_write_biomes_3d_batch(
+                4,
+                desc.as_ptr(),
+                words_s2.as_ptr(),
+                words_s2.len() as i32,
+                all_pal.as_ptr(),
+                all_pal.len() as i32,
+                batch_out.as_mut_ptr(),
+                batch_out.len() as i32,
+            )
+        };
+        assert!(batch_len > 0);
+
+        let mut s0_bytes = vec![0u8; 64];
+        let s0_len = unsafe {
+            nukkit_chunk_write_paletted_section(
+                h_v0,
+                std::ptr::null(),
+                0,
+                all_pal.as_ptr(),
+                1,
+                s0_bytes.as_mut_ptr(),
+                64,
+            )
+        } as usize;
+        let mut s2_bytes = vec![0u8; 2048];
+        let s2_len = unsafe {
+            nukkit_chunk_write_paletted_section(
+                h_v2,
+                words_s2.as_ptr(),
+                256,
+                all_pal[1..].as_ptr(),
+                3,
+                s2_bytes.as_mut_ptr(),
+                2048,
+            )
+        } as usize;
+
+        let mut expected = Vec::new();
+        expected.extend_from_slice(&s0_bytes[..s0_len]);
+        expected.extend_from_slice(&s0_bytes[..s0_len]);
+        expected.extend_from_slice(&s2_bytes[..s2_len]);
+        expected.extend_from_slice(&s2_bytes[..s2_len]);
+
+        assert_eq!(batch_len as usize, expected.len());
+        assert_eq!(&batch_out[..batch_len as usize], expected.as_slice());
     }
 }

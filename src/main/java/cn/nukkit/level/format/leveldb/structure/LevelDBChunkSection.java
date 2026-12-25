@@ -1291,44 +1291,4 @@ public class LevelDBChunkSection implements ChunkSection {
         }
     }
 
-    boolean trySeedBlockLightSectionNative(NukkitNativeBackend backend,
-                                           int lyLo, int lyHi, int yOffsetFromMin,
-                                           byte[] palScratch, byte[] blIo2048,
-                                           int[] outQueue4096, int[] outMeta2) {
-        this.writeLock.lock();
-        try {
-            if (this.compressedLight != null) {
-                return false;
-            }
-            boolean hasExisting = this.blockLight != null;
-            if (!hasExisting && this.hasBlockLight) {
-                return false;
-            }
-            if (hasExisting) {
-                System.arraycopy(this.blockLight, 0, blIo2048, 0, 2048);
-            }
-            StateBlockStorage[] cur = this.storages;
-            StateBlockStorage s0 = (cur != null && cur.length > 0) ? cur[0] : null;
-            if (s0 == null) {
-                return false;
-            }
-            int rc = s0.trySeedBlockLightNative(
-                    backend, lyLo, lyHi, yOffsetFromMin, hasExisting,
-                    palScratch, blIo2048, outQueue4096, outMeta2);
-            if (rc != 0) {
-                return false;
-            }
-            if (outMeta2[1] != 0) {
-                if (this.blockLight == null) {
-                    this.blockLight = Arrays.copyOf(blIo2048, 2048);
-                } else {
-                    System.arraycopy(blIo2048, 0, this.blockLight, 0, 2048);
-                }
-                this.hasBlockLight = true;
-            }
-            return true;
-        } finally {
-            this.writeLock.unlock();
-        }
-    }
 }

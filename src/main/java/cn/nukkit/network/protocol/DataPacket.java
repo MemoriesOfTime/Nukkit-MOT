@@ -46,6 +46,13 @@ public abstract class DataPacket extends BinaryStream implements Cloneable {
         }
     }
 
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public final void finishNativeOwnedBatchEncode(byte[] ownedBytes, int encodedCount) {
+        this.setBuffer(ownedBytes, 0);
+        this.setCount(encodedCount);
+        this.isEncoded = true;
+    }
+
     @Override
     public DataPacket reset() {
         super.reset();

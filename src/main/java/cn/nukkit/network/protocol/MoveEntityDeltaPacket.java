@@ -49,6 +49,27 @@ public class MoveEntityDeltaPacket extends DataPacket {
         return NETWORK_ID;
     }
 
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public byte nativeBooleanMask() {
+        int mask = 0;
+        if (this.onGround) mask |= 1;
+        if (this.forceMove) mask |= 2;
+        if (this.forceMoveLocalEntity) mask |= 4;
+        if (this.forceCompletion) mask |= 8;
+        return (byte) mask;
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public static int nativeFormatBucket(int protocol) {
+        if (protocol >= ProtocolInfo.v1_26_50_27) {
+            return 2;
+        }
+        if (protocol >= ProtocolInfo.v1_26_40) {
+            return 1;
+        }
+        return 0;
+    }
+
     @Override
     public void decode() {
         if (protocol >= ProtocolInfo.v1_26_40) {

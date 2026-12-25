@@ -482,7 +482,7 @@ public class WalkerRouteFinder extends SimpleRouteFinder {
             return false;
         }
         int[] outXyz = NATIVE_ASTAR_OUT.get();
-        int wpCount = mirror.tryAstarWalkerAsync(sx, sy, sz, gx, gy, gz, this.searchLimit, outXyz, NATIVE_ASTAR_MAX_WAYPOINTS);
+        int wpCount = mirror.tryAstarWalker(this.level, sx, sy, sz, gx, gy, gz, this.searchLimit, outXyz, NATIVE_ASTAR_MAX_WAYPOINTS);
         if (wpCount <= 0) {
             return false;
         }

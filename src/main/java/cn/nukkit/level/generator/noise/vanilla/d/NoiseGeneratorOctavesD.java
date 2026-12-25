@@ -34,6 +34,27 @@ public class NoiseGeneratorOctavesD {
         this.packedPerms = perms;
     }
 
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public int getOctaves() {
+        return this.octaves;
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public int[] packedPerms() {
+        return this.packedPerms;
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public void fillPackedCoords(double[] dst3PerOctave) {
+        for (int j = 0; j < this.octaves; ++j) {
+            NoiseGeneratorImprovedD g = this.generatorCollection[j];
+            int c3 = j * 3;
+            dst3PerOctave[c3] = g.xCoord;
+            dst3PerOctave[c3 + 1] = g.yCoord;
+            dst3PerOctave[c3 + 2] = g.zCoord;
+        }
+    }
+
     /*
      * pars:(par2,3,4=noiseOffset ; so that adjacent noise segments connect) (pars5,6,7=x,y,zArraySize),(pars8,10,12 =
      * x,y,z noiseScale)

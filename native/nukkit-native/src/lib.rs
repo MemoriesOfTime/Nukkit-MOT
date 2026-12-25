@@ -1,4 +1,4 @@
-//! Nukkit-MOT Rust Native Acceleration Library.
+//! Nukkit-MOT Rust Native Acceleration Library (`ABI v11`).
 //!
 //! Designed for zero-copy JDK 22+ Foreign Function & Memory (FFM) calls using
 //! `Linker.Option.critical(true)` where safe (short bounded buffer operations with no
@@ -6,12 +6,15 @@
 
 pub mod chunk;
 pub mod crypto;
+pub mod nbt;
+pub mod network;
 pub mod sim;
+pub mod voxel;
 pub mod worldgen;
 pub mod zlib;
 
 /// ABI version bumped whenever an exported C symbol signature changes.
-pub const ABI_VERSION: i32 = 10;
+pub const ABI_VERSION: i32 = 11;
 
 /// Feature bitmask returned by `nukkit_native_features()`.
 pub const FEAT_ZLIB: u64 = 1 << 0;
@@ -19,6 +22,9 @@ pub const FEAT_CRYPTO: u64 = 1 << 1;
 pub const FEAT_CHUNK: u64 = 1 << 2;
 pub const FEAT_WORLDGEN: u64 = 1 << 3;
 pub const FEAT_SIM: u64 = 1 << 4;
+pub const FEAT_NETWORK: u64 = 1 << 5;
+pub const FEAT_NBT: u64 = 1 << 6;
+pub const FEAT_VOXEL: u64 = 1 << 7;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nukkit_native_abi_version() -> i32 {
@@ -27,7 +33,14 @@ pub extern "C" fn nukkit_native_abi_version() -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nukkit_native_features() -> u64 {
-    FEAT_ZLIB | FEAT_CRYPTO | FEAT_CHUNK | FEAT_WORLDGEN | FEAT_SIM
+    FEAT_ZLIB
+        | FEAT_CRYPTO
+        | FEAT_CHUNK
+        | FEAT_WORLDGEN
+        | FEAT_SIM
+        | FEAT_NETWORK
+        | FEAT_NBT
+        | FEAT_VOXEL
 }
 
 /// Returns a bitmask of detected hardware SIMD / crypto capabilities for diagnostics.

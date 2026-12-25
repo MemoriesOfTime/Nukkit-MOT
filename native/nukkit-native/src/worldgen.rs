@@ -489,6 +489,452 @@ unsafe fn octaves_d_avx2(
     0
 }
 
+// ---------- Fused Whole-Chunk OverworldTerrain Synthesis (ABI v11) ----------
+
+const GRAD_F_X: [f32; 16] = [
+    1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0,
+];
+const GRAD_F_Y: [f32; 16] = [
+    1.0, 1.0, -1.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0,
+];
+const GRAD_F_Z: [f32; 16] = [
+    0.0, 0.0, 0.0, 0.0, 1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 0.0, 1.0, 0.0, -1.0,
+];
+const OVERWORLD_WEIGHTS: [i32; 5] = [1, 4, 6, 4, 1];
+
+pub const SEC_KIND_EMPTY_AIR: i32 = 0;
+pub const SEC_KIND_UNIFORM_STONE: i32 = 1;
+pub const SEC_KIND_UNIFORM_WATER: i32 = 2;
+pub const SEC_KIND_V1_AIR_STONE: i32 = 3;
+pub const SEC_KIND_V2_AIR_STONE_WATER: i32 = 4;
+
+#[inline(always)]
+fn lerp_f32(t: f32, a: f32, b: f32) -> f32 {
+    a + t * (b - a)
+}
+
+#[inline(always)]
+fn grad2_f32(hash: i32, x: f32, z: f32) -> f32 {
+    let i = (hash & 15) as usize;
+    unsafe { *GRAD_F_X.get_unchecked(i) * x + *GRAD_F_Z.get_unchecked(i) * z }
+}
+
+#[inline(always)]
+fn grad3_f32(hash: i32, x: f32, y: f32, z: f32) -> f32 {
+    let i = (hash & 15) as usize;
+    unsafe {
+        *GRAD_F_X.get_unchecked(i) * x
+            + *GRAD_F_Y.get_unchecked(i) * y
+            + *GRAD_F_Z.get_unchecked(i) * z
+    }
+}
+
+#[inline(always)]
+fn floor_f32_i32(f: f32) -> i32 {
+    let i = f as i32;
+    if f >= (i as f32) { i } else { i - 1 }
+}
+
+/// Evaluates a single `1x1x1` (`ySize == 1`) point of `NoiseGeneratorOctavesF` at `0-ULP` parity
+/// with `OverworldTerrain.Grid.sampleDepth`.
+#[inline]
+fn sample_octaves_f_point_2d(
+    perms_all: &[i32],
+    coords_all: &[f32],
+    oct: usize,
+    x_offset: i32,
+    z_offset: i32,
+    x_scale: f32,
+    z_scale: f32,
+) -> f32 {
+    let mut acc = 0.0f32;
+    let mut d3 = 1.0f32;
+    for j in 0..oct {
+        let perms = &perms_all[j * 512..(j + 1) * 512];
+        let x_coord = coords_all[j * 3];
+        let z_coord = coords_all[j * 3 + 2];
+
+        let mut d0 = (x_offset as f32) * d3 * x_scale;
+        let mut d2 = (z_offset as f32) * d3 * z_scale;
+        let mut k = floor_f32_i32(d0);
+        let mut l = floor_f32_i32(d2);
+        d0 -= k as f32;
+        d2 -= l as f32;
+        k %= 16_777_216;
+        l %= 16_777_216;
+        d0 += k as f32;
+        d2 += l as f32;
+
+        let d16 = 1.0f32 / d3;
+        let mut d17 = d0 + x_coord;
+        let mut i6 = d17 as i32;
+        if d17 < (i6 as f32) {
+            i6 -= 1;
+        }
+        let k2 = (i6 & 255) as usize;
+        d17 -= i6 as f32;
+        let d18 = d17 * d17 * d17 * (d17 * (d17 * 6.0f32 - 15.0f32) + 10.0f32);
+
+        let mut d19 = d2 + z_coord;
+        let mut k6 = d19 as i32;
+        if d19 < (k6 as f32) {
+            k6 -= 1;
+        }
+        let l6 = (k6 & 255) as usize;
+        d19 -= k6 as f32;
+        let d20 = d19 * d19 * d19 * (d19 * (d19 * 6.0f32 - 15.0f32) + 10.0f32);
+
+        unsafe {
+            let i5 = *perms.get_unchecked(k2) as usize;
+            let j5 = (*perms.get_unchecked(i5) as usize) + l6;
+            let jp = *perms.get_unchecked(k2 + 1) as usize;
+            let k5 = (*perms.get_unchecked(jp) as usize) + l6;
+            let d14 = lerp_f32(
+                d18,
+                grad2_f32(*perms.get_unchecked(j5), d17, d19),
+                grad3_f32(*perms.get_unchecked(k5), d17 - 1.0f32, 0.0f32, d19),
+            );
+            let d15 = lerp_f32(
+                d18,
+                grad3_f32(*perms.get_unchecked(j5 + 1), d17, 0.0f32, d19 - 1.0f32),
+                grad3_f32(*perms.get_unchecked(k5 + 1), d17 - 1.0f32, 0.0f32, d19 - 1.0f32),
+            );
+            let d21 = lerp_f32(d20, d14, d15);
+            acc += d21 * d16;
+        }
+        d3 = ((d3 as f64) / 2.0f64) as f32;
+    }
+    acc
+}
+
+#[inline(always)]
+fn overworld_depth_offset(noise: f32) -> f32 {
+    let mut depth = noise / 8000.0f32;
+    if depth < 0.0f32 {
+        depth *= -0.3f32;
+    }
+    depth = depth * 3.0f32 - 2.0f32;
+    if depth < 0.0f32 {
+        let half = depth / 2.0f32;
+        let clamped = if half < -1.0f32 { -1.0f32 } else { half };
+        clamped / 1.4f32 / 2.0f32
+    } else {
+        let clamped = if depth > 1.0f32 { 1.0f32 } else { depth };
+        clamped / 8.0f32
+    }
+}
+
+/// Fused whole-chunk `OverworldTerrain.generate` kernel (`0-ULP` parity with Java).
+///
+/// Evaluates all 4 Perlin octave fields (`depth`, `main`, `minimum`, `maximum`), 25 smoothed
+/// 33-layer density columns, and 65,536 trilinearly interpolated blocks (`y = 0..255`), packing
+/// the 16 subchunks directly into `StateBlockStorage`-compatible `V1` (`128` words) or `V2` (`256` words)
+/// slices inside `out_words4096_ptr` (`16 * 256` `u32` words):
+/// - `out_sec_kinds16_ptr[sec]`: `SEC_KIND_EMPTY_AIR (0)`, `SEC_KIND_UNIFORM_STONE (1)`,
+///   `SEC_KIND_UNIFORM_WATER (2)`, `SEC_KIND_V1_AIR_STONE (3)`, or `SEC_KIND_V2_AIR_STONE_WATER (4)`.
+/// - `out_top_y256_ptr[(x << 4) | z]`: highest non-air Y (`0..=255`) or `-1` if column is all air.
+///
+/// Note: when a plugin subclasses `NoiseGeneratorOctavesF`, Java passes `depth_perms_ptr = null`
+/// and supplies pre-sampled `depth25_override_ptr[0..25]`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_worldgen_overworld_terrain(
+    chunk_x: i32,
+    chunk_z: i32,
+    sea_height: i32,
+    depth_perms_ptr: *const i32,
+    depth_coords_ptr: *const f32,
+    depth_octaves: i32,
+    depth25_override_ptr: *const f32,
+    main_perms_ptr: *const i32,
+    main_coords_ptr: *const f64,
+    main_octaves: i32,
+    min_perms_ptr: *const i32,
+    min_coords_ptr: *const f64,
+    min_octaves: i32,
+    max_perms_ptr: *const i32,
+    max_coords_ptr: *const f64,
+    max_octaves: i32,
+    samples162_ptr: *const f32,
+    out_words4096_ptr: *mut u32,
+    out_sec_kinds16_ptr: *mut i32,
+    out_top_y256_ptr: *mut i32,
+) -> i32 {
+    if main_perms_ptr.is_null()
+        || main_coords_ptr.is_null()
+        || min_perms_ptr.is_null()
+        || min_coords_ptr.is_null()
+        || max_perms_ptr.is_null()
+        || max_coords_ptr.is_null()
+        || samples162_ptr.is_null()
+        || out_words4096_ptr.is_null()
+        || out_sec_kinds16_ptr.is_null()
+        || out_top_y256_ptr.is_null()
+        || main_octaves <= 0
+        || main_octaves > 64
+        || min_octaves <= 0
+        || min_octaves > 64
+        || max_octaves <= 0
+        || max_octaves > 64
+    {
+        return -1;
+    }
+
+    let grid_x = chunk_x.wrapping_shl(2);
+    let grid_z = chunk_z.wrapping_shl(2);
+
+    let mut depth = [0.0f32; 25];
+    if !depth_perms_ptr.is_null() {
+        if depth_coords_ptr.is_null() || depth_octaves <= 0 || depth_octaves > 64 {
+            return -1;
+        }
+        let d_oct = depth_octaves as usize;
+        let d_perms = unsafe { std::slice::from_raw_parts(depth_perms_ptr, d_oct * 512) };
+        if !validate_perms(d_perms) {
+            return -1;
+        }
+        let d_coords = unsafe { std::slice::from_raw_parts(depth_coords_ptr, d_oct * 3) };
+        for i in 0..25usize {
+            depth[i] = sample_octaves_f_point_2d(
+                d_perms,
+                d_coords,
+                d_oct,
+                grid_x.wrapping_add((i / 5) as i32),
+                grid_z.wrapping_add((i % 5) as i32),
+                200.0f32,
+                200.0f32,
+            );
+        }
+    } else if !depth25_override_ptr.is_null() {
+        let d_in = unsafe { std::slice::from_raw_parts(depth25_override_ptr, 25) };
+        depth.copy_from_slice(d_in);
+    } else {
+        return -1;
+    }
+
+    // Exact Java float-literal-widened-to-double scales from `OverworldTerrain.generate`:
+    let main_sx = 11.406866f32 as f64;
+    let main_sy = 4.277575f32 as f64;
+    let lim_s = 684.412f32 as f64;
+
+    let mut main_buf = [0.0f64; 5 * 33 * 5];
+    let mut min_buf = [0.0f64; 5 * 33 * 5];
+    let mut max_buf = [0.0f64; 5 * 33 * 5];
+
+    if unsafe {
+        nukkit_worldgen_octaves_d(
+            main_perms_ptr,
+            main_coords_ptr,
+            main_octaves,
+            main_buf.as_mut_ptr(),
+            grid_x,
+            0,
+            grid_z,
+            5,
+            33,
+            5,
+            main_sx,
+            main_sy,
+            main_sx,
+        )
+    } != 0
+    {
+        return -1;
+    }
+    if unsafe {
+        nukkit_worldgen_octaves_d(
+            min_perms_ptr,
+            min_coords_ptr,
+            min_octaves,
+            min_buf.as_mut_ptr(),
+            grid_x,
+            0,
+            grid_z,
+            5,
+            33,
+            5,
+            lim_s,
+            lim_s,
+            lim_s,
+        )
+    } != 0
+    {
+        return -1;
+    }
+    if unsafe {
+        nukkit_worldgen_octaves_d(
+            max_perms_ptr,
+            max_coords_ptr,
+            max_octaves,
+            max_buf.as_mut_ptr(),
+            grid_x,
+            0,
+            grid_z,
+            5,
+            33,
+            5,
+            lim_s,
+            lim_s,
+            lim_s,
+        )
+    } != 0
+    {
+        return -1;
+    }
+
+    let samples = unsafe { std::slice::from_raw_parts(samples162_ptr, 162) };
+    let mut density = [0.0f32; 5 * 5 * 33];
+
+    for index in 0..25usize {
+        let mut height = 0.0f32;
+        let mut variation = 0.0f32;
+        let start = (index / 5) * 9 + (index % 5);
+        for dx in 0..5usize {
+            for dz in 0..5usize {
+                let s_idx = (start + dx * 9 + dz) * 2;
+                let weight = ((OVERWORLD_WEIGHTS[dx] * OVERWORLD_WEIGHTS[dz]) as f32) / 256.0f32;
+                height += samples[s_idx] * weight;
+                variation += samples[s_idx + 1] * weight;
+            }
+        }
+
+        let base = (height * 4.0f32 - 1.0f32) / 8.0f32 + overworld_depth_offset(depth[index]) * 0.2f32;
+        let center = 8.5f32 + base * 8.5f32 / 2.0f32;
+        let spread = variation * 0.9f32 + 0.1f32;
+        let first = index * 33;
+
+        for y in 0..33usize {
+            let i = first + y;
+            let low = min_buf[i] / 512.0f64;
+            let high = max_buf[i] / 512.0f64;
+            let cand_w = (high - low).abs() * (spread as f64) * 2.5f64;
+            let width = if cand_w > 10.0f64 { cand_w } else { 10.0f64 };
+            let slide = (main_buf[i] / width + 1.0f64) / 2.0f64;
+            let mut offset = if slide < 0.0f64 {
+                low
+            } else if slide > 1.0f64 {
+                high
+            } else {
+                low + (high - low) * slide
+            };
+            if offset < 0.0f64 {
+                offset *= 0.25f64;
+            }
+            let y_term = (((y as f32) - center) * 6.0f32 / spread) as f64;
+            let mut value = (offset - y_term) as f32;
+            if y > 29 {
+                let fade = ((y - 29) as f32) / 3.0f32;
+                value = value * (1.0f32 - fade) - 10.0f32 * fade;
+            }
+            density[i] = value;
+        }
+
+        let mut previous = density[first];
+        for i in (first + 1)..(first + 29) {
+            let current = density[i];
+            density[i] = (previous + 6.0f32 * current + density[i + 1]) / 8.0f32;
+            previous = current;
+        }
+    }
+
+    let out_words = unsafe { std::slice::from_raw_parts_mut(out_words4096_ptr, 16 * 256) };
+    let out_kinds = unsafe { std::slice::from_raw_parts_mut(out_sec_kinds16_ptr, 16) };
+    let out_top = unsafe { std::slice::from_raw_parts_mut(out_top_y256_ptr, 256) };
+
+    #[inline(always)]
+    fn interp_density(density: &[f32; 825], i: usize, x: usize, z: usize) -> f64 {
+        let tx = ((x & 3) as f64) * 0.25f64;
+        let near = lerp(tx, density[i] as f64, density[i + 5 * 33] as f64);
+        let far = lerp(tx, density[i + 33] as f64, density[i + 6 * 33] as f64);
+        lerp(((z & 3) as f64) * 0.25f64, near, far)
+    }
+
+    // Track per-section presence masks across all 256 columns:
+    // bit 0 = has AIR, bit 1 = has STONE, bit 2 = has STILL_WATER
+    let mut sec_presence = [0u8; 16];
+
+    for column in 0..256usize {
+        let x = column >> 4;
+        let z = column & 15;
+        let mut index = ((x >> 2) * 5 + (z >> 2)) * 33;
+        let mut lower = interp_density(&density, index, x, z);
+        let mut top_y = -1i32;
+
+        for sec in 0..16usize {
+            let mut v2_word = 0u32;
+            let mut pres = 0u8;
+            for half in 0..2usize {
+                index += 1;
+                let upper = interp_density(&density, index, x, z);
+                let y_base = (sec * 16 + half * 8) as i32;
+                let bit_base = (half * 16) as u32;
+                for dy in 0..8usize {
+                    let solid = lerp((dy as f64) * 0.125f64, lower, upper) > 0.0f64;
+                    let y = y_base + (dy as i32);
+                    if solid {
+                        v2_word |= 1u32 << (bit_base + (dy as u32) * 2);
+                        pres |= 2;
+                        top_y = y;
+                    } else if y <= sea_height {
+                        v2_word |= 2u32 << (bit_base + (dy as u32) * 2);
+                        pres |= 4;
+                        top_y = y;
+                    } else {
+                        pres |= 1;
+                    }
+                }
+                lower = upper;
+            }
+            out_words[(sec << 8) | column] = v2_word;
+            sec_presence[sec] |= pres;
+        }
+        out_top[column] = top_y;
+    }
+
+    // Classify each of the 16 sections and compact AIR+STONE-only sections from V2 (256 words) into V1 (128 words)!
+    for sec in 0..16usize {
+        let pres = sec_presence[sec];
+        let sec_slice = &mut out_words[sec * 256..(sec + 1) * 256];
+        match pres {
+            0 | 1 => {
+                out_kinds[sec] = SEC_KIND_EMPTY_AIR;
+            }
+            2 => {
+                out_kinds[sec] = SEC_KIND_UNIFORM_STONE;
+            }
+            4 => {
+                out_kinds[sec] = SEC_KIND_UNIFORM_WATER;
+            }
+            3 => {
+                // Only AIR (0) and STONE (1) present: pack 2 V2 words (even bits only) into 1 V1 word!
+                for w1 in 0..128usize {
+                    let c0 = sec_slice[w1 * 2];
+                    let c1 = sec_slice[w1 * 2 + 1];
+                    // Extract the 16 even bits of c0 and c1 (`0x5555_5555` -> `u16`)
+                    let b0 = compress_even_bits_u32(c0);
+                    let b1 = compress_even_bits_u32(c1);
+                    sec_slice[w1] = (b0 as u32) | ((b1 as u32) << 16);
+                }
+                out_kinds[sec] = SEC_KIND_V1_AIR_STONE;
+            }
+            _ => {
+                out_kinds[sec] = SEC_KIND_V2_AIR_STONE_WATER;
+            }
+        }
+    }
+
+    0
+}
+
+#[inline(always)]
+fn compress_even_bits_u32(mut x: u32) -> u16 {
+    x &= 0x5555_5555;
+    x = (x | (x >> 1)) & 0x3333_3333;
+    x = (x | (x >> 2)) & 0x0F0F_0F0F;
+    x = (x | (x >> 4)) & 0x00FF_00FF;
+    x = (x | (x >> 8)) & 0x0000_FFFF;
+    x as u16
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -546,5 +992,59 @@ mod tests {
                 assert_eq!(a.to_bits(), b.to_bits(), "AVX2 bit mismatch at idx {idx}: {a} vs {b}");
             }
         }
+    }
+
+    #[test]
+    fn overworld_terrain_fused_synthesis_produces_stone_water_and_air_sections() {
+        let mut perms16 = vec![0i32; 16 * 512];
+        for o in 0..16 {
+            for i in 0..256 {
+                let v = ((i * 17 + o * 31) & 255) as i32;
+                perms16[o * 512 + i] = v;
+                perms16[o * 512 + i + 256] = v;
+            }
+        }
+        let coords_f = vec![7.25f32; 16 * 3];
+        let coords_d16 = vec![11.5f64; 16 * 3];
+        let coords_d8 = vec![3.75f64; 8 * 3];
+        let mut samples = [0.0f32; 162];
+        for i in 0..81 {
+            // Mix ocean (-0.5) and hills (0.4) across the chunk so stone, water, and air all appear!
+            samples[i * 2] = if i % 2 == 0 { -0.5 } else { 0.45 };
+            samples[i * 2 + 1] = 0.25;
+        }
+        let mut words = vec![0u32; 4096];
+        let mut kinds = [0i32; 16];
+        let mut top_y = [0i32; 256];
+
+        let rc = unsafe {
+            nukkit_worldgen_overworld_terrain(
+                3,
+                -5,
+                64,
+                perms16.as_ptr(),
+                coords_f.as_ptr(),
+                16,
+                std::ptr::null(),
+                perms16.as_ptr(),
+                coords_d8.as_ptr(),
+                8,
+                perms16.as_ptr(),
+                coords_d16.as_ptr(),
+                16,
+                perms16.as_ptr(),
+                coords_d16.as_ptr(),
+                16,
+                samples.as_ptr(),
+                words.as_mut_ptr(),
+                kinds.as_mut_ptr(),
+                top_y.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc, 0);
+        // Bottom section y=0..15 must be solid stone; top section y=240..255 must be empty air!
+        assert_eq!(kinds[0], SEC_KIND_UNIFORM_STONE);
+        assert_eq!(kinds[15], SEC_KIND_EMPTY_AIR);
+        assert!(top_y.iter().all(|&y| y >= 64 && y < 240));
     }
 }

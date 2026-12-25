@@ -74,6 +74,20 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
     private final MethodHandle mhSimAstarSafeWalker;
     private final MethodHandle mhSimExplosionRays;
     private final MethodHandle mhWorldgenOctavesD;
+    private final MethodHandle mhChunkComputeHiddenOresMask64;
+    private final MethodHandle mhChunkWriteNetXray64;
+    private final MethodHandle mhChunkWriteBiomes3dBatch;
+    private final MethodHandle mhWorldgenOverworldTerrain;
+    private final MethodHandle mhSimSpatialCollidePairs;
+    private final MethodHandle mhSimFilterCollidingBoxes;
+    private final MethodHandle mhSimRaycastAabbBatch;
+    private final MethodHandle mhSimAmanatidesWooWall;
+    private final MethodHandle mhNetEncodeMoveDeltaBatch;
+    private final MethodHandle mhNetEncodeMoveAbsBatch;
+    private final MethodHandle mhNetEncodeMotionBatch;
+    private final MethodHandle mhNetFrameVaruintSlices;
+    private final MethodHandle mhNbtTranscode;
+    private final MethodHandle mhVoxelBuildTerrainProfile;
 
     public NukkitNativeFfm() throws Throwable {
         Path resolved = resolveLibraryPath();
@@ -390,6 +404,115 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
                         ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
                         ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE),
                 criticalHeap);
+
+        // ABI v11: 3D Anti-Xray64, 3D Biomes Batch, Fused OverworldTerrain, Spatial SAP & Raycast, Network Batch, NBT, Voxel
+        this.mhChunkComputeHiddenOresMask64 = bind(linker, lookup, "nukkit_chunk_compute_hidden_ores_mask64",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS),
+                criticalHeap);
+        this.mhChunkWriteNetXray64 = bind(linker, lookup, "nukkit_chunk_write_network_section_xray64",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
+                criticalHeap);
+        this.mhChunkWriteBiomes3dBatch = bind(linker, lookup, "nukkit_chunk_write_biomes_3d_batch",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
+                criticalHeap);
+        this.mhWorldgenOverworldTerrain = bind(linker, lookup, "nukkit_worldgen_overworld_terrain",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS),
+                criticalHeap);
+        this.mhSimSpatialCollidePairs = bind(linker, lookup, "nukkit_sim_spatial_collide_pairs",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_DOUBLE,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
+                criticalHeap);
+        this.mhSimFilterCollidingBoxes = bind(linker, lookup, "nukkit_sim_filter_colliding_boxes",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE,
+                        ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_DOUBLE,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
+                criticalHeap);
+        this.mhSimRaycastAabbBatch = bind(linker, lookup, "nukkit_sim_raycast_aabb_batch",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE,
+                        ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE,
+                        ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
+                criticalHeap);
+        this.mhSimAmanatidesWooWall = bind(linker, lookup, "nukkit_sim_amanatides_woo_wall",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS,
+                        ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE,
+                        ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS),
+                criticalHeap);
+        this.mhNetEncodeMoveDeltaBatch = bind(linker, lookup, "nukkit_net_encode_move_delta_batch",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS),
+                criticalHeap);
+        this.mhNetEncodeMoveAbsBatch = bind(linker, lookup, "nukkit_net_encode_move_abs_batch",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS),
+                criticalHeap);
+        this.mhNetEncodeMotionBatch = bind(linker, lookup, "nukkit_net_encode_motion_batch",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS),
+                criticalHeap);
+        this.mhNetFrameVaruintSlices = bind(linker, lookup, "nukkit_net_frame_varuint_slices",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
+                criticalHeap);
+        this.mhNbtTranscode = bind(linker, lookup, "nukkit_nbt_transcode",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS),
+                criticalHeap);
+        this.mhVoxelBuildTerrainProfile = bind(linker, lookup, "nukkit_voxel_build_terrain_profile",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS),
+                criticalHeap);
     }
 
     private static MethodHandle bind(Linker linker, SymbolLookup lookup, String name,
@@ -403,8 +526,8 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
         String explicit = System.getProperty("nukkit.native.lib");
         if (explicit != null && !explicit.isBlank()) {
             Path p = Path.of(explicit.trim());
-            if (!Files.isRegularFile(p)) {
-                throw new IOException("nukkit.native.lib not found: " + p);
+            if (Files.isSymbolicLink(p) || !Files.isRegularFile(p, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("nukkit.native.lib is missing or a symlink: " + p);
             }
             return p;
         }
@@ -438,28 +561,102 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
             }
             bytes = in.readAllBytes();
         }
-        String hashPrefix = sha256HexPrefix(bytes);
-        Path cacheDir = Path.of(System.getProperty("java.io.tmpdir"),
-                "nukkit-native-" + osTag + "-" + archTag + "-" + hashPrefix);
-        return extractAtomic(cacheDir, fileName, bytes);
+        byte[] expectedDigest = MessageDigest.getInstance("SHA-256").digest(bytes);
+        String fullHash = toHex(expectedDigest);
+        Path baseRoot = resolvePrivateCacheRoot();
+        Path cacheDir = baseRoot.resolve("nukkit-native-" + osTag + "-" + archTag + "-" + fullHash);
+        return extractVerifiedPrivate(cacheDir, fileName, bytes, expectedDigest);
     }
 
-    private static Path extractAtomic(Path dir, String fileName, byte[] bytes) throws IOException {
-        Files.createDirectories(dir);
+    private static Path resolvePrivateCacheRoot() throws IOException {
+        String customDir = System.getProperty("nukkit.native.cacheDir");
+        Path root = null;
+        if (customDir != null && !customDir.isBlank()) {
+            root = Path.of(customDir.trim());
+        } else {
+            String userHome = System.getProperty("user.home");
+            if (userHome != null && !userHome.isBlank()) {
+                root = Path.of(userHome, ".cache", "nukkit-native");
+            }
+        }
+        if (root != null) {
+            try {
+                ensurePrivateDirectory(root);
+                return root;
+            } catch (IOException ignored) {
+                // Fall back to a freshly created 0700 private directory when user.home is read-only.
+            }
+        }
+        try {
+            java.nio.file.attribute.FileAttribute<?> attr =
+                    java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
+                            java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+            return Files.createTempDirectory("nukkit-native-", attr);
+        } catch (UnsupportedOperationException nonPosix) {
+            return Files.createTempDirectory("nukkit-native-");
+        }
+    }
+
+    private static void ensurePrivateDirectory(Path dir) throws IOException {
+        Path abs = dir.toAbsolutePath().normalize();
+        if (Files.exists(abs, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            if (Files.isSymbolicLink(abs) || !Files.isDirectory(abs, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("Refusing symlink or non-directory native cache path: " + abs);
+            }
+        } else {
+            try {
+                java.nio.file.attribute.FileAttribute<?> attr =
+                        java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
+                                java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+                Files.createDirectories(abs, attr);
+            } catch (UnsupportedOperationException nonPosix) {
+                Files.createDirectories(abs);
+            }
+        }
+        if (Files.isSymbolicLink(abs) || !Files.isDirectory(abs, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Invalid native cache directory: " + abs);
+        }
+        try {
+            Files.setPosixFilePermissions(abs, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+        } catch (UnsupportedOperationException ignored) {
+        }
+    }
+
+    private static Path extractVerifiedPrivate(Path dir, String fileName, byte[] bytes, byte[] expectedDigest) throws Exception {
+        ensurePrivateDirectory(dir);
         Path target = dir.resolve(fileName);
-        if (Files.isRegularFile(target) && Files.size(target) == bytes.length) {
-            return target;
+        if (Files.exists(target, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            if (!Files.isSymbolicLink(target)
+                    && Files.isRegularFile(target, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                    && Files.size(target) == bytes.length) {
+                byte[] actual = MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(target));
+                if (MessageDigest.isEqual(actual, expectedDigest)) {
+                    return target;
+                }
+            }
+            Files.deleteIfExists(target);
         }
         Path tmp = Files.createTempFile(dir, "libnukkit-", ".tmp");
         try {
             Files.write(tmp, bytes);
             try {
+                Files.setPosixFilePermissions(tmp, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+            } catch (UnsupportedOperationException ignored) {
+            }
+            try {
                 Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } catch (IOException atomicUnsupported) {
                 Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
             }
+            if (Files.isSymbolicLink(target) || !Files.isRegularFile(target, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("Extracted native library is not a regular non-symlink file: " + target);
+            }
+            byte[] verify = MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(target));
+            if (!MessageDigest.isEqual(verify, expectedDigest)) {
+                throw new IOException("SHA-256 mismatch after extracting native library: " + target);
+            }
             return target;
-        } catch (IOException e) {
+        } catch (Exception e) {
             try {
                 Files.deleteIfExists(tmp);
             } catch (IOException ignored) {
@@ -468,11 +665,10 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
         }
     }
 
-    private static String sha256HexPrefix(byte[] bytes) throws Exception {
-        byte[] digest = MessageDigest.getInstance("SHA-256").digest(bytes);
-        char[] hex = new char[16];
+    private static String toHex(byte[] digest) {
+        char[] hex = new char[digest.length * 2];
         char[] alphabet = "0123456789abcdef".toCharArray();
-        for (int i = 0; i < 8; i++) {
+        for (int i = 0; i < digest.length; i++) {
             int b = digest[i] & 0xFF;
             hex[i * 2] = alphabet[b >>> 4];
             hex[i * 2 + 1] = alphabet[b & 0x0F];
@@ -693,6 +889,18 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
         return arr == null || arr.length == 0 ? MemorySegment.NULL : MemorySegment.ofArray(arr);
     }
 
+    private static MemorySegment segOrNull(float[] arr) {
+        return arr == null || arr.length == 0 ? MemorySegment.NULL : MemorySegment.ofArray(arr);
+    }
+
+    private static MemorySegment segOrNull(short[] arr) {
+        return arr == null || arr.length == 0 ? MemorySegment.NULL : MemorySegment.ofArray(arr);
+    }
+
+    private static MemorySegment segOrNull(byte[] arr) {
+        return arr == null || arr.length == 0 ? MemorySegment.NULL : MemorySegment.ofArray(arr);
+    }
+
     @Override
     public int abiVersion() {
         return this.abi;
@@ -708,10 +916,6 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
         return this.caps;
     }
 
-    @Override
-    public String libraryPath() {
-        return this.libPath;
-    }
 
     // ---------- Zlib ----------
 
@@ -750,51 +954,8 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
         }
     }
 
-    @Override
-    public int zlibCompressToAddress(byte[] src, int srcOff, int srcLen, long dstAddr, int dstCap, int level, int format) {
-        try {
-            CallSegments segs = CALL_SEGMENTS.get();
-            return (int) this.mhZlibCompress.invokeExact(
-                    segs.bytes(CallSegments.SLOT_ZLIB_SRC, src, srcOff, srcLen), srcLen,
-                    MemorySegment.ofAddress(dstAddr), dstCap,
-                    level, format);
-        } catch (Throwable t) {
-            return ZLIB_ERR_INVALID_ARG;
-        }
-    }
 
-    @Override
-    public int zlibCompressPrefixed(byte[] hdr, int hdrLen, byte[] body, int bodyOff, int bodyLen,
-                                    byte[] dst, int dstOff, int dstCap, int level, int format) {
-        if (dst != null && (hdr == dst || body == dst)) {
-            return ZLIB_ERR_INVALID_ARG;
-        }
-        try {
-            CallSegments segs = CALL_SEGMENTS.get();
-            return (int) this.mhZlibCompressPrefixed.invokeExact(
-                    segs.bytes(CallSegments.SLOT_ZLIB_HDR, hdr, 0, hdrLen), hdrLen,
-                    segs.bytes(CallSegments.SLOT_ZLIB_SRC, body, bodyOff, bodyLen), bodyLen,
-                    segs.bytes(CallSegments.SLOT_ZLIB_DST, dst, dstOff, dstCap), dstCap,
-                    level, format);
-        } catch (Throwable t) {
-            return ZLIB_ERR_INVALID_ARG;
-        }
-    }
 
-    @Override
-    public int zlibCompressPrefixedToAddress(byte[] hdr, int hdrLen, byte[] body, int bodyOff, int bodyLen,
-                                             long dstAddr, int dstCap, int level, int format) {
-        try {
-            CallSegments segs = CALL_SEGMENTS.get();
-            return (int) this.mhZlibCompressPrefixed.invokeExact(
-                    segs.bytes(CallSegments.SLOT_ZLIB_HDR, hdr, 0, hdrLen), hdrLen,
-                    segs.bytes(CallSegments.SLOT_ZLIB_SRC, body, bodyOff, bodyLen), bodyLen,
-                    MemorySegment.ofAddress(dstAddr), dstCap,
-                    level, format);
-        } catch (Throwable t) {
-            return ZLIB_ERR_INVALID_ARG;
-        }
-    }
 
     @Override
     public int zlibDecompress(byte[] src, int srcOff, int srcLen, byte[] dst, int dstOff, int dstCap, int format) {
@@ -812,18 +973,6 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
         }
     }
 
-    @Override
-    public int zlibDecompressFromAddress(long srcAddr, int srcLen, byte[] dst, int dstOff, int dstCap, int format) {
-        try {
-            CallSegments segs = CALL_SEGMENTS.get();
-            return (int) this.mhZlibDecompress.invokeExact(
-                    MemorySegment.ofAddress(srcAddr), srcLen,
-                    segs.bytes(CallSegments.SLOT_ZLIB_DST, dst, dstOff, dstCap), dstCap,
-                    format);
-        } catch (Throwable t) {
-            return ZLIB_ERR_INVALID_ARG;
-        }
-    }
 
     // ---------- Chunk ----------
 
@@ -884,93 +1033,8 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
         }
     }
 
-    @Override
-    public int chunkScanLeveldbSubchunkFromAddress(long srcAddr, int srcLen,
-                                                   int expectedWords, int[] dstWords,
-                                                   int maxPaletteScan, int[] outEndHashPairs, int[] outMeta2) {
-        if (srcAddr == 0L || srcLen < 4 || expectedWords < 0 || maxPaletteScan < 0
-                || outMeta2 == null || outMeta2.length < 2
-                || (expectedWords > 0 && (dstWords == null || dstWords.length < expectedWords || dstWords == outMeta2))
-                || (maxPaletteScan > 0 && (outEndHashPairs == null || outEndHashPairs.length < (long) maxPaletteScan * 2L
-                        || outEndHashPairs == outMeta2 || outEndHashPairs == dstWords))) {
-            return -1;
-        }
-        try {
-            CallSegments segs = CALL_SEGMENTS.get();
-            MemorySegment wordsSeg = expectedWords == 0
-                    ? MemorySegment.NULL
-                    : segs.ints(CallSegments.SLOT_CHUNK_WORDS, dstWords, expectedWords);
-            MemorySegment pairsSeg = maxPaletteScan == 0
-                    ? MemorySegment.NULL
-                    : segs.ints(CallSegments.SLOT_SCAN_PAIRS, outEndHashPairs, maxPaletteScan * 2);
-            return (int) this.mhChunkScanLeveldbSubchunk.invokeExact(
-                    MemorySegment.ofAddress(srcAddr), srcLen,
-                    expectedWords, wordsSeg,
-                    maxPaletteScan, pairsSeg,
-                    segs.ints(CallSegments.SLOT_SCAN_META, outMeta2, 2));
-        } catch (Throwable t) {
-            return -1;
-        }
-    }
 
-    @Override
-    public int chunkScanLeveldbSubchunkFromArray(byte[] srcBytes, int srcOff, int srcLen,
-                                                 int expectedWords, int[] dstWords,
-                                                 int maxPaletteScan, int[] outEndHashPairs, int[] outMeta2) {
-        if (srcBytes == null || srcLen < 4 || expectedWords < 0 || maxPaletteScan < 0
-                || outMeta2 == null || outMeta2.length < 2
-                || (expectedWords > 0 && (dstWords == null || dstWords.length < expectedWords || dstWords == outMeta2))
-                || (maxPaletteScan > 0 && (outEndHashPairs == null || outEndHashPairs.length < (long) maxPaletteScan * 2L
-                        || outEndHashPairs == outMeta2 || outEndHashPairs == dstWords))) {
-            return -1;
-        }
-        try {
-            CallSegments segs = CALL_SEGMENTS.get();
-            MemorySegment wordsSeg = expectedWords == 0
-                    ? MemorySegment.NULL
-                    : segs.ints(CallSegments.SLOT_CHUNK_WORDS, dstWords, expectedWords);
-            MemorySegment pairsSeg = maxPaletteScan == 0
-                    ? MemorySegment.NULL
-                    : segs.ints(CallSegments.SLOT_SCAN_PAIRS, outEndHashPairs, maxPaletteScan * 2);
-            return (int) this.mhChunkScanLeveldbSubchunk.invokeExact(
-                    segs.bytes(CallSegments.SLOT_CHUNK_BYTES, srcBytes, srcOff, srcLen), srcLen,
-                    expectedWords, wordsSeg,
-                    maxPaletteScan, pairsSeg,
-                    segs.ints(CallSegments.SLOT_SCAN_META, outMeta2, 2));
-        } catch (Throwable t) {
-            return -1;
-        }
-    }
 
-    @Override
-    public int chunkFillPairsCuboid(int[] srcWords, int srcWordsLen, int srcBits, boolean isPow2,
-                                    long[] palettePairs, int paletteLen,
-                                    int x0, int y0, int z0, int x1, int y1, int z1,
-                                    long[] out, int base, int strideX, int strideZ) {
-        if (srcWords == null || palettePairs == null || out == null || palettePairs == out
-                || srcWordsLen <= 0 || srcWordsLen > srcWords.length
-                || paletteLen <= 0 || paletteLen > palettePairs.length
-                || (x0 | y0 | z0 | x1 | y1 | z1 | base | strideX | strideZ) < 0
-                || x1 > 15 || y1 > 15 || z1 > 15
-                || x0 > x1 || y0 > y1 || z0 > z1) {
-            return -1;
-        }
-        long maxOutIdx = (long) base + (long) (x1 - x0) * strideX + (long) (z1 - z0) * strideZ + (long) (y1 - y0);
-        if (maxOutIdx < 0L || maxOutIdx >= out.length) {
-            return -1;
-        }
-        int requiredOut = (int) (maxOutIdx + 1L);
-        try {
-            CallSegments segs = CALL_SEGMENTS.get();
-            return (int) this.mhChunkFillPairs.invokeExact(
-                    segs.ints(CallSegments.SLOT_CHUNK_WORDS, srcWords, srcWordsLen), srcWordsLen, srcBits, isPow2 ? 1 : 0,
-                    segs.longs(CallSegments.SLOT_CHUNK_PAIRS, palettePairs, paletteLen), paletteLen,
-                    x0, y0, z0, x1, y1, z1,
-                    segs.longs(CallSegments.SLOT_CHUNK_PAIRS_OUT, out, requiredOut), out.length, base, strideX, strideZ);
-        } catch (Throwable t) {
-            return -1;
-        }
-    }
 
     @Override
     public int chunkRepackWords(int[] srcWords, int srcWordsLen, int srcBits,
@@ -1016,38 +1080,6 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
         }
     }
 
-    @Override
-    public int chunkSeedBlockLight(int[] srcWords, int srcWordsLen, int srcBits, int singletonIdx,
-                                   byte[] palEmission, int palLen,
-                                   int lyLo, int lyHi, int yOffsetFromMin, boolean hasExistingBl,
-                                   byte[] blIo2048, int[] outQueue4096, int[] outMeta2) {
-        if (palEmission == null || blIo2048 == null || outQueue4096 == null || outMeta2 == null
-                || palEmission == blIo2048 || outQueue4096 == outMeta2
-                || (srcWords != null && (srcWords == outQueue4096 || srcWords == outMeta2))
-                || palLen <= 0 || palLen > palEmission.length
-                || blIo2048.length < 2048 || outQueue4096.length < 4096 || outMeta2.length < 2
-                || lyLo < 0 || lyHi > 15 || lyLo > lyHi) {
-            return -1;
-        }
-        if (srcBits != 0 && (srcWords == null || srcWordsLen <= 0 || srcWordsLen > srcWords.length)) {
-            return -1;
-        }
-        try {
-            CallSegments segs = CALL_SEGMENTS.get();
-            MemorySegment wordsSeg = srcBits == 0
-                    ? MemorySegment.NULL
-                    : segs.ints(CallSegments.SLOT_CHUNK_WORDS, srcWords, srcWordsLen);
-            return (int) this.mhChunkSeedBlockLight.invokeExact(
-                    wordsSeg, srcBits == 0 ? 0 : srcWordsLen, srcBits, singletonIdx,
-                    segs.bytes(CallSegments.SLOT_LIGHT_LUT, palEmission, 0, palLen), palLen,
-                    lyLo, lyHi, yOffsetFromMin, hasExistingBl ? 1 : 0,
-                    segs.bytes(CallSegments.SLOT_LIGHT_IO, blIo2048, 0, 2048),
-                    segs.ints(CallSegments.SLOT_CHUNK_ORDER, outQueue4096, 4096),
-                    segs.ints(CallSegments.SLOT_CHUNK_IDS, outMeta2, 2));
-        } catch (Throwable t) {
-            return -1;
-        }
-    }
 
     @Override
     public int chunkPopulateSkyLight(int[] srcWords, int srcWordsLen, int srcBits, int singletonIdx,
@@ -1127,40 +1159,6 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
         }
     }
 
-    @Override
-    public long chunkPopulateBlockLight(int secCount, int[] secMeta,
-                                        int[] allWords, int allWordsLen,
-                                        byte[] allPal, int allPalLen,
-                                        int airFilter,
-                                        byte[] blIo, int blIoLen) {
-        if (secCount <= 0 || secCount > 64 || secMeta == null || blIo == null
-                || secMeta.length < secCount * 7
-                || allWordsLen < 0 || (allWordsLen > 0 && (allWords == null || allWordsLen > allWords.length))
-                || allPalLen < 0 || (allPalLen > 0 && (allPal == null || allPalLen > allPal.length))
-                || blIoLen < secCount * 2048 || blIoLen > blIo.length
-                || (allWords != null && allWords == secMeta)
-                || (allPal != null && allPal == blIo)) {
-            return -1L;
-        }
-        try {
-            CallSegments segs = CALL_SEGMENTS.get();
-            MemorySegment wordsSeg = allWordsLen == 0
-                    ? MemorySegment.NULL
-                    : segs.ints(CallSegments.SLOT_CHUNK_WORDS, allWords, allWordsLen);
-            MemorySegment palSeg = allPalLen == 0
-                    ? MemorySegment.NULL
-                    : segs.bytes(CallSegments.SLOT_LIGHT_LUT, allPal, 0, allPalLen);
-            return (long) this.mhChunkPopulateBlockLight.invokeExact(
-                    secCount,
-                    segs.ints(CallSegments.SLOT_BL_SEC_META, secMeta, secCount * 7),
-                    wordsSeg, allWordsLen,
-                    palSeg, allPalLen,
-                    airFilter,
-                    segs.bytes(CallSegments.SLOT_LIGHT_IO, blIo, 0, blIoLen), blIoLen);
-        } catch (Throwable t) {
-            return -1L;
-        }
-    }
 
     @Override
     public int chunkPackBiomeColumns2d(byte[] cols256,
@@ -1301,34 +1299,6 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
         }
     }
 
-    @Override
-    public int cipherCompressEncryptToArray(long encHandle,
-                                            byte[] hdr, int hdrLen,
-                                            byte[] src, int srcOff, int srcLen,
-                                            byte[] dst, int dstOff, int dstCap,
-                                            int level, int format, int prefix, long counter) {
-        if (encHandle == 0L || dst == null || dstOff < 0 || dstCap <= 0 || dstOff > dst.length - dstCap
-                || hdrLen < 0 || (hdrLen > 0 && (hdr == null || hdrLen > hdr.length))
-                || src == null || srcOff < 0 || srcLen < 0 || srcOff > src.length - srcLen
-                || hdr == dst || src == dst) {
-            return CIPHER_ERR_INVALID_ARG;
-        }
-        try {
-            CallSegments segs = CALL_SEGMENTS.get();
-            MemorySegment hdrSeg = hdrLen == 0
-                    ? MemorySegment.NULL
-                    : segs.bytes(CallSegments.SLOT_ZLIB_HDR, hdr, 0, hdrLen);
-            MemorySegment srcSeg = segs.bytes(CallSegments.SLOT_ZLIB_SRC, src, srcOff, srcLen);
-            return (int) this.mhCipherCompressEncrypt.invokeExact(
-                    MemorySegment.ofAddress(encHandle),
-                    hdrSeg, hdrLen,
-                    srcSeg, srcLen,
-                    segs.bytes(CallSegments.SLOT_CIPHER_BUF, dst, dstOff, dstCap), dstCap,
-                    level, format, prefix, counter);
-        } catch (Throwable t) {
-            return CIPHER_ERR_INVALID_ARG;
-        }
-    }
 
     @Override
     public int cipherDecryptVerifyFusedAddress(long handle, long bufAddr, int totalLen, long counter) {
@@ -1358,54 +1328,7 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
         }
     }
 
-    @Override
-    public int cipherDecryptVerifyDecompressAddress(long decHandle, long bufAddr, int totalLen, long counter,
-                                                    boolean prefixed, int defaultFmt,
-                                                    byte[] dst, int dstOff, int dstCap,
-                                                    int[] outStatus2) {
-        if (decHandle == 0L || bufAddr == 0L || totalLen < 8 || outStatus2 == null || outStatus2.length < 2
-                || dst == null || dstOff < 0 || dstCap < 0 || dstOff > dst.length - dstCap) {
-            return CIPHER_ERR_INVALID_ARG;
-        }
-        try {
-            CallSegments segs = CALL_SEGMENTS.get();
-            MemorySegment dstSeg = segs.bytes(CallSegments.SLOT_ZLIB_DST, dst, dstOff, dstCap);
-            return (int) this.mhCipherDecryptDecompress.invokeExact(
-                    MemorySegment.ofAddress(decHandle),
-                    MemorySegment.ofAddress(bufAddr), totalLen, counter,
-                    prefixed ? 1 : 0, defaultFmt,
-                    dstSeg, dstCap,
-                    segs.ints(CallSegments.SLOT_CIPHER_STATUS, outStatus2, 2));
-        } catch (Throwable t) {
-            return CIPHER_ERR_INVALID_ARG;
-        }
-    }
 
-    @Override
-    public int cipherDecryptVerifyDecompressArray(long decHandle, byte[] buf, int bufOff, int totalLen, long counter,
-                                                  boolean prefixed, int defaultFmt,
-                                                  byte[] dst, int dstOff, int dstCap,
-                                                  int[] outStatus2) {
-        if (decHandle == 0L || buf == null || bufOff < 0 || totalLen < 8 || bufOff > buf.length - totalLen
-                || outStatus2 == null || outStatus2.length < 2
-                || dst == null || dstOff < 0 || dstCap < 0 || dstOff > dst.length - dstCap
-                || buf == dst) {
-            return CIPHER_ERR_INVALID_ARG;
-        }
-        try {
-            CallSegments segs = CALL_SEGMENTS.get();
-            MemorySegment bufSeg = segs.bytes(CallSegments.SLOT_CIPHER_BUF, buf, bufOff, totalLen);
-            MemorySegment dstSeg = segs.bytes(CallSegments.SLOT_ZLIB_DST, dst, dstOff, dstCap);
-            return (int) this.mhCipherDecryptDecompress.invokeExact(
-                    MemorySegment.ofAddress(decHandle),
-                    bufSeg, totalLen, counter,
-                    prefixed ? 1 : 0, defaultFmt,
-                    dstSeg, dstCap,
-                    segs.ints(CallSegments.SLOT_CIPHER_STATUS, outStatus2, 2));
-        } catch (Throwable t) {
-            return CIPHER_ERR_INVALID_ARG;
-        }
-    }
 
     // ---------- WorldMirror & Sim ----------
 
@@ -1428,23 +1351,7 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
         }
     }
 
-    @Override
-    public void simWorldClear(long world) {
-        if (world == 0L) return;
-        try {
-            this.mhWorldClear.invokeExact(MemorySegment.ofAddress(world));
-        } catch (Throwable ignored) {
-        }
-    }
 
-    @Override
-    public void simWorldRemoveSection(long world, int cx, int cz, int sy) {
-        if (world == 0L) return;
-        try {
-            this.mhWorldRemoveSection.invokeExact(MemorySegment.ofAddress(world), cx, cz, sy);
-        } catch (Throwable ignored) {
-        }
-    }
 
     @Override
     public void simWorldRemoveChunk(long world, int cx, int cz, int minSy, int maxSy) {
@@ -1515,16 +1422,6 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
         }
     }
 
-    @Override
-    public int simClearRay(long world, double fx, double fy, double fz, double tx, double ty, double tz) {
-        if (world == 0L) return -1;
-        try {
-            return (int) this.mhSimClearRay.invokeExact(
-                    MemorySegment.ofAddress(world), fx, fy, fz, tx, ty, tz);
-        } catch (Throwable t) {
-            return -1;
-        }
-    }
 
     private static boolean validWalkerBatchArrays(int first, int n, int yawStride,
                                                   double[] pos, double[] mot, double[] bb,
@@ -1573,277 +1470,13 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
         return true;
     }
 
-    @Override
-    public int simStepWalkersBatch(long world, int first, int n,
-                                   double[] pos, double[] mot, double[] bb,
-                                   double[] target, double[] params, double[] yaw,
-                                   int[] stayMove, int[] inFlags, int[] outFlags,
-                                   double[] players, int[] playerFlags, int nPlayers,
-                                   double activationRangeSq, int worldMinY, int worldMaxY,
-                                   long tickRngSeed) {
-        if (world == 0L || (n > 0 && params == null)
-                || !validWalkerBatchArrays(first, n, 1, pos, mot, bb, target, null, params, yaw,
-                        stayMove, inFlags, outFlags, players, playerFlags, nPlayers)) {
-            return -1;
-        }
-        try {
-            BatchSegments segs = BATCH_SEGMENTS.get();
-            return (int) this.mhSimStepWalkers.invokeExact(
-                    MemorySegment.ofAddress(world), first, n,
-                    segs.of(0, pos), segs.of(1, mot), segs.of(2, bb),
-                    segs.of(3, target), segs.of(4, params), segs.of(5, yaw),
-                    segs.of(6, stayMove), segs.of(7, inFlags), segs.of(8, outFlags),
-                    segs.of(9, players), segs.of(10, playerFlags), nPlayers,
-                    activationRangeSq, worldMinY, worldMaxY, tickRngSeed);
-        } catch (Throwable t) {
-            return -1;
-        }
-    }
 
-    @Override
-    public int simStepWalkersBatchV2(long world, int first, int n,
-                                     double[] pos, double[] mot, double[] bb,
-                                     double[] target, double[] yaw,
-                                     int[] stayMove, int[] inFlags, int[] outFlags,
-                                     double[] players, int[] playerFlags, int nPlayers,
-                                     long playersEpoch,
-                                     double activationRangeSq, int worldMinY, int worldMaxY,
-                                     long tickRngSeed) {
-        if (world == 0L || !validWalkerBatchArrays(first, n, 3, pos, mot, bb, target, null, null, yaw,
-                stayMove, inFlags, outFlags, players, playerFlags, nPlayers)) {
-            return -1;
-        }
-        try {
-            BatchSegments segs = BATCH_SEGMENTS.get();
-            return (int) this.mhSimStepWalkersV2.invokeExact(
-                    MemorySegment.ofAddress(world), first, n,
-                    segs.of(0, pos), segs.of(1, mot), segs.of(2, bb),
-                    segs.of(3, target), segs.of(4, yaw),
-                    segs.of(5, stayMove), segs.of(6, inFlags), segs.of(7, outFlags),
-                    segs.of(8, players), segs.of(9, playerFlags), nPlayers,
-                    playersEpoch,
-                    activationRangeSq, worldMinY, worldMaxY, tickRngSeed);
-        } catch (Throwable t) {
-            return -1;
-        }
-    }
 
-    @Override
-    public int simStepWalkersBatchV3(long world, int first, int n,
-                                     double[] pos, double[] mot, double[] bb,
-                                     double[] target, double[] followPos, double[] yaw,
-                                     int[] stayMove, int[] inFlags, int[] outFlags,
-                                     double[] players, int[] playerFlags, int nPlayers,
-                                     long playersEpoch,
-                                     double activationRangeSq, int worldMinY, int worldMaxY,
-                                     long tickRngSeed) {
-        if (world == 0L || !validWalkerBatchArrays(first, n, 3, pos, mot, bb, target, followPos, null, yaw,
-                stayMove, inFlags, outFlags, players, playerFlags, nPlayers)) {
-            return -1;
-        }
-        try {
-            BatchSegments segs = BATCH_SEGMENTS.get();
-            MemorySegment followSeg = followPos == null ? MemorySegment.NULL : segs.of(11, followPos);
-            return (int) this.mhSimStepWalkersV3.invokeExact(
-                    MemorySegment.ofAddress(world), first, n,
-                    segs.of(0, pos), segs.of(1, mot), segs.of(2, bb),
-                    segs.of(3, target), followSeg, segs.of(4, yaw),
-                    segs.of(5, stayMove), segs.of(6, inFlags), segs.of(7, outFlags),
-                    segs.of(8, players), segs.of(9, playerFlags), nPlayers,
-                    playersEpoch,
-                    activationRangeSq, worldMinY, worldMaxY, tickRngSeed);
-        } catch (Throwable t) {
-            return -1;
-        }
-    }
 
-    @Override
-    public int simStepPickupsBatch(long world, int first, int n,
-                                   double[] pos, double[] mot, double[] bb,
-                                   double[] ySize, double[] attract,
-                                   int[] inFlags, int[] outFlags,
-                                   int worldMinY, int worldMaxY) {
-        if (world == 0L || first < 0 || n < 0) {
-            return -1;
-        }
-        if (n > 0) {
-            long end = (long) first + (long) n;
-            if (pos == null || mot == null || bb == null || ySize == null || inFlags == null || outFlags == null
-                    || pos.length < end * 3L || mot.length < end * 3L || bb.length < end * 6L
-                    || ySize.length < end || inFlags.length < end || outFlags.length < end
-                    || (attract != null && attract.length < end * 3L)) {
-                return -1;
-            }
-            if (pos == mot || pos == bb || pos == ySize || pos == attract
-                    || mot == bb || mot == ySize || mot == attract
-                    || bb == ySize || bb == attract
-                    || ySize == attract
-                    || inFlags == outFlags) {
-                return -1;
-            }
-        }
-        try {
-            BatchSegments segs = PICKUP_SEGMENTS.get();
-            MemorySegment attractSeg = attract == null ? MemorySegment.NULL : segs.of(4, attract);
-            return (int) this.mhSimStepPickups.invokeExact(
-                    MemorySegment.ofAddress(world), first, n,
-                    segs.of(0, pos), segs.of(1, mot), segs.of(2, bb),
-                    segs.of(3, ySize), attractSeg,
-                    segs.of(5, inFlags), segs.of(6, outFlags),
-                    worldMinY, worldMaxY);
-        } catch (Throwable t) {
-            return -1;
-        }
-    }
 
-    @Override
-    public int simStepFallingBlocksBatch(long world, int first, int n,
-                                         double[] pos, double[] mot, double[] bb,
-                                         double[] ySize, double[] clippedOut,
-                                         int[] aliveTime, int[] inFlags, int[] outFlags,
-                                         int worldMinY, int worldMaxY,
-                                         int dimMinHeight, int dimMaxHeight) {
-        if (world == 0L || first < 0 || n < 0) {
-            return -1;
-        }
-        if (n > 0) {
-            long end = (long) first + (long) n;
-            if (pos == null || mot == null || bb == null || ySize == null || clippedOut == null
-                    || aliveTime == null || inFlags == null || outFlags == null
-                    || pos.length < end * 3L || mot.length < end * 3L || bb.length < end * 6L
-                    || ySize.length < end || clippedOut.length < end * 3L
-                    || aliveTime.length < end || inFlags.length < end || outFlags.length < end) {
-                return -1;
-            }
-            if (pos == mot || pos == bb || pos == ySize || pos == clippedOut
-                    || mot == bb || mot == ySize || mot == clippedOut
-                    || bb == ySize || bb == clippedOut
-                    || ySize == clippedOut
-                    || aliveTime == outFlags || inFlags == outFlags) {
-                return -1;
-            }
-        }
-        try {
-            BatchSegments segs = FALLING_SEGMENTS.get();
-            return (int) this.mhSimStepFallingBlocks.invokeExact(
-                    MemorySegment.ofAddress(world), first, n,
-                    segs.of(0, pos), segs.of(1, mot), segs.of(2, bb),
-                    segs.of(3, ySize), segs.of(4, clippedOut),
-                    segs.of(5, aliveTime), segs.of(6, inFlags), segs.of(7, outFlags),
-                    worldMinY, worldMaxY, dimMinHeight, dimMaxHeight);
-        } catch (Throwable t) {
-            return -1;
-        }
-    }
 
-    @Override
-    public int simStepProjectilesBatch(long world, int first, int n,
-                                       double[] pos, double[] mot, double[] bb,
-                                       double[] ySize, double[] rot,
-                                       int[] hitBlock, int[] inFlags, int[] outFlags,
-                                       int worldMinY, int worldMaxY) {
-        if (world == 0L || first < 0 || n < 0) {
-            return -1;
-        }
-        if (n > 0) {
-            long end = (long) first + (long) n;
-            if (pos == null || mot == null || bb == null || ySize == null || rot == null
-                    || inFlags == null || outFlags == null
-                    || pos.length < end * 3L || mot.length < end * 3L || bb.length < end * 6L
-                    || ySize.length < end || rot.length < end * 2L
-                    || inFlags.length < end || outFlags.length < end
-                    || (hitBlock != null && hitBlock.length < end * 3L)) {
-                return -1;
-            }
-            if (pos == mot || pos == bb || pos == ySize || pos == rot
-                    || mot == bb || mot == ySize || mot == rot
-                    || bb == ySize || bb == rot
-                    || ySize == rot
-                    || hitBlock == outFlags || inFlags == outFlags) {
-                return -1;
-            }
-        }
-        try {
-            BatchSegments segs = PROJ_SEGMENTS.get();
-            MemorySegment hitSeg = hitBlock == null ? MemorySegment.NULL : segs.of(5, hitBlock);
-            return (int) this.mhSimStepProjectiles.invokeExact(
-                    MemorySegment.ofAddress(world), first, n,
-                    segs.of(0, pos), segs.of(1, mot), segs.of(2, bb),
-                    segs.of(3, ySize), segs.of(4, rot),
-                    hitSeg, segs.of(6, inFlags), segs.of(7, outFlags),
-                    worldMinY, worldMaxY);
-        } catch (Throwable t) {
-            return -1;
-        }
-    }
 
-    @Override
-    public int simStepTntBatch(long world, int first, int n,
-                               double[] pos, double[] mot, double[] bb,
-                               double[] ySize, double[] clippedOut,
-                               int[] inFlags, int[] outFlags,
-                               int worldMinY, int worldMaxY) {
-        if (world == 0L || first < 0 || n < 0) {
-            return -1;
-        }
-        if (n > 0) {
-            long end = (long) first + (long) n;
-            if (pos == null || mot == null || bb == null || ySize == null || clippedOut == null
-                    || inFlags == null || outFlags == null
-                    || pos.length < end * 3L || mot.length < end * 3L || bb.length < end * 6L
-                    || ySize.length < end || clippedOut.length < end * 3L
-                    || inFlags.length < end || outFlags.length < end) {
-                return -1;
-            }
-            if (pos == mot || pos == bb || pos == ySize || pos == clippedOut
-                    || mot == bb || mot == ySize || mot == clippedOut
-                    || bb == ySize || bb == clippedOut
-                    || ySize == clippedOut
-                    || inFlags == outFlags) {
-                return -1;
-            }
-        }
-        try {
-            BatchSegments segs = TNT_SEGMENTS.get();
-            return (int) this.mhSimStepTnt.invokeExact(
-                    MemorySegment.ofAddress(world), first, n,
-                    segs.of(0, pos), segs.of(1, mot), segs.of(2, bb),
-                    segs.of(3, ySize), segs.of(4, clippedOut),
-                    segs.of(5, inFlags), segs.of(6, outFlags),
-                    worldMinY, worldMaxY);
-        } catch (Throwable t) {
-            return -1;
-        }
-    }
 
-    @Override
-    public int simStepJumpersBatch(long world, int first, int n,
-                                   double[] pos, double[] mot, double[] bb,
-                                   double[] target, double[] followPos, double[] yaw,
-                                   int[] stayMove, int[] inFlags, int[] outFlags,
-                                   double[] players, int[] playerFlags, int nPlayers,
-                                   long playersEpoch,
-                                   double activationRangeSq, int worldMinY, int worldMaxY,
-                                   long tickRngSeed) {
-        if (world == 0L || !validWalkerBatchArrays(first, n, 1, pos, mot, bb, target, followPos, null, yaw,
-                stayMove, inFlags, outFlags, players, playerFlags, nPlayers)) {
-            return -1;
-        }
-        try {
-            BatchSegments segs = JUMPER_SEGMENTS.get();
-            MemorySegment followSeg = followPos == null ? MemorySegment.NULL : segs.of(11, followPos);
-            return (int) this.mhSimStepJumpers.invokeExact(
-                    MemorySegment.ofAddress(world), first, n,
-                    segs.of(0, pos), segs.of(1, mot), segs.of(2, bb),
-                    segs.of(3, target), followSeg, segs.of(4, yaw),
-                    segs.of(5, stayMove), segs.of(6, inFlags), segs.of(7, outFlags),
-                    segs.of(8, players), segs.of(9, playerFlags), nPlayers,
-                    playersEpoch,
-                    activationRangeSq, worldMinY, worldMaxY, tickRngSeed);
-        } catch (Throwable t) {
-            return -1;
-        }
-    }
 
     @Override
     public int simSweepSlenderProjectile(long world,
@@ -1885,53 +1518,7 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
         }
     }
 
-    @Override
-    public int simAstarSafeWalker(long world, int sx, int sy, int sz, int gx, int gy, int gz,
-                                  int needTwoHigh, int maxSearchNodes, int[] outXyz, int maxWaypoints) {
-        if (world == 0L || outXyz == null || maxWaypoints <= 0 || outXyz.length < (long) maxWaypoints * 3L) {
-            return -1;
-        }
-        try {
-            CallSegments segs = CALL_SEGMENTS.get();
-            return (int) this.mhSimAstarSafeWalker.invokeExact(
-                    MemorySegment.ofAddress(world),
-                    sx, sy, sz, gx, gy, gz,
-                    needTwoHigh, maxSearchNodes,
-                    segs.ints(CallSegments.SLOT_ASTAR_OUT, outXyz, maxWaypoints * 3),
-                    maxWaypoints);
-        } catch (Throwable t) {
-            return -1;
-        }
-    }
 
-    @Override
-    public int simExplosionRays(double sourceX, double sourceY, double sourceZ,
-                                double rayDecay, int minBlockY, int maxBlockY,
-                                int originX, int originY, int originZ, int genId,
-                                double[] denseRes32768, int[] hitStamp32768,
-                                double[] rayForces1352, int[] outHits, int outHitsCap) {
-        if (denseRes32768 == null || denseRes32768.length < 32768
-                || hitStamp32768 == null || hitStamp32768.length < 32768
-                || rayForces1352 == null || rayForces1352.length < 1352
-                || outHits == null || outHitsCap <= 0 || outHitsCap > outHits.length
-                || denseRes32768 == rayForces1352 || hitStamp32768 == outHits) {
-            return -1;
-        }
-        try {
-            CallSegments segs = CALL_SEGMENTS.get();
-            return (int) this.mhSimExplosionRays.invokeExact(
-                    sourceX, sourceY, sourceZ,
-                    rayDecay, minBlockY, maxBlockY,
-                    originX, originY, originZ, genId,
-                    segs.doubles(CallSegments.SLOT_EXP_RES, denseRes32768, 32768),
-                    segs.ints(CallSegments.SLOT_EXP_STAMP, hitStamp32768, 32768),
-                    segs.doubles(CallSegments.SLOT_EXP_FORCES, rayForces1352, 1352),
-                    segs.ints(CallSegments.SLOT_EXP_HITS, outHits, outHitsCap),
-                    outHitsCap);
-        } catch (Throwable t) {
-            return -1;
-        }
-    }
 
     @Override
     public int worldgenOctavesD(int[] perms, double[] coords, int octaves,
@@ -1963,6 +1550,492 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
                     xOffset, yOffset, zOffset,
                     xSize, ySize, zSize,
                     xScale, yScale, zScale);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    // ---------- ABI v11: 3D Anti-Xray64 & 3D Biomes Batch ----------
+
+    @Override
+    public int chunkComputeHiddenOresMask64(int[] srcWords, int srcWordsLen, int srcBits,
+                                            byte[] palFlags, int paletteLen,
+                                            short[] boundaryPlanes96, boolean borderOpaqueDefault,
+                                            long[] outHidden64) {
+        if (srcWords == null || palFlags == null || outHidden64 == null
+                || srcWordsLen <= 0 || srcWordsLen > srcWords.length
+                || paletteLen <= 0 || paletteLen > palFlags.length
+                || outHidden64.length < 64
+                || (boundaryPlanes96 != null && boundaryPlanes96.length < 96)) {
+            return -1;
+        }
+        try {
+            MemorySegment bpSeg = boundaryPlanes96 == null ? MemorySegment.NULL : MemorySegment.ofArray(boundaryPlanes96);
+            return (int) this.mhChunkComputeHiddenOresMask64.invokeExact(
+                    MemorySegment.ofArray(srcWords), srcWordsLen, srcBits,
+                    MemorySegment.ofArray(palFlags), paletteLen,
+                    bpSeg, borderOpaqueDefault ? 1 : 0,
+                    MemorySegment.ofArray(outHidden64));
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    @Override
+    public int chunkWriteNetworkSectionXray64(int[] srcWords, int srcWordsLen, int srcBits,
+                                              int[] localNetIds, byte[] palFlags, int paletteLen,
+                                              int airNetId, int replacementNetId,
+                                              short[] boundaryPlanes96, boolean borderOpaqueDefault,
+                                              byte[] out, int outOff, int outCap) {
+        if (srcWords == null || localNetIds == null || palFlags == null || out == null
+                || palFlags == out
+                || srcWordsLen <= 0 || srcWordsLen > srcWords.length
+                || paletteLen <= 0 || paletteLen > localNetIds.length || paletteLen > palFlags.length
+                || outCap <= 0 || outOff < 0 || outOff > out.length - outCap
+                || (boundaryPlanes96 != null && boundaryPlanes96.length < 96)) {
+            return -1;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            MemorySegment bpSeg = boundaryPlanes96 == null ? MemorySegment.NULL : MemorySegment.ofArray(boundaryPlanes96);
+            return (int) this.mhChunkWriteNetXray64.invokeExact(
+                    segs.ints(CallSegments.SLOT_CHUNK_WORDS, srcWords, srcWordsLen), srcWordsLen, srcBits,
+                    segs.ints(CallSegments.SLOT_CHUNK_IDS, localNetIds, paletteLen),
+                    segs.bytes(CallSegments.SLOT_LIGHT_LUT, palFlags, 0, paletteLen), paletteLen,
+                    airNetId, replacementNetId,
+                    bpSeg, borderOpaqueDefault ? 1 : 0,
+                    segs.bytes(CallSegments.SLOT_CHUNK_OUT, out, outOff, outCap), outCap);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    @Override
+    public int chunkWriteBiomes3dBatch(int secCount, int[] secDesc5x,
+                                       int[] allWords, int allWordsLen,
+                                       int[] allPal, int allPalLen,
+                                       byte[] dst, int dstOff, int dstCap) {
+        if (secCount < 0 || secCount > 32 || dstCap < 0 || allWordsLen < 0 || allPalLen < 0) {
+            return -1;
+        }
+        if (secCount == 0) {
+            return 0;
+        }
+        if (secDesc5x == null || secDesc5x.length < secCount * 5
+                || dst == null || dstCap <= 0 || dstOff < 0 || dstOff > dst.length - dstCap
+                || (allWordsLen > 0 && (allWords == null || allWordsLen > allWords.length))
+                || (allPalLen > 0 && (allPal == null || allPalLen > allPal.length))) {
+            return -1;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            MemorySegment wordsSeg = allWordsLen == 0
+                    ? MemorySegment.NULL
+                    : segs.ints(CallSegments.SLOT_CHUNK_WORDS, allWords, allWordsLen);
+            MemorySegment palSeg = allPalLen == 0
+                    ? MemorySegment.NULL
+                    : segs.ints(CallSegments.SLOT_CHUNK_IDS, allPal, allPalLen);
+            return (int) this.mhChunkWriteBiomes3dBatch.invokeExact(
+                    secCount,
+                    segs.ints(CallSegments.SLOT_BL_SEC_META, secDesc5x, secCount * 5),
+                    wordsSeg, allWordsLen,
+                    palSeg, allPalLen,
+                    segs.bytes(CallSegments.SLOT_CHUNK_OUT, dst, dstOff, dstCap), dstCap);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    // ---------- ABI v11: Fused OverworldTerrain ----------
+
+    @Override
+    public int worldgenOverworldTerrain(int chunkX, int chunkZ, int seaHeight,
+                                        int[] depthPerms, float[] depthCoords, int depthOctaves,
+                                        float[] depth25Override,
+                                        int[] mainPerms, double[] mainCoords, int mainOctaves,
+                                        int[] minPerms, double[] minCoords, int minOctaves,
+                                        int[] maxPerms, double[] maxCoords, int maxOctaves,
+                                        float[] samples162,
+                                        int[] outWords4096, int[] outSecKinds16, int[] outTopY256) {
+        if (mainOctaves <= 0 || mainOctaves > 64
+                || minOctaves <= 0 || minOctaves > 64
+                || maxOctaves <= 0 || maxOctaves > 64
+                || mainPerms == null || mainPerms.length < mainOctaves * 512
+                || mainCoords == null || mainCoords.length < mainOctaves * 3
+                || minPerms == null || minPerms.length < minOctaves * 512
+                || minCoords == null || minCoords.length < minOctaves * 3
+                || maxPerms == null || maxPerms.length < maxOctaves * 512
+                || maxCoords == null || maxCoords.length < maxOctaves * 3
+                || samples162 == null || samples162.length < 162
+                || outWords4096 == null || outWords4096.length < 4096
+                || outSecKinds16 == null || outSecKinds16.length < 16
+                || outTopY256 == null || outTopY256.length < 256
+                || outWords4096 == outSecKinds16 || outWords4096 == outTopY256 || outSecKinds16 == outTopY256
+                || outWords4096 == mainPerms || outWords4096 == minPerms || outWords4096 == maxPerms || outWords4096 == depthPerms
+                || outSecKinds16 == mainPerms || outSecKinds16 == minPerms || outSecKinds16 == maxPerms || outSecKinds16 == depthPerms
+                || outTopY256 == mainPerms || outTopY256 == minPerms || outTopY256 == maxPerms || outTopY256 == depthPerms) {
+            return -1;
+        }
+        MemorySegment depthPermsSeg;
+        MemorySegment depthCoordsSeg;
+        MemorySegment depthOverrideSeg;
+        if (depthPerms != null) {
+            if (depthCoords == null || depthOctaves <= 0 || depthOctaves > 64
+                    || depthPerms.length < depthOctaves * 512
+                    || depthCoords.length < depthOctaves * 3) {
+                return -1;
+            }
+            depthPermsSeg = MemorySegment.ofArray(depthPerms);
+            depthCoordsSeg = MemorySegment.ofArray(depthCoords);
+            depthOverrideSeg = MemorySegment.NULL;
+        } else if (depth25Override != null && depth25Override.length >= 25) {
+            depthPermsSeg = MemorySegment.NULL;
+            depthCoordsSeg = MemorySegment.NULL;
+            depthOverrideSeg = MemorySegment.ofArray(depth25Override);
+        } else {
+            return -1;
+        }
+        try {
+            return (int) this.mhWorldgenOverworldTerrain.invokeExact(
+                    chunkX, chunkZ, seaHeight,
+                    depthPermsSeg, depthCoordsSeg, depthOctaves,
+                    depthOverrideSeg,
+                    MemorySegment.ofArray(mainPerms), MemorySegment.ofArray(mainCoords), mainOctaves,
+                    MemorySegment.ofArray(minPerms), MemorySegment.ofArray(minCoords), minOctaves,
+                    MemorySegment.ofArray(maxPerms), MemorySegment.ofArray(maxCoords), maxOctaves,
+                    MemorySegment.ofArray(samples162),
+                    MemorySegment.ofArray(outWords4096),
+                    MemorySegment.ofArray(outSecKinds16),
+                    MemorySegment.ofArray(outTopY256));
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    // ---------- ABI v11: Spatial SAP & Batch Raycast / LOS ----------
+
+    @Override
+    public int simSpatialCollidePairs(double[] bbs, int n, double eps, int[] outPairs, int maxPairs) {
+        if (n < 0 || maxPairs < 0 || !Double.isFinite(eps)) {
+            return -1;
+        }
+        if (n <= 1) {
+            return 0;
+        }
+        if (bbs == null || bbs.length < (long) n * 6L
+                || (maxPairs > 0 && (outPairs == null || outPairs.length < (long) maxPairs * 2L))) {
+            return -1;
+        }
+        try {
+            MemorySegment outSeg = maxPairs == 0 ? MemorySegment.NULL : MemorySegment.ofArray(outPairs);
+            return (int) this.mhSimSpatialCollidePairs.invokeExact(
+                    MemorySegment.ofArray(bbs), n, eps, outSeg, maxPairs);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    @Override
+    public int simFilterCollidingBoxes(double qMinX, double qMinY, double qMinZ,
+                                       double qMaxX, double qMaxY, double qMaxZ,
+                                       double[] candBbs, int n, double eps,
+                                       int[] outIndices, int outCap) {
+        if (n < 0 || outCap < 0 || !Double.isFinite(eps)) {
+            return -1;
+        }
+        if (n == 0) {
+            return 0;
+        }
+        if (candBbs == null || candBbs.length < (long) n * 6L
+                || (outCap > 0 && (outIndices == null || outIndices.length < outCap))) {
+            return -1;
+        }
+        try {
+            MemorySegment outSeg = outCap == 0 ? MemorySegment.NULL : MemorySegment.ofArray(outIndices);
+            return (int) this.mhSimFilterCollidingBoxes.invokeExact(
+                    qMinX, qMinY, qMinZ, qMaxX, qMaxY, qMaxZ,
+                    MemorySegment.ofArray(candBbs), n, eps,
+                    outSeg, outCap);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    @Override
+    public int simRaycastAabbBatch(double startX, double startY, double startZ,
+                                   double dirX, double dirY, double dirZ,
+                                   double length, double eps,
+                                   double[] boxes, int n, boolean stopOnFirst,
+                                   int[] outHits, int outCap) {
+        if (n < 0 || !Double.isFinite(eps) || eps < 0.0) {
+            return -2;
+        }
+        if (n > 0 && (boxes == null || boxes.length < (long) n * 6L)) {
+            return -2;
+        }
+        if (!stopOnFirst && (outCap < 0 || (outCap > 0 && (outHits == null || outHits.length < outCap)))) {
+            return -2;
+        }
+        if (n == 0 || !(length > 0.0)) {
+            return stopOnFirst ? -1 : 0;
+        }
+        try {
+            MemorySegment outSeg = (stopOnFirst || outCap == 0) ? MemorySegment.NULL : MemorySegment.ofArray(outHits);
+            return (int) this.mhSimRaycastAabbBatch.invokeExact(
+                    startX, startY, startZ, dirX, dirY, dirZ,
+                    length, eps,
+                    MemorySegment.ofArray(boxes), n, stopOnFirst ? 1 : 0,
+                    outSeg, stopOnFirst ? 0 : outCap);
+        } catch (Throwable t) {
+            return -2;
+        }
+    }
+
+    @Override
+    public int simAmanatidesWooWall(long world,
+                                    double startX, double startY, double startZ,
+                                    double endX, double endY, double endZ,
+                                    int worldMinY, int worldMaxY,
+                                    int[] outWall3) {
+        if (world == 0L || (outWall3 != null && outWall3.length < 3)) {
+            return -1;
+        }
+        try {
+            MemorySegment outSeg = outWall3 == null ? MemorySegment.NULL : MemorySegment.ofArray(outWall3);
+            return (int) this.mhSimAmanatidesWooWall.invokeExact(
+                    MemorySegment.ofAddress(world),
+                    startX, startY, startZ, endX, endY, endZ,
+                    worldMinY, worldMaxY, outSeg);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    // ---------- ABI v11: Network Packet Batch Encoders & Framers ----------
+
+    @Override
+    public int netEncodeMoveDeltaBatch(int pid, int n,
+                                       long[] eids, int[] flags, byte[] boolMasks,
+                                       int[] xyzBits, double[] rotDeg,
+                                       int bucket, boolean withVaruintFrame,
+                                       byte[] out, int outOff, int outCap,
+                                       int[] outEndOffsets) {
+        if (n < 0 || outCap < 0 || bucket < 0 || bucket > 2) {
+            return -1;
+        }
+        if (n == 0) {
+            return 0;
+        }
+        if (eids == null || eids.length < n
+                || flags == null || flags.length < n
+                || boolMasks == null || boolMasks.length < n
+                || xyzBits == null || xyzBits.length < (long) n * 3L
+                || rotDeg == null || rotDeg.length < (long) n * 3L
+                || out == null || outCap == 0 || outOff < 0 || outOff > out.length - outCap
+                || boolMasks == out
+                || (outEndOffsets != null && (outEndOffsets.length < n || outEndOffsets == flags || outEndOffsets == xyzBits))) {
+            return -1;
+        }
+        try {
+            MemorySegment endSeg = outEndOffsets == null ? MemorySegment.NULL : MemorySegment.ofArray(outEndOffsets);
+            return (int) this.mhNetEncodeMoveDeltaBatch.invokeExact(
+                    pid, n,
+                    MemorySegment.ofArray(eids),
+                    MemorySegment.ofArray(flags),
+                    MemorySegment.ofArray(boolMasks),
+                    MemorySegment.ofArray(xyzBits),
+                    MemorySegment.ofArray(rotDeg),
+                    bucket, withVaruintFrame ? 1 : 0,
+                    sliceBytes(out, outOff, outCap), outCap,
+                    endSeg);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    @Override
+    public int netEncodeMoveAbsBatch(int pid, int n,
+                                     long[] eids, byte[] moveFlags,
+                                     int[] xyzBits, double[] rotDeg,
+                                     boolean withVaruintFrame,
+                                     byte[] out, int outOff, int outCap,
+                                     int[] outEndOffsets) {
+        if (n < 0 || outCap < 0) {
+            return -1;
+        }
+        if (n == 0) {
+            return 0;
+        }
+        if (eids == null || eids.length < n
+                || moveFlags == null || moveFlags.length < n
+                || xyzBits == null || xyzBits.length < (long) n * 3L
+                || rotDeg == null || rotDeg.length < (long) n * 3L
+                || out == null || outCap == 0 || outOff < 0 || outOff > out.length - outCap
+                || moveFlags == out
+                || (outEndOffsets != null && (outEndOffsets.length < n || outEndOffsets == xyzBits))) {
+            return -1;
+        }
+        try {
+            MemorySegment endSeg = outEndOffsets == null ? MemorySegment.NULL : MemorySegment.ofArray(outEndOffsets);
+            return (int) this.mhNetEncodeMoveAbsBatch.invokeExact(
+                    pid, n,
+                    MemorySegment.ofArray(eids),
+                    MemorySegment.ofArray(moveFlags),
+                    MemorySegment.ofArray(xyzBits),
+                    MemorySegment.ofArray(rotDeg),
+                    withVaruintFrame ? 1 : 0,
+                    sliceBytes(out, outOff, outCap), outCap,
+                    endSeg);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    @Override
+    public int netEncodeMotionBatch(int pid, int n,
+                                    long[] eids, int[] motionBits, long[] ticks,
+                                    int bucket, boolean withVaruintFrame,
+                                    byte[] out, int outOff, int outCap,
+                                    int[] outEndOffsets) {
+        if (n < 0 || outCap < 0 || (bucket != 0 && bucket != 1)) {
+            return -1;
+        }
+        if (n == 0) {
+            return 0;
+        }
+        if (eids == null || eids.length < n
+                || motionBits == null || motionBits.length < (long) n * 3L
+                || (bucket == 1 && (ticks == null || ticks.length < n))
+                || out == null || outCap == 0 || outOff < 0 || outOff > out.length - outCap
+                || (outEndOffsets != null && (outEndOffsets.length < n || outEndOffsets == motionBits))) {
+            return -1;
+        }
+        try {
+            MemorySegment ticksSeg = (bucket == 0 || ticks == null) ? MemorySegment.NULL : MemorySegment.ofArray(ticks);
+            MemorySegment endSeg = outEndOffsets == null ? MemorySegment.NULL : MemorySegment.ofArray(outEndOffsets);
+            return (int) this.mhNetEncodeMotionBatch.invokeExact(
+                    pid, n,
+                    MemorySegment.ofArray(eids),
+                    MemorySegment.ofArray(motionBits),
+                    ticksSeg,
+                    bucket, withVaruintFrame ? 1 : 0,
+                    sliceBytes(out, outOff, outCap), outCap,
+                    endSeg);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    @Override
+    public int netFrameVaruintSlices(byte[] src, int srcOff, int srcLen,
+                                     int[] offsets, int[] lengths, int count,
+                                     byte[] dst, int dstOff, int dstCap) {
+        if (count < 0 || srcLen < 0 || dstCap < 0) {
+            return -1;
+        }
+        if (count == 0) {
+            return 0;
+        }
+        if (src == dst
+                || offsets == null || offsets.length < count
+                || lengths == null || lengths.length < count
+                || dst == null || dstCap == 0 || dstOff < 0 || dstOff > dst.length - dstCap
+                || (srcLen > 0 && (src == null || srcOff < 0 || srcOff > src.length - srcLen))) {
+            return -1;
+        }
+        try {
+            MemorySegment srcSeg = srcLen == 0 ? MemorySegment.NULL : sliceBytes(src, srcOff, srcLen);
+            return (int) this.mhNetFrameVaruintSlices.invokeExact(
+                    srcSeg, srcLen,
+                    MemorySegment.ofArray(offsets),
+                    MemorySegment.ofArray(lengths),
+                    count,
+                    sliceBytes(dst, dstOff, dstCap), dstCap);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    // ---------- ABI v11: Binary NBT Transcoder ----------
+
+    @Override
+    public int nbtTranscode(byte[] src, int srcOff, int srcLen, int srcFmt,
+                            byte[] dst, int dstOff, int dstCap, int dstFmt,
+                            boolean allowMultiRoot, int maxDepth,
+                            int[] outConsumed1) {
+        if (src == null || srcOff < 0 || srcLen < 0 || srcOff > src.length - srcLen
+                || srcFmt < NBT_FMT_LE || srcFmt > NBT_FMT_NETWORK
+                || dstFmt < NBT_FMT_LE || dstFmt > NBT_FMT_NETWORK
+                || maxDepth <= 0 || maxDepth > 512
+                || (outConsumed1 != null && outConsumed1.length < 1)) {
+            return -1;
+        }
+        MemorySegment dstSeg;
+        if (dst == null) {
+            if (dstOff != 0 || dstCap != 0) {
+                return -1;
+            }
+            dstSeg = MemorySegment.NULL;
+        } else {
+            if (src == dst || dstOff < 0 || dstCap < 0 || dstOff > dst.length - dstCap) {
+                return -1;
+            }
+            dstSeg = dstCap == 0 ? MemorySegment.ofAddress(1L) : sliceBytes(dst, dstOff, dstCap);
+        }
+        try {
+            MemorySegment srcSeg = srcLen == 0 ? MemorySegment.ofAddress(1L) : sliceBytes(src, srcOff, srcLen);
+            MemorySegment consumedSeg = outConsumed1 == null ? MemorySegment.NULL : MemorySegment.ofArray(outConsumed1);
+            return (int) this.mhNbtTranscode.invokeExact(
+                    srcSeg, srcLen, srcFmt,
+                    dstSeg, dstCap, dstFmt,
+                    allowMultiRoot ? 1 : 0, maxDepth,
+                    consumedSeg);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    // ---------- ABI v11: 3D Voxel Flood-Fill & Morphology ----------
+
+    @Override
+    public int voxelBuildTerrainProfile(int sx, int sy, int sz, int groundSliceY,
+                                        byte[] cellStates,
+                                        byte[] outCellKind,
+                                        byte[] outHasArch,
+                                        int[] outArchMinDy,
+                                        int[] outGroundSupportDy,
+                                        int[] outDistBlocks,
+                                        byte[] outHasOpenBorderWater) {
+        if (sx <= 0 || sy <= 0 || sz <= 0) {
+            return -1;
+        }
+        long area = (long) sx * (long) sz;
+        long total = area * (long) sy;
+        if (area <= 0L || total <= 0L || total > 16L * 1024L * 1024L
+                || cellStates == null || cellStates.length < total
+                || outCellKind == null || outCellKind.length < total
+                || outHasArch == null || outHasArch.length < area
+                || outArchMinDy == null || outArchMinDy.length < area
+                || outGroundSupportDy == null || outGroundSupportDy.length < area
+                || outDistBlocks == null || outDistBlocks.length < area
+                || outHasOpenBorderWater == null || outHasOpenBorderWater.length < area
+                || cellStates == outCellKind || cellStates == outHasArch || cellStates == outHasOpenBorderWater
+                || outCellKind == outHasArch || outCellKind == outHasOpenBorderWater
+                || outHasArch == outHasOpenBorderWater
+                || outArchMinDy == outGroundSupportDy || outArchMinDy == outDistBlocks
+                || outGroundSupportDy == outDistBlocks) {
+            return -1;
+        }
+        try {
+            return (int) this.mhVoxelBuildTerrainProfile.invokeExact(
+                    sx, sy, sz, groundSliceY,
+                    MemorySegment.ofArray(cellStates),
+                    MemorySegment.ofArray(outCellKind),
+                    MemorySegment.ofArray(outHasArch),
+                    MemorySegment.ofArray(outArchMinDy),
+                    MemorySegment.ofArray(outGroundSupportDy),
+                    MemorySegment.ofArray(outDistBlocks),
+                    MemorySegment.ofArray(outHasOpenBorderWater));
         } catch (Throwable t) {
             return -1;
         }
