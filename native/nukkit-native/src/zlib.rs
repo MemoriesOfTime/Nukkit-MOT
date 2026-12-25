@@ -299,6 +299,89 @@ pub unsafe extern "C" fn nukkit_snappy_uncompressed_len(
     }
 }
 
+/// Upper bound (`16 MiB`) for single-shot RFC 1952 GZIP `ISIZE` pre-allocation.
+const GZIP_MAX_SINGLE_MEMBER_OUTPUT: u32 = 16 * 1024 * 1024;
+
+/// Inspects a single-member RFC 1952 GZIP slice `src_base[src_off .. src_off + src_len]`
+/// without requiring a sliced `MemorySegment` on the Java heap:
+/// validates magic/method (`0x1f 0x8b 0x08`) and reserved flags (`(flg & 0xE0) == 0`),
+/// skips optional `FEXTRA`/`FNAME`/`FCOMMENT`, verifies optional `FHCRC` (`CRC16`) using
+/// hardware SIMD CRC-32 (`libdeflater::Crc`), and returns the trailing 32-bit `ISIZE` (`0..=16 MiB`).
+///
+/// Returns uncompressed byte length `>= 0`, `ERR_INVALID_ARG` (`-1`),
+/// `ERR_INSUFFICIENT_SPACE` (`-2` if `ISIZE > 16 MiB`), or `ERR_BAD_DATA` (`-3`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_gzip_uncompressed_len(
+    src_base_ptr: *const u8,
+    src_off: i32,
+    src_len: i32,
+) -> i32 {
+    if src_off < 0 || src_len < 0 || (src_len > 0 && src_base_ptr.is_null()) {
+        return ERR_INVALID_ARG;
+    }
+    if src_len < 18 {
+        return ERR_BAD_DATA;
+    }
+    let src = unsafe { std::slice::from_raw_parts(src_base_ptr.add(src_off as usize), src_len as usize) };
+    if src[0] != 0x1f || src[1] != 0x8b || src[2] != 0x08 {
+        return ERR_BAD_DATA;
+    }
+    let flg = src[3];
+    if (flg & 0xE0) != 0 {
+        return ERR_BAD_DATA;
+    }
+    let body_limit = src.len() - 8;
+    let mut pos = 10usize;
+    if (flg & 0x04) != 0 {
+        if pos + 2 > body_limit {
+            return ERR_BAD_DATA;
+        }
+        let xlen = u16::from_le_bytes([src[pos], src[pos + 1]]) as usize;
+        pos += 2;
+        if pos + xlen > body_limit {
+            return ERR_BAD_DATA;
+        }
+        pos += xlen;
+    }
+    if (flg & 0x08) != 0 {
+        let Some(rel) = src[pos..body_limit].iter().position(|&b| b == 0) else {
+            return ERR_BAD_DATA;
+        };
+        pos += rel + 1;
+    }
+    if (flg & 0x10) != 0 {
+        let Some(rel) = src[pos..body_limit].iter().position(|&b| b == 0) else {
+            return ERR_BAD_DATA;
+        };
+        pos += rel + 1;
+    }
+    if (flg & 0x02) != 0 {
+        if pos + 2 > body_limit {
+            return ERR_BAD_DATA;
+        }
+        let mut crc = libdeflater::Crc::new();
+        crc.update(&src[..pos]);
+        let expected_crc16 = u16::from_le_bytes([src[pos], src[pos + 1]]);
+        if (crc.sum() as u16) != expected_crc16 {
+            return ERR_BAD_DATA;
+        }
+        pos += 2;
+    }
+    if pos + 2 > body_limit {
+        return ERR_BAD_DATA;
+    }
+    let isize_u32 = u32::from_le_bytes([
+        src[body_limit + 4],
+        src[body_limit + 5],
+        src[body_limit + 6],
+        src[body_limit + 7],
+    ]);
+    if isize_u32 > GZIP_MAX_SINGLE_MEMBER_OUTPUT {
+        return ERR_INSUFFICIENT_SPACE;
+    }
+    isize_u32 as i32
+}
+
 /// Compresses `src[0..src_len]` into `dst[0..dst_cap]`.
 /// `format`: 0 = raw deflate, 1 = zlib, 2 = gzip, 3 = snappy.
 /// Returns compressed byte count >= 0, or negative error code (`ERR_INSUFFICIENT_SPACE` = -2).
@@ -444,6 +527,42 @@ pub unsafe extern "C" fn nukkit_zlib_compress_prefixed(
     })
 }
 
+#[inline(always)]
+fn gzip_decompress_single_member(dec: &mut Decompressor, src: &[u8], dst: &mut [u8]) -> Result<usize, i32> {
+    if src.len() < 18 {
+        return Err(ERR_BAD_DATA);
+    }
+    match dec.gzip_decompress(src, dst) {
+        Ok(out_written) => {
+            let n = src.len();
+            let trailer8 = &src[n - 8..n];
+            let tail_crc = u32::from_le_bytes([trailer8[0], trailer8[1], trailer8[2], trailer8[3]]);
+            let tail_isize = u32::from_le_bytes([trailer8[4], trailer8[5], trailer8[6], trailer8[7]]);
+            if tail_isize != (out_written as u32) || libdeflater::crc32(&dst[..out_written]) != tail_crc {
+                // Multi-member GZIP or trailing bytes after member 1: signal streaming fallback.
+                return Err(ERR_INSUFFICIENT_SPACE);
+            }
+            if n >= 36 {
+                let mut i = 18usize;
+                let end = n - 10;
+                while i <= end {
+                    if src[i] == 0x1f
+                        && src[i + 1] == 0x8b
+                        && src[i + 2] == 0x08
+                        && &src[i - 8..i] == trailer8
+                    {
+                        return Err(ERR_INSUFFICIENT_SPACE);
+                    }
+                    i += 1;
+                }
+            }
+            Ok(out_written)
+        }
+        Err(DecompressionError::InsufficientSpace) => Err(ERR_INSUFFICIENT_SPACE),
+        Err(DecompressionError::BadData) => Err(ERR_BAD_DATA),
+    }
+}
+
 /// Internal crate helper shared with `crypto::nukkit_cipher_decrypt_verify_decompress`.
 /// Decompresses `src` into `dst` using the thread-local `libdeflate` state or pure-Rust `snap`
 /// without panicking even on re-entrant borrow (`panic = "abort"` safe).
@@ -459,10 +578,12 @@ pub(crate) fn decompress_slice_into(src: &[u8], dst: &mut [u8], format: i32) -> 
                 return Err(ERR_INSUFFICIENT_SPACE);
             };
             let dec = st.decompressor();
+            if format == 2 {
+                return gzip_decompress_single_member(dec, src, dst);
+            }
             let res = match format {
                 0 => dec.deflate_decompress(src, dst),
                 1 => dec.zlib_decompress(src, dst),
-                2 => dec.gzip_decompress(src, dst),
                 _ => return Err(ERR_INVALID_ARG),
             };
             match res {
@@ -508,10 +629,15 @@ pub unsafe extern "C" fn nukkit_zlib_decompress(
     STATE.with(|cell| {
         let mut st = cell.borrow_mut();
         let dec = st.decompressor();
+        if format == 2 {
+            return match gzip_decompress_single_member(dec, src, dst) {
+                Ok(n) => i32::try_from(n).unwrap_or(ERR_BAD_DATA),
+                Err(code) => code,
+            };
+        }
         let res = match format {
             0 => dec.deflate_decompress(src, dst),
             1 => dec.zlib_decompress(src, dst),
-            2 => dec.gzip_decompress(src, dst),
             _ => return ERR_INVALID_ARG,
         };
         match res {
@@ -723,5 +849,106 @@ mod tests {
         assert_eq!(pd_len as usize, hdr.len() + payload.len());
         assert_eq!(&pout[..2], &hdr);
         assert_eq!(&pout[2..], payload.as_slice());
+    }
+
+    #[test]
+    fn gzip_uncompressed_len_handles_flags_fhcrc_multimember_and_errors() {
+        let payload = b"Nukkit NBTIO GZIP player profile payload 0123456789".repeat(120);
+        let bound = nukkit_zlib_compress_bound(payload.len() as i32, 2) as usize;
+        let mut gz = vec![0u8; bound];
+        let gz_len = unsafe {
+            nukkit_zlib_compress(
+                payload.as_ptr(),
+                payload.len() as i32,
+                gz.as_mut_ptr(),
+                gz.len() as i32,
+                1,
+                2,
+            )
+        };
+        assert!(gz_len > 18);
+        gz.truncate(gz_len as usize);
+
+        assert_eq!(
+            unsafe { nukkit_gzip_uncompressed_len(gz.as_ptr(), 0, gz.len() as i32) },
+            payload.len() as i32
+        );
+        // Non-zero offset test (zero-slice FFM base + offset)
+        let mut padded_gz = vec![0xAAu8; 7];
+        padded_gz.extend_from_slice(&gz);
+        assert_eq!(
+            unsafe { nukkit_gzip_uncompressed_len(padded_gz.as_ptr(), 7, gz.len() as i32) },
+            payload.len() as i32
+        );
+        let mut out = vec![0u8; payload.len()];
+        assert_eq!(
+            unsafe {
+                nukkit_zlib_decompress(
+                    gz.as_ptr(),
+                    gz.len() as i32,
+                    out.as_mut_ptr(),
+                    out.len() as i32,
+                    2,
+                )
+            },
+            payload.len() as i32
+        );
+        assert_eq!(out, payload);
+
+        // Multi-member GZIP must be rejected by single-shot decompress so Java falls back to streaming MemberInputStream
+        let mut multi = gz.clone();
+        multi.extend_from_slice(&gz);
+        let multi_hint = unsafe { nukkit_gzip_uncompressed_len(multi.as_ptr(), 0, multi.len() as i32) };
+        assert_eq!(multi_hint, payload.len() as i32);
+        let mut multi_out = vec![0u8; multi_hint as usize];
+        assert!(
+            unsafe {
+                nukkit_zlib_decompress(
+                    multi.as_ptr(),
+                    multi.len() as i32,
+                    multi_out.as_mut_ptr(),
+                    multi_out.len() as i32,
+                    2,
+                )
+            } < 0
+        );
+
+        // Build RFC 1952 header with FTEXT | FHCRC | FEXTRA | FNAME | FCOMMENT
+        let raw_deflate_and_trailer = &gz[10..];
+        let mut rich_hdr = vec![
+            0x1f,
+            0x8b,
+            0x08,
+            0x01 | 0x02 | 0x04 | 0x08 | 0x10,
+            0,
+            0,
+            0,
+            0,
+            0,
+            3,
+        ];
+        rich_hdr.extend_from_slice(&3u16.to_le_bytes());
+        rich_hdr.extend_from_slice(&[0xAA, 0xBB, 0xCC]);
+        rich_hdr.extend_from_slice(b"player.dat\0");
+        rich_hdr.extend_from_slice(b"save comment\0");
+        let mut crc = libdeflater::Crc::new();
+        crc.update(&rich_hdr);
+        let hcrc16 = crc.sum() as u16;
+        rich_hdr.extend_from_slice(&hcrc16.to_le_bytes());
+        let hcrc_pos = rich_hdr.len() - 2;
+        rich_hdr.extend_from_slice(raw_deflate_and_trailer);
+
+        assert_eq!(
+            unsafe { nukkit_gzip_uncompressed_len(rich_hdr.as_ptr(), 0, rich_hdr.len() as i32) },
+            payload.len() as i32
+        );
+        // Corrupt FHCRC must be rejected with ERR_BAD_DATA (-3)
+        let mut bad_hcrc = rich_hdr.clone();
+        bad_hcrc[hcrc_pos] ^= 0xFF;
+        assert_eq!(
+            unsafe { nukkit_gzip_uncompressed_len(bad_hcrc.as_ptr(), 0, bad_hcrc.len() as i32) },
+            ERR_BAD_DATA
+        );
+        assert_eq!(unsafe { nukkit_gzip_uncompressed_len(gz.as_ptr(), 0, 10) }, ERR_BAD_DATA);
     }
 }

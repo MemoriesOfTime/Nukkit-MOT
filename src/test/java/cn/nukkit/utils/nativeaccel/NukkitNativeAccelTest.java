@@ -92,6 +92,7 @@ class NukkitNativeAccelTest {
             assertFalse(NukkitNative.isSimEnabled());
             assertFalse(NukkitNative.isTerrainEnabled());
             assertFalse(NukkitNative.isExplosionEnabled());
+            assertFalse(NukkitNative.isInboundEnabled());
             assertFalse(NukkitNative.isNbtEnabled());
             assertFalse(NukkitNative.isVoxelEnabled());
         } else if (NukkitNative.isAvailable()) {
@@ -100,6 +101,7 @@ class NukkitNativeAccelTest {
             assertTrue(NukkitNative.isSimEnabled());
             assertTrue(NukkitNative.isTerrainEnabled());
             assertTrue(NukkitNative.isExplosionEnabled());
+            assertTrue(NukkitNative.isInboundEnabled());
             assertTrue(NukkitNative.isNbtEnabled());
             assertTrue(NukkitNative.isVoxelEnabled());
         }
@@ -110,7 +112,7 @@ class NukkitNativeAccelTest {
         Assumptions.assumeTrue(NukkitNative.isAvailable(), "Native library not built/loaded on this JDK");
         NukkitNativeBackend backend = NukkitNative.backend();
         assertNotNull(backend);
-        assertEquals(13, NukkitNativeBackend.EXPECTED_ABI_VERSION);
+        assertEquals(14, NukkitNativeBackend.EXPECTED_ABI_VERSION);
         assertEquals(NukkitNativeBackend.EXPECTED_ABI_VERSION, backend.abiVersion());
         long required = NukkitNativeBackend.FEAT_ZLIB
                 | NukkitNativeBackend.FEAT_CHUNK
@@ -1163,7 +1165,7 @@ class NukkitNativeAccelTest {
         }
         NukkitNativeBackend backend = NukkitNative.backend();
         assertNotNull(backend);
-        assertEquals(13, backend.abiVersion());
+        assertTrue(backend.abiVersion() >= 13);
 
         Random rng = new Random(0x2026_1225_0016L);
 
@@ -1494,5 +1496,377 @@ class NukkitNativeAccelTest {
             assertArrayEquals(javaMeta8, nativeMeta8, "Binary.writeMetadata native batch parity gv=" + gv);
             assertArrayEquals(javaMetaNbt, nativeMetaNbt, "Binary.writeMetadata NBT fallback parity gv=" + gv);
         }
+    }
+
+    @Test
+    void wave17AbiV14GzipNbtIoSingletonChunkWirePlayerAuthInputAndBatchScannerParity() throws Exception {
+        Assumptions.assumeTrue(NukkitNative.isAvailable());
+        NukkitNativeBackend backend = NukkitNative.backend();
+        assertNotNull(backend);
+        assertTrue(backend.abiVersion() >= 14);
+
+        // 1. NBTIO Native SIMD GZIP (>64 KiB) & ZLIB Compression/Decompression + Zero-Slice Offset + Multi-Member Fallback
+        CompoundTag playerTag = new CompoundTag()
+                .putString("NameTag", "ArenaHero_777")
+                .putLong("UUIDLeast", -8123456789012345678L)
+                .putLong("UUIDMost", 4567890123456789012L)
+                .putInt("PlayerGameType", 0)
+                .putFloat("Health", 20.0f)
+                .putByteArray("SkinData", "ABCD0123456789_SKIN_PAYLOAD_".repeat(2600).getBytes(StandardCharsets.UTF_8));
+
+        for (ByteOrder order : new ByteOrder[]{ByteOrder.BIG_ENDIAN, ByteOrder.LITTLE_ENDIAN}) {
+            NukkitNative.setOverridesForTest(false, false, false, false, false);
+            byte[] javaGz = NBTIO.writeGZIPCompressed(playerTag, order);
+            byte[] javaNetGz = NBTIO.writeNetworkGZIPCompressed(playerTag, order);
+            byte[] javaRawNbt = NBTIO.write(playerTag, order, false);
+            assertTrue(javaRawNbt.length > 65536, "Expected >64 KiB raw NBT to exercise native SIMD GZIP path");
+
+            NukkitNative.setOverridesForTest(true, false, false, false, false);
+            byte[] nativeGz = NBTIO.writeGZIPCompressed(playerTag, order);
+            byte[] nativeNetGz = NBTIO.writeNetworkGZIPCompressed(playerTag, order);
+            byte[] nativeRawCompressed = NBTIO.compressGzip(javaRawNbt);
+
+            byte[] paddedGz = new byte[nativeGz.length + 11];
+            System.arraycopy(nativeGz, 0, paddedGz, 7, nativeGz.length);
+            assertEquals(javaRawNbt.length, backend.gzipUncompressedLen(javaGz, 0, javaGz.length));
+            assertEquals(javaRawNbt.length, backend.gzipUncompressedLen(paddedGz, 7, nativeGz.length));
+            assertArrayEquals(javaRawNbt, NBTIO.decompressGzip(javaGz));
+            assertArrayEquals(javaRawNbt, NBTIO.decompressGzip(nativeGz));
+            assertArrayEquals(javaRawNbt, NBTIO.decompressGzip(nativeRawCompressed));
+
+            // Cross-verify readCompressed(byte[]) and readNetworkCompressed(byte[]) without growing ThreadCache.fbaos
+            cn.nukkit.utils.ThreadCache.fbaos.remove();
+            int fbaosCapBefore = cn.nukkit.utils.ThreadCache.fbaos.get().array.length;
+            assertEquals(playerTag, NBTIO.readCompressed(javaNetGz, order));
+            assertEquals(playerTag, NBTIO.readCompressed(nativeNetGz, order));
+            assertEquals(playerTag, NBTIO.readNetworkCompressed(nativeNetGz, order));
+            assertEquals(fbaosCapBefore, cn.nukkit.utils.ThreadCache.fbaos.get().array.length,
+                    "Native NBTIO.readCompressed(byte[]) must not grow ThreadCache.fbaos");
+
+            // Native GZIP must also be readable by Java-only fallback
+            NukkitNative.setOverridesForTest(false, false, false, false, false);
+            assertEquals(playerTag, NBTIO.readCompressed(nativeNetGz, order));
+            assertArrayEquals(javaRawNbt, NBTIO.decompressGzip(nativeGz));
+
+            // ZLIB stream compression round-trip across levels (including NO_COMPRESSION Java fallback)
+            NukkitNative.setOverridesForTest(true, false, false, false, false);
+            for (int lvl : new int[]{java.util.zip.Deflater.NO_COMPRESSION,
+                    java.util.zip.Deflater.BEST_SPEED, java.util.zip.Deflater.DEFAULT_COMPRESSION}) {
+                java.io.ByteArrayOutputStream zOut = new java.io.ByteArrayOutputStream();
+                NBTIO.writeZLIBCompressed(playerTag, zOut, lvl, order);
+                try (java.util.zip.InflaterInputStream iis =
+                             new java.util.zip.InflaterInputStream(new java.io.ByteArrayInputStream(zOut.toByteArray()))) {
+                    assertArrayEquals(javaRawNbt, iis.readAllBytes());
+                }
+            }
+        }
+
+        // Identical multi-member GZIP (gz || gz) must cleanly fall back to multi-member streaming reader
+        NukkitNative.setOverridesForTest(true, false, false, false, false);
+        byte[] partBytes = "multi-member-identical-check-".repeat(80).getBytes(StandardCharsets.UTF_8);
+        byte[] singleGz = NBTIO.compressGzip(partBytes);
+        byte[] doubleGz = new byte[singleGz.length * 2];
+        System.arraycopy(singleGz, 0, doubleGz, 0, singleGz.length);
+        System.arraycopy(singleGz, 0, doubleGz, singleGz.length, singleGz.length);
+        byte[] expectedDouble = new byte[partBytes.length * 2];
+        System.arraycopy(partBytes, 0, expectedDouble, 0, partBytes.length);
+        System.arraycopy(partBytes, 0, expectedDouble, partBytes.length, partBytes.length);
+        assertArrayEquals(expectedDouble, NBTIO.decompressGzip(doubleGz));
+
+        // 2. Direct Off-Heap ByteBuf >32 KiB (48 KiB) Outbound Compression Parity
+        byte[] burst48k = new byte[48 * 1024];
+        Random rng = new Random(14017L);
+        for (int i = 0; i < burst48k.length; i++) {
+            burst48k[i] = (i % 5 == 0) ? (byte) rng.nextInt(256) : (byte) (i & 0x3F);
+        }
+        int bound48k = backend.zlibCompressBound(burst48k.length, NukkitNativeBackend.ZLIB_FMT_RAW);
+        assertTrue(bound48k > 32 * 1024 && bound48k <= 64 * 1024);
+        ByteBuf directOut = PooledByteBufAllocator.DEFAULT.directBuffer(bound48k);
+        byte[] rawDeflated;
+        try {
+            int written = backend.zlibCompressToAddress(
+                    burst48k, 0, burst48k.length,
+                    directOut.memoryAddress(), bound48k,
+                    6, NukkitNativeBackend.ZLIB_FMT_RAW);
+            assertTrue(written > 0);
+            directOut.writerIndex(written);
+            rawDeflated = new byte[written];
+            directOut.readBytes(rawDeflated);
+        } finally {
+            directOut.release();
+        }
+        ZlibThreadLocal zlibTl = new ZlibThreadLocal();
+        NukkitNative.setOverridesForTest(false, false, false, false, false);
+        assertArrayEquals(burst48k, zlibTl.inflateRaw(rawDeflated, burst48k.length + 64));
+
+        // 3. StateBlockStorage SingletonBitArray V2 + Zero-Slice Multi-Section Terrain Column Parity
+        BlockStateMapping mapping = BlockStateMapping.get();
+        StateBlockStorage uniformAir = StateBlockStorage.createFilled(mapping.getState(BlockID.AIR, 0));
+        StateBlockStorage uniformStone = StateBlockStorage.createFilled(mapping.getState(BlockID.STONE, 0));
+        StateBlockStorage mixedTerrain = new StateBlockStorage(BitArrayVersion.V4);
+        BlockStateSnapshot stStone = mapping.getState(BlockID.STONE, 0);
+        BlockStateSnapshot stDirt = mapping.getState(BlockID.DIRT, 0);
+        BlockStateSnapshot stDiamond = mapping.getState(BlockID.DIAMOND_ORE, 0);
+        BlockStateSnapshot stGrass = mapping.getState(BlockID.GRASS_BLOCK, 0);
+        mixedTerrain.set(0, stStone);
+        mixedTerrain.set((3 << 8) | (7 << 4) | 5, stDirt);
+        mixedTerrain.set((9 << 8) | (13 << 4) | 11, stDiamond);
+        mixedTerrain.set((10 << 8) | (10 << 4) | 10, stDiamond);
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) == 1) {
+                        mixedTerrain.set(((10 + dx) << 8) | ((10 + dz) << 4) | (10 + dy), stStone);
+                    }
+                }
+            }
+        }
+        mixedTerrain.set((15 << 8) | (15 << 4) | 15, stGrass);
+
+        for (GameVersion gv : new GameVersion[]{
+                GameVersion.V1_20_0, GameVersion.V1_21_130, GameVersion.V1_26_40, GameVersion.V1_26_60
+        }) {
+            for (boolean xray : new boolean[]{false, true}) {
+                NukkitNative.setOverridesForTest(false, false, false, false, false);
+                NukkitNative.setV11OverridesForTest(false, false, false, false, false);
+                BinaryStream jStream = new BinaryStream();
+                uniformAir.writeTo(gv, jStream, xray);
+                uniformStone.writeTo(gv, jStream, xray);
+                mixedTerrain.writeTo(gv, jStream, xray);
+
+                NukkitNative.setOverridesForTest(false, true, false, false, false);
+                NukkitNative.setV11OverridesForTest(true, false, false, false, false);
+                BinaryStream nStream = new BinaryStream();
+                uniformAir.writeTo(gv, nStream, xray);
+                uniformStone.writeTo(gv, nStream, xray);
+                mixedTerrain.writeTo(gv, nStream, xray);
+
+                assertArrayEquals(jStream.getBuffer(), nStream.getBuffer(),
+                        "Multi-section zero-slice chunk wire parity failed for gv=" + gv + " xray=" + xray);
+            }
+        }
+
+        // 4. Zero-Slice Batch PlayerAuthInputPacket + VarUInt Scanner Cross-Codec Parity (Cloudburst v589..v2168)
+        cn.nukkit.network.Network network = new cn.nukkit.network.Network(cn.nukkit.Server.getInstance());
+        org.cloudburstmc.protocol.bedrock.codec.BedrockCodec[] cbCodecs = new org.cloudburstmc.protocol.bedrock.codec.BedrockCodec[]{
+                org.cloudburstmc.protocol.bedrock.codec.v589.Bedrock_v589.CODEC,
+                org.cloudburstmc.protocol.bedrock.codec.v685.Bedrock_v685.CODEC,
+                org.cloudburstmc.protocol.bedrock.codec.v766.Bedrock_v766.CODEC,
+                org.cloudburstmc.protocol.bedrock.codec.v924.Bedrock_v924.CODEC,
+                org.cloudburstmc.protocol.bedrock.codec.v2168.Bedrock_v2168.CODEC
+        };
+        for (var codec : cbCodecs) {
+            int proto = codec.getProtocolVersion();
+            GameVersion gv = GameVersion.byProtocol(proto, false);
+            assertNotNull(gv, "Expected GameVersion for protocol " + proto);
+
+            BinaryStream batchPlain = new BinaryStream();
+            for (int variant = 0; variant < 3; variant++) {
+                boolean withBlockAction = (variant == 1);
+                var cbPkt = new org.cloudburstmc.protocol.bedrock.packet.PlayerAuthInputPacket();
+                cbPkt.setRotation(org.cloudburstmc.math.vector.Vector3f.from(14.25f + variant, -123.5f, -120.0f));
+                cbPkt.setPosition(org.cloudburstmc.math.vector.Vector3f.from(256.5f + variant, 72.62f, -1024.125f));
+                cbPkt.setMotion(org.cloudburstmc.math.vector.Vector2f.from(0.35f, -0.85f));
+                cbPkt.setInputMode(org.cloudburstmc.protocol.bedrock.data.InputMode.TOUCH);
+                cbPkt.setPlayMode(proto < 748 && variant == 0
+                        ? org.cloudburstmc.protocol.bedrock.data.ClientPlayMode.REALITY
+                        : org.cloudburstmc.protocol.bedrock.data.ClientPlayMode.NORMAL);
+                cbPkt.setVrGazeDirection(org.cloudburstmc.math.vector.Vector3f.from(0.1f, 0.2f, 0.9f));
+                cbPkt.setInputInteractionModel(org.cloudburstmc.protocol.bedrock.data.InputInteractionModel.CROSSHAIR);
+                cbPkt.setInteractRotation(org.cloudburstmc.math.vector.Vector2f.from(12.0f, -45.0f));
+                cbPkt.setTick(987654L + variant);
+                cbPkt.setDelta(org.cloudburstmc.math.vector.Vector3f.from(0.12f, -0.0784f, 0.24f));
+                cbPkt.setAnalogMoveVector(org.cloudburstmc.math.vector.Vector2f.from(0.25f, -0.75f));
+                cbPkt.setCameraOrientation(org.cloudburstmc.math.vector.Vector3f.from(0.0f, 0.5f, 0.866f));
+                cbPkt.setRawMoveVector(org.cloudburstmc.math.vector.Vector2f.from(1.0f, 0.0f));
+                cbPkt.getInputData().add(org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData.JUMPING);
+                cbPkt.getInputData().add(org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData.SPRINTING);
+                if (proto >= 685 && variant == 2) {
+                    cbPkt.getInputData().add(org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData.IN_CLIENT_PREDICTED_IN_VEHICLE);
+                    cbPkt.setVehicleRotation(org.cloudburstmc.math.vector.Vector2f.from(5.5f, 90.0f));
+                    cbPkt.setPredictedVehicle(4242L);
+                }
+                if (withBlockAction) {
+                    cbPkt.getInputData().add(org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData.PERFORM_BLOCK_ACTIONS);
+                    var act = new org.cloudburstmc.protocol.bedrock.data.PlayerBlockActionData();
+                    act.setAction(org.cloudburstmc.protocol.bedrock.data.PlayerActionType.START_BREAK);
+                    act.setBlockPosition(org.cloudburstmc.math.vector.Vector3i.from(10, 64, -20));
+                    act.setFace(1);
+                    cbPkt.getPlayerActions().add(act);
+                }
+
+                ByteBuf cbBuf = Unpooled.buffer();
+                byte[] bodyBytes;
+                try {
+                    var helper = codec.createHelper();
+                    codec.tryEncode(helper, cbBuf, cbPkt);
+                    bodyBytes = new byte[cbBuf.readableBytes()];
+                    cbBuf.readBytes(bodyBytes);
+                } finally {
+                    cbBuf.release();
+                }
+                BinaryStream framed = new BinaryStream();
+                framed.putUnsignedVarInt(ProtocolInfo.PLAYER_AUTH_INPUT_PACKET & 0xFF);
+                framed.put(bodyBytes);
+                batchPlain.putByteArray(framed.getBuffer());
+            }
+
+            byte[] compressedBatch = cn.nukkit.utils.SnappyCompression.compress(batchPlain.getBuffer());
+            cn.nukkit.Player mockP = Mockito.mock(cn.nukkit.Player.class);
+            mockP.protocol = proto;
+            Mockito.when(mockP.getGameVersion()).thenReturn(gv);
+            Mockito.when(mockP.getSkin()).thenReturn(new cn.nukkit.entity.data.Skin());
+
+            NukkitNative.setOverridesForTest(false, false, false, false, false);
+            NukkitNative.setV11OverridesForTest(false, false, false, false, false);
+            List<cn.nukkit.network.protocol.DataPacket> jList = new ArrayList<>();
+            assertTrue(network.processBatchMeasured(
+                    compressedBatch, jList, CompressionProvider.SNAPPY, 11, mockP, false).success());
+
+            NukkitNative.setOverridesForTest(true, true, true, true, true);
+            NukkitNative.setV11OverridesForTest(true, false, true, true, true);
+            NukkitNative.setInboundOverrideForTest(true);
+            List<cn.nukkit.network.protocol.DataPacket> nList = new ArrayList<>();
+            assertTrue(network.processBatchMeasured(
+                    compressedBatch, nList, CompressionProvider.SNAPPY, 11, mockP, false).success());
+
+            assertEquals(3, jList.size());
+            assertEquals(3, nList.size());
+            for (int k = 0; k < 3; k++) {
+                var jAuth = (cn.nukkit.network.protocol.PlayerAuthInputPacket) jList.get(k);
+                var nAuth = (cn.nukkit.network.protocol.PlayerAuthInputPacket) nList.get(k);
+                assertEquals(jAuth.getPosition(), nAuth.getPosition());
+                assertEquals(14.25f + k, nAuth.getPitch());
+                assertEquals(jAuth.getPitch(), nAuth.getPitch());
+                assertEquals(jAuth.getYaw(), nAuth.getYaw());
+                assertEquals(jAuth.getHeadYaw(), nAuth.getHeadYaw());
+                assertEquals(jAuth.getMotion().x, nAuth.getMotion().x);
+                assertEquals(jAuth.getMotion().y, nAuth.getMotion().y);
+                assertEquals(jAuth.getInputData(), nAuth.getInputData());
+                assertEquals(jAuth.getInputMode(), nAuth.getInputMode());
+                assertEquals(jAuth.getPlayMode(), nAuth.getPlayMode());
+                assertEquals(jAuth.getInteractionModel(), nAuth.getInteractionModel());
+                assertEquals(jAuth.getVrGazeDirection(), nAuth.getVrGazeDirection());
+                assertVec2fEquals(jAuth.getInteractRotation(), nAuth.getInteractRotation());
+                assertEquals(jAuth.getTick(), nAuth.getTick());
+                assertEquals(jAuth.getDelta(), nAuth.getDelta());
+                assertVec2fEquals(jAuth.getVehicleRotation(), nAuth.getVehicleRotation());
+                assertEquals(jAuth.getPredictedVehicle(), nAuth.getPredictedVehicle());
+                assertVec2fEquals(jAuth.getAnalogMoveVector(), nAuth.getAnalogMoveVector());
+                assertEquals(jAuth.getCameraOrientation(), nAuth.getCameraOrientation());
+                assertVec2fEquals(jAuth.getRawMoveVector(), nAuth.getRawMoveVector());
+                assertEquals(jAuth.getBlockActionData(), nAuth.getBlockActionData());
+                assertEquals(jAuth.getDecodedBlockActions(), nAuth.getDecodedBlockActions());
+            }
+        }
+
+        // 5. v2192+ (1.26.60 / protocol 2225) Mixed Batch (2x PlayerAuthInputPacket + 1x AnimatePacket) Parity
+        BinaryStream v2225Body = new BinaryStream();
+        v2225Body.putLFloat(10.0f);
+        v2225Body.putLFloat(-45.0f);
+        v2225Body.putLFloat(128.25f);
+        v2225Body.putLFloat(70.0f);
+        v2225Body.putLFloat(-512.75f);
+        v2225Body.putLFloat(0.0f);
+        v2225Body.putLFloat(1.0f);
+        v2225Body.putLFloat(-44.5f);
+        v2225Body.putUnsignedVarInt(2);
+        v2225Body.putVarInt(cn.nukkit.network.protocol.types.AuthInputAction.SPRINTING.ordinal());
+        v2225Body.putVarInt(cn.nukkit.network.protocol.types.AuthInputAction.SWAP_OFFHAND.ordinal());
+        v2225Body.putUnsignedVarInt(cn.nukkit.network.protocol.types.InputMode.MOUSE.getOrdinal());
+        v2225Body.putUnsignedVarInt(cn.nukkit.network.protocol.types.ClientPlayMode.NORMAL.ordinal());
+        v2225Body.putVarInt(cn.nukkit.network.protocol.types.AuthInteractionModel.CROSSHAIR.ordinal());
+        v2225Body.putLFloat(10.0f);
+        v2225Body.putLFloat(-45.0f);
+        v2225Body.putUnsignedVarLong(55555L);
+        v2225Body.putLFloat(0.05f);
+        v2225Body.putLFloat(-0.0784f);
+        v2225Body.putLFloat(0.15f);
+        v2225Body.putBoolean(false);
+        v2225Body.putBoolean(false);
+        v2225Body.putBoolean(false);
+        v2225Body.putBoolean(true);
+        v2225Body.putLFloat(1.5f);
+        v2225Body.putLFloat(30.0f);
+        v2225Body.putBoolean(true);
+        v2225Body.putVarLong(-999L);
+        v2225Body.putLFloat(0.0f);
+        v2225Body.putLFloat(1.0f);
+        v2225Body.putLFloat(0.0f);
+        v2225Body.putLFloat(0.0f);
+        v2225Body.putLFloat(1.0f);
+        v2225Body.putLFloat(0.0f);
+        v2225Body.putLFloat(1.0f);
+        byte[] v2225Bytes = v2225Body.getBuffer();
+
+        BinaryStream pkt1 = new BinaryStream();
+        pkt1.putUnsignedVarInt(ProtocolInfo.PLAYER_AUTH_INPUT_PACKET & 0xFF);
+        pkt1.put(v2225Bytes);
+        byte[] pkt1Raw = pkt1.getBuffer();
+
+        cn.nukkit.network.protocol.AnimatePacket anim = new cn.nukkit.network.protocol.AnimatePacket();
+        anim.protocol = GameVersion.V1_26_60.getProtocol();
+        anim.gameVersion = GameVersion.V1_26_60;
+        anim.eid = 77L;
+        anim.action = cn.nukkit.network.protocol.AnimatePacket.Action.SWING_ARM;
+        anim.encode();
+        byte[] pkt2Raw = anim.getBuffer();
+
+        BinaryStream batchPlain = new BinaryStream();
+        batchPlain.putByteArray(pkt1Raw);
+        batchPlain.putByteArray(pkt2Raw);
+        batchPlain.putByteArray(pkt1Raw);
+        byte[] compressedSnappy = cn.nukkit.utils.SnappyCompression.compress(batchPlain.getBuffer());
+
+        cn.nukkit.Player mockPlayer = Mockito.mock(cn.nukkit.Player.class);
+        mockPlayer.protocol = GameVersion.V1_26_60.getProtocol();
+        Mockito.when(mockPlayer.getGameVersion()).thenReturn(GameVersion.V1_26_60);
+        Mockito.when(mockPlayer.getSkin()).thenReturn(new cn.nukkit.entity.data.Skin());
+
+        NukkitNative.setOverridesForTest(false, false, false, false, false);
+        NukkitNative.setV11OverridesForTest(false, false, false, false, false);
+        List<cn.nukkit.network.protocol.DataPacket> javaBatchOut = new ArrayList<>();
+        cn.nukkit.network.Network.BatchProcessResult javaRes = network.processBatchMeasured(
+                compressedSnappy, javaBatchOut, CompressionProvider.SNAPPY, 11, mockPlayer, false);
+
+        NukkitNative.setOverridesForTest(true, true, true, true, true);
+        NukkitNative.setV11OverridesForTest(true, false, true, true, true);
+        NukkitNative.setInboundOverrideForTest(true);
+        List<cn.nukkit.network.protocol.DataPacket> nativeBatchOut = new ArrayList<>();
+        cn.nukkit.network.Network.BatchProcessResult nativeRes = network.processBatchMeasured(
+                compressedSnappy, nativeBatchOut, CompressionProvider.SNAPPY, 11, mockPlayer, false);
+
+        assertTrue(javaRes.success());
+        assertTrue(nativeRes.success());
+        assertEquals(3, javaRes.framedPackets());
+        assertEquals(javaRes.framedPackets(), nativeRes.framedPackets());
+        assertEquals(javaRes.decompressedBytes(), nativeRes.decompressedBytes());
+        assertEquals(3, nativeBatchOut.size());
+
+        for (int idx : new int[]{0, 2}) {
+            var jP = (cn.nukkit.network.protocol.PlayerAuthInputPacket) javaBatchOut.get(idx);
+            var nP = (cn.nukkit.network.protocol.PlayerAuthInputPacket) nativeBatchOut.get(idx);
+            assertEquals(jP.getPosition(), nP.getPosition());
+            assertEquals(jP.getInputData(), nP.getInputData());
+            assertTrue(nP.getInputData().contains(cn.nukkit.network.protocol.types.AuthInputAction.SWAP_OFFHAND));
+            assertVec2fEquals(jP.getVehicleRotation(), nP.getVehicleRotation());
+            assertEquals(-999L, nP.getPredictedVehicle());
+            assertEquals(jP.getPredictedVehicle(), nP.getPredictedVehicle());
+            assertVec2fEquals(jP.getRawMoveVector(), nP.getRawMoveVector());
+        }
+
+        var jP1 = (cn.nukkit.network.protocol.AnimatePacket) javaBatchOut.get(1);
+        var nP1 = (cn.nukkit.network.protocol.AnimatePacket) nativeBatchOut.get(1);
+        assertEquals(jP1.eid, nP1.eid);
+        assertEquals(jP1.action, nP1.action);
+    }
+
+    private static void assertVec2fEquals(cn.nukkit.math.Vector2f expected, cn.nukkit.math.Vector2f actual) {
+        if (expected == null || actual == null) {
+            assertEquals(expected, actual);
+            return;
+        }
+        assertEquals(Float.floatToRawIntBits(expected.x), Float.floatToRawIntBits(actual.x));
+        assertEquals(Float.floatToRawIntBits(expected.y), Float.floatToRawIntBits(actual.y));
     }
 }

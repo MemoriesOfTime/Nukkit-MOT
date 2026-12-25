@@ -27,6 +27,7 @@ public class NBTIO {
 
     private static final int MAX_RETAINED_OUT_BYTES = 1024 * 1024;
     private static final int GZIP_DIRECT_CHUNK_SIZE = 64 * 1024;
+    private static final int NATIVE_GZIP_MAX_INPUT = 512 * 1024;
     private static final int GZIP_STREAM_COPY_SIZE = 8192;
     private static final byte[] GZIP_HEADER = new byte[]{
             0x1f, (byte) 0x8b, Deflater.DEFLATED, 0,
@@ -91,7 +92,40 @@ public class NBTIO {
             }
         }
 
+        byte[] tryCompressNative(byte[] raw, int length, int level, int fmt) {
+            if (length < 0 || length > NATIVE_GZIP_MAX_INPUT
+                    || !cn.nukkit.utils.nativeaccel.NukkitNative.isZlibEnabled()) {
+                return null;
+            }
+            cn.nukkit.utils.nativeaccel.NukkitNativeBackend backend =
+                    cn.nukkit.utils.nativeaccel.NukkitNative.backend();
+            if (backend == null) {
+                return null;
+            }
+            int bound = backend.zlibCompressBound(length, fmt);
+            if (bound <= 0 || bound > MAX_RETAINED_OUT_BYTES) {
+                return null;
+            }
+            FastByteArrayOutputStream dst = ThreadCache.fbaos.get();
+            dst.reset();
+            if (dst.array.length < bound) {
+                dst.array = new byte[bound];
+            }
+            int written = backend.zlibCompress(raw, 0, length, dst.array, 0, dst.array.length, level, fmt);
+            if (written <= 0) {
+                return null;
+            }
+            return java.util.Arrays.copyOf(dst.array, written);
+        }
+
         byte[] compressToBytes(byte[] raw, int length) throws IOException {
+            if (length > GZIP_DIRECT_CHUNK_SIZE) {
+                byte[] nativeGz = tryCompressNative(
+                        raw, length, Deflater.BEST_SPEED, cn.nukkit.utils.nativeaccel.NukkitNativeBackend.ZLIB_FMT_GZIP);
+                if (nativeGz != null) {
+                    return nativeGz;
+                }
+            }
             FastByteArrayOutputStream dst = ThreadCache.fbaos.get().reset();
             compressToStream(raw, length, dst);
             return dst.toByteArray();
@@ -99,6 +133,13 @@ public class NBTIO {
 
         void compressToStream(byte[] raw, int length, OutputStream out) throws IOException {
             if (length > GZIP_DIRECT_CHUNK_SIZE) {
+                byte[] nativeGz = tryCompressNative(
+                        raw, length, Deflater.BEST_SPEED, cn.nukkit.utils.nativeaccel.NukkitNativeBackend.ZLIB_FMT_GZIP);
+                if (nativeGz != null) {
+                    out.write(nativeGz, 0, nativeGz.length);
+                    out.flush();
+                    return;
+                }
                 writePGZIPCompressed(raw, length, out);
                 return;
             }
@@ -327,11 +368,72 @@ public class NBTIO {
         return new BufferedInputStream(new GZIPInputStream(compressed, 8192), 8192);
     }
 
+    private static byte[] tryNativeDecompressGzipBytes(byte[] data, int offset, int length) {
+        if (data == null || offset < 0 || length < 18 || offset > data.length - length
+                || length > NATIVE_GZIP_MAX_INPUT
+                || !cn.nukkit.utils.nativeaccel.NukkitNative.isZlibEnabled()) {
+            return null;
+        }
+        cn.nukkit.utils.nativeaccel.NukkitNativeBackend backend =
+                cn.nukkit.utils.nativeaccel.NukkitNative.backend();
+        if (backend == null) {
+            return null;
+        }
+        int expected = backend.gzipUncompressedLen(data, offset, length);
+        if (expected < 0 || expected > 4 * 1024 * 1024) {
+            return null;
+        }
+        byte[] out = new byte[expected];
+        int decoded = backend.zlibDecompress(
+                data, offset, length, out, 0, expected,
+                cn.nukkit.utils.nativeaccel.NukkitNativeBackend.ZLIB_FMT_GZIP);
+        return decoded == expected ? out : null;
+    }
+
+    public static byte[] compressGzip(byte[] raw) throws IOException {
+        Objects.requireNonNull(raw, "raw");
+        DirectGzipCompressor compressor = GZIP_COMPRESSOR.get();
+        if (!compressor.inUse) {
+            compressor.inUse = true;
+            try {
+                return compressor.compressToBytes(raw, raw.length);
+            } finally {
+                compressor.inUse = false;
+            }
+        }
+        ByteArrayOutputStream fallback = new ByteArrayOutputStream(Math.max(64, raw.length >> 1));
+        try (GZIPOutputStream gz = new GZIPOutputStream(fallback)) {
+            gz.write(raw);
+        }
+        return fallback.toByteArray();
+    }
+
+    public static byte[] decompressGzip(byte[] data) throws IOException {
+        Objects.requireNonNull(data, "data");
+        byte[] nativeOut = tryNativeDecompressGzipBytes(data, 0, data.length);
+        if (nativeOut != null) {
+            return nativeOut;
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.max(64, data.length << 1));
+        byte[] buf = new byte[8192];
+        try (InputStream in = gzipInput(new ByteArrayInputStream(data))) {
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+            }
+        }
+        return out.toByteArray();
+    }
+
     public static CompoundTag readCompressed(byte[] data) throws IOException {
         return readCompressed(data, ByteOrder.BIG_ENDIAN);
     }
 
     public static CompoundTag readCompressed(byte[] data, ByteOrder endianness) throws IOException {
+        byte[] raw = data != null ? tryNativeDecompressGzipBytes(data, 0, data.length) : null;
+        if (raw != null) {
+            return read(raw, endianness, true);
+        }
         return read(new BufferedInputStream(new GZIPInputStream(new ByteArrayInputStream(data))), endianness, true);
     }
 
@@ -348,6 +450,10 @@ public class NBTIO {
     }
 
     public static CompoundTag readNetworkCompressed(byte[] data, ByteOrder endianness) throws IOException {
+        byte[] raw = data != null ? tryNativeDecompressGzipBytes(data, 0, data.length) : null;
+        if (raw != null) {
+            return read(raw, endianness, true);
+        }
         return read(new BufferedInputStream(new GZIPInputStream(new ByteArrayInputStream(data))), endianness, true);
     }
 
@@ -523,6 +629,33 @@ public class NBTIO {
     }
 
     public static void writeZLIBCompressed(CompoundTag tag, OutputStream outputStream, int level, ByteOrder endianness) throws IOException {
+        if (level != Deflater.NO_COMPRESSION && cn.nukkit.utils.nativeaccel.NukkitNative.isZlibEnabled()) {
+            DirectGzipCompressor compressor = GZIP_COMPRESSOR.get();
+            if (!compressor.inUse) {
+                compressor.inUse = true;
+                byte[] nativeZlib;
+                try {
+                    compressor.rawBuf.reset();
+                    try (NBTOutputStream nbt = new NBTOutputStream(compressor.rawBuf, endianness, false)) {
+                        Tag.writeNamedTag(tag, nbt);
+                    }
+                    int rawLen = (int) compressor.rawBuf.position();
+                    nativeZlib = compressor.tryCompressNative(
+                            compressor.rawBuf.array, rawLen, level,
+                            cn.nukkit.utils.nativeaccel.NukkitNativeBackend.ZLIB_FMT_ZLIB);
+                } finally {
+                    compressor.inUse = false;
+                    compressor.releaseRawBuffer();
+                }
+                if (nativeZlib != null) {
+                    try (OutputStream out = outputStream) {
+                        out.write(nativeZlib, 0, nativeZlib.length);
+                        out.flush();
+                    }
+                    return;
+                }
+            }
+        }
         Deflater deflater = new Deflater(level);
         try {
             write(tag, new DeflaterOutputStream(outputStream, deflater), endianness);

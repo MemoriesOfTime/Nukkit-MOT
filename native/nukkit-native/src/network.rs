@@ -773,6 +773,556 @@ pub unsafe extern "C" fn nukkit_net_encode_entity_metadata(
     i32::try_from(pos).unwrap_or(ERR_INSUFFICIENT_SPACE)
 }
 
+/// Protocol feature bitflags passed from Java `PlayerAuthInputPacket.decode()` to
+/// `nukkit_net_decode_player_auth_input`.
+pub const PF_AUTH_V1_19_0_29: i32 = 1 << 0;
+pub const PF_AUTH_V1_19_70_24: i32 = 1 << 1;
+pub const PF_AUTH_V1_20_60: i32 = 1 << 2;
+pub const PF_AUTH_V1_20_70: i32 = 1 << 3;
+pub const PF_AUTH_V1_21_40: i32 = 1 << 4;
+pub const PF_AUTH_V1_21_50: i32 = 1 << 5;
+pub const PF_AUTH_V2168: i32 = 1 << 6;
+pub const PF_AUTH_V2192: i32 = 1 << 7;
+
+/// Output presence mask written into `out_ints4[0]` by `nukkit_net_decode_player_auth_input`.
+pub const OUT_AUTH_HAS_INTERACTION_MODEL: i32 = 1 << 0;
+pub const OUT_AUTH_HAS_INTERACT_ROT: i32 = 1 << 1;
+pub const OUT_AUTH_HAS_VR_GAZE: i32 = 1 << 2;
+pub const OUT_AUTH_HAS_VEHICLE_ROT: i32 = 1 << 3;
+pub const OUT_AUTH_HAS_PREDICTED_VEHICLE: i32 = 1 << 4;
+pub const OUT_AUTH_HAS_ANALOG_MOVE: i32 = 1 << 5;
+pub const OUT_AUTH_HAS_CAMERA_ORIENTATION: i32 = 1 << 6;
+pub const OUT_AUTH_HAS_RAW_MOVE: i32 = 1 << 7;
+
+pub const ERR_COMPLEX_TAIL: i32 = -3;
+
+#[inline(always)]
+fn read_bool_slice(src: &[u8], pos: &mut usize) -> Result<bool, i32> {
+    if *pos >= src.len() {
+        return Err(ERR_INVALID_ARG);
+    }
+    let b = unsafe { *src.get_unchecked(*pos) };
+    *pos += 1;
+    Ok(b != 0)
+}
+
+#[inline(always)]
+fn read_le_i32_bits(src: &[u8], pos: &mut usize) -> Result<i32, i32> {
+    if src.len().saturating_sub(*pos) < 4 {
+        return Err(ERR_INVALID_ARG);
+    }
+    let p = *pos;
+    *pos = p + 4;
+    Ok(i32::from_le_bytes(unsafe {
+        [
+            *src.get_unchecked(p),
+            *src.get_unchecked(p + 1),
+            *src.get_unchecked(p + 2),
+            *src.get_unchecked(p + 3),
+        ]
+    }))
+}
+
+/// Matches `VarInt.read(BinaryStream, 5)` (`maxSize = 5`, up to 35 bits).
+#[inline(always)]
+fn read_uvarint_raw5(src: &[u8], pos: &mut usize) -> Result<u64, i32> {
+    let mut val = 0u64;
+    for step in 0..5u32 {
+        if *pos >= src.len() {
+            return Err(ERR_INVALID_ARG);
+        }
+        let b = unsafe { *src.get_unchecked(*pos) };
+        *pos += 1;
+        if (b & 0x80) == 0 {
+            return Ok(val | (((b & 0x7F) as u64) << (step * 7)));
+        }
+        val |= ((b & 0x7F) as u64) << (step * 7);
+    }
+    Err(ERR_INVALID_ARG)
+}
+
+/// Matches `VarInt.read(BinaryStream, 10)` (`maxSize = 10`, up to 70 bits truncated to `u64`).
+#[inline(always)]
+fn read_uvarlong_raw10(src: &[u8], pos: &mut usize) -> Result<u64, i32> {
+    let mut val = 0u64;
+    for step in 0..10u32 {
+        if *pos >= src.len() {
+            return Err(ERR_INVALID_ARG);
+        }
+        let b = unsafe { *src.get_unchecked(*pos) };
+        *pos += 1;
+        let shift = step * 7;
+        let chunk = if shift < 64 {
+            ((b & 0x7F) as u64) << shift
+        } else {
+            0
+        };
+        if (b & 0x80) == 0 {
+            return Ok(val | chunk);
+        }
+        val |= chunk;
+    }
+    Err(ERR_INVALID_ARG)
+}
+
+#[inline(always)]
+fn unzigzag32_from_raw5(v: u64) -> i32 {
+    ((v >> 1) as i32) ^ -((v & 1) as i32)
+}
+
+#[inline(always)]
+fn unzigzag64_from_raw10(v: u64) -> i64 {
+    ((v >> 1) as i64) ^ -((v & 1) as i64)
+}
+
+#[inline(always)]
+fn decode_one_player_auth_input(
+    src: &[u8],
+    proto_flags: i32,
+    action_limit: i32,
+    complex_bits_lo: u64,
+    vehicle_bit_lo: u64,
+    out_fbits: &mut [i32],
+    out_longs: &mut [i64],
+    out_ints5: &mut [i32],
+) -> i32 {
+    if src.len() < 38 {
+        out_ints5[0] = ERR_INVALID_ARG;
+        return ERR_INVALID_ARG;
+    }
+    let mut fbits = [0i32; 25];
+    let mut pos = 0usize;
+
+    for slot in fbits.iter_mut().take(8) {
+        let Ok(v) = read_le_i32_bits(src, &mut pos) else {
+            out_ints5[0] = ERR_INVALID_ARG;
+            return ERR_INVALID_ARG;
+        };
+        *slot = v;
+    }
+
+    let v2168 = (proto_flags & PF_AUTH_V2168) != 0;
+    let v2192 = (proto_flags & PF_AUTH_V2192) != 0;
+    let mut bits0 = 0u64;
+    let mut bits1 = 0u64;
+
+    if v2168 {
+        if !v2192 && read_bool_slice(src, &mut pos).is_err() {
+            out_ints5[0] = ERR_INVALID_ARG;
+            return ERR_INVALID_ARG;
+        }
+        let Ok(raw_count) = read_uvarint_raw5(src, &mut pos) else {
+            out_ints5[0] = ERR_INVALID_ARG;
+            return ERR_INVALID_ARG;
+        };
+        let count = raw_count as i32;
+        if !(0..=256).contains(&count) {
+            out_ints5[0] = ERR_INVALID_ARG;
+            return ERR_INVALID_ARG;
+        }
+        for _ in 0..(count as usize) {
+            let Ok(raw_ord) = read_uvarint_raw5(src, &mut pos) else {
+                out_ints5[0] = ERR_INVALID_ARG;
+                return ERR_INVALID_ARG;
+            };
+            let ord = unzigzag32_from_raw5(raw_ord);
+            if ord >= 0 && ord < action_limit {
+                if ord < 64 {
+                    bits0 |= 1u64 << (ord as u32);
+                } else {
+                    bits1 |= 1u64 << ((ord - 64) as u32);
+                }
+            }
+        }
+    } else {
+        let Ok(input_flags) = read_uvarlong_raw10(src, &mut pos) else {
+            out_ints5[0] = ERR_INVALID_ARG;
+            return ERR_INVALID_ARG;
+        };
+        let limit = (action_limit as u32).min(64);
+        bits0 = if limit == 64 {
+            input_flags
+        } else {
+            input_flags & ((1u64 << limit) - 1u64)
+        };
+        if (bits0 & complex_bits_lo) != 0 {
+            out_ints5[0] = ERR_COMPLEX_TAIL;
+            return ERR_COMPLEX_TAIL;
+        }
+    }
+
+    let Ok(raw_input_mode) = read_uvarint_raw5(src, &mut pos) else {
+        out_ints5[0] = ERR_INVALID_ARG;
+        return ERR_INVALID_ARG;
+    };
+    let input_mode_ord = raw_input_mode as u32 as i32;
+
+    let Ok(raw_play_mode) = read_uvarint_raw5(src, &mut pos) else {
+        out_ints5[0] = ERR_INVALID_ARG;
+        return ERR_INVALID_ARG;
+    };
+    let play_mode_ord = raw_play_mode as u32 as i32;
+    if !(0..9).contains(&play_mode_ord) {
+        out_ints5[0] = ERR_INVALID_ARG;
+        return ERR_INVALID_ARG;
+    }
+
+    let mut out_mask = 0i32;
+    let mut interaction_model_ord = 0i32;
+    if (proto_flags & PF_AUTH_V1_19_0_29) != 0 {
+        let Ok(raw_im) = read_uvarint_raw5(src, &mut pos) else {
+            out_ints5[0] = ERR_INVALID_ARG;
+            return ERR_INVALID_ARG;
+        };
+        interaction_model_ord = if v2168 {
+            unzigzag32_from_raw5(raw_im)
+        } else {
+            raw_im as u32 as i32
+        };
+        if !(0..3).contains(&interaction_model_ord) {
+            out_ints5[0] = ERR_INVALID_ARG;
+            return ERR_INVALID_ARG;
+        }
+        out_mask |= OUT_AUTH_HAS_INTERACTION_MODEL;
+    }
+
+    if (proto_flags & PF_AUTH_V1_21_40) != 0 {
+        let (Ok(irx), Ok(iry)) = (read_le_i32_bits(src, &mut pos), read_le_i32_bits(src, &mut pos)) else {
+            out_ints5[0] = ERR_INVALID_ARG;
+            return ERR_INVALID_ARG;
+        };
+        fbits[8] = irx;
+        fbits[9] = iry;
+        out_mask |= OUT_AUTH_HAS_INTERACT_ROT;
+    } else if play_mode_ord == 4 {
+        let (Ok(vx), Ok(vy), Ok(vz)) = (
+            read_le_i32_bits(src, &mut pos),
+            read_le_i32_bits(src, &mut pos),
+            read_le_i32_bits(src, &mut pos),
+        ) else {
+            out_ints5[0] = ERR_INVALID_ARG;
+            return ERR_INVALID_ARG;
+        };
+        fbits[10] = vx;
+        fbits[11] = vy;
+        fbits[12] = vz;
+        out_mask |= OUT_AUTH_HAS_VR_GAZE;
+    }
+
+    let Ok(tick) = read_uvarlong_raw10(src, &mut pos) else {
+        out_ints5[0] = ERR_INVALID_ARG;
+        return ERR_INVALID_ARG;
+    };
+    let (Ok(dx), Ok(dy), Ok(dz)) = (
+        read_le_i32_bits(src, &mut pos),
+        read_le_i32_bits(src, &mut pos),
+        read_le_i32_bits(src, &mut pos),
+    ) else {
+        out_ints5[0] = ERR_INVALID_ARG;
+        return ERR_INVALID_ARG;
+    };
+    fbits[13] = dx;
+    fbits[14] = dy;
+    fbits[15] = dz;
+
+    let mut predicted_vehicle = 0i64;
+    if v2168 {
+        let opt_present = |s: &[u8], p: &mut usize| -> Result<bool, i32> {
+            let b0 = read_bool_slice(s, p)?;
+            if v2192 {
+                Ok(b0)
+            } else if !b0 {
+                Ok(false)
+            } else {
+                read_bool_slice(s, p)
+            }
+        };
+        for _ in 0..3 {
+            match opt_present(src, &mut pos) {
+                Ok(false) => {}
+                Ok(true) => {
+                    out_ints5[0] = ERR_COMPLEX_TAIL;
+                    return ERR_COMPLEX_TAIL;
+                }
+                Err(e) => {
+                    out_ints5[0] = e;
+                    return e;
+                }
+            }
+        }
+        match opt_present(src, &mut pos) {
+            Ok(true) => {
+                let (Ok(vrx), Ok(vry)) = (read_le_i32_bits(src, &mut pos), read_le_i32_bits(src, &mut pos)) else {
+                    out_ints5[0] = ERR_INVALID_ARG;
+                    return ERR_INVALID_ARG;
+                };
+                fbits[16] = vrx;
+                fbits[17] = vry;
+                out_mask |= OUT_AUTH_HAS_VEHICLE_ROT;
+            }
+            Ok(false) => {}
+            Err(e) => {
+                out_ints5[0] = e;
+                return e;
+            }
+        }
+        match opt_present(src, &mut pos) {
+            Ok(true) => {
+                let Ok(raw_pv) = read_uvarlong_raw10(src, &mut pos) else {
+                    out_ints5[0] = ERR_INVALID_ARG;
+                    return ERR_INVALID_ARG;
+                };
+                predicted_vehicle = unzigzag64_from_raw10(raw_pv);
+                out_mask |= OUT_AUTH_HAS_PREDICTED_VEHICLE;
+            }
+            Ok(false) => {}
+            Err(e) => {
+                out_ints5[0] = e;
+                return e;
+            }
+        }
+    } else if (proto_flags & PF_AUTH_V1_20_60) != 0 && (bits0 & vehicle_bit_lo) != 0 {
+        if (proto_flags & PF_AUTH_V1_20_70) != 0 {
+            let (Ok(vrx), Ok(vry)) = (read_le_i32_bits(src, &mut pos), read_le_i32_bits(src, &mut pos)) else {
+                out_ints5[0] = ERR_INVALID_ARG;
+                return ERR_INVALID_ARG;
+            };
+            fbits[16] = vrx;
+            fbits[17] = vry;
+            out_mask |= OUT_AUTH_HAS_VEHICLE_ROT;
+        }
+        let Ok(raw_pv) = read_uvarlong_raw10(src, &mut pos) else {
+            out_ints5[0] = ERR_INVALID_ARG;
+            return ERR_INVALID_ARG;
+        };
+        predicted_vehicle = unzigzag64_from_raw10(raw_pv);
+        out_mask |= OUT_AUTH_HAS_PREDICTED_VEHICLE;
+    }
+
+    if (proto_flags & PF_AUTH_V1_19_70_24) != 0 {
+        let (Ok(ax), Ok(ay)) = (read_le_i32_bits(src, &mut pos), read_le_i32_bits(src, &mut pos)) else {
+            out_ints5[0] = ERR_INVALID_ARG;
+            return ERR_INVALID_ARG;
+        };
+        fbits[18] = ax;
+        fbits[19] = ay;
+        out_mask |= OUT_AUTH_HAS_ANALOG_MOVE;
+
+        if (proto_flags & PF_AUTH_V1_21_40) != 0 {
+            let (Ok(cx), Ok(cy), Ok(cz)) = (
+                read_le_i32_bits(src, &mut pos),
+                read_le_i32_bits(src, &mut pos),
+                read_le_i32_bits(src, &mut pos),
+            ) else {
+                out_ints5[0] = ERR_INVALID_ARG;
+                return ERR_INVALID_ARG;
+            };
+            fbits[20] = cx;
+            fbits[21] = cy;
+            fbits[22] = cz;
+            out_mask |= OUT_AUTH_HAS_CAMERA_ORIENTATION;
+        }
+        if (proto_flags & PF_AUTH_V1_21_50) != 0 {
+            let (Ok(rx), Ok(ry)) = (read_le_i32_bits(src, &mut pos), read_le_i32_bits(src, &mut pos)) else {
+                out_ints5[0] = ERR_INVALID_ARG;
+                return ERR_INVALID_ARG;
+            };
+            fbits[23] = rx;
+            fbits[24] = ry;
+            out_mask |= OUT_AUTH_HAS_RAW_MOVE;
+        }
+    }
+
+    let Ok(consumed) = i32::try_from(pos) else {
+        out_ints5[0] = ERR_INVALID_ARG;
+        return ERR_INVALID_ARG;
+    };
+    out_fbits.copy_from_slice(&fbits);
+    out_longs[0] = bits0 as i64;
+    out_longs[1] = bits1 as i64;
+    out_longs[2] = tick as i64;
+    out_longs[3] = predicted_vehicle;
+    out_ints5[0] = consumed;
+    out_ints5[1] = out_mask;
+    out_ints5[2] = input_mode_ord;
+    out_ints5[3] = play_mode_ord;
+    out_ints5[4] = interaction_model_ord;
+    consumed
+}
+
+/// Zero-slice batch `PlayerAuthInputPacket` binary wire decoder across all standard Bedrock
+/// protocols (`v1_16_100 .. v1_26_70+`).
+///
+/// Decodes `count` (`1..=64`) packet slices `[body_ranges2x[2*i] .. body_ranges2x[2*i + 1]]` inside
+/// `src_base[0..src_cap]` in a single FFM call with zero `MemorySegment.asSlice` allocations:
+/// - `out_float_bits25x`: `25 * count` IEEE-754 `LE i32` float bit slots
+/// - `out_longs4x`: `4 * count` (`[bits0, bits1, tick, predictedVehicle]`)
+/// - `out_ints5x`: `5 * count` (`[consumed_or_neg_err, outMask, inputModeOrd, playModeOrd, interactionModelOrd]`)
+///
+/// Any individual packet carrying complex item/block action tails writes `ERR_COMPLEX_TAIL` (`-3`)
+/// into its `out_ints5x[5*i]` slot without aborting the remaining packets in the batch.
+///
+/// Returns the number of fast-decoded packets (`0..=count`), or `< 0` on invalid batch arguments.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_net_decode_player_auth_input_batch(
+    src_base_ptr: *const u8,
+    src_cap: i32,
+    count: i32,
+    body_ranges2x_ptr: *const i32,
+    proto_flags: i32,
+    action_limit: i32,
+    complex_bits_lo: u64,
+    vehicle_bit_lo: u64,
+    out_float_bits25x_ptr: *mut i32,
+    out_longs4x_ptr: *mut i64,
+    out_ints5x_ptr: *mut i32,
+) -> i32 {
+    if src_cap <= 0
+        || !(1..=64).contains(&count)
+        || !(1..=128).contains(&action_limit)
+        || src_base_ptr.is_null()
+        || body_ranges2x_ptr.is_null()
+        || out_float_bits25x_ptr.is_null()
+        || out_longs4x_ptr.is_null()
+        || out_ints5x_ptr.is_null()
+    {
+        return ERR_INVALID_ARG;
+    }
+
+    let n = count as usize;
+    let src_all = unsafe { std::slice::from_raw_parts(src_base_ptr, src_cap as usize) };
+    let ranges = unsafe { std::slice::from_raw_parts(body_ranges2x_ptr, n * 2) };
+    let out_fbits = unsafe { std::slice::from_raw_parts_mut(out_float_bits25x_ptr, n * 25) };
+    let out_longs = unsafe { std::slice::from_raw_parts_mut(out_longs4x_ptr, n * 4) };
+    let out_ints5 = unsafe { std::slice::from_raw_parts_mut(out_ints5x_ptr, n * 5) };
+
+    let mut fast_decoded = 0i32;
+    for i in 0..n {
+        let start = ranges[i * 2];
+        let end = ranges[i * 2 + 1];
+        if start < 0 || end < start || (end as usize) > src_all.len() {
+            out_ints5[i * 5] = ERR_INVALID_ARG;
+            continue;
+        }
+        let rc = decode_one_player_auth_input(
+            &src_all[start as usize..end as usize],
+            proto_flags,
+            action_limit,
+            complex_bits_lo,
+            vehicle_bit_lo,
+            &mut out_fbits[i * 25..(i + 1) * 25],
+            &mut out_longs[i * 4..(i + 1) * 4],
+            &mut out_ints5[i * 5..(i + 1) * 5],
+        );
+        if rc >= 0 {
+            fast_decoded += 1;
+        }
+    }
+    fast_decoded
+}
+
+/// Zero-slice post-login Bedrock `BatchPacket` scanner (`src_base[src_off .. src_off + src_len]`)
+/// framed with `[UnsignedVarInt frameLen][UnsignedVarInt packetHeader][body...]` in a single pass.
+///
+/// Writes absolute indices into `src_base`:
+/// `out_quads4x[4*i .. 4*i + 4] = [frameStartAbs, bodyStartAbs, frameEndAbs, packetId]`
+/// for each packet (`packetId = header & 0x3FF`).
+///
+/// Returns packet count `1..=max_packets` on valid batches, or `< 0` on empty/malformed/over-limit
+/// streams so Java's `Network.decodeDecompressedBatch` handles exact exception messages and hex dumps.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_net_scan_varuint_batch(
+    src_base_ptr: *const u8,
+    src_off: i32,
+    src_len: i32,
+    max_packets: i32,
+    out_quads4x_ptr: *mut i32,
+) -> i32 {
+    if src_off < 0 || src_len <= 0 || max_packets <= 0 || src_base_ptr.is_null() || out_quads4x_ptr.is_null() {
+        return ERR_INVALID_ARG;
+    }
+    let Some(total_end) = (src_off as usize).checked_add(src_len as usize) else {
+        return ERR_INVALID_ARG;
+    };
+    if total_end > (i32::MAX as usize) {
+        return ERR_INVALID_ARG;
+    }
+    let Some(quads_cap) = (max_packets as usize).checked_mul(4) else {
+        return ERR_INVALID_ARG;
+    };
+    let src = unsafe { std::slice::from_raw_parts(src_base_ptr, total_end) };
+    let out_quads = unsafe { std::slice::from_raw_parts_mut(out_quads4x_ptr, quads_cap) };
+
+    let mut cursor = src_off as usize;
+    let data_end = total_end;
+    let max_pkts = max_packets as usize;
+    let mut count = 0usize;
+
+    while cursor < data_end {
+        if count >= max_pkts {
+            return ERR_INSUFFICIENT_SPACE;
+        }
+        let mut raw_len = 0u64;
+        let mut len_shift = 0u32;
+        loop {
+            if cursor >= data_end {
+                return ERR_INVALID_ARG;
+            }
+            let b = unsafe { *src.get_unchecked(cursor) };
+            cursor += 1;
+            raw_len |= ((b & 0x7F) as u64) << len_shift;
+            if (b & 0x80) == 0 {
+                break;
+            }
+            len_shift += 7;
+            if len_shift >= 35 {
+                return ERR_INVALID_ARG;
+            }
+        }
+        let requested_len = raw_len as i32;
+        if requested_len <= 0 {
+            return ERR_INVALID_ARG;
+        }
+        let frame_start = cursor;
+        let rem = data_end - frame_start;
+        if rem == 0 {
+            return ERR_INVALID_ARG;
+        }
+        let frame_actual_len = (requested_len as usize).min(rem);
+        let frame_end = frame_start + frame_actual_len;
+        cursor = frame_end;
+
+        let mut header_val = 0u64;
+        let mut header_size = 0u32;
+        let mut pos = frame_start;
+        loop {
+            if pos >= frame_end {
+                return ERR_INVALID_ARG;
+            }
+            let b = unsafe { *src.get_unchecked(pos) };
+            pos += 1;
+            if (b & 0x80) == 0 {
+                header_val |= ((b & 0x7F) as u64) << (header_size * 7);
+                break;
+            }
+            header_val |= ((b & 0x7F) as u64) << (header_size * 7);
+            header_size += 1;
+            if header_size >= 5 {
+                return ERR_INVALID_ARG;
+            }
+        }
+        let packet_id = (header_val as i32) & 0x3FF;
+        let base = count * 4;
+        out_quads[base] = frame_start as i32;
+        out_quads[base + 1] = pos as i32;
+        out_quads[base + 2] = frame_end as i32;
+        out_quads[base + 3] = packet_id;
+        count += 1;
+    }
+
+    count as i32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1044,5 +1594,148 @@ mod tests {
             },
             ERR_INVALID_ARG
         );
+    }
+
+    #[test]
+    fn decode_player_auth_input_pre2168_v2168_and_v2192_and_scan_varuint_batch() {
+        let push_f32 = |b: &mut Vec<u8>, v: f32| b.extend_from_slice(&v.to_le_bytes());
+        let push_uvar = |b: &mut Vec<u8>, mut v: u64| {
+            while (v & !0x7F) != 0 {
+                b.push(((v as u8) & 0x7F) | 0x80);
+                v >>= 7;
+            }
+            b.push(v as u8);
+        };
+
+        // 1. v2192+ (1.26.60) movement packet with vehicle rotation & predicted vehicle
+        let mut pkt = Vec::new();
+        for f in [12.5f32, -90.25, 100.5, 65.62, -240.125, 0.5, 1.0, -88.0] {
+            push_f32(&mut pkt, f);
+        }
+        // v2192 flags: count = 2, ordinals = [6 (JUMPING), 70 (high word bit 6)]
+        push_uvar(&mut pkt, 2);
+        push_uvar(&mut pkt, zigzag32(6) as u64);
+        push_uvar(&mut pkt, zigzag32(70) as u64);
+        // inputMode = 1 (MOUSE), playMode = 0 (NORMAL), interactionModel = zigzag(1 = CROSSHAIR)
+        push_uvar(&mut pkt, 1);
+        push_uvar(&mut pkt, 0);
+        push_uvar(&mut pkt, zigzag32(1) as u64);
+        // interactRotation (v1_21_40+)
+        push_f32(&mut pkt, 11.0);
+        push_f32(&mut pkt, -89.0);
+        // tick + deltaXYZ
+        push_uvar(&mut pkt, 123456);
+        for f in [0.1f32, -0.0784, 0.2] {
+            push_f32(&mut pkt, f);
+        }
+        // v2192 single-bool optional sections: itemTx=0, stackReq=0, blockActions=0, vehicleRot=1, predVehicle=1
+        pkt.extend_from_slice(&[0, 0, 0, 1]);
+        push_f32(&mut pkt, 3.5);
+        push_f32(&mut pkt, 45.0);
+        pkt.push(1);
+        push_uvar(&mut pkt, zigzag64(-777));
+        // analogMoveXY, cameraOrientXYZ, rawMoveXY
+        push_f32(&mut pkt, 0.25);
+        push_f32(&mut pkt, 0.75);
+        for f in [0.0f32, 0.0, 1.0] {
+            push_f32(&mut pkt, f);
+        }
+        push_f32(&mut pkt, 0.0);
+        push_f32(&mut pkt, 1.0);
+
+        let flags_v2192 = PF_AUTH_V1_19_0_29
+            | PF_AUTH_V1_19_70_24
+            | PF_AUTH_V1_20_60
+            | PF_AUTH_V1_20_70
+            | PF_AUTH_V1_21_40
+            | PF_AUTH_V1_21_50
+            | PF_AUTH_V2168
+            | PF_AUTH_V2192;
+
+        // Wrap 2 packets (0x90 = 144 PlayerAuthInput, 0x138 = 312 > 255 multi-byte header with subclient bits)
+        // using `nukkit_net_frame_varuint_slices` and scan + batch-decode them!
+        let mut raw_frames = Vec::new();
+        let mut p1 = vec![0x90u8, 0x01u8];
+        p1.extend_from_slice(&pkt);
+        let p2_hdr = (2 << 12) | (1 << 10) | 312u32;
+        let mut p2 = Vec::new();
+        push_uvar(&mut p2, p2_hdr as u64);
+        p2.extend_from_slice(&[0xAA, 0xBB, 0xCC]);
+        let off0 = 0i32;
+        let len0 = p1.len() as i32;
+        raw_frames.extend_from_slice(&p1);
+        let off1 = raw_frames.len() as i32;
+        let len1 = p2.len() as i32;
+        raw_frames.extend_from_slice(&p2);
+
+        let offsets = [off0, off1];
+        let lengths = [len0, len1];
+        let mut batch = vec![0xEEu8; 5]; // 5-byte prefix to verify non-zero src_off
+        let prefix_len = batch.len();
+        batch.resize(prefix_len + raw_frames.len() + 16, 0);
+        let batch_len = unsafe {
+            nukkit_net_frame_varuint_slices(
+                raw_frames.as_ptr(),
+                raw_frames.len() as i32,
+                offsets.as_ptr(),
+                lengths.as_ptr(),
+                2,
+                batch.as_mut_ptr().add(prefix_len),
+                (batch.len() - prefix_len) as i32,
+            )
+        };
+        assert!(batch_len > 0);
+
+        let mut quads = [0i32; 8];
+        let n_pkts = unsafe {
+            nukkit_net_scan_varuint_batch(
+                batch.as_ptr(),
+                prefix_len as i32,
+                batch_len,
+                16,
+                quads.as_mut_ptr(),
+            )
+        };
+        assert_eq!(n_pkts, 2);
+        assert_eq!(quads[3], 144);
+        assert_eq!(&batch[quads[1] as usize..quads[2] as usize], pkt.as_slice());
+        assert_eq!(quads[7], 312);
+        assert_eq!(&batch[quads[5] as usize..quads[6] as usize], &[0xAA, 0xBB, 0xCC]);
+
+        let ranges = [quads[1], quads[2]];
+        let mut fbits = [0i32; 25];
+        let mut longs = [0i64; 4];
+        let mut ints5 = [0i32; 5];
+        let fast_cnt = unsafe {
+            nukkit_net_decode_player_auth_input_batch(
+                batch.as_ptr(),
+                batch.len() as i32,
+                1,
+                ranges.as_ptr(),
+                flags_v2192,
+                80,
+                (1u64 << 34) | (1u64 << 35) | (1u64 << 36),
+                1u64 << 44,
+                fbits.as_mut_ptr(),
+                longs.as_mut_ptr(),
+                ints5.as_mut_ptr(),
+            )
+        };
+        assert_eq!(fast_cnt, 1);
+        assert_eq!(ints5[0] as usize, pkt.len());
+        assert_eq!(f32::from_bits(fbits[0] as u32), 12.5);
+        assert_eq!(f32::from_bits(fbits[2] as u32), 100.5);
+        assert_eq!(f32::from_bits(fbits[16] as u32), 3.5);
+        assert_eq!(f32::from_bits(fbits[24] as u32), 1.0);
+        assert_eq!(longs[0] as u64, 1u64 << 6);
+        assert_eq!(longs[1] as u64, 1u64 << (70 - 64));
+        assert_eq!(longs[2], 123456);
+        assert_eq!(longs[3], -777);
+        assert_eq!(ints5[2], 1);
+        assert_eq!(ints5[3], 0);
+        assert_eq!(ints5[4], 1);
+        assert_ne!(ints5[1] & OUT_AUTH_HAS_VEHICLE_ROT, 0);
+        assert_ne!(ints5[1] & OUT_AUTH_HAS_PREDICTED_VEHICLE, 0);
+        assert_ne!(ints5[1] & OUT_AUTH_HAS_RAW_MOVE, 0);
     }
 }

@@ -4567,6 +4567,103 @@ pub unsafe extern "C" fn nukkit_chunk_read_data3d_batch(
     i32::try_from(words_pos).unwrap_or(-2)
 }
 
+/// Zero-slice `ABI v14` entrypoints taking `(dst_base_ptr, dst_off, dst_cap)` so Java 22+ FFM
+/// reuses cached whole-array `MemorySegment`s without allocating per-section `asSlice` wrappers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_chunk_write_network_section_at(
+    src_words_ptr: *const u32,
+    src_words_len: i32,
+    src_bits: i32,
+    palette_net_ids_ptr: *const i32,
+    palette_len: i32,
+    air_net_id: i32,
+    dst_base_ptr: *mut u8,
+    dst_off: i32,
+    dst_cap: i32,
+) -> i32 {
+    if dst_base_ptr.is_null() || dst_off < 0 || dst_cap < 0 {
+        return -1;
+    }
+    unsafe {
+        nukkit_chunk_write_network_section(
+            src_words_ptr,
+            src_words_len,
+            src_bits,
+            palette_net_ids_ptr,
+            palette_len,
+            air_net_id,
+            dst_base_ptr.add(dst_off as usize),
+            dst_cap,
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_chunk_write_network_section_xray64_at(
+    src_words_ptr: *const u32,
+    src_words_len: i32,
+    src_bits: i32,
+    palette_net_ids_ptr: *const i32,
+    palette_flags_ptr: *const u8,
+    palette_len: i32,
+    air_net_id: i32,
+    replacement_net_id: i32,
+    boundary_planes96_ptr: *const u16,
+    border_opaque_default: i32,
+    dst_base_ptr: *mut u8,
+    dst_off: i32,
+    dst_cap: i32,
+) -> i32 {
+    if dst_base_ptr.is_null() || dst_off < 0 || dst_cap < 0 {
+        return -1;
+    }
+    unsafe {
+        nukkit_chunk_write_network_section_xray64(
+            src_words_ptr,
+            src_words_len,
+            src_bits,
+            palette_net_ids_ptr,
+            palette_flags_ptr,
+            palette_len,
+            air_net_id,
+            replacement_net_id,
+            boundary_planes96_ptr,
+            border_opaque_default,
+            dst_base_ptr.add(dst_off as usize),
+            dst_cap,
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_chunk_write_biomes_3d_batch_at(
+    sec_count: i32,
+    sec_desc5x_ptr: *const i32,
+    all_words_ptr: *const u32,
+    all_words_len: i32,
+    all_pal_ptr: *const i32,
+    all_pal_len: i32,
+    dst_base_ptr: *mut u8,
+    dst_off: i32,
+    dst_cap: i32,
+) -> i32 {
+    if dst_base_ptr.is_null() || dst_off < 0 || dst_cap < 0 {
+        return -1;
+    }
+    unsafe {
+        nukkit_chunk_write_biomes_3d_batch(
+            sec_count,
+            sec_desc5x_ptr,
+            all_words_ptr,
+            all_words_len,
+            all_pal_ptr,
+            all_pal_len,
+            dst_base_ptr.add(dst_off as usize),
+            dst_cap,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5771,5 +5868,32 @@ mod tests {
         assert_eq!(rd_desc[15], -2);
         assert_eq!(&rd_words[..256], words256.as_slice());
         assert_eq!(&rd_pal[..4], &[1, 1, 4, 17]);
+    }
+
+    #[test]
+    fn write_network_section_at_nonzero_offset_matches_exact_slice() {
+        let words = vec![0xFFFF_FFFFu32; 128];
+        let ids = [0i32, 777i32];
+        let expected = reference_write_section(&words, 1, &ids, 0);
+        let prefix = 37usize;
+        let mut out = vec![0xCCu8; prefix + expected.len() + 32];
+        let cap = (out.len() - prefix) as i32;
+        let written = unsafe {
+            nukkit_chunk_write_network_section_at(
+                words.as_ptr(),
+                128,
+                1,
+                ids.as_ptr(),
+                2,
+                0,
+                out.as_mut_ptr(),
+                prefix as i32,
+                cap,
+            )
+        };
+        assert_eq!(written as usize, expected.len());
+        assert!(out[..prefix].iter().all(|&b| b == 0xCC));
+        assert_eq!(&out[prefix..prefix + expected.len()], expected.as_slice());
+        assert!(out[prefix + expected.len()..].iter().all(|&b| b == 0xCC));
     }
 }

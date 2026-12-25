@@ -7,7 +7,7 @@ package cn.nukkit.utils.nativeaccel;
  */
 public abstract class NukkitNativeBackend {
 
-    public static final int EXPECTED_ABI_VERSION = 13;
+    public static final int EXPECTED_ABI_VERSION = 14;
 
     public static final long FEAT_ZLIB = 1L << 0;
     public static final long FEAT_CRYPTO = 1L << 1;
@@ -55,6 +55,24 @@ public abstract class NukkitNativeBackend {
     public static final int ZLIB_ERR_INVALID_ARG = -1;
     public static final int ZLIB_ERR_INSUFFICIENT_SPACE = -2;
     public static final int ZLIB_ERR_BAD_DATA = -3;
+
+    public static final int PF_AUTH_V1_19_0_29 = 1 << 0;
+    public static final int PF_AUTH_V1_19_70_24 = 1 << 1;
+    public static final int PF_AUTH_V1_20_60 = 1 << 2;
+    public static final int PF_AUTH_V1_20_70 = 1 << 3;
+    public static final int PF_AUTH_V1_21_40 = 1 << 4;
+    public static final int PF_AUTH_V1_21_50 = 1 << 5;
+    public static final int PF_AUTH_V2168 = 1 << 6;
+    public static final int PF_AUTH_V2192 = 1 << 7;
+
+    public static final int OUT_AUTH_HAS_INTERACTION_MODEL = 1 << 0;
+    public static final int OUT_AUTH_HAS_INTERACT_ROT = 1 << 1;
+    public static final int OUT_AUTH_HAS_VR_GAZE = 1 << 2;
+    public static final int OUT_AUTH_HAS_VEHICLE_ROT = 1 << 3;
+    public static final int OUT_AUTH_HAS_PREDICTED_VEHICLE = 1 << 4;
+    public static final int OUT_AUTH_HAS_ANALOG_MOVE = 1 << 5;
+    public static final int OUT_AUTH_HAS_CAMERA_ORIENTATION = 1 << 6;
+    public static final int OUT_AUTH_HAS_RAW_MOVE = 1 << 7;
 
     public static final int CIPHER_ERR_INVALID_ARG = -1;
     public static final int CIPHER_ERR_INSUFFICIENT_SPACE = -2;
@@ -577,4 +595,18 @@ public abstract class NukkitNativeBackend {
             byte[] strBytes, int strBytesLen,
             boolean extraTypeByte,
             byte[] out, int outOff, int outCap);
+
+    // ---------- ABI v14: Zero-Slice RFC 1952 GZIP Inspector, Batch PlayerAuthInput & BatchPacket Decoders ----------
+
+    public abstract int gzipUncompressedLen(byte[] src, int srcOff, int srcLen);
+
+    public abstract int netDecodePlayerAuthInputBatch(
+            byte[] src, int srcCap, int count, int[] bodyRanges2x,
+            int protoFlags, int actionLimit,
+            long complexBitsLo, long vehicleBitLo,
+            int[] outFloatBits25x, long[] outLongs4x, int[] outInts5x);
+
+    public abstract int netScanVaruintBatch(
+            byte[] src, int srcOff, int srcLen,
+            int maxPackets, int[] outQuads4x);
 }

@@ -104,6 +104,9 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
     private final MethodHandle mhChunkReadData3dBatch;
     private final MethodHandle mhWorldSyncChunkBatch;
     private final MethodHandle mhNetEncodeEntityMetadata;
+    private final MethodHandle mhGzipUncompressedLen;
+    private final MethodHandle mhNetDecodePlayerAuthInputBatch;
+    private final MethodHandle mhNetScanVaruintBatch;
 
     public NukkitNativeFfm() throws Throwable {
         Path resolved = resolveLibraryPath();
@@ -154,11 +157,11 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
                 criticalHeap);
 
         // Chunk
-        this.mhChunkWriteNet = bind(linker, lookup, "nukkit_chunk_write_network_section",
+        this.mhChunkWriteNet = bind(linker, lookup, "nukkit_chunk_write_network_section_at",
                 FunctionDescriptor.of(ValueLayout.JAVA_INT,
                         ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
                         ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT),
                 criticalHeap);
         this.mhChunkReadWordsLe = bind(linker, lookup, "nukkit_chunk_read_words_le",
                 FunctionDescriptor.of(ValueLayout.JAVA_INT,
@@ -429,20 +432,20 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
                         ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
                         ValueLayout.ADDRESS),
                 criticalHeap);
-        this.mhChunkWriteNetXray64 = bind(linker, lookup, "nukkit_chunk_write_network_section_xray64",
+        this.mhChunkWriteNetXray64 = bind(linker, lookup, "nukkit_chunk_write_network_section_xray64_at",
                 FunctionDescriptor.of(ValueLayout.JAVA_INT,
                         ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
                         ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
                         ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
                         ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT),
                 criticalHeap);
-        this.mhChunkWriteBiomes3dBatch = bind(linker, lookup, "nukkit_chunk_write_biomes_3d_batch",
+        this.mhChunkWriteBiomes3dBatch = bind(linker, lookup, "nukkit_chunk_write_biomes_3d_batch_at",
                 FunctionDescriptor.of(ValueLayout.JAVA_INT,
                         ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
                         ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
                         ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT),
                 criticalHeap);
         this.mhWorldgenOverworldTerrain = bind(linker, lookup, "nukkit_worldgen_overworld_terrain",
                 FunctionDescriptor.of(ValueLayout.JAVA_INT,
@@ -641,6 +644,25 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
                         ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
                         ValueLayout.JAVA_INT,
                         ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
+                criticalHeap);
+
+        // ABI v14: Zero-Slice RFC 1952 GZIP Inspector, Batch PlayerAuthInput & BatchPacket Decoders
+        this.mhGzipUncompressedLen = bind(linker, lookup, "nukkit_gzip_uncompressed_len",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT),
+                criticalHeap);
+        this.mhNetDecodePlayerAuthInputBatch = bind(linker, lookup, "nukkit_net_decode_player_auth_input_batch",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS),
+                criticalHeap);
+        this.mhNetScanVaruintBatch = bind(linker, lookup, "nukkit_net_scan_varuint_batch",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.ADDRESS),
                 criticalHeap);
     }
 
@@ -938,7 +960,13 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
         static final int SLOT_META_VALS = 51;
         static final int SLOT_META_AUX = 52;
         static final int SLOT_META_STR = 53;
-        static final int SLOT_COUNT = 54;
+        static final int SLOT_AUTH_SRC = 54;
+        static final int SLOT_AUTH_FBITS = 55;
+        static final int SLOT_AUTH_LONGS = 56;
+        static final int SLOT_AUTH_INTS = 57;
+        static final int SLOT_BATCH_QUADS = 58;
+        static final int SLOT_AUTH_RANGES = 59;
+        static final int SLOT_COUNT = 60;
 
         final Object[] arrays = new Object[SLOT_COUNT];
         final MemorySegment[] segments = new MemorySegment[SLOT_COUNT];
@@ -1059,6 +1087,27 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
                 base = this.segments[slot];
             }
             return off == 0 ? base : base.asSlice(off, len);
+        }
+
+        MemorySegment bytesBase(int slot, byte[] arr, int off, int len) {
+            if (arr == null || len == 0) {
+                if (arr != null && (off < 0 || off > arr.length)) {
+                    throw new IndexOutOfBoundsException();
+                }
+                return MemorySegment.NULL;
+            }
+            if (len < 0 || off < 0 || off > arr.length - len) {
+                throw new IndexOutOfBoundsException();
+            }
+            if (arr.length > MAX_CACHED_BYTES) {
+                return MemorySegment.ofArray(arr);
+            }
+            if (this.arrays[slot] != arr) {
+                MemorySegment seg = MemorySegment.ofArray(arr);
+                this.segments[slot] = seg;
+                this.arrays[slot] = arr;
+            }
+            return this.segments[slot];
         }
     }
 
@@ -1215,7 +1264,7 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
         if (srcWords == null || localNetIds == null || out == null
                 || srcWordsLen <= 0 || srcWordsLen > srcWords.length
                 || paletteLen <= 0 || paletteLen > localNetIds.length
-                || outCap <= 0) {
+                || outCap <= 0 || outOff < 0 || outOff > out.length - outCap) {
             return -1;
         }
         try {
@@ -1223,7 +1272,7 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
             return (int) this.mhChunkWriteNet.invokeExact(
                     segs.ints(CallSegments.SLOT_CHUNK_WORDS, srcWords, srcWordsLen), srcWordsLen, srcBits,
                     segs.ints(CallSegments.SLOT_CHUNK_IDS, localNetIds, paletteLen), paletteLen, airNetId,
-                    segs.bytes(CallSegments.SLOT_CHUNK_OUT, out, outOff, outCap), outCap);
+                    segs.bytesBase(CallSegments.SLOT_CHUNK_OUT, out, outOff, outCap), outOff, outCap);
         } catch (Throwable t) {
             return -1;
         }
@@ -1833,10 +1882,10 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
             return (int) this.mhChunkWriteNetXray64.invokeExact(
                     segs.ints(CallSegments.SLOT_CHUNK_WORDS, srcWords, srcWordsLen), srcWordsLen, srcBits,
                     segs.ints(CallSegments.SLOT_CHUNK_IDS, localNetIds, paletteLen),
-                    segs.bytes(CallSegments.SLOT_LIGHT_LUT, palFlags, 0, paletteLen), paletteLen,
+                    segs.bytesBase(CallSegments.SLOT_LIGHT_LUT, palFlags, 0, paletteLen), paletteLen,
                     airNetId, replacementNetId,
                     bpSeg, borderOpaqueDefault ? 1 : 0,
-                    segs.bytes(CallSegments.SLOT_CHUNK_OUT, out, outOff, outCap), outCap);
+                    segs.bytesBase(CallSegments.SLOT_CHUNK_OUT, out, outOff, outCap), outOff, outCap);
         } catch (Throwable t) {
             return -1;
         }
@@ -1872,7 +1921,7 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
                     segs.ints(CallSegments.SLOT_BL_SEC_META, secDesc5x, secCount * 5),
                     wordsSeg, allWordsLen,
                     palSeg, allPalLen,
-                    segs.bytes(CallSegments.SLOT_CHUNK_OUT, dst, dstOff, dstCap), dstCap);
+                    segs.bytesBase(CallSegments.SLOT_CHUNK_OUT, dst, dstOff, dstCap), dstOff, dstCap);
         } catch (Throwable t) {
             return -1;
         }
@@ -2802,6 +2851,73 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
                     strSeg, strBytesLen,
                     extraTypeByte ? 1 : 0,
                     segs.bytes(CallSegments.SLOT_CHUNK_OUT, out, outOff, outCap), outCap);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    // ---------- ABI v14: Zero-Slice RFC 1952 GZIP Inspector, Batch PlayerAuthInput & BatchPacket Decoders ----------
+
+    @Override
+    public int gzipUncompressedLen(byte[] src, int srcOff, int srcLen) {
+        if (src == null || srcOff < 0 || srcLen < 0 || srcOff > src.length - srcLen) {
+            return ZLIB_ERR_INVALID_ARG;
+        }
+        if (srcLen < 18) {
+            return ZLIB_ERR_BAD_DATA;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            return (int) this.mhGzipUncompressedLen.invokeExact(
+                    segs.bytesBase(CallSegments.SLOT_ZLIB_SRC, src, srcOff, srcLen), srcOff, srcLen);
+        } catch (Throwable t) {
+            return ZLIB_ERR_INVALID_ARG;
+        }
+    }
+
+    @Override
+    public int netDecodePlayerAuthInputBatch(byte[] src, int srcCap, int count, int[] bodyRanges2x,
+                                             int protoFlags, int actionLimit,
+                                             long complexBitsLo, long vehicleBitLo,
+                                             int[] outFloatBits25x, long[] outLongs4x, int[] outInts5x) {
+        if (src == null || srcCap <= 0 || srcCap > src.length
+                || count <= 0 || count > 64
+                || bodyRanges2x == null || bodyRanges2x.length < count * 2
+                || outFloatBits25x == null || outFloatBits25x.length < count * 25
+                || outLongs4x == null || outLongs4x.length < count * 4
+                || outInts5x == null || outInts5x.length < count * 5
+                || bodyRanges2x == outFloatBits25x || bodyRanges2x == outInts5x || outFloatBits25x == outInts5x) {
+            return -1;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            return (int) this.mhNetDecodePlayerAuthInputBatch.invokeExact(
+                    segs.bytesBase(CallSegments.SLOT_AUTH_SRC, src, 0, srcCap), srcCap,
+                    count,
+                    segs.ints(CallSegments.SLOT_AUTH_RANGES, bodyRanges2x, count * 2),
+                    protoFlags, actionLimit,
+                    complexBitsLo, vehicleBitLo,
+                    segs.ints(CallSegments.SLOT_AUTH_FBITS, outFloatBits25x, count * 25),
+                    segs.longs(CallSegments.SLOT_AUTH_LONGS, outLongs4x, count * 4),
+                    segs.ints(CallSegments.SLOT_AUTH_INTS, outInts5x, count * 5));
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    @Override
+    public int netScanVaruintBatch(byte[] src, int srcOff, int srcLen,
+                                   int maxPackets, int[] outQuads4x) {
+        if (src == null || srcLen <= 0 || maxPackets <= 0
+                || outQuads4x == null || (long) outQuads4x.length < (long) maxPackets * 4L) {
+            return -1;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            return (int) this.mhNetScanVaruintBatch.invokeExact(
+                    segs.bytesBase(CallSegments.SLOT_AUTH_SRC, src, srcOff, srcLen), srcOff, srcLen,
+                    maxPackets,
+                    segs.ints(CallSegments.SLOT_BATCH_QUADS, outQuads4x, maxPackets * 4));
         } catch (Throwable t) {
             return -1;
         }

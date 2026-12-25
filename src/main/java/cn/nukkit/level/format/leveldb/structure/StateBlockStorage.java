@@ -1006,6 +1006,15 @@ public class StateBlockStorage {
         return useHash ? blockPalette.getHashId(id, meta) : blockPalette.getRuntimeId(id, meta);
     }
 
+    private static final byte[] ZERO_V2_WORD_BYTES = new byte[256 * Integer.BYTES];
+    private static final byte[] SOLID_V2_WORD_BYTES;
+
+    static {
+        byte[] solid = new byte[256 * Integer.BYTES];
+        Arrays.fill(solid, (byte) 0x55);
+        SOLID_V2_WORD_BYTES = solid;
+    }
+
     /**
      * Discover the emitted palette using thread-local scratch arrays and pack 32-bit cell words directly
      * into the output stream without intermediate BitArray/int[]/IntArrayList/Int2IntOpenHashMap allocations.
@@ -1026,12 +1035,9 @@ public class StateBlockStorage {
             int id = networkIds != null && local < networkIdCount ? networkIds[local]
                     : networkId(blockPalette, useHash, antiXray,
                     snapshot.getLegacyId() << Block.DATA_BITS | snapshot.getLegacyData());
+            stream.reserve(1 + 256 * Integer.BYTES + 3 * MAX_VAR_INT_BYTES);
             stream.putByte((byte) getPaletteHeader(BitArrayVersion.V2, true));
-            stream.reserve(256 * Integer.BYTES + 3 * MAX_VAR_INT_BYTES);
-            int fillWord = id == air ? 0 : 0x55555555;
-            for (int w = 0; w < 256; w++) {
-                stream.putLInt(fillWord);
-            }
+            stream.put(id == air ? ZERO_V2_WORD_BYTES : SOLID_V2_WORD_BYTES);
             if (id == air) {
                 stream.putVarInt(1);
                 stream.putVarInt(air);

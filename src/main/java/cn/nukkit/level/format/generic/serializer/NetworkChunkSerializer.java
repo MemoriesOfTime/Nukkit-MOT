@@ -166,6 +166,7 @@ public class NetworkChunkSerializer {
         int subChunkCount = Math.min(maxDimensionSections, chunkData.getChunkSections());
 
         stream.reset();
+        stream.reserve(Math.max(4096, subChunkCount * 2048 + 4096));
 
         // Overworld has negative coordinates, But the anvil world does not support it
         int writtenSections = subChunkCount;
@@ -203,6 +204,7 @@ public class NetworkChunkSerializer {
         int subChunkCount = Math.min(maxDimensionSections, chunkData.getChunkSections());
 
         stream.reset();
+        stream.reserve(Math.max(4096, subChunkCount * 2048 + 4096));
 
         // Overworld has negative coordinates, But the anvil world does not support it
         int writtenSections = subChunkCount;

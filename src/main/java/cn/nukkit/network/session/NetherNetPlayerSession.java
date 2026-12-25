@@ -326,7 +326,7 @@ public class NetherNetPlayerSession extends SimpleChannelInboundHandler<ByteBuf>
         this.sendPackets(batched, false);
     }
 
-    private static final int NATIVE_DIRECT_COMPRESS_MAX_BOUND = 32 * 1024;
+    private static final int NATIVE_DIRECT_COMPRESS_MAX_BOUND = 64 * 1024;
     private static final int NATIVE_RAW_STORED_BLOCK_MAX = 32763;
 
     private void sendPackets(BinaryStream batched, boolean borrowed) {

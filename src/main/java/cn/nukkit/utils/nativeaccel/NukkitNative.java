@@ -40,6 +40,7 @@ public final class NukkitNative {
     // Opt-in: extracting fields from polymorphic heap List<DataPacket> into SoA arrays adds marshaling overhead;
     // enable explicitly with -Dnukkit.native.network=true or invoke the SoA batch encoders directly.
     private static final boolean NETWORK_PROP = parseBoolProp("nukkit.native.network", false);
+    private static final boolean INBOUND_PROP = parseBoolProp("nukkit.native.inbound", true);
     private static final boolean NBT_PROP = parseBoolProp("nukkit.native.nbt", true);
     private static final boolean VOXEL_PROP = parseBoolProp("nukkit.native.voxel", true);
     private static final boolean ANTIXRAY3D_PROP = parseBoolProp("nukkit.native.antixray3d", false);
@@ -58,6 +59,7 @@ public final class NukkitNative {
     private static final boolean DEFAULT_EXPLOSION;
     private static final boolean DEFAULT_TERRAIN;
     private static final boolean DEFAULT_NETWORK;
+    private static final boolean DEFAULT_INBOUND;
     private static final boolean DEFAULT_NBT;
     private static final boolean DEFAULT_VOXEL;
     private static final boolean DEFAULT_ANTIXRAY3D;
@@ -71,6 +73,7 @@ public final class NukkitNative {
     private static volatile boolean explosionEnabled;
     private static volatile boolean terrainEnabled;
     private static volatile boolean networkEnabled;
+    private static volatile boolean inboundEnabled;
     private static volatile boolean nbtEnabled;
     private static volatile boolean voxelEnabled;
     private static volatile boolean antiXray3dEnabled;
@@ -115,6 +118,7 @@ public final class NukkitNative {
         DEFAULT_EXPLOSION = hasNative && EXPLOSION_PROP && (FEATURES & NukkitNativeBackend.FEAT_SIM) != 0L;
         DEFAULT_TERRAIN = hasNative && TERRAIN_PROP && (FEATURES & NukkitNativeBackend.FEAT_WORLDGEN) != 0L;
         DEFAULT_NETWORK = hasNative && NETWORK_PROP && (FEATURES & NukkitNativeBackend.FEAT_NETWORK) != 0L;
+        DEFAULT_INBOUND = hasNative && INBOUND_PROP && (FEATURES & NukkitNativeBackend.FEAT_NETWORK) != 0L;
         DEFAULT_NBT = hasNative && NBT_PROP && (FEATURES & NukkitNativeBackend.FEAT_NBT) != 0L;
         DEFAULT_VOXEL = hasNative && VOXEL_PROP && (FEATURES & NukkitNativeBackend.FEAT_VOXEL) != 0L;
         DEFAULT_ANTIXRAY3D = hasNative && ANTIXRAY3D_PROP && (FEATURES & NukkitNativeBackend.FEAT_CHUNK) != 0L;
@@ -128,6 +132,7 @@ public final class NukkitNative {
         explosionEnabled = DEFAULT_EXPLOSION;
         terrainEnabled = DEFAULT_TERRAIN;
         networkEnabled = DEFAULT_NETWORK;
+        inboundEnabled = DEFAULT_INBOUND;
         nbtEnabled = DEFAULT_NBT;
         voxelEnabled = DEFAULT_VOXEL;
         antiXray3dEnabled = DEFAULT_ANTIXRAY3D;
@@ -215,6 +220,10 @@ public final class NukkitNative {
         return networkEnabled;
     }
 
+    public static boolean isInboundEnabled() {
+        return inboundEnabled;
+    }
+
     public static boolean isNbtEnabled() {
         return nbtEnabled;
     }
@@ -241,7 +250,7 @@ public final class NukkitNative {
     }
 
     public static String describeActiveModules() {
-        List<String> active = new ArrayList<>(12);
+        List<String> active = new ArrayList<>(13);
         if (zlibEnabled) active.add("zlib");
         if (chunkEnabled) active.add("chunk");
         if (cryptoEnabled) active.add("crypto");
@@ -251,6 +260,7 @@ public final class NukkitNative {
         if (terrainEnabled) active.add("terrain");
         if (explosionEnabled) active.add("explosion");
         if (networkEnabled) active.add("network");
+        if (inboundEnabled) active.add("inbound");
         if (nbtEnabled) active.add("nbt");
         if (voxelEnabled) active.add("voxel");
         if (antiXray3dEnabled) active.add("antixray3d");
@@ -290,6 +300,7 @@ public final class NukkitNative {
         explosionEnabled = false;
         terrainEnabled = ok && worldgen && (FEATURES & NukkitNativeBackend.FEAT_WORLDGEN) != 0L;
         networkEnabled = false;
+        inboundEnabled = false;
         nbtEnabled = false;
         voxelEnabled = false;
         antiXray3dEnabled = false;
@@ -301,9 +312,15 @@ public final class NukkitNative {
         boolean ok = BACKEND != null;
         terrainEnabled = ok && terrain && (FEATURES & NukkitNativeBackend.FEAT_WORLDGEN) != 0L;
         networkEnabled = ok && network && (FEATURES & NukkitNativeBackend.FEAT_NETWORK) != 0L;
+        inboundEnabled = ok && network && (FEATURES & NukkitNativeBackend.FEAT_NETWORK) != 0L;
         nbtEnabled = ok && nbt && (FEATURES & NukkitNativeBackend.FEAT_NBT) != 0L;
         voxelEnabled = ok && voxel && (FEATURES & NukkitNativeBackend.FEAT_VOXEL) != 0L;
         antiXray3dEnabled = ok && antiXray3d && (FEATURES & NukkitNativeBackend.FEAT_CHUNK) != 0L;
+    }
+
+    @ApiStatus.Internal
+    public static void setInboundOverrideForTest(boolean inbound) {
+        inboundEnabled = BACKEND != null && inbound && (FEATURES & NukkitNativeBackend.FEAT_NETWORK) != 0L;
     }
 
     @ApiStatus.Internal
@@ -322,6 +339,7 @@ public final class NukkitNative {
         explosionEnabled = DEFAULT_EXPLOSION;
         terrainEnabled = DEFAULT_TERRAIN;
         networkEnabled = DEFAULT_NETWORK;
+        inboundEnabled = DEFAULT_INBOUND;
         nbtEnabled = DEFAULT_NBT;
         voxelEnabled = DEFAULT_VOXEL;
         antiXray3dEnabled = DEFAULT_ANTIXRAY3D;
