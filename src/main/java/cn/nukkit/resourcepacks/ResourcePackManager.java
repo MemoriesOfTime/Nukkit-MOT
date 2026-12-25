@@ -30,6 +30,7 @@ public class ResourcePackManager {
     private final Map<UUID, ResourcePack> behaviorPacksById = new Object2ObjectLinkedOpenHashMap<>();
     private final Set<ResourcePack> behaviorPacks = new LinkedHashSet<>();
     private final Set<ResourcePackLoader> loaders;
+    private final Map<ResourcePackLoader, List<ResourcePack>> packsByLoader = new LinkedHashMap<>();
     private File packConfigFile;
 
     public ResourcePackManager(ResourcePackLoader... loaders) {
@@ -76,6 +77,14 @@ public class ResourcePackManager {
         return this.allPacksById.get(id);
     }
 
+    public int getResourcePackCount() {
+        return this.resourcePacks.size();
+    }
+
+    public int getBehaviorPackCount() {
+        return this.behaviorPacks.size();
+    }
+
     public void registerPackLoader(ResourcePackLoader loader) {
         this.loaders.add(loader);
     }
@@ -103,44 +112,67 @@ public class ResourcePackManager {
      * so no chunk read can be in flight while an old instance is closed).
      */
     public void reloadPacks() {
-        // Sets 去重依据 equals（按 packId），同 UUID 的后加载包会覆盖 allPacksById，
-        // 把先加载的实例挤到只在 resourcePacks/behaviorPacks 里 — 必须按身份取三个
-        // 容器的并集，否则被遮蔽的实例永远不会被 close（泄漏快照 channel）。
-        // <p>
-        // The sets dedupe by equals (packId): a later pack with the same UUID
-        // overwrites allPacksById, leaving the earlier instance only in
-        // resourcePacks/behaviorPacks — close the identity-union of all three
-        // containers or the shadowed instance is never closed (channel leak).
-        Set<ResourcePack> toClose = Collections.newSetFromMap(new IdentityHashMap<>());
-        toClose.addAll(this.allPacksById.values());
-        toClose.addAll(this.resourcePacks);
-        toClose.addAll(this.behaviorPacks);
-        for (ResourcePack pack : toClose) {
-            closePackQuietly(pack);
+        this.reloadPacks(true);
+    }
+
+    /**
+     * 重新加载资源包。{@code reloadPluginPacks} 为 {@code false} 时仅重载服务器
+     * 数据目录中的资源包和行为包，插件提供的资源包保持现有实例不重新读取。
+     * <p>
+     * Reloads packs. When {@code reloadPluginPacks} is {@code false}, only packs from
+     * the server data directories are reloaded; packs supplied by plugins keep their
+     * current instances and are not re-read.
+     */
+    public void reloadPacks(boolean reloadPluginPacks) {
+        // 先关闭待重载 loader 的旧实例再加载：释放快照句柄后才能删除并重建快照文件。
+        // Close old instances of reloaded loaders before loading so their snapshot
+        // handles are released before loaders delete and recreate snapshot files.
+        for (Map.Entry<ResourcePackLoader, List<ResourcePack>> entry : this.packsByLoader.entrySet()) {
+            if (shouldReloadLoader(entry.getKey(), reloadPluginPacks)) {
+                for (ResourcePack pack : entry.getValue()) {
+                    closePackQuietly(pack);
+                }
+            }
         }
+        Map<ResourcePackLoader, List<ResourcePack>> nextPacksByLoader = new LinkedHashMap<>();
+        for (ResourcePackLoader loader : this.loaders) {
+            List<ResourcePack> loadedPacks;
+            if (shouldReloadLoader(loader, reloadPluginPacks)) {
+                loadedPacks = loader.loadPacks();
+            } else {
+                loadedPacks = this.packsByLoader.getOrDefault(loader, Collections.emptyList());
+            }
+            nextPacksByLoader.put(loader, loadedPacks);
+        }
+        this.packsByLoader.clear();
+        this.packsByLoader.putAll(nextPacksByLoader);
         this.allPacksById.clear();
         this.resourcePacksById.clear();
         this.resourcePacks.clear();
         this.behaviorPacksById.clear();
         this.behaviorPacks.clear();
-        this.loaders.forEach(loader -> {
-            var loadedPacks = loader.loadPacks();
-            loadedPacks.forEach(pack -> {
-                this.allPacksById.put(pack.getPackId(), pack);
-                if (pack.isBehaviourPack()) {
-                    this.behaviorPacksById.put(pack.getPackId(), pack);
-                    this.behaviorPacks.add(pack);
-                } else {
-                    this.resourcePacksById.put(pack.getPackId(), pack);
-                    this.resourcePacks.add(pack);
-                }
-            });
-
-        });
+        nextPacksByLoader.values().forEach(loadedPacks -> loadedPacks.forEach(pack -> {
+            this.allPacksById.put(pack.getPackId(), pack);
+            if (pack.isBehaviourPack()) {
+                this.behaviorPacksById.put(pack.getPackId(), pack);
+                this.behaviorPacks.add(pack);
+            } else {
+                this.resourcePacksById.put(pack.getPackId(), pack);
+                this.resourcePacks.add(pack);
+            }
+        }));
 
         this.applyPackConfig();
 
         log.info(Server.getInstance().getLanguage().translateString("nukkit.resources.success", String.valueOf(this.resourcePacks.size())));
+    }
+
+    private static boolean shouldReloadLoader(ResourcePackLoader loader, boolean reloadPluginPacks) {
+        // 仅服务器数据目录的加载器会在 reloadpack 时重载；
+        // 插件加载器仅在完整 reload 时重载。
+        // Only server data-directory loaders reload on reloadpack; plugin loaders
+        // reload only on a full reload.
+        return reloadPluginPacks || loader.getType() == ResourcePackLoader.Type.SERVER;
     }
 
     private static void closePackQuietly(ResourcePack pack) {

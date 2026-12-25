@@ -1491,6 +1491,11 @@ public class Server {
         }
         this.enablePlugins(PluginLoadOrder.STARTUP);
         this.enablePlugins(PluginLoadOrder.POSTWORLD);
+
+        // Reload after plugins so pack loaders registered during plugin enable
+        // are included, and plugin-jar resource packs pick up updated jars.
+        log.info("Reloading resource packs...");
+        this.resourcePackManager.reloadPacks();
     }
 
     public void shutdown() {

@@ -24,6 +24,11 @@ public class JarPluginResourcePackLoader implements ResourcePackLoader {
     }
 
     @Override
+    public ResourcePackLoader.Type getType() {
+        return Type.PLUGIN;
+    }
+
+    @Override
     public List<ResourcePack> loadPacks() {
         var baseLang = Server.getInstance().getLanguage();
         List<ResourcePack> loadedResourcePacks = new ArrayList<>();
