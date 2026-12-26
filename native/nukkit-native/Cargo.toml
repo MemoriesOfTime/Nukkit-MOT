@@ -16,10 +16,11 @@ aes = "0.8"
 ctr = "0.9"
 cipher = "0.4"
 sha2 = "0.10"
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "ecdh", "arithmetic"] }
 
 [profile.release]
 opt-level = 3
-lto = "thin"
+lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = "none"

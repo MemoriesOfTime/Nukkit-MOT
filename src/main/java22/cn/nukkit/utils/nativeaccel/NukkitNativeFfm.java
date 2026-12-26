@@ -107,6 +107,12 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
     private final MethodHandle mhGzipUncompressedLen;
     private final MethodHandle mhNetDecodePlayerAuthInputBatch;
     private final MethodHandle mhNetScanVaruintBatch;
+    private final MethodHandle mhCipherDecryptDecompressScan;
+    private final MethodHandle mhCryptoEs384Verify;
+    private final MethodHandle mhCryptoEs384Sign;
+    private final MethodHandle mhCryptoP384EcdhSha256;
+    private final MethodHandle mhCryptoSkinFingerprintSha256;
+    private final MethodHandle mhRgbaIsFullyTransparent;
 
     public NukkitNativeFfm() throws Throwable {
         Path resolved = resolveLibraryPath();
@@ -664,6 +670,49 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
                         ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
                         ValueLayout.JAVA_INT, ValueLayout.ADDRESS),
                 criticalHeap);
+
+        // ABI v15: Fused Inbound Decrypt+Decompress+Scan, NIST P-384 ES384/ECDH & Skin SHA-256/RGBA
+        this.mhCipherDecryptDecompressScan = bind(linker, lookup, "nukkit_cipher_decrypt_verify_decompress_scan",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS),
+                criticalHeap);
+        this.mhCryptoEs384Verify = bind(linker, lookup, "nukkit_crypto_es384_verify",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT),
+                criticalHeap);
+        this.mhCryptoEs384Sign = bind(linker, lookup, "nukkit_crypto_es384_sign",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS),
+                criticalHeap);
+        this.mhCryptoP384EcdhSha256 = bind(linker, lookup, "nukkit_crypto_p384_ecdh_sha256",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS),
+                criticalHeap);
+        this.mhCryptoSkinFingerprintSha256 = bind(linker, lookup, "nukkit_crypto_skin_fingerprint_sha256",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS),
+                criticalHeap);
+        this.mhRgbaIsFullyTransparent = bind(linker, lookup, "nukkit_rgba_is_fully_transparent",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT),
+                criticalHeap);
     }
 
     private static MethodHandle bind(Linker linker, SymbolLookup lookup, String name,
@@ -966,7 +1015,10 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
         static final int SLOT_AUTH_INTS = 57;
         static final int SLOT_BATCH_QUADS = 58;
         static final int SLOT_AUTH_RANGES = 59;
-        static final int SLOT_COUNT = 60;
+        static final int SLOT_SKIN_A = 60;
+        static final int SLOT_SKIN_B = 61;
+        static final int SLOT_SKIN_C = 62;
+        static final int SLOT_COUNT = 63;
 
         final Object[] arrays = new Object[SLOT_COUNT];
         final MemorySegment[] segments = new MemorySegment[SLOT_COUNT];
@@ -2918,6 +2970,215 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
                     segs.bytesBase(CallSegments.SLOT_AUTH_SRC, src, srcOff, srcLen), srcOff, srcLen,
                     maxPackets,
                     segs.ints(CallSegments.SLOT_BATCH_QUADS, outQuads4x, maxPackets * 4));
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    // ---------- ABI v15: Fused Inbound Decrypt+Decompress+Scan, NIST P-384 ES384/ECDH & Skin SHA-256/RGBA ----------
+
+    @Override
+    public int cipherDecryptVerifyDecompressScanAddress(long decHandle, long bufAddr, int totalLen, long counter,
+                                                        boolean prefixed, int defaultFmt,
+                                                        byte[] dst, int dstOff, int dstCap,
+                                                        int maxPackets, int[] outQuads4x, int[] outStatus3) {
+        if (decHandle == 0L || bufAddr == 0L || totalLen < 8 || dstCap < 0 || maxPackets < 0
+                || outStatus3 == null || outStatus3.length < 3
+                || (dstCap > 0 && (dst == null || dstOff < 0 || dstOff > dst.length - dstCap))
+                || (maxPackets > 0 && (outQuads4x == null || outQuads4x == outStatus3
+                        || (long) outQuads4x.length < (long) maxPackets * 4L))) {
+            return CIPHER_ERR_INVALID_ARG;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            MemorySegment dstSeg = dstCap == 0
+                    ? MemorySegment.NULL
+                    : segs.bytesBase(CallSegments.SLOT_ZLIB_DST, dst, dstOff, dstCap);
+            MemorySegment quadsSeg = maxPackets == 0
+                    ? MemorySegment.NULL
+                    : segs.ints(CallSegments.SLOT_BATCH_QUADS, outQuads4x, maxPackets * 4);
+            return (int) this.mhCipherDecryptDecompressScan.invokeExact(
+                    MemorySegment.ofAddress(decHandle),
+                    MemorySegment.ofAddress(bufAddr), 0, totalLen,
+                    counter, prefixed ? 1 : 0, defaultFmt,
+                    dstSeg, dstCap == 0 ? 0 : dstOff, dstCap,
+                    maxPackets, quadsSeg,
+                    segs.ints(CallSegments.SLOT_CIPHER_STATUS, outStatus3, 3));
+        } catch (Throwable t) {
+            return CIPHER_ERR_INVALID_ARG;
+        }
+    }
+
+    @Override
+    public int cipherDecryptVerifyDecompressScanArray(long decHandle, byte[] buf, int bufOff, int totalLen, long counter,
+                                                      boolean prefixed, int defaultFmt,
+                                                      byte[] dst, int dstOff, int dstCap,
+                                                      int maxPackets, int[] outQuads4x, int[] outStatus3) {
+        if (decHandle == 0L || buf == null || bufOff < 0 || totalLen < 8 || bufOff > buf.length - totalLen
+                || dstCap < 0 || maxPackets < 0 || buf == dst
+                || outStatus3 == null || outStatus3.length < 3
+                || (dstCap > 0 && (dst == null || dstOff < 0 || dstOff > dst.length - dstCap))
+                || (maxPackets > 0 && (outQuads4x == null || outQuads4x == outStatus3
+                        || (long) outQuads4x.length < (long) maxPackets * 4L))) {
+            return CIPHER_ERR_INVALID_ARG;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            MemorySegment dstSeg = dstCap == 0
+                    ? MemorySegment.NULL
+                    : segs.bytesBase(CallSegments.SLOT_ZLIB_DST, dst, dstOff, dstCap);
+            MemorySegment quadsSeg = maxPackets == 0
+                    ? MemorySegment.NULL
+                    : segs.ints(CallSegments.SLOT_BATCH_QUADS, outQuads4x, maxPackets * 4);
+            return (int) this.mhCipherDecryptDecompressScan.invokeExact(
+                    MemorySegment.ofAddress(decHandle),
+                    segs.bytesBase(CallSegments.SLOT_CIPHER_BUF, buf, bufOff, totalLen), bufOff, totalLen,
+                    counter, prefixed ? 1 : 0, defaultFmt,
+                    dstSeg, dstCap == 0 ? 0 : dstOff, dstCap,
+                    maxPackets, quadsSeg,
+                    segs.ints(CallSegments.SLOT_CIPHER_STATUS, outStatus3, 3));
+        } catch (Throwable t) {
+            return CIPHER_ERR_INVALID_ARG;
+        }
+    }
+
+    @Override
+    public int cryptoEs384Verify(byte[] msg, int msgOff, int msgLen,
+                                 byte[] sig96, int sigOff,
+                                 byte[] pubSec1, int pubOff) {
+        if (sig96 == null || pubSec1 == null || msgOff < 0 || msgLen < 0 || sigOff < 0 || pubOff < 0
+                || sigOff > sig96.length - 96 || pubOff > pubSec1.length - 97
+                || (msgLen > 0 && (msg == null || msgOff > msg.length - msgLen))
+                || (msgLen == 0 && msg != null && msgOff > msg.length)) {
+            return CIPHER_ERR_INVALID_ARG;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            MemorySegment msgSeg = msgLen == 0
+                    ? MemorySegment.NULL
+                    : segs.bytesBase(CallSegments.SLOT_ZLIB_SRC, msg, msgOff, msgLen);
+            return (int) this.mhCryptoEs384Verify.invokeExact(
+                    msgSeg, msgLen == 0 ? 0 : msgOff, msgLen,
+                    segs.bytesBase(CallSegments.SLOT_ZLIB_HDR, sig96, sigOff, 96), sigOff, 96,
+                    segs.bytesBase(CallSegments.SLOT_ZLIB_DST, pubSec1, pubOff, 97), pubOff, 97);
+        } catch (Throwable t) {
+            return CIPHER_ERR_INVALID_ARG;
+        }
+    }
+
+    @Override
+    public int cryptoEs384Sign(byte[] msg, int msgOff, int msgLen,
+                               byte[] priv48,
+                               byte[] outSig96) {
+        if (priv48 == null || priv48.length < 48 || outSig96 == null || outSig96.length < 96
+                || msgOff < 0 || msgLen < 0
+                || (msgLen > 0 && (msg == null || msgOff > msg.length - msgLen))
+                || (msgLen == 0 && msg != null && msgOff > msg.length)
+                || outSig96 == priv48 || outSig96 == msg) {
+            return CIPHER_ERR_INVALID_ARG;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            MemorySegment msgSeg = msgLen == 0
+                    ? MemorySegment.NULL
+                    : segs.bytesBase(CallSegments.SLOT_ZLIB_SRC, msg, msgOff, msgLen);
+            return (int) this.mhCryptoEs384Sign.invokeExact(
+                    msgSeg, msgLen == 0 ? 0 : msgOff, msgLen,
+                    segs.bytesBase(CallSegments.SLOT_ZLIB_HDR, priv48, 0, 48), 48,
+                    segs.bytesBase(CallSegments.SLOT_ZLIB_DST, outSig96, 0, 96));
+        } catch (Throwable t) {
+            return CIPHER_ERR_INVALID_ARG;
+        }
+    }
+
+    @Override
+    public int cryptoP384EcdhSha256(byte[] priv48,
+                                    byte[] pubSec1, int pubOff,
+                                    byte[] token, int tokenOff, int tokenLen,
+                                    byte[] outKey32) {
+        if (priv48 == null || priv48.length < 48
+                || pubSec1 == null || pubOff < 0 || pubOff > pubSec1.length - 97
+                || outKey32 == null || outKey32.length < 32
+                || tokenOff < 0 || tokenLen < 0
+                || (tokenLen > 0 && (token == null || tokenOff > token.length - tokenLen))
+                || (tokenLen == 0 && token != null && tokenOff > token.length)
+                || outKey32 == priv48 || outKey32 == pubSec1 || outKey32 == token) {
+            return CIPHER_ERR_INVALID_ARG;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            MemorySegment tokSeg = tokenLen == 0
+                    ? MemorySegment.NULL
+                    : segs.bytesBase(CallSegments.SLOT_CIPHER_BUF, token, tokenOff, tokenLen);
+            return (int) this.mhCryptoP384EcdhSha256.invokeExact(
+                    segs.bytesBase(CallSegments.SLOT_ZLIB_HDR, priv48, 0, 48), 48,
+                    segs.bytesBase(CallSegments.SLOT_ZLIB_SRC, pubSec1, pubOff, 97), pubOff, 97,
+                    tokSeg, tokenLen == 0 ? 0 : tokenOff, tokenLen,
+                    segs.bytesBase(CallSegments.SLOT_ZLIB_DST, outKey32, 0, 32));
+        } catch (Throwable t) {
+            return CIPHER_ERR_INVALID_ARG;
+        }
+    }
+
+    @Override
+    public int cryptoSkinFingerprintSha256(byte[] skinIdUtf8, int skinIdLen,
+                                           byte[] geomUtf8, int geomLen,
+                                           byte[] patchUtf8, int patchLen,
+                                           byte[] capeIdUtf8, int capeIdLen,
+                                           int skinW, int skinH, byte[] skinRgba, int skinLen,
+                                           int capeW, int capeH, byte[] capeRgba, int capeLen,
+                                           byte[] outHash32) {
+        if (outHash32 == null || outHash32.length < 32
+                || skinIdLen < 0 || geomLen < 0 || patchLen < 0 || capeIdLen < 0 || skinLen < 0 || capeLen < 0
+                || (skinIdLen > 0 && (skinIdUtf8 == null || skinIdLen > skinIdUtf8.length))
+                || (geomLen > 0 && (geomUtf8 == null || geomLen > geomUtf8.length))
+                || (patchLen > 0 && (patchUtf8 == null || patchLen > patchUtf8.length))
+                || (capeIdLen > 0 && (capeIdUtf8 == null || capeIdLen > capeIdUtf8.length))
+                || (skinLen > 0 && (skinRgba == null || skinLen > skinRgba.length))
+                || (capeLen > 0 && (capeRgba == null || capeLen > capeRgba.length))
+                || outHash32 == skinIdUtf8 || outHash32 == geomUtf8 || outHash32 == patchUtf8
+                || outHash32 == capeIdUtf8 || outHash32 == skinRgba || outHash32 == capeRgba) {
+            return CIPHER_ERR_INVALID_ARG;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            MemorySegment sidSeg = skinIdLen == 0 ? MemorySegment.NULL
+                    : segs.bytesBase(CallSegments.SLOT_ZLIB_HDR, skinIdUtf8, 0, skinIdLen);
+            MemorySegment geomSeg = geomLen == 0 ? MemorySegment.NULL
+                    : segs.bytesBase(CallSegments.SLOT_ZLIB_SRC, geomUtf8, 0, geomLen);
+            MemorySegment patchSeg = patchLen == 0 ? MemorySegment.NULL
+                    : segs.bytesBase(CallSegments.SLOT_CIPHER_BUF, patchUtf8, 0, patchLen);
+            MemorySegment cidSeg = capeIdLen == 0 ? MemorySegment.NULL
+                    : segs.bytesBase(CallSegments.SLOT_SKIN_A, capeIdUtf8, 0, capeIdLen);
+            MemorySegment skinSeg = skinLen == 0 ? MemorySegment.NULL
+                    : segs.bytesBase(CallSegments.SLOT_SKIN_B, skinRgba, 0, skinLen);
+            MemorySegment capeSeg = capeLen == 0 ? MemorySegment.NULL
+                    : segs.bytesBase(CallSegments.SLOT_SKIN_C, capeRgba, 0, capeLen);
+            return (int) this.mhCryptoSkinFingerprintSha256.invokeExact(
+                    sidSeg, skinIdLen,
+                    geomSeg, geomLen,
+                    patchSeg, patchLen,
+                    cidSeg, capeIdLen,
+                    skinW, skinH, skinSeg, skinLen,
+                    capeW, capeH, capeSeg, capeLen,
+                    segs.bytesBase(CallSegments.SLOT_ZLIB_DST, outHash32, 0, 32));
+        } catch (Throwable t) {
+            return CIPHER_ERR_INVALID_ARG;
+        }
+    }
+
+    @Override
+    public int rgbaIsFullyTransparent(byte[] rgba, int off, int len) {
+        if (rgba == null || off < 0 || len < 0 || off > rgba.length - len) {
+            return -1;
+        }
+        if (len < 4 || (len & 3) != 0) {
+            return 0;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            return (int) this.mhRgbaIsFullyTransparent.invokeExact(
+                    segs.bytesBase(CallSegments.SLOT_SKIN_A, rgba, off, len), off, len);
         } catch (Throwable t) {
             return -1;
         }

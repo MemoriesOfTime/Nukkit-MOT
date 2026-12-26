@@ -1253,9 +1253,31 @@ pub unsafe extern "C" fn nukkit_net_scan_varuint_batch(
     let src = unsafe { std::slice::from_raw_parts(src_base_ptr, total_end) };
     let out_quads = unsafe { std::slice::from_raw_parts_mut(out_quads4x_ptr, quads_cap) };
 
-    let mut cursor = src_off as usize;
-    let data_end = total_end;
-    let max_pkts = max_packets as usize;
+    scan_varuint_batch_slice(src, src_off as usize, src_len as usize, max_packets as usize, out_quads)
+}
+
+#[inline]
+pub(crate) fn scan_varuint_batch_slice(
+    src: &[u8],
+    src_off: usize,
+    src_len: usize,
+    max_pkts: usize,
+    out_quads: &mut [i32],
+) -> i32 {
+    let Some(data_end) = src_off.checked_add(src_len) else {
+        return ERR_INVALID_ARG;
+    };
+    if src_len == 0 || max_pkts == 0 || data_end > src.len() || data_end > (i32::MAX as usize) {
+        return ERR_INVALID_ARG;
+    }
+    let Some(needed_quads) = max_pkts.checked_mul(4) else {
+        return ERR_INVALID_ARG;
+    };
+    if out_quads.len() < needed_quads {
+        return ERR_INVALID_ARG;
+    }
+
+    let mut cursor = src_off;
     let mut count = 0usize;
 
     while cursor < data_end {

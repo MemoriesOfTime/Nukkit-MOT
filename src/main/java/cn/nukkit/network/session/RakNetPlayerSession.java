@@ -109,6 +109,21 @@ public class RakNetPlayerSession extends SimpleChannelInboundHandler<RakMessage>
     private final AtomicLong encryptCounter = new AtomicLong();
     private final AtomicLong decryptCounter = new AtomicLong();
 
+    private static final int FUSED_INBOUND_WIRE_CAP = 2048;
+    private static final int FUSED_INBOUND_DST_CAP = 16 * 1024;
+    private static final int FUSED_INBOUND_MAX_SCAN_PACKETS = 128;
+
+    private static final class FusedInboundScratch {
+        final byte[] dst = new byte[FUSED_INBOUND_DST_CAP];
+        final byte[] composite = new byte[FUSED_INBOUND_WIRE_CAP + 8];
+        final int[] quads = new int[FUSED_INBOUND_MAX_SCAN_PACKETS * 4];
+        final int[] status3 = new int[3];
+        boolean inUse;
+    }
+
+    private static final ThreadLocal<FusedInboundScratch> FUSED_INBOUND_SCRATCH =
+            ThreadLocal.withInitial(FusedInboundScratch::new);
+
     static final class NativeCipherPair implements AutoCloseable {
         static final class Cleanup implements Runnable {
             final NukkitNativeBackend backend;
@@ -234,6 +249,12 @@ public class RakNetPlayerSession extends SimpleChannelInboundHandler<RakMessage>
                     if (totalLen < 8) {
                         this.disconnect("Invalid checksum");
                         log.debug("Unable to verify checksum: encrypted payload too short ({} bytes)", totalLen);
+                        return;
+                    }
+                    if (this.tryReadEncryptedInboundFused(pair, buffer, totalLen, ci, ingressNowNanos)) {
+                        return;
+                    }
+                    if (this.disconnectReason != null) {
                         return;
                     }
                     int rc = Integer.MIN_VALUE;
@@ -1279,6 +1300,161 @@ public class RakNetPlayerSession extends SimpleChannelInboundHandler<RakMessage>
     }
 
     public record InboundDrain(int packets, long bytes) {
+    }
+
+    private boolean tryReadEncryptedInboundFused(NativeCipherPair pair, ByteBuf buffer,
+                                                 int totalLen, boolean ci, long ingressNowNanos) {
+        if (!ci || !NukkitNative.isCryptoEnabled() || !NukkitNative.isZlibEnabled()) {
+            return false;
+        }
+        int payloadBytes = totalLen - 8;
+        if (payloadBytes <= 1 || payloadBytes > FUSED_INBOUND_WIRE_CAP) {
+            return false;
+        }
+        this.drainDeferredInbound();
+        if (this.disconnectReason != null) {
+            return true;
+        }
+        if (this.state.getSecurity().isLegacyInboundEncryptionGraceWindow()
+                || this.state.getSecurity().isLegacyInboundGraceWindow()
+                || this.inboundThrottled || this.legacyLoginPending
+                || !this.inboundBacklog.isEmpty()) {
+            return false;
+        }
+        Network network = this.server.getNetwork();
+        if (network == null || network.getClass() != Network.class) {
+            return false;
+        }
+        FusedInboundScratch sc = FUSED_INBOUND_SCRATCH.get();
+        if (sc.inUse) {
+            return false;
+        }
+        int rIdx = buffer.readerIndex();
+        boolean hasAddr = buffer.hasMemoryAddress() && buffer.nioBufferCount() == 1;
+        boolean hasArr = !hasAddr && buffer.hasArray();
+        if (!hasAddr && !hasArr) {
+            buffer.getBytes(rIdx, sc.composite, 0, totalLen);
+        }
+        if (!this.reserveDecodeIngressBudget(ingressNowNanos)) {
+            return false;
+        }
+        boolean budgetSettled = false;
+        sc.inUse = true;
+        try {
+            int raknetProtocol = this.channel.config().getProtocolVersion();
+            Server srv = Server.getInstance();
+            int defaultFmt = (raknetProtocol >= 10 || (raknetProtocol == 8 && srv != null && srv.netEaseMode))
+                    ? NukkitNativeBackend.ZLIB_FMT_RAW
+                    : NukkitNativeBackend.ZLIB_FMT_ZLIB;
+            int[] status = sc.status3;
+            status[0] = -1;
+            status[1] = 0;
+            status[2] = 0;
+            boolean scanFrames = NukkitNative.isInboundEnabled() && payloadBytes >= 140;
+            int maxScanPackets = scanFrames ? FUSED_INBOUND_MAX_SCAN_PACKETS : 0;
+            int[] scanQuads = scanFrames ? sc.quads : null;
+            long count = this.decryptCounter.get();
+            int decLen;
+            synchronized (pair.state) {
+                long decHandle = pair.decHandle();
+                if (decHandle == 0L) {
+                    budgetSettled = true;
+                    this.settleIngressBudget(0, 0, ingressNowNanos);
+                    return true;
+                }
+                if (hasAddr) {
+                    decLen = pair.backend.cipherDecryptVerifyDecompressScanAddress(
+                            decHandle, buffer.memoryAddress() + rIdx, totalLen, count,
+                            true, defaultFmt, sc.dst, 0, FUSED_INBOUND_DST_CAP, maxScanPackets, scanQuads, status);
+                } else if (hasArr) {
+                    decLen = pair.backend.cipherDecryptVerifyDecompressScanArray(
+                            decHandle, buffer.array(), buffer.arrayOffset() + rIdx, totalLen, count,
+                            true, defaultFmt, sc.dst, 0, FUSED_INBOUND_DST_CAP, maxScanPackets, scanQuads, status);
+                } else {
+                    decLen = pair.backend.cipherDecryptVerifyDecompressScanArray(
+                            decHandle, sc.composite, 0, totalLen, count,
+                            true, defaultFmt, sc.dst, 0, FUSED_INBOUND_DST_CAP, maxScanPackets, scanQuads, status);
+                }
+                if (decLen >= 0) {
+                    this.decryptCounter.set(count + 1);
+                }
+            }
+            if (decLen < 0) {
+                budgetSettled = true;
+                this.settleIngressBudget(0, 0, ingressNowNanos);
+                return false;
+            }
+            int st = status[0];
+            if (st == NukkitNativeBackend.DEC_STATUS_BAD_CHECKSUM) {
+                budgetSettled = true;
+                this.settleIngressBudget(0, 0, ingressNowNanos);
+                this.disconnect("Invalid checksum");
+                log.debug("Encrypted packet {} has invalid checksum (native fused)", count);
+                return true;
+            }
+            if (st == NukkitNativeBackend.DEC_STATUS_FALLBACK_INPLACE) {
+                byte[] verifiedPlaintext = new byte[payloadBytes];
+                if (!hasAddr && !hasArr) {
+                    System.arraycopy(sc.composite, 0, verifiedPlaintext, 0, payloadBytes);
+                } else {
+                    buffer.getBytes(rIdx, verifiedPlaintext, 0, payloadBytes);
+                }
+                buffer.skipBytes(payloadBytes);
+                InboundBatchDecodeResult fallbackRes = this.processInboundBatch(verifiedPlaintext, true, this.compressionIn);
+                budgetSettled = true;
+                this.settleIngressBudget(fallbackRes.workBytes(), fallbackRes.framedPackets(), ingressNowNanos);
+                if (fallbackRes.success()) {
+                    if (!this.enqueueDecodedBatch(fallbackRes.packets())) {
+                        this.inboundBacklog.holdDecoded(fallbackRes.packets());
+                    }
+                } else {
+                    this.handleMalformedInboundBatch(ingressNowNanos);
+                }
+                return true;
+            }
+
+            buffer.skipBytes(payloadBytes);
+            CompressionProvider resolved = switch (status[1]) {
+                case 0 -> CompressionProvider.ZLIB_RAW;
+                case 1 -> CompressionProvider.ZLIB;
+                case 3 -> CompressionProvider.SNAPPY;
+                case 0xFF -> CompressionProvider.NONE;
+                default -> this.compressionIn;
+            };
+            List<DataPacket> decodedPackets = new ObjectArrayList<>();
+            Network.BatchProcessResult measured;
+            if (status[2] > 0 && scanQuads != null) {
+                measured = network.decodePrescannedBatchDirect(
+                        sc.dst, decLen, scanQuads, status[2],
+                        decodedPackets, resolved, raknetProtocol, this.player, false);
+            } else {
+                measured = network.decodeDecompressedBatchDirect(
+                        sc.dst, decLen, decodedPackets, resolved, raknetProtocol, this.player, false);
+            }
+            budgetSettled = true;
+            this.settleIngressBudget(measured.decompressedBytes(), measured.framedPackets(), ingressNowNanos);
+            if (!measured.success()) {
+                this.logMalformedBatch(measured.failure(),
+                        "[{}] Failed to decode batch packet ({} bytes, prefixed, prefix=0x{}, compressionIn={}, raknetProtocol={}, legacyFallback={})",
+                        this.playerLabel(), payloadBytes,
+                        Integer.toHexString(status[1] & 0xFF),
+                        this.compressionIn, raknetProtocol, false);
+                this.handleMalformedInboundBatch(ingressNowNanos);
+                return true;
+            }
+            this.compressionIn = resolved;
+            this.state.getSecurity().setCompressionIn(resolved);
+            this.endLegacyInboundCompressionGraceWindow();
+            if (!this.enqueueDecodedBatch(decodedPackets)) {
+                this.inboundBacklog.holdDecoded(decodedPackets);
+            }
+            return true;
+        } finally {
+            if (!budgetSettled) {
+                this.settleIngressBudget(0, 0, ingressNowNanos);
+            }
+            sc.inUse = false;
+        }
     }
 
     /** Called only on the event loop. Never decrypt retained payloads a second time. */

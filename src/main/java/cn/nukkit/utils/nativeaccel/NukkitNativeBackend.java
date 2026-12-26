@@ -7,7 +7,7 @@ package cn.nukkit.utils.nativeaccel;
  */
 public abstract class NukkitNativeBackend {
 
-    public static final int EXPECTED_ABI_VERSION = 14;
+    public static final int EXPECTED_ABI_VERSION = 15;
 
     public static final long FEAT_ZLIB = 1L << 0;
     public static final long FEAT_CRYPTO = 1L << 1;
@@ -609,4 +609,45 @@ public abstract class NukkitNativeBackend {
     public abstract int netScanVaruintBatch(
             byte[] src, int srcOff, int srcLen,
             int maxPackets, int[] outQuads4x);
+
+    // ---------- ABI v15: Fused Inbound Decrypt+Decompress+Scan, NIST P-384 ES384/ECDH & Skin SHA-256/RGBA ----------
+
+    public abstract int cipherDecryptVerifyDecompressScanAddress(
+            long decHandle, long bufAddr, int totalLen, long counter,
+            boolean prefixed, int defaultFmt,
+            byte[] dst, int dstOff, int dstCap,
+            int maxPackets, int[] outQuads4x, int[] outStatus3);
+
+    public abstract int cipherDecryptVerifyDecompressScanArray(
+            long decHandle, byte[] buf, int bufOff, int totalLen, long counter,
+            boolean prefixed, int defaultFmt,
+            byte[] dst, int dstOff, int dstCap,
+            int maxPackets, int[] outQuads4x, int[] outStatus3);
+
+    public abstract int cryptoEs384Verify(
+            byte[] msg, int msgOff, int msgLen,
+            byte[] sig96, int sigOff,
+            byte[] pubSec1, int pubOff);
+
+    public abstract int cryptoEs384Sign(
+            byte[] msg, int msgOff, int msgLen,
+            byte[] priv48,
+            byte[] outSig96);
+
+    public abstract int cryptoP384EcdhSha256(
+            byte[] priv48,
+            byte[] pubSec1, int pubOff,
+            byte[] token, int tokenOff, int tokenLen,
+            byte[] outKey32);
+
+    public abstract int cryptoSkinFingerprintSha256(
+            byte[] skinIdUtf8, int skinIdLen,
+            byte[] geomUtf8, int geomLen,
+            byte[] patchUtf8, int patchLen,
+            byte[] capeIdUtf8, int capeIdLen,
+            int skinW, int skinH, byte[] skinRgba, int skinLen,
+            int capeW, int capeH, byte[] capeRgba, int capeLen,
+            byte[] outHash32);
+
+    public abstract int rgbaIsFullyTransparent(byte[] rgba, int off, int len);
 }

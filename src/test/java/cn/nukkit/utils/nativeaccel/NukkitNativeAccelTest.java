@@ -112,7 +112,7 @@ class NukkitNativeAccelTest {
         Assumptions.assumeTrue(NukkitNative.isAvailable(), "Native library not built/loaded on this JDK");
         NukkitNativeBackend backend = NukkitNative.backend();
         assertNotNull(backend);
-        assertEquals(14, NukkitNativeBackend.EXPECTED_ABI_VERSION);
+        assertEquals(15, NukkitNativeBackend.EXPECTED_ABI_VERSION);
         assertEquals(NukkitNativeBackend.EXPECTED_ABI_VERSION, backend.abiVersion());
         long required = NukkitNativeBackend.FEAT_ZLIB
                 | NukkitNativeBackend.FEAT_CHUNK
@@ -1859,6 +1859,246 @@ class NukkitNativeAccelTest {
         var nP1 = (cn.nukkit.network.protocol.AnimatePacket) nativeBatchOut.get(1);
         assertEquals(jP1.eid, nP1.eid);
         assertEquals(jP1.action, nP1.action);
+    }
+
+    @Test
+    void testAbiV15FusedInboundScanP384Es384EcdhSkinSha256AndRgbaParity() throws Exception {
+        Assumptions.assumeTrue(Runtime.version().feature() >= 22, "Requires JDK 22+ FFM");
+        NukkitNativeBackend backend = NukkitNative.backend();
+        Assumptions.assumeTrue(backend != null, "Native library must be built for JDK 22+ test");
+        assertTrue(backend.abiVersion() >= 15);
+
+        // 1. Multi-packet encrypted RakNet batch through cipherDecryptVerifyDecompressScanAddress & Array + decodePrescannedBatchDirect
+        cn.nukkit.network.Network network = new cn.nukkit.network.Network(cn.nukkit.Server.getInstance());
+        int protoV2192 = GameVersion.V1_26_60.getProtocol();
+        BinaryStream authBodyStream = new BinaryStream();
+        authBodyStream.putLFloat(22.5f);
+        authBodyStream.putLFloat(135.25f);
+        authBodyStream.putLFloat(-64.5f);
+        authBodyStream.putLFloat(80.62f);
+        authBodyStream.putLFloat(312.75f);
+        authBodyStream.putLFloat(0.0f);
+        authBodyStream.putLFloat(1.0f);
+        authBodyStream.putLFloat(134.0f);
+        authBodyStream.putUnsignedVarInt(2);
+        authBodyStream.putVarInt(10);
+        authBodyStream.putVarInt(25);
+        authBodyStream.putUnsignedVarInt(1);
+        authBodyStream.putUnsignedVarInt(0);
+        authBodyStream.putVarInt(2);
+        authBodyStream.putLFloat(22.5f);
+        authBodyStream.putLFloat(135.25f);
+        authBodyStream.putUnsignedVarLong(777888L);
+        authBodyStream.putLFloat(-0.12f);
+        authBodyStream.putLFloat(0.0f);
+        authBodyStream.putLFloat(0.18f);
+        for (int b = 0; b < 5; b++) {
+            authBodyStream.putBoolean(false);
+        }
+        authBodyStream.putLFloat(0.0f);
+        authBodyStream.putLFloat(1.0f);
+        authBodyStream.putLFloat(0.5f);
+        authBodyStream.putLFloat(0.0f);
+        authBodyStream.putLFloat(0.866f);
+        authBodyStream.putLFloat(0.0f);
+        authBodyStream.putLFloat(1.0f);
+        byte[] authBody = authBodyStream.getBuffer();
+
+        NukkitNative.setOverridesForTest(false, false, false, false, false);
+        cn.nukkit.network.protocol.PlayerAuthInputPacket jRef = new cn.nukkit.network.protocol.PlayerAuthInputPacket();
+        jRef.protocol = protoV2192;
+        jRef.gameVersion = GameVersion.V1_26_60;
+        jRef.setBuffer(authBody, 0);
+        jRef.decode();
+        assertTrue(jRef.feof());
+
+        BinaryStream framed = new BinaryStream();
+        framed.putUnsignedVarInt(ProtocolInfo.PLAYER_AUTH_INPUT_PACKET & 0xFF);
+        framed.put(authBody);
+        byte[] singleFrame = framed.getBuffer();
+        BinaryStream multiStream = new BinaryStream();
+        for (int k = 0; k < 4; k++) {
+            multiStream.putByteArray(singleFrame);
+        }
+        byte[] multiBatchBytes = multiStream.getBuffer();
+
+        NukkitNative.setOverridesForTest(true, true, true, true, true);
+        NukkitNative.setInboundOverrideForTest(true);
+
+        byte[] aesKey = new byte[32];
+        for (int i = 0; i < 32; i++) {
+            aesKey[i] = (byte) (0x31 + i * 5);
+        }
+        long encH = backend.cipherCreate(aesKey, true, true);
+        long decH = backend.cipherCreate(aesKey, true, false);
+        assertTrue(encH != 0L && decH != 0L);
+        try {
+            ByteBuf encBuf1 = Unpooled.directBuffer(2048);
+            byte[] dstBuf = new byte[16 * 1024];
+            int[] quads = new int[128 * 4];
+            int[] status3 = new int[3];
+            int decLen;
+            try {
+                int wireLen = backend.cipherCompressEncryptToAddress(
+                        encH, null, 0, multiBatchBytes, 0, multiBatchBytes.length,
+                        encBuf1.memoryAddress(), 2048, 7, NukkitNativeBackend.ZLIB_FMT_RAW, 0x00, 0L);
+                assertTrue(wireLen > 10);
+                decLen = backend.cipherDecryptVerifyDecompressScanAddress(
+                        decH, encBuf1.memoryAddress() + 1, wireLen - 1, 0L,
+                        true, NukkitNativeBackend.ZLIB_FMT_RAW,
+                        dstBuf, 0, dstBuf.length, 128, quads, status3);
+            } finally {
+                encBuf1.release();
+            }
+            assertEquals(multiBatchBytes.length, decLen);
+            assertEquals(NukkitNativeBackend.DEC_STATUS_DECOMPRESSED, status3[0]);
+            assertEquals(0, status3[1]);
+            assertEquals(4, status3[2]);
+
+            cn.nukkit.Player mockP = Mockito.mock(cn.nukkit.Player.class);
+            mockP.protocol = protoV2192;
+            Mockito.when(mockP.getGameVersion()).thenReturn(GameVersion.V1_26_60);
+            Mockito.when(mockP.getSkin()).thenReturn(new cn.nukkit.entity.data.Skin());
+
+            List<cn.nukkit.network.protocol.DataPacket> prescannedOut = new ArrayList<>();
+            var batchRes = network.decodePrescannedBatchDirect(
+                    dstBuf, decLen, quads, status3[2],
+                    prescannedOut, CompressionProvider.ZLIB_RAW, 11, mockP, false);
+            assertTrue(batchRes.success());
+            assertEquals(4, prescannedOut.size());
+            for (int k = 0; k < 4; k++) {
+                var decodedAuth = (cn.nukkit.network.protocol.PlayerAuthInputPacket) prescannedOut.get(k);
+                assertEquals(jRef.getPosition(), decodedAuth.getPosition());
+                assertEquals(jRef.getTick(), decodedAuth.getTick());
+                assertEquals(jRef.getInputData(), decodedAuth.getInputData());
+                assertVec2fEquals(jRef.getRawMoveVector(), decodedAuth.getRawMoveVector());
+            }
+
+            ByteBuf encBuf2 = Unpooled.directBuffer(2048);
+            byte[] wireArr = new byte[2048];
+            int wireLen2;
+            try {
+                wireLen2 = backend.cipherCompressEncryptToAddress(
+                        encH, null, 0, multiBatchBytes, 0, multiBatchBytes.length,
+                        encBuf2.memoryAddress(), 2048, 7, NukkitNativeBackend.ZLIB_FMT_RAW, 0x00, 1L);
+                encBuf2.writerIndex(wireLen2);
+                encBuf2.getBytes(0, wireArr, 13, wireLen2);
+            } finally {
+                encBuf2.release();
+            }
+            int decLen2 = backend.cipherDecryptVerifyDecompressScanArray(
+                    decH, wireArr, 14, wireLen2 - 1, 1L,
+                    true, NukkitNativeBackend.ZLIB_FMT_RAW,
+                    dstBuf, 9, dstBuf.length - 9, 128, quads, status3);
+            assertEquals(multiBatchBytes.length, decLen2);
+            assertEquals(4, status3[2]);
+            assertEquals(9 + 1, quads[0]);
+        } finally {
+            backend.cipherDestroy(encH);
+            backend.cipherDestroy(decH);
+        }
+
+        // 2. NIST P-384 ES384 Verify/Sign & ECDH-SHA256 Session Key Parity (EncryptionUtils vs Pure Java jose4j/JCA)
+        java.security.KeyPair clientKp = cn.nukkit.network.encryption.EncryptionUtils.createKeyPair();
+        java.security.KeyPair serverKp = cn.nukkit.network.encryption.EncryptionUtils.createKeyPair();
+        byte[] saltToken = cn.nukkit.network.encryption.EncryptionUtils.generateRandomToken();
+
+        for (int iter = 0; iter < 12; iter++) {
+            java.security.KeyPair kpA = cn.nukkit.network.encryption.EncryptionUtils.createKeyPair();
+            java.security.KeyPair kpB = cn.nukkit.network.encryption.EncryptionUtils.createKeyPair();
+            byte[] tok = cn.nukkit.network.encryption.EncryptionUtils.generateRandomToken();
+
+            NukkitNative.setOverridesForTest(false, false, false, false, false);
+            javax.crypto.SecretKey jKeyAB = cn.nukkit.network.encryption.EncryptionUtils.getSecretKey(kpA.getPrivate(), kpB.getPublic(), tok);
+            NukkitNative.setOverridesForTest(false, false, true, false, false);
+            javax.crypto.SecretKey nKeyAB = cn.nukkit.network.encryption.EncryptionUtils.getSecretKey(kpA.getPrivate(), kpB.getPublic(), tok);
+            assertArrayEquals(jKeyAB.getEncoded(), nKeyAB.getEncoded(), "Native ECDH-SHA256 mismatch iter=" + iter);
+        }
+
+        NukkitNative.setOverridesForTest(false, false, true, false, false);
+        String nativeHandshakeJwt = cn.nukkit.network.encryption.EncryptionUtils.createHandshakeJwt(serverKp, saltToken);
+        org.jose4j.jws.JsonWebSignature joseVerifier = new org.jose4j.jws.JsonWebSignature();
+        joseVerifier.setCompactSerialization(nativeHandshakeJwt);
+        joseVerifier.setKey(serverKp.getPublic());
+        assertTrue(joseVerifier.verifySignature(), "jose4j must verify native RFC 6979 ES384 handshake JWT");
+
+        String bigSkinJson = "{\"ClientRandomId\":123456,\"SkinData\":\"" + "A".repeat(200_000) + "\"}";
+        org.jose4j.jws.JsonWebSignature joseClientSigner = new org.jose4j.jws.JsonWebSignature();
+        joseClientSigner.setAlgorithmHeaderValue(cn.nukkit.network.encryption.EncryptionUtils.ALGORITHM_TYPE);
+        joseClientSigner.setHeader(org.jose4j.jwx.HeaderParameterNames.X509_URL,
+                java.util.Base64.getEncoder().encodeToString(clientKp.getPublic().getEncoded()));
+        joseClientSigner.setPayload(bigSkinJson);
+        joseClientSigner.setKey(clientKp.getPrivate());
+        String clientDataJwt = joseClientSigner.getCompactSerialization();
+
+        byte[] verifiedPayload = cn.nukkit.network.encryption.EncryptionUtils.verifyClientData(clientDataJwt, clientKp.getPublic());
+        assertNotNull(verifiedPayload);
+        assertEquals(bigSkinJson, new String(verifiedPayload, StandardCharsets.UTF_8));
+        assertNull(cn.nukkit.network.encryption.EncryptionUtils.verifyClientData(clientDataJwt, serverKp.getPublic()));
+
+        java.security.KeyPair rootKp = cn.nukkit.network.encryption.EncryptionUtils.createKeyPair();
+        java.security.KeyPair interKp = cn.nukkit.network.encryption.EncryptionUtils.createKeyPair();
+        List<String> chain3 = List.of(
+                signChainEntryForAbi15(rootKp, rootKp.getPublic(), interKp.getPublic(), null),
+                signChainEntryForAbi15(interKp, interKp.getPublic(), clientKp.getPublic(), null),
+                signChainEntryForAbi15(clientKp, clientKp.getPublic(), clientKp.getPublic(),
+                        java.util.Map.of("displayName", "NativeTester",
+                                "identity", "00000000-0000-0000-0000-000000000042",
+                                "XUID", "25354123456789"))
+        );
+        NukkitNative.setOverridesForTest(false, false, false, false, false);
+        var jChainRes = cn.nukkit.network.encryption.EncryptionUtils.validateChain(chain3);
+        NukkitNative.setOverridesForTest(false, false, true, false, false);
+        var nChainRes = cn.nukkit.network.encryption.EncryptionUtils.validateChain(chain3);
+        assertEquals(jChainRes.signed(), nChainRes.signed());
+        assertEquals(jChainRes.identityClaims().extraData.displayName, nChainRes.identityClaims().extraData.displayName);
+
+        // 3. Skin Hardware SHA-NI Content Fingerprint & AVX2/SWAR RGBA Transparency Parity
+        byte[] rgba256 = new byte[256 * 256 * 4];
+        for (int p = 0; p < rgba256.length; p += 4) {
+            rgba256[p] = (byte) 0xCC;
+            rgba256[p + 1] = (byte) 0x55;
+            rgba256[p + 2] = (byte) 0x22;
+            rgba256[p + 3] = 0;
+        }
+        cn.nukkit.entity.data.Skin testSkin = new cn.nukkit.entity.data.Skin();
+        testSkin.setSkinId("Custom_HD_256");
+        testSkin.setSkinData(new cn.nukkit.utils.SerializedImage(256, 256, rgba256));
+        testSkin.setCapeId("Cape_777");
+        byte[] capeRgba = new byte[64 * 32 * 4];
+        Arrays.fill(capeRgba, (byte) 0x7F);
+        testSkin.setCapeData(new cn.nukkit.utils.SerializedImage(64, 32, capeRgba));
+
+        NukkitNative.setOverridesForTest(false, false, false, false, false);
+        assertTrue(testSkin.isFullyTransparent());
+        String jFp = testSkin.getContentFingerprint();
+
+        testSkin.setSkinId("Custom_HD_256");
+        NukkitNative.setOverridesForTest(false, false, true, false, false);
+        assertTrue(testSkin.isFullyTransparent());
+        String nFp = testSkin.getContentFingerprint();
+        assertEquals(jFp, nFp, "Native SHA-NI Skin.getContentFingerprint() must match Java SHA-256 bit-for-bit");
+
+        rgba256[rgba256.length - 1] = 1;
+        assertFalse(testSkin.isFullyTransparent());
+    }
+
+    private static String signChainEntryForAbi15(java.security.KeyPair signer,
+                                                 java.security.PublicKey x5uKey,
+                                                 java.security.PublicKey nextIdentityKey,
+                                                 java.util.Map<String, Object> extraData) throws Exception {
+        org.jose4j.jws.JsonWebSignature jws = new org.jose4j.jws.JsonWebSignature();
+        jws.setAlgorithmHeaderValue(cn.nukkit.network.encryption.EncryptionUtils.ALGORITHM_TYPE);
+        jws.setHeader(org.jose4j.jwx.HeaderParameterNames.X509_URL,
+                java.util.Base64.getEncoder().encodeToString(x5uKey.getEncoded()));
+        org.jose4j.jwt.JwtClaims claims = new org.jose4j.jwt.JwtClaims();
+        claims.setClaim("identityPublicKey", java.util.Base64.getEncoder().encodeToString(nextIdentityKey.getEncoded()));
+        if (extraData != null) {
+            claims.setClaim("extraData", extraData);
+        }
+        jws.setPayload(claims.toJson());
+        jws.setKey(signer.getPrivate());
+        return jws.getCompactSerialization();
     }
 
     private static void assertVec2fEquals(cn.nukkit.math.Vector2f expected, cn.nukkit.math.Vector2f actual) {

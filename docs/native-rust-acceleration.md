@@ -18,12 +18,12 @@ Traditional JNI adds ~30–80 ns per call and forces either `GetPrimitiveArrayCr
    - Base (`src/main/java`): `NukkitNative`, `NukkitNativeBackend` (pure Java 17 ABI contract where every method is wired to a live subsystem), `NukkitNativePlatform` (Java 17–21 stub + leak-free in-memory classloader fallback for exploded Surefire test directories), and `NativeWorldMirror`.
    - Java 22+ (`src/main/java22`): `NukkitNativePlatform` override and `NukkitNativeFfm` containing all `MethodHandle` downcalls and strict bounds + pairwise non-aliasing validation before every `critical(true)` call.
 3. **Hardened private extraction & SHA-256 verification:** Bundled binaries under `META-INF/native/nukkit/<os>-<arch>/` are extracted into a user-private `0700` directory (`~/.cache/nukkit-native`, never shared world-writable `/tmp` filenames), rejecting symlinks (`NOFOLLOW_LINKS`) and verifying the full 32-byte `SHA-256` digest of any cached file before `SymbolLookup.libraryLookup`.
-4. **ABI v14 & CPU capability handshake:** On startup, Java verifies `nukkit_native_abi_version() == 14`, reads the exported feature bitmask (`nukkit_native_features()`: `FEAT_ZLIB`, `FEAT_CHUNK`, `FEAT_CRYPTO`, `FEAT_SIM`, `FEAT_WORLDGEN`, `FEAT_NETWORK`, `FEAT_NBT`, `FEAT_VOXEL`), and probes hardware SIMD/crypto ISA extensions (`nukkit_native_cpu_caps()`: `AVX2`, `AVX-512`, `AES-NI`, `SHA-NI`, `BMI2`, `NEON`, `ARM-AES`, `ARM-SHA2`). `NukkitNativeFfm.CallSegments.bytesBase` caches base heap `MemorySegment`s across 60 thread-local slots and passes explicit integer byte offsets into Rust (`_at` entrypoints), eliminating `HeapMemorySegmentImpl.asSlice` heap allocations (`0.0 B/op`) on non-zero buffer offsets.
+4. **ABI v15 & CPU capability handshake:** On startup, Java verifies `nukkit_native_abi_version() == 15`, reads the exported feature bitmask (`nukkit_native_features()`: `FEAT_ZLIB`, `FEAT_CHUNK`, `FEAT_CRYPTO`, `FEAT_SIM`, `FEAT_WORLDGEN`, `FEAT_NETWORK`, `FEAT_NBT`, `FEAT_VOXEL`), and probes hardware SIMD/crypto ISA extensions (`nukkit_native_cpu_caps()`: `AVX2`, `AVX-512`, `AES-NI`, `SHA-NI`, `BMI2`, `NEON`, `ARM-AES`, `ARM-SHA2`). `NukkitNativeFfm.CallSegments.bytesBase` caches base heap `MemorySegment`s across 63 thread-local slots and passes explicit integer byte offsets into Rust (`_at` entrypoints), eliminating `HeapMemorySegmentImpl.asSlice` heap allocations (`0.0 B/op`) on non-zero buffer offsets.
 5. **Deterministic off-heap lifecycle:** Long-lived native handles (per-session AES/SHA cipher states and per-world `NativeWorldMirror` instances) are freed deterministically on `disconnect()` / `Level.close()` and backed by a `java.lang.ref.Cleaner` safety net so off-heap memory never leaks.
 
 ---
 
-## 2. Accelerated Subsystems (`ABI v14`)
+## 2. Accelerated Subsystems (`ABI v15`)
 
 ### Module 1 — Zlib, SIMD `NBTIO` GZIP/ZLIB & Pure-Rust Snappy Compression, Zero-Copy `NetherNet` `64 KiB` Direct `ByteBuf` & Zero-TLS Stored Blocks (`native/nukkit-native/src/zlib.rs`)
 - **Wired into:** `ZlibThreadLocal` (`deflate`, `deflateRaw`, `inflate`, `inflateRaw`), `NBTIO` (`writeZLIBCompressed*`, `writeGZIPCompressed*`, `writeNetworkGZIPCompressed*`, `compressGzip`, `decompressGzip`, `readCompressed(byte[])`, `readNetworkCompressed(byte[])`), `SnappyCompression` (`compress`, `compressPrefixed`, `decompress`), `NetherNetPlayerSession.sendPackets`, and `RakNetPlayerSession.sendPackets`.
@@ -43,9 +43,12 @@ Traditional JNI adds ~30–80 ns per call and forces either `GetPrimitiveArrayCr
   - `chunk_pack_biome_columns_2d` & `chunk_write_paletted_section`: fast 2D-to-3D biome storage packing (`PalettedBlockStorage.fromBiomeColumns`) and identity palette serialization (`PalettedBlockStorage.writeTo`).
   - `chunk_scan_heightmap_section`, `chunk_populate_skylight`, `chunk_seed_blocklight`, `chunk_populate_blocklight`: top-down column bitmask heightmap scanning and nibble-packed skylight/blocklight seeding & BFS propagation for `LevelDBChunk`.
 
-### Module 3 — Fused RakNet Session Encryption & Packet Checksum (`native/nukkit-native/src/crypto.rs`)
-- **Wired into:** `RakNetPlayerSession` (`setEncryption`, `channelRead0`, `sendPacket`, `sendPackets`).
-- **Implementation:** Fuses Bedrock's `AES-256-CTR` / `AES-256-CFB8` stream cipher with the 8-byte `SHA-256(le64(counter) || payload || key)` trailer into a single native call — and for `ZLIB`, `ZLIB_RAW`, `SNAPPY` (`0x01`), and `NONE` (`0xFF`) outbound batches fuses **`0xFE` framing + Zlib/Snappy/NONE compression + AES encryption + SHA-256 MAC** into one zero-copy pass directly into a pooled direct Netty `ByteBuf` (along with single-call `cipher_decrypt_verify_decompress` for `0x00` Zlib, `0x01` Snappy, and `0xFF` NONE).
+### Module 3 — Fused RakNet Session Encryption (+ VarUInt Batch Frame Scan), NIST P-384 (`ES384` / `ECDH-SHA256`) Login Crypto & Hardware `SHA-NI` / AVX2 Skin Validation (`native/nukkit-native/src/crypto.rs`)
+- **Wired into:** `RakNetPlayerSession` (`setEncryption`, `channelRead0`, `sendPacket`, `sendPackets`), `EncryptionUtils` (`verifyClientData`, `validateChain`, `getSecretKey`, `createHandshakeJwt`), and `Skin` (`isFullyTransparent`, `getContentFingerprint`).
+- **Implementation:**
+  - **Fused RakNet Wire Crypto + Decompress + Batch Frame Scan (`nukkit_cipher_compress_encrypt`, `nukkit_cipher_decrypt_verify_decompress_scan`):** Fuses Bedrock's `AES-256-CTR` / `AES-256-CFB8` stream cipher with the 8-byte `SHA-256(le64(counter) || payload || key)` trailer, `ZLIB`/`ZLIB_RAW`/`SNAPPY` (`0x01`)/`NONE` (`0xFF`) compression & decompression, and (for inbound encrypted batches up to `2,048 B` wire / `16 KiB` L1D scratch) post-login VarUInt batch frame & 10-bit packet header scanning (`Network.decodePrescannedBatchDirect`) into a single zero-slice FFM crossing — eliminating intermediate `packetBuffer` / `prefixedPayload` / `decompressed` `byte[]` copies and the second FFM scan call.
+  - **Pure-Rust NIST P-384 (`secp384r1`) `ES384` Verify/Sign & Fused `ECDH + SHA-256` (`nukkit_crypto_es384_verify`, `nukkit_crypto_es384_sign`, `nukkit_crypto_p384_ecdh_sha256`):** Uses constant-time 64-bit Montgomery arithmetic (`p384` with `x86_64` `AVX2 + BMI2 + ADX` runtime dispatch, fat LTO, RFC 6979 deterministic signing, high-S normalization, and `zeroize` secret wiping). `EncryptionUtils` verifies JWS signatures directly inside reusable thread-local scratch **before** decoding Base64URL payloads from `ByteBuffer.wrap(msgBuf, ...)` without `String.substring` copies — accelerating `200 KiB` HD-skin `verifyClientData` by **1.40× – 1.41×** while cutting heap allocations by **`-89.04%` (`2.15 MiB -> 235.7 KiB`, `9.12×` less GC)** and full 3-cert login handshakes by **1.29×** (**`-57.6%` GC**).
+  - **AVX2/SWAR RGBA Transparency & Hardware `SHA-NI` Skin Fingerprinting (`nukkit_rgba_is_fully_transparent`, `nukkit_crypto_skin_fingerprint_sha256`):** 64-byte unrolled AVX2 `_mm256_testz_si256` + 32-byte SWAR alpha scan accelerates `Skin.isFullyTransparent()` by **7.85×** (`12.99 -> 1.655 µs` on `256×256` HD skins, `0.0 B`), while single-call length-prefixed `SHA-256` cuts `Skin.getContentFingerprint()` allocations by **`-81.9%`** (`1,148 -> 208 B`).
 - **Auto-gating:** Automatically enabled under `-Dnukkit.native=true` **only** when the CPU reports hardware `AES-NI + SHA-NI` (x86_64); on CPUs without hardware SHA-NI it stays off unless explicitly overridden with `-Dnukkit.native.crypto=true`. Custom/mock `Cipher` instances with non-standard IVs transparently stay on Java `Cipher`.
 
 ### Module 4 — Off-Heap `NativeWorldMirror`, Collision Clipping, Sweep-and-Prune, Slabs Raycast, Amanatides-Woo 3D DDA & Freshness-Validated A* (`native/nukkit-native/src/sim.rs`)
@@ -114,7 +117,7 @@ java --enable-native-access=ALL-UNNAMED -Dnukkit.native=true -jar Nukkit-MOT.jar
 ```
 On startup, the server logs the detected ABI, hardware ISA capabilities, and active modules:
 ```text
-[INFO] NukkitNative (Rust FFM) loaded: ABI=14 caps=[AVX2,AVX-512,AES-NI,SHA-NI,BMI2] active=[zlib,chunk,crypto,sim,astar,terrain,explosion,inbound,nbt,voxel]
+[INFO] NukkitNative (Rust FFM) loaded: ABI=15 caps=[AVX2,AVX-512,AES-NI,SHA-NI,BMI2] active=[zlib,chunk,crypto,sim,astar,terrain,explosion,inbound,nbt,voxel]
 ```
 
 ### JVM Flags & Per-Module Kill-Switches
@@ -139,17 +142,18 @@ On startup, the server logs the detected ABI, hardware ISA capabilities, and act
 
 ---
 
-## 4. Measured Performance Benchmarks (`ABI v14`)
+## 4. Measured Performance Benchmarks (`ABI v15`)
 
 All benchmarks below were measured using **4-pass alternating ABBA runs** (`Java -> Native -> Native -> Java`) on bare-metal **AMD Ryzen 9 9950X (Linux x86_64)** running **GraalVM CE 25.6.5.1** (and cross-checked on **OpenJDK 25 C2**), with `0-ULP` and wire-byte parity assertions verified alongside every kernel:
 
-| Subsystem / Workload | Pure Java | Rust FFM (`ABI v14`) | Speedup | Main-Thread GC Alloc Delta |
+| Subsystem / Workload | Pure Java | Rust FFM (`ABI v15`) | Speedup | Main-Thread GC Alloc Delta |
 | :--- | :---: | :---: | :---: | :---: |
 | **`NativeWorldMirror` 64-cluster check after unmirrored chunk unload (`3,072` mirrored chunks)** | `5.523 µs` | **`0.042 µs`** (`0.041 µs` best) | **132.15× – 134.7×** (`-99.24%` CPU) | `0.0 B` (+ **`-98.3%`** sync GC: `2,344 -> 40 B/chunk`) |
 | **Explosion section blast-resistance unpack (`4,096` cells, `V1..V16`)** | `172.12 µs` | **`2.37 µs`** (`2.22 µs` best) | **72.51× – 74.35×** (`-98.6%` CPU) | **`-99.96%`** (`200,704 -> 72.5 B`) |
 | **Mega-warehouse hopper (`54`-slot double chest -> `5`-slot hopper tick)** | `9.62 µs` | **`0.371 µs`** (`0.206 µs` best) | **25.97× – 42.83×** (`-96.1%` CPU) | **`-100%`** (`11,226 -> 0.0 B`) |
 | **LevelDB `StateBlockStorage.writeToStorage` (`12`-state `V4` section, `512` words)** | `2.526 µs` | **`0.167 µs`** (`0.163 µs` best) | **15.09× – 15.50×** (`-93.4%` CPU) | `0.0 B` |
 | **3D 6-Neighbor Anti-Xray section write (`16×16×16`, opt-in `antixray3d`)** | `124.02 µs` | **`14.98 µs`** (`13.20 µs` best) | **8.28× – 9.39×** (`-87.9%` CPU) | **`-99.95%`** (`2,489 -> 0.1 B`) |
+| **HD `Skin.isFullyTransparent()` (`256×256` RGBA, `262 KiB`, AVX2 `_mm256_testz_si256`)** | `12.990 µs` | **`1.655 µs`** (`1.645 µs` best) | **7.85×** (`-87.3%` CPU) | `0.0 B` |
 | **Spatial Sweep-and-Prune broadphase (`256` dense entities)** | `40.72 µs` | **`5.76 µs`** (`5.69 µs` best) | **7.07×** (`-85.9%` CPU) | `0.0 B` |
 | **LevelDB `Data3dSerializer.serialize` (`24` 3D biome sections + `0xFF` dedup)** | `8.690 µs` | **`1.697 µs`** (`1.671 µs` best) | **5.12× – 5.20×** (`-80.5%` CPU) | **`-79.3%`** (`713.1 -> 147.8 B`) |
 | **`XXHash64` (`ClientBlobCache` `1 KiB` subchunk blob)** | `0.523 µs` | **`0.102 µs`** (`0.101 µs` best) | **5.10× – 5.18×** (`-80.4%` CPU) | `0.0 B` |
@@ -171,6 +175,9 @@ All benchmarks below were measured using **4-pass alternating ABBA runs** (`Java
 | **Inbound `Network.processBatch` (`16× PlayerAuthInputPacket`, `v2192+` / `1.26.60+`)** | `4.538 µs` | **`2.949 µs`** (`2.848 µs` best) | **1.54× – 1.59×** (`-35.0%` CPU) | Zero frame `byte[]` slice copies |
 | **`NBTIO.decompressGzip` (`32 KiB` GZIP + RFC 1952 `ISIZE`/`FHCRC` + PCLMULQDQ CRC-32)** | `37.257 µs` | **`24.167 µs`** (`23.957 µs` best) | **1.54× – 1.56×** (`-35.1%` CPU) | Exact output allocation, `0` `fbaos` growth |
 | **Cold 24-section `V4` terrain column (`chunk_write_network_section_at`, zero-slice FFM)** | `119.28 µs` | **`85.81 µs`** (`85.30 µs` best) | **1.39× – 1.40×** (`-28.1%` CPU) | `0` `MemorySegment.asSlice` allocs |
+| **NIST P-384 `EncryptionUtils.verifyClientData` (`200 KiB` HD skin `ES384` JWT)** | `1,555.06 µs` | **`1,110.57 µs`** (`1,062.11 µs` best) | **1.40× – 1.41×** (`-28.6%` CPU) | **`-89.04%`** (`2.15 MiB -> 235.7 KiB`, `9.12×` less GC) |
+| **NIST P-384 3-cert `validateChain` + `ECDH-SHA256` `getSecretKey` + `createHandshakeJwt`** | `3,881.48 µs` | **`2,997.91 µs`** (`2,996.56 µs` best) | **1.29×** (`-22.8%` CPU) | **`-57.6%`** (`559.2 -> 236.9 KiB`, `0` `SunEC BigInteger`) |
+| **`Skin.getContentFingerprint()` (`64×64` standard / `256×256` HD skin, `SHA-NI`)** | `6.566 µs` | **`6.352 µs`** | **1.03×** | **`-81.9%`** (`1,148 -> 208 B`, `0` `ByteBuffer` allocs) |
 | **`NBTIO.compressGzip` / `writeGZIPCompressed` (`~72 KiB` HD-skin `128×128` player `.dat`)** | `145.60 µs` | **`105.34 µs`** (`104.31 µs` best) | **1.38× – 1.40×** (`-27.7%` CPU) | In-thread SIMD `libdeflate` (no `PGZIP` tasks) |
 | **Liquid optimal flow solver (`11×11` depth-4 ledge & sheet)** | `0.380 µs` | **`0.269 µs`** (`0.260 µs` best) | **1.41× – 1.44×** (`-29.2%` CPU) | Zero `Long2ByteOpenHashMap` allocs |
 | **`NetherNet` `16 KiB` zero-TLS stored block (`NO_COMPRESSION` lvl 0)** | `1.967 µs/batch` | **`1.379 µs/batch`** | **1.43×** (`-29.9%` CPU) | Zero `Deflater` / heap copy |
@@ -189,7 +196,7 @@ All benchmarks below were measured using **4-pass alternating ABBA runs** (`Java
 
 ## 5. Verification & Testing
 
-1. **Rust crate unit tests (40 tests across `zlib`, `chunk`, `crypto`, `sim`, `worldgen`, `network`, `nbt`, `voxel`):**
+1. **Rust crate unit tests (43 tests across `zlib`, `chunk`, `crypto`, `sim`, `worldgen`, `network`, `nbt`, `voxel`):**
    ```bash
    cd native/nukkit-native && cargo test --release --locked
    ```

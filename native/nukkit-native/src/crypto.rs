@@ -4,6 +4,8 @@
 
 use aes::Aes256;
 use cipher::{BlockEncrypt, KeyInit, KeyIvInit, StreamCipher};
+use p384::ecdsa::signature::{Signer, Verifier};
+use p384::ecdsa::{Signature as P384Signature, SigningKey as P384SigningKey, VerifyingKey as P384VerifyingKey};
 use sha2::{Digest, Sha256};
 
 pub const ERR_INVALID_ARG: i32 = -1;
@@ -574,6 +576,603 @@ pub unsafe extern "C" fn nukkit_cipher_decrypt_verify_decompress(
     }
 }
 
+/// Zero-slice single-call fused inbound AES-256-CTR/CFB8 in-place decryption + 8-byte SHA-256
+/// trailer verification + prefix/deflate/snappy decompression + post-login VarUInt batch frame
+/// scanner (`out_quads4x[4*i .. 4*i + 4] = [frameStartAbs, bodyStartAbs, frameEndAbs, packetId]`).
+///
+/// `out_status3[0]` = `DEC_STATUS_*` (`0` decompressed, `1` bad checksum, `2` fallback in-place),
+/// `out_status3[1]` = resolved compression format (`0` ZLIB_RAW, `1` ZLIB, `3` SNAPPY, `0xFF` NONE),
+/// `out_status3[2]` = scanned packet count (`1..=max_packets` when `max_packets > 0` and all frames
+/// are valid post-login VarUInt packets; `<= 0` when scanning is skipped or falls back to Java).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_cipher_decrypt_verify_decompress_scan(
+    handle: *mut BedrockCipherSession,
+    buf_base_ptr: *mut u8,
+    buf_off: i32,
+    total_len: i32,
+    counter: i64,
+    prefixed: i32,
+    default_fmt: i32,
+    dst_base_ptr: *mut u8,
+    dst_off: i32,
+    dst_cap: i32,
+    max_packets: i32,
+    out_quads4x_ptr: *mut i32,
+    out_status3_ptr: *mut i32,
+) -> i32 {
+    if handle.is_null()
+        || buf_base_ptr.is_null()
+        || out_status3_ptr.is_null()
+        || buf_off < 0
+        || total_len < 8
+        || dst_off < 0
+        || dst_cap < 0
+        || max_packets < 0
+        || (dst_cap > 0 && dst_base_ptr.is_null())
+        || (max_packets > 0 && out_quads4x_ptr.is_null())
+    {
+        return ERR_INVALID_ARG;
+    }
+
+    let b_off = buf_off as usize;
+    let len = total_len as usize;
+    let d_off = dst_off as usize;
+    let cap = dst_cap as usize;
+    let Some(dst_total_cap) = d_off.checked_add(cap) else {
+        return ERR_INVALID_ARG;
+    };
+    if dst_total_cap > (i32::MAX as usize) {
+        return ERR_INVALID_ARG;
+    }
+
+    let Some(buf_start) = (buf_base_ptr as usize).checked_add(b_off) else {
+        return ERR_INVALID_ARG;
+    };
+    let Some(buf_end) = buf_start.checked_add(len) else {
+        return ERR_INVALID_ARG;
+    };
+    let status_start = out_status3_ptr as usize;
+    let Some(status_end) = status_start.checked_add(12) else {
+        return ERR_INVALID_ARG;
+    };
+    if buf_start < status_end && status_start < buf_end {
+        return ERR_INVALID_ARG;
+    }
+
+    let mut dst_range: Option<(usize, usize)> = None;
+    if cap > 0 {
+        let Some(ds) = (dst_base_ptr as usize).checked_add(d_off) else {
+            return ERR_INVALID_ARG;
+        };
+        let Some(de) = ds.checked_add(cap) else {
+            return ERR_INVALID_ARG;
+        };
+        if (buf_start < de && ds < buf_end) || (ds < status_end && status_start < de) {
+            return ERR_INVALID_ARG;
+        }
+        dst_range = Some((ds, de));
+    }
+
+    let mut quads_ints = 0usize;
+    if max_packets > 0 {
+        let Some(qi) = (max_packets as usize).checked_mul(4) else {
+            return ERR_INVALID_ARG;
+        };
+        let Some(qbytes) = qi.checked_mul(4) else {
+            return ERR_INVALID_ARG;
+        };
+        let qs = out_quads4x_ptr as usize;
+        let Some(qe) = qs.checked_add(qbytes) else {
+            return ERR_INVALID_ARG;
+        };
+        if (buf_start < qe && qs < buf_end) || (qs < status_end && status_start < qe) {
+            return ERR_INVALID_ARG;
+        }
+        if let Some((ds, de)) = dst_range
+            && ds < qe
+            && qs < de
+        {
+            return ERR_INVALID_ARG;
+        }
+        quads_ints = qi;
+    }
+
+    let session = unsafe { &mut *handle };
+    if session.encrypt {
+        return ERR_WRONG_DIRECTION;
+    }
+
+    let buf_ptr = unsafe { buf_base_ptr.add(b_off) };
+    let dst_ptr = if cap > 0 {
+        unsafe { dst_base_ptr.add(d_off) }
+    } else {
+        std::ptr::null_mut()
+    };
+
+    let mut status2 = [-1i32; 2];
+    let dec_len = unsafe {
+        nukkit_cipher_decrypt_verify_decompress(
+            handle,
+            buf_ptr,
+            total_len,
+            counter,
+            prefixed,
+            default_fmt,
+            dst_ptr,
+            dst_cap,
+            status2.as_mut_ptr(),
+        )
+    };
+    if dec_len < 0 {
+        return dec_len;
+    }
+
+    let out_status3 = unsafe { std::slice::from_raw_parts_mut(out_status3_ptr, 3) };
+    out_status3[0] = status2[0];
+    out_status3[1] = status2[1];
+    out_status3[2] = 0;
+
+    if status2[0] == DEC_STATUS_DECOMPRESSED && max_packets > 0 && dec_len > 0 && cap > 0 {
+        let dec_usize = dec_len as usize;
+        let dst_full = unsafe { std::slice::from_raw_parts(dst_base_ptr, d_off + dec_usize) };
+        let out_quads = unsafe { std::slice::from_raw_parts_mut(out_quads4x_ptr, quads_ints) };
+        out_status3[2] = crate::network::scan_varuint_batch_slice(
+            dst_full,
+            d_off,
+            dec_usize,
+            max_packets as usize,
+            out_quads,
+        );
+    }
+
+    dec_len
+}
+
+/// Zero-allocation NIST P-384 (`secp384r1`) + `SHA-384` JWS `ES384` signature verifier.
+///
+/// - `msg`: ASCII JWS signing input (`headerB64.payloadB64`), arbitrary length `>= 0`.
+/// - `sig`: 96-byte IEEE P1363 `(R_48_BE || S_48_BE)` signature (`sig_len == 96`).
+/// - `pub_sec1`: 97-byte SEC1 uncompressed public point `(0x04 || X_48_BE || Y_48_BE)` (`pub_len == 97`).
+///
+/// Returns `1` on valid signature, `0` on invalid signature, or `ERR_INVALID_ARG (-1)` if pointers,
+/// lengths, or the SEC1 public key point are malformed (allowing callers to fall back cleanly).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_crypto_es384_verify(
+    msg_base_ptr: *const u8,
+    msg_off: i32,
+    msg_len: i32,
+    sig_base_ptr: *const u8,
+    sig_off: i32,
+    sig_len: i32,
+    pub_base_ptr: *const u8,
+    pub_off: i32,
+    pub_len: i32,
+) -> i32 {
+    if sig_base_ptr.is_null()
+        || pub_base_ptr.is_null()
+        || msg_off < 0
+        || msg_len < 0
+        || (msg_len > 0 && msg_base_ptr.is_null())
+        || sig_off < 0
+        || sig_len != 96
+        || pub_off < 0
+        || pub_len != 97
+    {
+        return ERR_INVALID_ARG;
+    }
+    let Some(msg_end) = (msg_off as usize).checked_add(msg_len as usize) else {
+        return ERR_INVALID_ARG;
+    };
+    let Some(sig_end) = (sig_off as usize).checked_add(96) else {
+        return ERR_INVALID_ARG;
+    };
+    let Some(pub_end) = (pub_off as usize).checked_add(97) else {
+        return ERR_INVALID_ARG;
+    };
+
+    let msg_bytes: &[u8] = if msg_len == 0 {
+        &[]
+    } else {
+        let all = unsafe { std::slice::from_raw_parts(msg_base_ptr, msg_end) };
+        &all[msg_off as usize..msg_end]
+    };
+    let sig_all = unsafe { std::slice::from_raw_parts(sig_base_ptr, sig_end) };
+    let pub_all = unsafe { std::slice::from_raw_parts(pub_base_ptr, pub_end) };
+    let sig_bytes = &sig_all[sig_off as usize..sig_end];
+    let pub_bytes = &pub_all[pub_off as usize..pub_end];
+
+    let Ok(vk) = P384VerifyingKey::from_sec1_bytes(pub_bytes) else {
+        return ERR_INVALID_ARG;
+    };
+    let Ok(raw_sig) = P384Signature::from_slice(sig_bytes) else {
+        return 0;
+    };
+    // Accept both standard low-S and high-S (`n - s`) NIST FIPS 186-4 / SunEC / Xbox Live signatures.
+    let sig = raw_sig.normalize_s().unwrap_or(raw_sig);
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("bmi2")
+            && std::arch::is_x86_feature_detected!("adx")
+        {
+            return if unsafe { es384_verify_x86_bmi2_adx(&vk, msg_bytes, &sig) } {
+                1
+            } else {
+                0
+            };
+        }
+    }
+    if vk.verify(msg_bytes, &sig).is_ok() { 1 } else { 0 }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,bmi2,adx")]
+unsafe fn es384_verify_x86_bmi2_adx(
+    vk: &P384VerifyingKey,
+    msg_bytes: &[u8],
+    sig: &P384Signature,
+) -> bool {
+    vk.verify(msg_bytes, sig).is_ok()
+}
+
+/// Deterministic RFC 6979 NIST P-384 (`secp384r1`) + `SHA-384` JWS `ES384` signer.
+///
+/// Writes 96-byte IEEE P1363 `(R_48_BE || S_48_BE)` signature to `out_sig96_ptr` and returns `0`
+/// (or `ERR_INVALID_ARG = -1` on invalid arguments/scalar).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_crypto_es384_sign(
+    msg_base_ptr: *const u8,
+    msg_off: i32,
+    msg_len: i32,
+    priv48_ptr: *const u8,
+    priv_len: i32,
+    out_sig96_ptr: *mut u8,
+) -> i32 {
+    if priv48_ptr.is_null()
+        || out_sig96_ptr.is_null()
+        || msg_off < 0
+        || msg_len < 0
+        || (msg_len > 0 && msg_base_ptr.is_null())
+        || priv_len != 48
+    {
+        return ERR_INVALID_ARG;
+    }
+    let Some(msg_end) = (msg_off as usize).checked_add(msg_len as usize) else {
+        return ERR_INVALID_ARG;
+    };
+    let out_start = out_sig96_ptr as usize;
+    let Some(out_end) = out_start.checked_add(96) else {
+        return ERR_INVALID_ARG;
+    };
+    let priv_start = priv48_ptr as usize;
+    let Some(priv_end) = priv_start.checked_add(48) else {
+        return ERR_INVALID_ARG;
+    };
+    if priv_start < out_end && out_start < priv_end {
+        return ERR_INVALID_ARG;
+    }
+    if msg_len > 0 {
+        let Some(ms) = (msg_base_ptr as usize).checked_add(msg_off as usize) else {
+            return ERR_INVALID_ARG;
+        };
+        let Some(me) = ms.checked_add(msg_len as usize) else {
+            return ERR_INVALID_ARG;
+        };
+        if ms < out_end && out_start < me {
+            return ERR_INVALID_ARG;
+        }
+    }
+
+    let msg_bytes: &[u8] = if msg_len == 0 {
+        &[]
+    } else {
+        let all = unsafe { std::slice::from_raw_parts(msg_base_ptr, msg_end) };
+        &all[msg_off as usize..msg_end]
+    };
+    let priv_bytes = unsafe { std::slice::from_raw_parts(priv48_ptr, 48) };
+    let Ok(sk) = P384SigningKey::from_slice(priv_bytes) else {
+        return ERR_INVALID_ARG;
+    };
+    let sig: P384Signature = {
+        #[cfg(target_arch = "x86_64")]
+        {
+            if std::arch::is_x86_feature_detected!("avx2")
+                && std::arch::is_x86_feature_detected!("bmi2")
+                && std::arch::is_x86_feature_detected!("adx")
+            {
+                unsafe { es384_sign_x86_bmi2_adx(&sk, msg_bytes) }
+            } else {
+                sk.sign(msg_bytes)
+            }
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            sk.sign(msg_bytes)
+        }
+    };
+    let sig_bytes = sig.to_bytes();
+    let out_sig = unsafe { std::slice::from_raw_parts_mut(out_sig96_ptr, 96) };
+    out_sig.copy_from_slice(sig_bytes.as_slice());
+    0
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,bmi2,adx")]
+unsafe fn es384_sign_x86_bmi2_adx(sk: &P384SigningKey, msg_bytes: &[u8]) -> P384Signature {
+    sk.sign(msg_bytes)
+}
+
+/// Fused NIST P-384 (`secp384r1`) ECDH shared-secret agreement + `SHA-256(token || shared_secret_48)`
+/// Bedrock session AES-256 key derivation in a single zero-allocation FFM call.
+///
+/// Writes 32-byte AES key into `out_key32_ptr` and returns `0`, or `ERR_INVALID_ARG (-1)` on invalid
+/// scalar/public point.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_crypto_p384_ecdh_sha256(
+    priv48_ptr: *const u8,
+    priv_len: i32,
+    pub_base_ptr: *const u8,
+    pub_off: i32,
+    pub_len: i32,
+    token_base_ptr: *const u8,
+    token_off: i32,
+    token_len: i32,
+    out_key32_ptr: *mut u8,
+) -> i32 {
+    if priv48_ptr.is_null()
+        || pub_base_ptr.is_null()
+        || out_key32_ptr.is_null()
+        || priv_len != 48
+        || pub_off < 0
+        || pub_len != 97
+        || token_off < 0
+        || token_len < 0
+        || (token_len > 0 && token_base_ptr.is_null())
+    {
+        return ERR_INVALID_ARG;
+    }
+    let Some(pub_end) = (pub_off as usize).checked_add(97) else {
+        return ERR_INVALID_ARG;
+    };
+    let Some(tok_end) = (token_off as usize).checked_add(token_len as usize) else {
+        return ERR_INVALID_ARG;
+    };
+    let out_start = out_key32_ptr as usize;
+    let Some(out_end) = out_start.checked_add(32) else {
+        return ERR_INVALID_ARG;
+    };
+    let priv_start = priv48_ptr as usize;
+    let Some(priv_end) = priv_start.checked_add(48) else {
+        return ERR_INVALID_ARG;
+    };
+    if priv_start < out_end && out_start < priv_end {
+        return ERR_INVALID_ARG;
+    }
+
+    let priv_bytes = unsafe { std::slice::from_raw_parts(priv48_ptr, 48) };
+    let pub_all = unsafe { std::slice::from_raw_parts(pub_base_ptr, pub_end) };
+    let pub_bytes = &pub_all[pub_off as usize..pub_end];
+    let tok_bytes: &[u8] = if token_len == 0 {
+        &[]
+    } else {
+        let all = unsafe { std::slice::from_raw_parts(token_base_ptr, tok_end) };
+        &all[token_off as usize..tok_end]
+    };
+
+    let Ok(sk) = p384::SecretKey::from_slice(priv_bytes) else {
+        return ERR_INVALID_ARG;
+    };
+    let Ok(pk) = p384::PublicKey::from_sec1_bytes(pub_bytes) else {
+        return ERR_INVALID_ARG;
+    };
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("bmi2")
+            && std::arch::is_x86_feature_detected!("adx")
+        {
+            unsafe {
+                p384_ecdh_sha256_x86_bmi2_adx(&sk, &pk, tok_bytes, out_key32_ptr);
+            }
+            return 0;
+        }
+    }
+
+    let shared = p384::ecdh::diffie_hellman(sk.to_nonzero_scalar(), pk.as_affine());
+    let mut hasher = Sha256::new();
+    hasher.update(tok_bytes);
+    hasher.update(shared.raw_secret_bytes().as_slice());
+    let digest = hasher.finalize();
+
+    let out_key = unsafe { std::slice::from_raw_parts_mut(out_key32_ptr, 32) };
+    out_key.copy_from_slice(digest.as_slice());
+    0
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,bmi2,adx")]
+unsafe fn p384_ecdh_sha256_x86_bmi2_adx(
+    sk: &p384::SecretKey,
+    pk: &p384::PublicKey,
+    tok_bytes: &[u8],
+    out_key32_ptr: *mut u8,
+) {
+    let shared = p384::ecdh::diffie_hellman(sk.to_nonzero_scalar(), pk.as_affine());
+    let mut hasher = Sha256::new();
+    hasher.update(tok_bytes);
+    hasher.update(shared.raw_secret_bytes().as_slice());
+    let digest = hasher.finalize();
+    let out_key = unsafe { std::slice::from_raw_parts_mut(out_key32_ptr, 32) };
+    out_key.copy_from_slice(digest.as_slice());
+}
+
+#[inline]
+fn update_be_len_prefixed(hasher: &mut Sha256, data: &[u8]) {
+    hasher.update((data.len() as i32).to_be_bytes());
+    hasher.update(data);
+}
+
+#[inline]
+fn update_be_image_prefixed(hasher: &mut Sha256, width: i32, height: i32, data: &[u8]) {
+    hasher.update(8i32.to_be_bytes());
+    hasher.update(width.to_be_bytes());
+    hasher.update(height.to_be_bytes());
+    hasher.update((data.len() as i32).to_be_bytes());
+    hasher.update(data);
+}
+
+/// Hardware-accelerated (`SHA-NI` / ARMv8 `SHA2`) `Skin.getContentFingerprint()` SHA-256 digest
+/// over the 6 length-prefixed render fields (`skinId`, `geometryData`, `skinResourcePatch`,
+/// `capeId`, `skinData[w,h,bytes]`, `capeData[w,h,bytes]`) with zero intermediate heap allocations.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_crypto_skin_fingerprint_sha256(
+    skin_id_ptr: *const u8,
+    skin_id_len: i32,
+    geom_ptr: *const u8,
+    geom_len: i32,
+    patch_ptr: *const u8,
+    patch_len: i32,
+    cape_id_ptr: *const u8,
+    cape_id_len: i32,
+    skin_w: i32,
+    skin_h: i32,
+    skin_ptr: *const u8,
+    skin_len: i32,
+    cape_w: i32,
+    cape_h: i32,
+    cape_ptr: *const u8,
+    cape_len: i32,
+    out_hash32_ptr: *mut u8,
+) -> i32 {
+    if out_hash32_ptr.is_null()
+        || skin_id_len < 0
+        || geom_len < 0
+        || patch_len < 0
+        || cape_id_len < 0
+        || skin_len < 0
+        || cape_len < 0
+        || (skin_id_len > 0 && skin_id_ptr.is_null())
+        || (geom_len > 0 && geom_ptr.is_null())
+        || (patch_len > 0 && patch_ptr.is_null())
+        || (cape_id_len > 0 && cape_id_ptr.is_null())
+        || (skin_len > 0 && skin_ptr.is_null())
+        || (cape_len > 0 && cape_ptr.is_null())
+    {
+        return ERR_INVALID_ARG;
+    }
+
+    let slice_or_empty = |ptr: *const u8, len: i32| -> &[u8] {
+        if len == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(ptr, len as usize) }
+        }
+    };
+
+    let mut hasher = Sha256::new();
+    update_be_len_prefixed(&mut hasher, slice_or_empty(skin_id_ptr, skin_id_len));
+    update_be_len_prefixed(&mut hasher, slice_or_empty(geom_ptr, geom_len));
+    update_be_len_prefixed(&mut hasher, slice_or_empty(patch_ptr, patch_len));
+    update_be_len_prefixed(&mut hasher, slice_or_empty(cape_id_ptr, cape_id_len));
+    update_be_image_prefixed(&mut hasher, skin_w, skin_h, slice_or_empty(skin_ptr, skin_len));
+    update_be_image_prefixed(&mut hasher, cape_w, cape_h, slice_or_empty(cape_ptr, cape_len));
+
+    let digest = hasher.finalize();
+    let out = unsafe { std::slice::from_raw_parts_mut(out_hash32_ptr, 32) };
+    out.copy_from_slice(digest.as_slice());
+    0
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn rgba_is_fully_transparent_avx2(rgba: &[u8]) -> bool {
+    use std::arch::x86_64::{_mm256_loadu_si256, _mm256_or_si256, _mm256_set1_epi32, _mm256_testz_si256, __m256i};
+    let mask = _mm256_set1_epi32(0xFF00_0000u32 as i32);
+    let len = rgba.len();
+    let ptr = rgba.as_ptr();
+    let mut i = 0usize;
+    while i + 64 <= len {
+        let v0 = unsafe { _mm256_loadu_si256(ptr.add(i) as *const __m256i) };
+        let v1 = unsafe { _mm256_loadu_si256(ptr.add(i + 32) as *const __m256i) };
+        let combined = _mm256_or_si256(v0, v1);
+        if _mm256_testz_si256(combined, mask) == 0 {
+            return false;
+        }
+        i += 64;
+    }
+    while i + 32 <= len {
+        let v = unsafe { _mm256_loadu_si256(ptr.add(i) as *const __m256i) };
+        if _mm256_testz_si256(v, mask) == 0 {
+            return false;
+        }
+        i += 32;
+    }
+    while i + 4 <= len {
+        if unsafe { *ptr.add(i + 3) } != 0 {
+            return false;
+        }
+        i += 4;
+    }
+    true
+}
+
+fn rgba_is_fully_transparent_swar(rgba: &[u8]) -> bool {
+    const ALPHA_MASK_64: u64 = 0xFF00_0000_FF00_0000u64;
+    let len = rgba.len();
+    let ptr = rgba.as_ptr();
+    let mut i = 0usize;
+    while i + 32 <= len {
+        let w0 = unsafe { std::ptr::read_unaligned(ptr.add(i) as *const u64) }.to_le();
+        let w1 = unsafe { std::ptr::read_unaligned(ptr.add(i + 8) as *const u64) }.to_le();
+        let w2 = unsafe { std::ptr::read_unaligned(ptr.add(i + 16) as *const u64) }.to_le();
+        let w3 = unsafe { std::ptr::read_unaligned(ptr.add(i + 24) as *const u64) }.to_le();
+        if ((w0 | w1 | w2 | w3) & ALPHA_MASK_64) != 0 {
+            return false;
+        }
+        i += 32;
+    }
+    while i + 4 <= len {
+        if unsafe { *ptr.add(i + 3) } != 0 {
+            return false;
+        }
+        i += 4;
+    }
+    true
+}
+
+/// SIMD-accelerated RGBA alpha transparency check matching `Skin.isFullyTransparent()`.
+///
+/// Returns `1` if `rgba_len >= 4`, `rgba_len % 4 == 0`, and every pixel's alpha byte (`rgba[4*k + 3]`)
+/// is `0x00`; returns `0` if empty, non-multiple of 4, or any pixel has non-zero alpha; returns
+/// `ERR_INVALID_ARG (-1)` on null pointer or negative offset/length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_rgba_is_fully_transparent(
+    rgba_base_ptr: *const u8,
+    rgba_off: i32,
+    rgba_len: i32,
+) -> i32 {
+    if rgba_off < 0 || rgba_len < 0 || (rgba_len > 0 && rgba_base_ptr.is_null()) {
+        return ERR_INVALID_ARG;
+    }
+    if rgba_len < 4 || (rgba_len & 3) != 0 {
+        return 0;
+    }
+    let Some(end) = (rgba_off as usize).checked_add(rgba_len as usize) else {
+        return ERR_INVALID_ARG;
+    };
+    let all = unsafe { std::slice::from_raw_parts(rgba_base_ptr, end) };
+    let rgba = &all[rgba_off as usize..end];
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            return if unsafe { rgba_is_fully_transparent_avx2(rgba) } { 1 } else { 0 };
+        }
+    }
+    if rgba_is_fully_transparent_swar(rgba) { 1 } else { 0 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1044,5 +1643,303 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn wave18_fused_decrypt_verify_decompress_scan_extracts_varuint_frames() {
+        let key = [0x91u8; 32];
+        let enc = unsafe { nukkit_cipher_create(key.as_ptr(), 32, 1, 1) };
+        let dec = unsafe { nukkit_cipher_create(key.as_ptr(), 32, 1, 0) };
+        assert!(!enc.is_null() && !dec.is_null());
+
+        // Build a 2-packet Bedrock batch:
+        // Frame 0: len=6, header=0x90 0x01 (PlayerAuthInput = 0x90), body=[1,2,3,4]
+        // Frame 1: len=4, header=0x2C (Animate = 0x2C), body=[9,8,7]
+        let batch = [
+            0x06u8, 0x90, 0x01, 1, 2, 3, 4,
+            0x04u8, 0x2C, 9, 8, 7,
+        ];
+        let mut wire = vec![0u8; 512];
+        let wlen = unsafe {
+            nukkit_cipher_compress_encrypt(
+                enc,
+                std::ptr::null(),
+                0,
+                batch.as_ptr(),
+                batch.len() as i32,
+                wire.as_mut_ptr(),
+                wire.len() as i32,
+                7,
+                0,
+                0x00,
+                0,
+            )
+        };
+        assert!(wlen > 10);
+        wire.truncate(wlen as usize);
+
+        // Place encrypted wire at non-zero buf_off=5 and output at non-zero dst_off=7 to verify zero-slice base+off!
+        let mut padded_wire = vec![0xEEu8; 5 + (wire.len() - 1)];
+        padded_wire[5..].copy_from_slice(&wire[1..]);
+
+        let mut dst = vec![0u8; 256];
+        let mut quads = [0i32; 16];
+        let mut status3 = [-1i32; 3];
+        let dlen = unsafe {
+            nukkit_cipher_decrypt_verify_decompress_scan(
+                dec,
+                padded_wire.as_mut_ptr(),
+                5,
+                (wire.len() - 1) as i32,
+                0,
+                1,
+                0,
+                dst.as_mut_ptr(),
+                7,
+                200,
+                4,
+                quads.as_mut_ptr(),
+                status3.as_mut_ptr(),
+            )
+        };
+        assert_eq!(dlen as usize, batch.len());
+        assert_eq!(status3, [DEC_STATUS_DECOMPRESSED, 0, 2]);
+        assert_eq!(&dst[7..7 + batch.len()], &batch);
+        // Absolute offsets relative to dst base (dst_off = 7):
+        // Frame 0: frameStart = 7 + 1 = 8, bodyStart = 7 + 3 = 10, frameEnd = 7 + 7 = 14, pid = 0x90
+        assert_eq!(&quads[0..4], &[8, 10, 14, 0x90]);
+        // Frame 1: frameStart = 7 + 8 = 15, bodyStart = 7 + 9 = 16, frameEnd = 7 + 12 = 19, pid = 0x2C
+        assert_eq!(&quads[4..8], &[15, 16, 19, 0x2C]);
+
+        unsafe {
+            nukkit_cipher_destroy(enc);
+            nukkit_cipher_destroy(dec);
+        }
+    }
+
+    #[test]
+    fn wave18_p384_es384_sign_verify_high_s_and_ecdh_sha256_roundtrip() {
+        use p384::elliptic_curve::ops::Reduce;
+        use p384::elliptic_curve::sec1::ToEncodedPoint;
+
+        let sk_a_bytes = [0x13u8; 48];
+        let sk_b_bytes = [0x27u8; 48];
+        let sk_a = p384::SecretKey::from_slice(&sk_a_bytes).unwrap();
+        let sk_b = p384::SecretKey::from_slice(&sk_b_bytes).unwrap();
+        let pk_a_sec1 = sk_a.public_key().to_encoded_point(false);
+        let pk_b_sec1 = sk_b.public_key().to_encoded_point(false);
+        assert_eq!(pk_a_sec1.as_bytes().len(), 97);
+        assert_eq!(pk_b_sec1.as_bytes().len(), 97);
+
+        // 1. ES384 sign + verify (including non-zero offsets and high-S signature!)
+        let msg = b"xxxx_eyJhbGciOiJFUzM4NCJ9.eyJ4dWlkIjoiMTIzNDU2Nzg5MCJ9_zzzz";
+        let mut sig96 = [0u8; 96];
+        assert_eq!(
+            unsafe {
+                nukkit_crypto_es384_sign(
+                    msg.as_ptr(),
+                    5,
+                    (msg.len() - 10) as i32,
+                    sk_a_bytes.as_ptr(),
+                    48,
+                    sig96.as_mut_ptr(),
+                )
+            },
+            0
+        );
+        assert_eq!(
+            unsafe {
+                nukkit_crypto_es384_verify(
+                    msg.as_ptr(),
+                    5,
+                    (msg.len() - 10) as i32,
+                    sig96.as_ptr(),
+                    0,
+                    96,
+                    pk_a_sec1.as_bytes().as_ptr(),
+                    0,
+                    97,
+                )
+            },
+            1
+        );
+
+        // Construct negated S (`n - s`) to guarantee testing high-S (`s > n/2`) acceptance!
+        let parsed_sig = P384Signature::from_slice(&sig96).unwrap();
+        let (r_sc, s_sc) = parsed_sig.split_scalars();
+        let neg_s: p384::Scalar = -(*s_sc.as_ref());
+        let _ = p384::Scalar::reduce_bytes(&[0u8; 48].into());
+        let mut high_or_neg_sig = [0u8; 96];
+        high_or_neg_sig[..48].copy_from_slice(&r_sc.to_bytes());
+        high_or_neg_sig[48..].copy_from_slice(&neg_s.to_bytes());
+        assert_ne!(high_or_neg_sig, sig96);
+        assert_eq!(
+            unsafe {
+                nukkit_crypto_es384_verify(
+                    msg.as_ptr(),
+                    5,
+                    (msg.len() - 10) as i32,
+                    high_or_neg_sig.as_ptr(),
+                    0,
+                    96,
+                    pk_a_sec1.as_bytes().as_ptr(),
+                    0,
+                    97,
+                )
+            },
+            1
+        );
+
+        // Tampered message & wrong public key must return 0; malformed SEC1 point must return -1.
+        assert_eq!(
+            unsafe {
+                nukkit_crypto_es384_verify(
+                    msg.as_ptr(),
+                    5,
+                    (msg.len() - 10) as i32,
+                    sig96.as_ptr(),
+                    0,
+                    96,
+                    pk_b_sec1.as_bytes().as_ptr(),
+                    0,
+                    97,
+                )
+            },
+            0
+        );
+        let mut bad_pub = [0u8; 97];
+        bad_pub[0] = 0x04;
+        assert_eq!(
+            unsafe {
+                nukkit_crypto_es384_verify(
+                    msg.as_ptr(),
+                    5,
+                    (msg.len() - 10) as i32,
+                    sig96.as_ptr(),
+                    0,
+                    96,
+                    bad_pub.as_ptr(),
+                    0,
+                    97,
+                )
+            },
+            ERR_INVALID_ARG
+        );
+
+        // 2. Symmetric ECDH + SHA-256 session key agreement (A -> B == B -> A)
+        let token = [0xAAu8; 20];
+        let mut key_ab = [0u8; 32];
+        let mut key_ba = [0u8; 32];
+        assert_eq!(
+            unsafe {
+                nukkit_crypto_p384_ecdh_sha256(
+                    sk_a_bytes.as_ptr(),
+                    48,
+                    pk_b_sec1.as_bytes().as_ptr(),
+                    0,
+                    97,
+                    token.as_ptr(),
+                    4,
+                    16,
+                    key_ab.as_mut_ptr(),
+                )
+            },
+            0
+        );
+        assert_eq!(
+            unsafe {
+                nukkit_crypto_p384_ecdh_sha256(
+                    sk_b_bytes.as_ptr(),
+                    48,
+                    pk_a_sec1.as_bytes().as_ptr(),
+                    0,
+                    97,
+                    token.as_ptr(),
+                    4,
+                    16,
+                    key_ba.as_mut_ptr(),
+                )
+            },
+            0
+        );
+        assert_eq!(key_ab, key_ba);
+        assert_ne!(key_ab, [0u8; 32]);
+    }
+
+    #[test]
+    fn wave18_skin_fingerprint_sha256_and_rgba_transparency() {
+        let mut out_hash = [0u8; 32];
+        let skin_id = b"Standard_Custom";
+        let geom = b"{\"format_version\":\"1.12.0\"}";
+        let patch = b"{\"geometry\":{\"default\":\"geometry.humanoid.custom\"}}";
+        let skin_rgba = vec![0u8; 64 * 64 * 4];
+        assert_eq!(
+            unsafe {
+                nukkit_crypto_skin_fingerprint_sha256(
+                    skin_id.as_ptr(),
+                    skin_id.len() as i32,
+                    geom.as_ptr(),
+                    geom.len() as i32,
+                    patch.as_ptr(),
+                    patch.len() as i32,
+                    std::ptr::null(),
+                    0,
+                    64,
+                    64,
+                    skin_rgba.as_ptr(),
+                    skin_rgba.len() as i32,
+                    0,
+                    0,
+                    std::ptr::null(),
+                    0,
+                    out_hash.as_mut_ptr(),
+                )
+            },
+            0
+        );
+        // Reference manual SHA-256 matching Java Skin.getContentFingerprint()
+        let mut ref_h = Sha256::new();
+        for s in [&skin_id[..], &geom[..], &patch[..], &[][..]] {
+            ref_h.update((s.len() as i32).to_be_bytes());
+            ref_h.update(s);
+        }
+        for (w, h, d) in [(64i32, 64i32, &skin_rgba[..]), (0i32, 0i32, &[][..])] {
+            ref_h.update(8i32.to_be_bytes());
+            ref_h.update(w.to_be_bytes());
+            ref_h.update(h.to_be_bytes());
+            ref_h.update((d.len() as i32).to_be_bytes());
+            ref_h.update(d);
+        }
+        assert_eq!(&out_hash[..], ref_h.finalize().as_slice());
+
+        // RGBA transparency checks: non-zero RGB with 0 alpha is still transparent!
+        let mut rgba = vec![0u8; 256 * 256 * 4 + 12];
+        for px in rgba[12..].chunks_exact_mut(4) {
+            px[0] = 0xFF;
+            px[1] = 0x80;
+            px[2] = 0x40;
+            px[3] = 0x00;
+        }
+        assert_eq!(
+            unsafe { nukkit_rgba_is_fully_transparent(rgba.as_ptr(), 12, (256 * 256 * 4) as i32) },
+            1
+        );
+        // Flip the very last pixel's alpha to 1 -> must return 0!
+        let last_alpha = rgba.len() - 1;
+        rgba[last_alpha] = 1;
+        assert_eq!(
+            unsafe { nukkit_rgba_is_fully_transparent(rgba.as_ptr(), 12, (256 * 256 * 4) as i32) },
+            0
+        );
+        // Flip first pixel's alpha to 255 -> must return 0!
+        rgba[last_alpha] = 0;
+        rgba[12 + 3] = 255;
+        assert_eq!(
+            unsafe { nukkit_rgba_is_fully_transparent(rgba.as_ptr(), 12, (256 * 256 * 4) as i32) },
+            0
+        );
+        // Malformed lengths (< 4 or % 4 != 0) must return 0
+        assert_eq!(unsafe { nukkit_rgba_is_fully_transparent(rgba.as_ptr(), 0, 0) }, 0);
+        assert_eq!(unsafe { nukkit_rgba_is_fully_transparent(rgba.as_ptr(), 0, 6) }, 0);
     }
 }
