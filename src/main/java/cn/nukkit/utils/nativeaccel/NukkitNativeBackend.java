@@ -7,7 +7,7 @@ package cn.nukkit.utils.nativeaccel;
  */
 public abstract class NukkitNativeBackend {
 
-    public static final int EXPECTED_ABI_VERSION = 15;
+    public static final int EXPECTED_ABI_VERSION = 16;
 
     public static final long FEAT_ZLIB = 1L << 0;
     public static final long FEAT_CRYPTO = 1L << 1;
@@ -21,6 +21,14 @@ public abstract class NukkitNativeBackend {
     public static final int NBT_FMT_LE = 0;
     public static final int NBT_FMT_BE = 1;
     public static final int NBT_FMT_NETWORK = 2;
+    public static final int NBT_FMT_NETWORK_BE = 3;
+
+    public static final int FOV_MODE_ZERO_SQRT_CONE = 0;
+    public static final int FOV_MODE_EUCLIDEAN_COS = 1;
+
+    public static final int NBT_TAPE_FLAG_NAME_ASCII = 1 << 0;
+    public static final int NBT_TAPE_FLAG_STR_ASCII = 1 << 1;
+    public static final int NBT_TAPE_FLAG_COMPOUND_DUP_KEYS = 1 << 2;
 
     public static final byte XRAY_PAL_OPAQUE = 1 << 0;
     public static final byte XRAY_PAL_ORE = 1 << 1;
@@ -650,4 +658,36 @@ public abstract class NukkitNativeBackend {
             byte[] outHash32);
 
     public abstract int rgbaIsFullyTransparent(byte[] rgba, int off, int len);
+
+    // ---------- ABI v16: Runtime 3D Block-Light BFS, Player View Orderer, NBT Tape Parser & Palette-Mask Cuboid ----------
+
+    public abstract long chunkUpdateBlockLightLocal(
+            int secSpan, int boxMinY, int worldMinY, int worldMaxY,
+            int[] secMeta7x,
+            int[] allWords, int allWordsLen,
+            byte[] allPal, int allPalLen,
+            int airFilter,
+            int[] packedRoots, int rootsCount,
+            byte[] blIo, int blIoLen);
+
+    public abstract int chunkOrderPlayerView(
+            int centerX, int centerZ, int radius, int nearRing,
+            int fovMode, double dirX, double dirZ, double fovParam,
+            int[] offsets, int offsetsLen,
+            long[] usedKeys, int usedCount,
+            long[] usedSentBits, int usedSentWords,
+            long[] outLoad, int outLoadCap,
+            long[] outUnload, int outUnloadCap,
+            int[] outCounts2);
+
+    public abstract int nbtParseTape(
+            byte[] src, int srcOff, int srcLen, int fmt,
+            boolean allowMultiRoot, int maxDepth,
+            long[] outTape, int outTapeCapLongs,
+            int[] outMeta2);
+
+    public abstract int chunkCheckPaletteMaskBox(
+            int[] srcWords, int srcWordsLen, int srcBits, boolean isPow2,
+            long allowedMask64,
+            int x0, int y0, int z0, int x1, int y1, int z1);
 }

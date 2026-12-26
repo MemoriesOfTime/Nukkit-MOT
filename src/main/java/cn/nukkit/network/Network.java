@@ -602,6 +602,9 @@ public class Network {
                             if (pk.getClass() == PlayerAuthInputPacket.class) {
                                 fastApplied = ((PlayerAuthInputPacket) pk)
                                         .applyNativeBatchDecodedSlot(slot, proto, authSc);
+                                if (fastApplied) {
+                                    pk.markNativeDecodedFrameBytes(frameEnd - frameStart);
+                                }
                             }
                         }
                     }

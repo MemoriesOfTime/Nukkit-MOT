@@ -4664,6 +4664,893 @@ pub unsafe extern "C" fn nukkit_chunk_write_biomes_3d_batch_at(
     }
 }
 
+// ---------- ABI v16: Runtime 3D Block-Light Removal/Spread BFS, Player View Orderer & Palette-Mask Cuboid ----------
+
+const MAX_RUNTIME_LIGHT_SEC_SPAN: usize = 7; // 9 * 7 = 63 sections (fits in non-negative i64 bitmask)
+const MAX_RUNTIME_LIGHT_CELLS: usize = MAX_LIGHT_SECTIONS * SECTION_SIZE; // 258,048
+
+struct RuntimeBlockLightScratch {
+    filters: Vec<u8>,
+    rem_visited: Vec<u64>,
+    spread_visited: Vec<u64>,
+    rem_queue: Vec<u32>,
+    spread_queue: Vec<u32>,
+}
+
+impl RuntimeBlockLightScratch {
+    const fn new() -> Self {
+        Self {
+            filters: Vec::new(),
+            rem_visited: Vec::new(),
+            spread_visited: Vec::new(),
+            rem_queue: Vec::new(),
+            spread_queue: Vec::new(),
+        }
+    }
+
+    fn prepare(&mut self, slot_count: usize) -> bool {
+        let cells = slot_count * SECTION_SIZE;
+        if self.filters.len() < cells {
+            if self.filters.try_reserve(cells - self.filters.len()).is_err() {
+                return false;
+            }
+            self.filters.resize(cells, 1);
+        }
+        let qwords = cells >> 6;
+        if self.rem_visited.len() < qwords {
+            if self.rem_visited.try_reserve(qwords - self.rem_visited.len()).is_err() {
+                return false;
+            }
+            self.rem_visited.resize(qwords, 0);
+        }
+        if self.spread_visited.len() < qwords {
+            if self.spread_visited.try_reserve(qwords - self.spread_visited.len()).is_err() {
+                return false;
+            }
+            self.spread_visited.resize(qwords, 0);
+        }
+        if self.rem_queue.len() < MAX_RUNTIME_LIGHT_CELLS {
+            if self
+                .rem_queue
+                .try_reserve_exact(MAX_RUNTIME_LIGHT_CELLS - self.rem_queue.len())
+                .is_err()
+            {
+                return false;
+            }
+            self.rem_queue.resize(MAX_RUNTIME_LIGHT_CELLS, 0);
+        }
+        if self.spread_queue.len() < MAX_RUNTIME_LIGHT_CELLS {
+            if self
+                .spread_queue
+                .try_reserve_exact(MAX_RUNTIME_LIGHT_CELLS - self.spread_queue.len())
+                .is_err()
+            {
+                return false;
+            }
+            self.spread_queue.resize(MAX_RUNTIME_LIGHT_CELLS, 0);
+        }
+        true
+    }
+}
+
+thread_local! {
+    static RT_BL_SCRATCH: std::cell::RefCell<RuntimeBlockLightScratch> =
+        const { std::cell::RefCell::new(RuntimeBlockLightScratch::new()) };
+}
+
+#[inline(always)]
+fn ensure_runtime_bl_slot_ready(slot: usize, bl_ready_mask: &mut u64, bl_io: &mut [u8]) {
+    let bit = 1u64 << slot;
+    if (*bl_ready_mask & bit) == 0 {
+        bl_io[(slot << 11)..((slot + 1) << 11)].fill(0);
+        *bl_ready_mask |= bit;
+    }
+}
+
+#[inline(always)]
+fn ensure_visited_slot_ready(slot: usize, vis_ready_mask: &mut u64, vis: &mut [u64]) {
+    let bit = 1u64 << slot;
+    if (*vis_ready_mask & bit) == 0 {
+        vis[(slot << 6)..((slot + 1) << 6)].fill(0);
+        *vis_ready_mask |= bit;
+    }
+}
+
+#[inline]
+fn ensure_runtime_filters_slot_ready(
+    slot: usize,
+    unpacked_mask: &mut u64,
+    meta: &[i32],
+    all_words: &[u32],
+    all_pal: &[u8],
+    air_filter_u8: u8,
+    filters_out: &mut [u8],
+) -> Result<(), i32> {
+    let bit = 1u64 << slot;
+    if (*unpacked_mask & bit) != 0 {
+        return Ok(());
+    }
+    let base = slot * 7;
+    let flags = meta[base];
+    let dst = &mut filters_out[(slot << 12)..((slot + 1) << 12)];
+    if (flags & SEC_FLAG_EMPTY) != 0 {
+        dst.fill(air_filter_u8);
+        *unpacked_mask |= bit;
+        return Ok(());
+    }
+    let words_off = meta[base + 1];
+    let words_len = meta[base + 2];
+    let src_bits = meta[base + 3];
+    let singleton_idx = meta[base + 4];
+    let pal_off = meta[base + 5];
+    let pal_len = meta[base + 6];
+    if pal_off < 0 || pal_len <= 0 {
+        return Err(-1);
+    }
+    let p_start = pal_off as usize;
+    let p_end = p_start.checked_add(pal_len as usize).ok_or(-1)?;
+    if p_end > all_pal.len() {
+        return Err(-1);
+    }
+    let pal = &all_pal[p_start..p_end];
+    let plen = pal.len();
+
+    if src_bits == 0 {
+        if singleton_idx < 0 || (singleton_idx as usize) >= plen {
+            return Err(-3);
+        }
+        dst.fill(pal[singleton_idx as usize] & 0x0F);
+        *unpacked_mask |= bit;
+        return Ok(());
+    }
+
+    let Some((bits_u, epw, needed_words)) = valid_section_width(src_bits) else {
+        return Err(-1);
+    };
+    if words_off < 0 || words_len < (needed_words as i32) {
+        return Err(-1);
+    }
+    let w_start = words_off as usize;
+    let w_end = w_start.checked_add(needed_words).ok_or(-1)?;
+    if w_end > all_words.len() {
+        return Err(-1);
+    }
+    let sw = &all_words[w_start..w_end];
+    let mask = ((1u64 << bits_u) - 1) as u32;
+    let full_pal = bits_u < 32 && plen >= (1usize << bits_u);
+    let zero_f = pal[0] & 0x0F;
+
+    let mut cell = 0usize;
+    for &raw_w in sw {
+        let limit = SECTION_SIZE.min(cell + epw);
+        if raw_w == 0 {
+            dst[cell..limit].fill(zero_f);
+            cell = limit;
+            continue;
+        }
+        let mut word = raw_w;
+        while cell < limit {
+            let local = (word & mask) as usize;
+            word >>= bits_u;
+            if !full_pal && local >= plen {
+                return Err(-3);
+            }
+            dst[cell] = pal[local] & 0x0F;
+            cell += 1;
+        }
+    }
+    *unpacked_mask |= bit;
+    Ok(())
+}
+
+/// Dynamic runtime 3D block-light darkness-removal & repropagation BFS across a `3×3 × sec_span`
+/// (`48 × (sec_span * 16) × 48`) loaded `LevelDBChunk` window for `Level.updateBlockLight`.
+///
+/// Exact Nukkit `Level.updateBlockLight` two-phase semantics:
+/// 1. Roots (`packed = gx | (gz << 6) | (gy << 12) | (new_level << 24)`): reads `old_level`,
+///    skips unchanged roots, writes `new_level`, and seeds either `rem_queue` (`new < old`)
+///    or `spread_queue` (`new > old`).
+/// 2. Removal BFS (`(-X, +X, -Y, +Y, -Z, +Z)`): neighbors with `0 < cur < current_light` are
+///    cleared to `0` (and enqueued if `cur > 1` & first time in `rem_visited`); surviving
+///    neighbors with `cur >= current_light` are enqueued into `spread_queue` (if first time in
+///    `spread_visited`).
+/// 3. Propagation BFS: `light_level = node_light - light_filter[source]`; if `light_level >= 1`,
+///    neighbors with `cur < light_level - 1` receive `light_level` and mark `spread_visited`
+///    (enqueued if `light_level > 1`).
+///
+/// Operates exclusively on staged `bl_io` scratch memory: if any wave ever reaches outside the
+/// `48 × (sec_span * 16) × 48` window (while within `[world_min_y..=world_max_y]`), returns `-2`
+/// before Java commits anything so `Level.updateBlockLight` runs its global fallback identically.
+///
+/// Returns `modified_slot_mask >= 0` on success, or negative code (`-1`, `-2`, `-3`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_chunk_update_block_light_local(
+    sec_span: i32,
+    box_min_y: i32,
+    world_min_y: i32,
+    world_max_y: i32,
+    sec_meta_ptr: *const i32,
+    all_words_ptr: *const u32,
+    all_words_len: i32,
+    all_pal_ptr: *const u8,
+    all_pal_len: i32,
+    air_filter: i32,
+    roots_ptr: *const i32,
+    roots_count: i32,
+    bl_io_ptr: *mut u8,
+    bl_io_len: i32,
+) -> i64 {
+    if sec_span <= 0
+        || (sec_span as usize) > MAX_RUNTIME_LIGHT_SEC_SPAN
+        || world_min_y > world_max_y
+        || sec_meta_ptr.is_null()
+        || bl_io_ptr.is_null()
+        || roots_count < 0
+        || (roots_count > 0 && roots_ptr.is_null())
+        || all_words_len < 0
+        || all_pal_len < 0
+        || (all_words_len > 0 && all_words_ptr.is_null())
+        || (all_pal_len > 0 && all_pal_ptr.is_null())
+    {
+        return -1;
+    }
+    if roots_count == 0 {
+        return 0;
+    }
+    let span = sec_span as usize;
+    let slot_count = 9 * span;
+    let y_span = (span * 16) as i32;
+    let needed_bl = slot_count * 2048;
+    if bl_io_len < (needed_bl as i32) {
+        return -1;
+    }
+
+    let meta = unsafe { std::slice::from_raw_parts(sec_meta_ptr, slot_count * 7) };
+    let all_words = if all_words_len == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(all_words_ptr, all_words_len as usize) }
+    };
+    let all_pal = if all_pal_len == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(all_pal_ptr, all_pal_len as usize) }
+    };
+    let roots = unsafe { std::slice::from_raw_parts(roots_ptr, roots_count as usize) };
+    let bl_io = unsafe { std::slice::from_raw_parts_mut(bl_io_ptr, needed_bl) };
+    let air_f = air_filter.clamp(0, 15) as u8;
+
+    let run = |scratch: &mut RuntimeBlockLightScratch, bl_io: &mut [u8]| -> i64 {
+        if !scratch.prepare(slot_count) {
+            return -2;
+        }
+        let RuntimeBlockLightScratch {
+            filters,
+            rem_visited,
+            spread_visited,
+            rem_queue,
+            spread_queue,
+        } = scratch;
+
+        let mut bl_ready_mask = 0u64;
+        let mut unpacked_mask = 0u64;
+        let mut modified_mask = 0u64;
+        let mut rem_vis_ready = 0u64;
+        let mut sp_vis_ready = 0u64;
+        for s in 0..slot_count {
+            if (meta[s * 7] & SEC_FLAG_HAS_EXISTING_BL) != 0 {
+                bl_ready_mask |= 1u64 << s;
+            }
+        }
+
+        let mut rem_head = 0usize;
+        let mut rem_tail = 0usize;
+        let mut sp_head = 0usize;
+        let mut sp_tail = 0usize;
+
+        // Seed roots
+        for &packed in roots {
+            let gx = (packed & 0x3F) as i32;
+            let gz = ((packed >> 6) & 0x3F) as i32;
+            let gy = ((packed >> 12) & 0xFFF) as i32;
+            let new_level = ((packed >> 24) & 0x0F) as u8;
+            if gx < 0 || gx >= 48 || gz < 0 || gz >= 48 || gy < 0 || gy >= y_span {
+                return -1;
+            }
+            let world_y = box_min_y.saturating_add(gy);
+            if world_y < world_min_y || world_y > world_max_y {
+                continue;
+            }
+            let gx_u = gx as usize;
+            let gz_u = gz as usize;
+            let gy_u = gy as usize;
+            let slot = (((gz_u >> 4) * 3 + (gx_u >> 4)) * span) + (gy_u >> 4);
+            ensure_runtime_bl_slot_ready(slot, &mut bl_ready_mask, bl_io);
+            let lx = gx_u & 15;
+            let ly = gy_u & 15;
+            let lz = gz_u & 15;
+            let old_level = read_bl_nibble(bl_io, slot, lx, ly, lz);
+            if old_level == new_level {
+                continue;
+            }
+            write_bl_nibble(bl_io, slot, lx, ly, lz, new_level);
+            modified_mask |= 1u64 << slot;
+            let node = (slot << 12) | (ly << 8) | (lz << 4) | lx;
+            let coord19 = (gx_u as u32) | ((gz_u as u32) << 6) | ((gy_u as u32) << 12);
+            if new_level < old_level {
+                ensure_visited_slot_ready(slot, &mut rem_vis_ready, rem_visited);
+                let qw = node >> 6;
+                let qb = 1u64 << (node & 63);
+                if (rem_visited[qw] & qb) == 0 {
+                    rem_visited[qw] |= qb;
+                    rem_queue[rem_tail] = coord19 | ((old_level as u32) << 24);
+                    rem_tail += 1;
+                }
+            } else {
+                ensure_visited_slot_ready(slot, &mut sp_vis_ready, spread_visited);
+                let qw = node >> 6;
+                let qb = 1u64 << (node & 63);
+                if (spread_visited[qw] & qb) == 0 {
+                    spread_visited[qw] |= qb;
+                    spread_queue[sp_tail] = coord19;
+                    sp_tail += 1;
+                }
+            }
+        }
+
+        if rem_tail == 0 && sp_tail == 0 {
+            return modified_mask as i64;
+        }
+
+        const DIRS: [(i32, i32, i32); 6] = [
+            (-1, 0, 0),
+            (1, 0, 0),
+            (0, -1, 0),
+            (0, 1, 0),
+            (0, 0, -1),
+            (0, 0, 1),
+        ];
+
+        // Phase 1: Darkness-removal BFS
+        while rem_head < rem_tail {
+            let entry = rem_queue[rem_head];
+            rem_head += 1;
+            let gx = (entry & 0x3F) as i32;
+            let gz = ((entry >> 6) & 0x3F) as i32;
+            let gy = ((entry >> 12) & 0xFFF) as i32;
+            let current_light = ((entry >> 24) & 0x0F) as u8;
+
+            for &(dx, dy, dz) in &DIRS {
+                let ny = gy + dy;
+                let world_ny = box_min_y.saturating_add(ny);
+                if world_ny < world_min_y || world_ny > world_max_y {
+                    continue;
+                }
+                let nx = gx + dx;
+                let nz = gz + dz;
+                if nx < 0 || nx >= 48 || nz < 0 || nz >= 48 || ny < 0 || ny >= y_span {
+                    return -2;
+                }
+                let nx_u = nx as usize;
+                let nz_u = nz as usize;
+                let ny_u = ny as usize;
+                let n_slot = (((nz_u >> 4) * 3 + (nx_u >> 4)) * span) + (ny_u >> 4);
+                let nlx = nx_u & 15;
+                let nly = ny_u & 15;
+                let nlz = nz_u & 15;
+                let cur = if (bl_ready_mask & (1u64 << n_slot)) == 0 {
+                    0
+                } else {
+                    read_bl_nibble(bl_io, n_slot, nlx, nly, nlz)
+                };
+                if cur != 0 && cur < current_light {
+                    write_bl_nibble(bl_io, n_slot, nlx, nly, nlz, 0);
+                    modified_mask |= 1u64 << n_slot;
+                    if cur > 1 {
+                        ensure_visited_slot_ready(n_slot, &mut rem_vis_ready, rem_visited);
+                        let n_node = (n_slot << 12) | (nly << 8) | (nlz << 4) | nlx;
+                        let qw = n_node >> 6;
+                        let qb = 1u64 << (n_node & 63);
+                        if (rem_visited[qw] & qb) == 0 {
+                            rem_visited[qw] |= qb;
+                            let n_coord =
+                                (nx_u as u32) | ((nz_u as u32) << 6) | ((ny_u as u32) << 12);
+                            rem_queue[rem_tail] = n_coord | ((cur as u32) << 24);
+                            rem_tail += 1;
+                        }
+                    }
+                } else if cur >= current_light {
+                    ensure_visited_slot_ready(n_slot, &mut sp_vis_ready, spread_visited);
+                    let n_node = (n_slot << 12) | (nly << 8) | (nlz << 4) | nlx;
+                    let qw = n_node >> 6;
+                    let qb = 1u64 << (n_node & 63);
+                    if (spread_visited[qw] & qb) == 0 {
+                        spread_visited[qw] |= qb;
+                        let n_coord =
+                            (nx_u as u32) | ((nz_u as u32) << 6) | ((ny_u as u32) << 12);
+                        spread_queue[sp_tail] = n_coord;
+                        sp_tail += 1;
+                    }
+                }
+            }
+        }
+
+        // Phase 2: Repropagation BFS
+        while sp_head < sp_tail {
+            let entry = spread_queue[sp_head];
+            sp_head += 1;
+            let gx = (entry & 0x3F) as i32;
+            let gz = ((entry >> 6) & 0x3F) as i32;
+            let gy = ((entry >> 12) & 0xFFF) as i32;
+            let world_y = box_min_y.saturating_add(gy);
+            if world_y < world_min_y || world_y > world_max_y {
+                continue;
+            }
+            let gx_u = gx as usize;
+            let gz_u = gz as usize;
+            let gy_u = gy as usize;
+            let slot = (((gz_u >> 4) * 3 + (gx_u >> 4)) * span) + (gy_u >> 4);
+            let lx = gx_u & 15;
+            let ly = gy_u & 15;
+            let lz = gz_u & 15;
+            let node_light = if (bl_ready_mask & (1u64 << slot)) == 0 {
+                0
+            } else {
+                read_bl_nibble(bl_io, slot, lx, ly, lz) as i32
+            };
+            if node_light <= 0 {
+                continue;
+            }
+            if let Err(code) = ensure_runtime_filters_slot_ready(
+                slot,
+                &mut unpacked_mask,
+                meta,
+                all_words,
+                all_pal,
+                air_f,
+                filters,
+            ) {
+                return code as i64;
+            }
+            let filter_idx = (slot << 12) | (lx << 8) | (lz << 4) | ly;
+            let light_filter = filters[filter_idx] as i32;
+            let light_level = node_light - light_filter;
+            if light_level < 1 {
+                continue;
+            }
+
+            for &(dx, dy, dz) in &DIRS {
+                let ny = gy + dy;
+                let world_ny = box_min_y.saturating_add(ny);
+                if world_ny < world_min_y || world_ny > world_max_y {
+                    continue;
+                }
+                let nx = gx + dx;
+                let nz = gz + dz;
+                if nx < 0 || nx >= 48 || nz < 0 || nz >= 48 || ny < 0 || ny >= y_span {
+                    return -2;
+                }
+                let nx_u = nx as usize;
+                let nz_u = nz as usize;
+                let ny_u = ny as usize;
+                let n_slot = (((nz_u >> 4) * 3 + (nx_u >> 4)) * span) + (ny_u >> 4);
+                let nlx = nx_u & 15;
+                let nly = ny_u & 15;
+                let nlz = nz_u & 15;
+                let cur = if (bl_ready_mask & (1u64 << n_slot)) == 0 {
+                    0
+                } else {
+                    read_bl_nibble(bl_io, n_slot, nlx, nly, nlz) as i32
+                };
+                if cur < light_level - 1 {
+                    ensure_runtime_bl_slot_ready(n_slot, &mut bl_ready_mask, bl_io);
+                    write_bl_nibble(bl_io, n_slot, nlx, nly, nlz, light_level as u8);
+                    modified_mask |= 1u64 << n_slot;
+                    ensure_visited_slot_ready(n_slot, &mut sp_vis_ready, spread_visited);
+                    let n_node = (n_slot << 12) | (nly << 8) | (nlz << 4) | nlx;
+                    let qw = n_node >> 6;
+                    let qb = 1u64 << (n_node & 63);
+                    if (spread_visited[qw] & qb) == 0 {
+                        spread_visited[qw] |= qb;
+                        if light_level > 1 {
+                            let n_coord =
+                                (nx_u as u32) | ((nz_u as u32) << 6) | ((ny_u as u32) << 12);
+                            spread_queue[sp_tail] = n_coord;
+                            sp_tail += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        modified_mask as i64
+    };
+
+    RT_BL_SCRATCH.with(|cell| {
+        if let Ok(mut borrow) = cell.try_borrow_mut() {
+            run(&mut borrow, bl_io)
+        } else {
+            let mut fallback = RuntimeBlockLightScratch::new();
+            run(&mut fallback, bl_io)
+        }
+    })
+}
+
+pub const FOV_MODE_ZERO_SQRT_CONE: i32 = 0;
+pub const FOV_MODE_EUCLIDEAN_COS: i32 = 1;
+const MAX_PLAYER_VIEW_RADIUS: i32 = 32;
+const MAX_PLAYER_VIEW_STRIDE: usize = ((MAX_PLAYER_VIEW_RADIUS as usize + 1) * 2) + 1; // 67
+const MAX_PLAYER_VIEW_CELLS: usize = MAX_PLAYER_VIEW_STRIDE * MAX_PLAYER_VIEW_STRIDE; // 4,489
+const MAX_PLAYER_VIEW_WORDS: usize = (MAX_PLAYER_VIEW_CELLS + 63) >> 6; // 71
+
+/// Zero-hash `[u64; 71]` stack-bitset player chunk view planner & unload-diff calculator
+/// for `Player.orderChunks()` (`0 <= radius <= 32`).
+///
+/// Replaces `LongOpenHashSet` / `Long2ObjectOpenHashMap` construction, ~500 hash insertions,
+/// ~500 `usedChunks.get` hash probes, and ~500 `lastChunk.remove` shift-deletions per call
+/// with three linear cache-resident passes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_chunk_order_player_view(
+    center_x: i32,
+    center_z: i32,
+    radius: i32,
+    near_ring: i32,
+    fov_mode: i32,
+    dir_x: f64,
+    dir_z: f64,
+    fov_param: f64,
+    offsets_ptr: *const i32,
+    offsets_len: i32,
+    used_keys_ptr: *const i64,
+    used_count: i32,
+    used_sent_bits_ptr: *const u64,
+    used_sent_words: i32,
+    out_load_ptr: *mut i64,
+    out_load_cap: i32,
+    out_unload_ptr: *mut i64,
+    out_unload_cap: i32,
+    out_counts2_ptr: *mut i32,
+) -> i32 {
+    if radius < 0
+        || radius > MAX_PLAYER_VIEW_RADIUS
+        || !matches!(fov_mode, FOV_MODE_ZERO_SQRT_CONE | FOV_MODE_EUCLIDEAN_COS)
+        || offsets_len < 0
+        || (offsets_len as usize) > MAX_PLAYER_VIEW_CELLS
+        || (offsets_len > 0 && offsets_ptr.is_null())
+        || used_count < 0
+        || out_counts2_ptr.is_null()
+        || out_load_cap < offsets_len
+        || (offsets_len > 0 && out_load_ptr.is_null())
+        || out_unload_cap < used_count
+        || (used_count > 0 && out_unload_ptr.is_null())
+    {
+        return -1;
+    }
+    let needed_sent_words = ((used_count as usize) + 63) >> 6;
+    if used_count > 0
+        && (used_keys_ptr.is_null()
+            || used_sent_bits_ptr.is_null()
+            || used_sent_words < (needed_sent_words as i32))
+    {
+        return -1;
+    }
+
+    let grid_half = radius + 1;
+    let grid_half_i64 = grid_half as i64;
+    let stride = (grid_half * 2 + 1) as usize;
+    let mut sent_bits = [0u64; MAX_PLAYER_VIEW_WORDS];
+    let mut in_view_bits = [0u64; MAX_PLAYER_VIEW_WORDS];
+
+    let used_keys = if used_count == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(used_keys_ptr, used_count as usize) }
+    };
+    let used_sent = if used_count == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(used_sent_bits_ptr, needed_sent_words) }
+    };
+
+    // Pass 1: Project already-sent (`Boolean.TRUE`) chunks inside the local view window into `sent_bits`.
+    for (i, &key) in used_keys.iter().enumerate() {
+        let is_sent = ((used_sent[i >> 6] >> (i & 63)) & 1) != 0;
+        if !is_sent {
+            continue;
+        }
+        let cx = (key >> 32) as i32;
+        let cz = key as i32;
+        let dx = (cx as i64) - (center_x as i64);
+        let dz = (cz as i64) - (center_z as i64);
+        if dx >= -grid_half_i64 && dx <= grid_half_i64 && dz >= -grid_half_i64 && dz <= grid_half_i64
+        {
+            let cell = (((dz as i32 + grid_half) as usize) * stride)
+                + ((dx as i32 + grid_half) as usize);
+            sent_bits[cell >> 6] |= 1u64 << (cell & 63);
+        }
+    }
+
+    // Pass 2: Walk radial / spiral offsets, mark `in_view_bits`, and partition unsent chunks into near / inFov / outFov.
+    let offsets = if offsets_len == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(offsets_ptr, offsets_len as usize) }
+    };
+    let out_load = if offsets_len == 0 {
+        &mut [][..]
+    } else {
+        unsafe { std::slice::from_raw_parts_mut(out_load_ptr, offsets_len as usize) }
+    };
+
+    let mut load_cursor = 0usize;
+    let mut in_fov_idx_bits = [0u64; MAX_PLAYER_VIEW_WORDS];
+    let mut out_fov_idx_bits = [0u64; MAX_PLAYER_VIEW_WORDS];
+
+    for (idx, &packed) in offsets.iter().enumerate() {
+        let dx = packed >> 16;
+        let dz = (packed as i16) as i32;
+        if dx < -grid_half || dx > grid_half || dz < -grid_half || dz > grid_half {
+            return -1;
+        }
+        let cell = (((dz + grid_half) as usize) * stride) + ((dx + grid_half) as usize);
+        in_view_bits[cell >> 6] |= 1u64 << (cell & 63);
+        if ((sent_bits[cell >> 6] >> (cell & 63)) & 1) != 0 {
+            continue;
+        }
+
+        if near_ring >= 0 && dx.abs() <= near_ring && dz.abs() <= near_ring {
+            let chunk_x = center_x.wrapping_add(dx);
+            let chunk_z = center_z.wrapping_add(dz);
+            out_load[load_cursor] = ((chunk_x as i64) << 32) | ((chunk_z as u32) as i64);
+            load_cursor += 1;
+        } else {
+            let in_fov = if fov_mode == FOV_MODE_ZERO_SQRT_CONE {
+                let dot = dir_x * (dx as f64) + dir_z * (dz as f64);
+                if dot <= 0.0 {
+                    false
+                } else {
+                    let dist_sq = ((dx as i64) * (dx as i64) + (dz as i64) * (dz as i64)) as f64;
+                    (dot * dot) >= (fov_param * dist_sq)
+                }
+            } else {
+                let dist_sq_i64 = (dx as i64) * (dx as i64) + (dz as i64) * (dz as i64);
+                if dist_sq_i64 < 16 {
+                    true
+                } else {
+                    let len = (dist_sq_i64 as f64).sqrt();
+                    let dot = dir_x * ((dx as f64) / len) + dir_z * ((dz as f64) / len);
+                    dot >= fov_param
+                }
+            };
+            if in_fov {
+                in_fov_idx_bits[idx >> 6] |= 1u64 << (idx & 63);
+            } else {
+                out_fov_idx_bits[idx >> 6] |= 1u64 << (idx & 63);
+            }
+        }
+    }
+
+    let offset_words = (offsets.len() + 63) >> 6;
+    for w_idx in 0..offset_words {
+        let mut w = in_fov_idx_bits[w_idx];
+        while w != 0 {
+            let idx = (w_idx << 6) | (w.trailing_zeros() as usize);
+            let packed = offsets[idx];
+            let chunk_x = center_x.wrapping_add(packed >> 16);
+            let chunk_z = center_z.wrapping_add((packed as i16) as i32);
+            out_load[load_cursor] = ((chunk_x as i64) << 32) | ((chunk_z as u32) as i64);
+            load_cursor += 1;
+            w &= w - 1;
+        }
+    }
+    for w_idx in 0..offset_words {
+        let mut w = out_fov_idx_bits[w_idx];
+        while w != 0 {
+            let idx = (w_idx << 6) | (w.trailing_zeros() as usize);
+            let packed = offsets[idx];
+            let chunk_x = center_x.wrapping_add(packed >> 16);
+            let chunk_z = center_z.wrapping_add((packed as i16) as i32);
+            out_load[load_cursor] = ((chunk_x as i64) << 32) | ((chunk_z as u32) as i64);
+            load_cursor += 1;
+            w &= w - 1;
+        }
+    }
+    let total_load = load_cursor;
+
+    // Pass 3: Emit all `used_keys` outside `in_view_bits` into `out_unload` (deduplicating inside-window keys).
+    let mut unload_len = 0usize;
+    if used_count > 0 {
+        let out_unload =
+            unsafe { std::slice::from_raw_parts_mut(out_unload_ptr, used_count as usize) };
+        for &key in used_keys {
+            let cx = (key >> 32) as i32;
+            let cz = key as i32;
+            let dx = (cx as i64) - (center_x as i64);
+            let dz = (cz as i64) - (center_z as i64);
+            if dx < -grid_half_i64
+                || dx > grid_half_i64
+                || dz < -grid_half_i64
+                || dz > grid_half_i64
+            {
+                out_unload[unload_len] = key;
+                unload_len += 1;
+            } else {
+                let cell = (((dz as i32 + grid_half) as usize) * stride)
+                    + ((dx as i32 + grid_half) as usize);
+                let mask = 1u64 << (cell & 63);
+                if (in_view_bits[cell >> 6] & mask) == 0 {
+                    in_view_bits[cell >> 6] |= mask;
+                    out_unload[unload_len] = key;
+                    unload_len += 1;
+                }
+            }
+        }
+    }
+
+    unsafe {
+        *out_counts2_ptr = total_load as i32;
+        *out_counts2_ptr.add(1) = unload_len as i32;
+    }
+    0
+}
+
+/// Zero-copy bit-array palette-mask verifier across any section cuboid `[x0..=x1] × [y0..=y1] × [z0..=z1]`
+/// (`0 <= x0 <= x1 <= 15`, etc.) for `BlockEntityBeacon.calculatePowerLevel()` (horizontal pyramid layers)
+/// and `BlockEntityBeacon.hasSkyAccess()` (contiguous vertical subchunk columns).
+///
+/// Returns `1` if every cell in the cuboid has palette slot `< 64` and `((allowed_mask64 >> slot) & 1) != 0`,
+/// `0` on the first mismatching cell, `-1` on invalid arguments, or `-3` if any cell slot is `>= 64` or
+/// `src_words` is truncated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nukkit_chunk_check_palette_mask_box(
+    src_words_ptr: *const u32,
+    src_words_len: i32,
+    src_bits: i32,
+    is_pow2: i32,
+    allowed_mask64: u64,
+    x0: i32,
+    y0: i32,
+    z0: i32,
+    x1: i32,
+    y1: i32,
+    z1: i32,
+) -> i32 {
+    if src_words_ptr.is_null()
+        || src_words_len <= 0
+        || src_bits <= 0
+        || src_bits > 16
+        || x0 < 0
+        || y0 < 0
+        || z0 < 0
+        || x1 > 15
+        || y1 > 15
+        || z1 > 15
+        || x0 > x1
+        || y0 > y1
+        || z0 > z1
+    {
+        return -1;
+    }
+    let words = unsafe { std::slice::from_raw_parts(src_words_ptr, src_words_len as usize) };
+    let bits = src_bits as u32;
+    let mask = ((1u64 << bits) - 1) as u32;
+
+    if is_pow2 != 0 && bits.is_power_of_two() {
+        let bits_log2 = bits.trailing_zeros();
+        let max_cell = ((x1 as usize) << 8) | ((z1 as usize) << 4) | (y1 as usize);
+        if ((max_cell << bits_log2) >> 5) >= words.len() {
+            return -3;
+        }
+        if bits == 1 {
+            let allow = allowed_mask64 & 3;
+            if allow == 0 {
+                return 0;
+            }
+            if allow == 3 {
+                return 1;
+            }
+            let y_mask = (((2u32 << (y1 as u32)) - (1u32 << (y0 as u32))) & 0xFFFF) as u32;
+            let expect_ones = if allow == 2 { y_mask } else { 0 };
+            for x in x0..=x1 {
+                let x_base = (x as usize) << 8;
+                for z in z0..=z1 {
+                    let xz = x_base | ((z as usize) << 4);
+                    let col16 = ((unsafe { *words.get_unchecked(xz >> 5) } >> (xz & 16)) & 0xFFFF)
+                        & y_mask;
+                    if col16 != expect_ones {
+                        return 0;
+                    }
+                }
+            }
+            return 1;
+        }
+
+        let epw = 32usize >> bits_log2;
+        for x in x0..=x1 {
+            let x_base = (x as usize) << 8;
+            for z in z0..=z1 {
+                let start_cell = x_base | ((z as usize) << 4) | (y0 as usize);
+                let bit_idx = start_cell << bits_log2;
+                let mut w_idx = bit_idx >> 5;
+                let slot0 = (bit_idx & 31) >> bits_log2;
+                let mut word =
+                    unsafe { *words.get_unchecked(w_idx) } >> ((slot0 as u32) << bits_log2);
+                let mut rem_in_word = epw - slot0;
+                let mut y = y0;
+                loop {
+                    let local = word & mask;
+                    if local >= 64 {
+                        return -3;
+                    }
+                    if ((allowed_mask64 >> local) & 1) == 0 {
+                        return 0;
+                    }
+                    if y == y1 {
+                        break;
+                    }
+                    y += 1;
+                    rem_in_word -= 1;
+                    if rem_in_word == 0 {
+                        w_idx += 1;
+                        word = unsafe { *words.get_unchecked(w_idx) };
+                        rem_in_word = epw;
+                    } else {
+                        word >>= bits;
+                    }
+                }
+            }
+        }
+        return 1;
+    }
+
+    let epw = (32 / bits) as usize;
+    if epw == 0 {
+        return -1;
+    }
+    let max_cell = ((x1 as usize) << 8) | ((z1 as usize) << 4) | (y1 as usize);
+    if (max_cell / epw) >= words.len() {
+        return -3;
+    }
+    for x in x0..=x1 {
+        let x_base = (x as usize) << 8;
+        for z in z0..=z1 {
+            let start_cell = (x_base | ((z as usize) << 4) | (y0 as usize)) as u32;
+            let (w0, s0) = match bits {
+                3 => ((start_cell / 10) as usize, (start_cell % 10) as usize),
+                5 => ((start_cell / 6) as usize, (start_cell % 6) as usize),
+                6 => ((start_cell / 5) as usize, (start_cell % 5) as usize),
+                _ => ((start_cell as usize) / epw, (start_cell as usize) % epw),
+            };
+            let mut w_idx = w0;
+            let mut word = unsafe { *words.get_unchecked(w_idx) } >> ((s0 as u32) * bits);
+            let mut rem_in_word = epw - s0;
+            let mut y = y0;
+            loop {
+                let local = word & mask;
+                if local >= 64 {
+                    return -3;
+                }
+                if ((allowed_mask64 >> local) & 1) == 0 {
+                    return 0;
+                }
+                if y == y1 {
+                    break;
+                }
+                y += 1;
+                rem_in_word -= 1;
+                if rem_in_word == 0 {
+                    w_idx += 1;
+                    word = unsafe { *words.get_unchecked(w_idx) };
+                    rem_in_word = epw;
+                } else {
+                    word >>= bits;
+                }
+            }
+        }
+    }
+    1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5895,5 +6782,212 @@ mod tests {
         assert!(out[..prefix].iter().all(|&b| b == 0xCC));
         assert_eq!(&out[prefix..prefix + expected.len()], expected.as_slice());
         assert!(out[prefix + expected.len()..].iter().all(|&b| b == 0xCC));
+    }
+
+    #[test]
+    fn runtime_blocklight_bfs_removal_repropagation_order_view_and_palette_box() {
+        // 1. Runtime 3D blocklight BFS (`3x3 x 3` = 27 sections, Y=48..95, center Y=72 -> gy=24):
+        //    Place main lamp (level=15) at center chunk (gx=20, gy=24, gz=20) and secondary torch (level=10)
+        //    at (gx=26, gy=24, gz=20). First propagate both, then turn off main lamp (`new_level=0`) and verify
+        //    darkness removal zeroes the main cone while repropagating the secondary torch's surviving field!
+        let span = 3usize;
+        let slots = 9 * span;
+        let mut sec_meta = [0i32; 27 * 7];
+        for slot in 0..slots {
+            sec_meta[slot * 7] = SEC_FLAG_EMPTY;
+        }
+        let mut bl_io = vec![0u8; slots * 2048];
+        let pack_root = |gx: i32, gy: i32, gz: i32, lvl: i32| -> i32 {
+            (gx & 0x3F) | ((gz & 0x3F) << 6) | ((gy & 0xFFF) << 12) | ((lvl & 0x0F) << 24)
+        };
+        let roots_on = [pack_root(20, 24, 20, 15), pack_root(26, 24, 20, 10)];
+        let m_on = unsafe {
+            nukkit_chunk_update_block_light_local(
+                span as i32,
+                48,
+                -64,
+                319,
+                sec_meta.as_ptr(),
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                0,
+                1,
+                roots_on.as_ptr(),
+                2,
+                bl_io.as_mut_ptr(),
+                bl_io.len() as i32,
+            )
+        };
+        assert!(m_on > 0, "m_on={m_on}");
+        // Mark modified sections as HAS_EXISTING_BL for the subsequent turn-off tick
+        for slot in 0..slots {
+            if ((m_on as u64) & (1u64 << slot)) != 0 {
+                sec_meta[slot * 7] |= SEC_FLAG_HAS_EXISTING_BL;
+            }
+        }
+        let center_slot = 4 * span + 1; // cdz=1, cdx=1, sec_rel=1
+        let west_slot = 3 * span + 1; // cdz=1, cdx=0, sec_rel=1
+        assert_eq!(read_bl_nibble(&bl_io, center_slot, 4, 8, 4), 15);
+        assert_eq!(read_bl_nibble(&bl_io, west_slot, 15, 8, 4), 10); // gx=15 (5 blocks west of gx=20): 15-5=10
+
+        // Now turn off main lamp at (20, 24, 20) -> 0!
+        // At (23, 24, 20) (3 blocks from main lamp, 3 blocks from secondary torch at 26):
+        // before: max(15-3=12, 10-3=7) = 12; after: must repropagate from torch at 26 to 10-3 = 7!
+        let roots_off = [pack_root(20, 24, 20, 0)];
+        let m_off = unsafe {
+            nukkit_chunk_update_block_light_local(
+                span as i32,
+                48,
+                -64,
+                319,
+                sec_meta.as_ptr(),
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                0,
+                1,
+                roots_off.as_ptr(),
+                1,
+                bl_io.as_mut_ptr(),
+                bl_io.len() as i32,
+            )
+        };
+        assert!(m_off > 0, "m_off={m_off}");
+        assert_eq!(
+            read_bl_nibble(&bl_io, center_slot, 4, 8, 4),
+            4,
+            "extinguished lamp cell receives 10 - 6 = 4 from secondary torch"
+        );
+        assert_eq!(read_bl_nibble(&bl_io, west_slot, 15, 8, 4), 0, "far west cleared");
+        assert_eq!(read_bl_nibble(&bl_io, center_slot, 10, 8, 4), 10, "secondary torch intact");
+        assert_eq!(read_bl_nibble(&bl_io, center_slot, 7, 8, 4), 7, "repropagated from secondary torch");
+
+        // Horizontal border overflow root at gx=2 with level=15 reaches gx=-1 -> must return -2 cleanly!
+        let roots_border = [pack_root(2, 24, 20, 15)];
+        let m_border = unsafe {
+            nukkit_chunk_update_block_light_local(
+                span as i32,
+                48,
+                -64,
+                319,
+                sec_meta.as_ptr(),
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                0,
+                1,
+                roots_border.as_ptr(),
+                1,
+                bl_io.as_mut_ptr(),
+                bl_io.len() as i32,
+            )
+        };
+        assert_eq!(m_border, -2);
+
+        // 2. Player view chunk orderer (`nukkit_chunk_order_player_view`):
+        //    radius=3, near_ring=1, facing +Z (dir_x=0, dir_z=1), 120-deg cone (cos^2(60)=0.25)
+        let mut offsets = Vec::<i32>::new();
+        for dx in -3i32..=3 {
+            for dz in -3i32..=3 {
+                if dx * dx + dz * dz <= 9 {
+                    offsets.push((dx << 16) | ((dz as u16) as i32));
+                }
+            }
+        }
+        let mk_key = |cx: i32, cz: i32| -> i64 { ((cx as i64) << 32) | ((cz as u32) as i64) };
+        let used_keys = [
+            mk_key(10, 20),   // center, already sent (bit 0 = 1) -> must NOT load, must NOT unload
+            mk_key(10, 21),   // inside, pending (bit 1 = 0) -> MUST load, must NOT unload
+            mk_key(100, -50), // far /rtp old chunk (bit 2 = 1) -> MUST unload
+            mk_key(13, 23),   // (dx=3, dz=3, distSq=18 > 9) corner inside box -> MUST unload
+        ];
+        let used_sent_bits = [0b1101u64];
+        let mut out_load = vec![0i64; offsets.len()];
+        let mut out_unload = vec![0i64; used_keys.len()];
+        let mut counts2 = [0i32; 2];
+        let rc_view = unsafe {
+            nukkit_chunk_order_player_view(
+                10,
+                20,
+                3,
+                1,
+                FOV_MODE_ZERO_SQRT_CONE,
+                0.0,
+                1.0,
+                0.25,
+                offsets.as_ptr(),
+                offsets.len() as i32,
+                used_keys.as_ptr(),
+                used_keys.len() as i32,
+                used_sent_bits.as_ptr(),
+                1,
+                out_load.as_mut_ptr(),
+                out_load.len() as i32,
+                out_unload.as_mut_ptr(),
+                out_unload.len() as i32,
+                counts2.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_view, 0);
+        assert_eq!(counts2[0] as usize, offsets.len() - 1, "all except already-sent center");
+        assert_eq!(counts2[1], 2, "far chunk + out-of-circle corner unloaded");
+        assert_eq!(&out_unload[..2], &[mk_key(100, -50), mk_key(13, 23)]);
+        assert!(!out_load[..counts2[0] as usize].contains(&mk_key(10, 20)));
+        assert!(out_load[..counts2[0] as usize].contains(&mk_key(10, 21)));
+
+        // 3. Palette-mask cuboid check across Pow2 (1, 2, 4, 8, 16) and Padded (3, 5, 6) bit widths
+        for &bits in &[1i32, 2, 3, 4, 5, 6, 8, 16] {
+            let (epw, nw) = if bits == 16 {
+                (2usize, 2048usize)
+            } else {
+                let (_, e, n) = valid_section_width(bits).unwrap();
+                (e, n)
+            };
+            let is_pow2 = if (bits as u32).is_power_of_two() { 1 } else { 0 };
+            let mut words = vec![0u32; nw];
+            let mineral_slot = if bits == 1 { 1u32 } else { 2u32 };
+            // Fill 9x1x9 beacon layer at y=5, x=3..=11, z=4..=12 with `mineral_slot`
+            for x in 3..=11usize {
+                for z in 4..=12usize {
+                    let cell = (x << 8) | (z << 4) | 5;
+                    words[cell / epw] |= mineral_slot << (((cell % epw) as u32) * (bits as u32));
+                }
+            }
+            let allow_mask = 1u64 << mineral_slot;
+            let ok = unsafe {
+                nukkit_chunk_check_palette_mask_box(
+                    words.as_ptr(),
+                    nw as i32,
+                    bits,
+                    is_pow2,
+                    allow_mask,
+                    3,
+                    5,
+                    4,
+                    11,
+                    5,
+                    12,
+                )
+            };
+            assert_eq!(ok, 1, "beacon 9x9 layer should pass for bits={bits}");
+            // Widen to x=2..=11 (includes air slot 0 at x=2) -> must return 0!
+            let fail = unsafe {
+                nukkit_chunk_check_palette_mask_box(
+                    words.as_ptr(),
+                    nw as i32,
+                    bits,
+                    is_pow2,
+                    allow_mask,
+                    2,
+                    5,
+                    4,
+                    11,
+                    5,
+                    12,
+                )
+            };
+            assert_eq!(fail, 0, "air border should fail for bits={bits}");
+        }
     }
 }

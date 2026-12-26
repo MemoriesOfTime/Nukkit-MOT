@@ -565,16 +565,8 @@ public abstract class BlockLiquid extends BlockTransparentMeta {
             return 15;
         }
 
-        java.util.Arrays.fill(statuses, BLOCKED);
-        for (int j = 0; j < 4; ++j) {
-            if ((openMask & (1 << j)) != 0) {
-                int gx = (j == 0 ? -1 : (j == 1 ? 1 : 0)) + FlowCostScratch.RADIUS;
-                int gz = (j == 2 ? -1 : (j == 3 ? 1 : 0)) + FlowCostScratch.RADIUS;
-                statuses[gx * FlowCostScratch.SIDE + gz] = CAN_FLOW;
-            }
-        }
-
         int effectiveMaxCost = maxCost;
+        int winningDirs = 0;
         for (int qHead = 0; qHead < qTail; ++qHead) {
             int entry = queue[qHead];
             int dist = (entry >>> 8) & 0xF;
@@ -612,6 +604,9 @@ public abstract class BlockLiquid extends BlockTransparentMeta {
                 if (st == CAN_FLOW_DOWN) {
                     if (dist < effectiveMaxCost) {
                         effectiveMaxCost = dist;
+                        winningDirs = originBit;
+                    } else if (dist == effectiveMaxCost) {
+                        winningDirs |= originBit;
                     }
                 } else if (st == CAN_FLOW && dist < effectiveMaxCost) {
                     if ((queuedOrigins[nextIdx] & originBit) == 0) {
@@ -622,7 +617,7 @@ public abstract class BlockLiquid extends BlockTransparentMeta {
             }
         }
 
-        return backend.simLiquidFlowDirections(statuses, maxCost, false);
+        return winningDirs != 0 ? winningDirs : 15;
     }
 
     private int getSmallestFlowDecay(Block block, int decay) {

@@ -1296,7 +1296,7 @@ public class RakNetPlayerSession extends SimpleChannelInboundHandler<RakMessage>
     }
 
     private static int packetBytes(DataPacket packet) {
-        return Math.max(packet.getCount(), 1);
+        return packet.inboundAccountingBytes();
     }
 
     public record InboundDrain(int packets, long bytes) {

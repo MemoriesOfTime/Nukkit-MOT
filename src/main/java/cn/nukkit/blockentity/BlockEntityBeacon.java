@@ -172,9 +172,53 @@ public class BlockEntityBeacon extends BlockEntitySpawnable {
     private static final int POWER_LEVEL_MAX = 4;
 
     private boolean hasSkyAccess() {
+        int bx = getFloorX();
+        int by = getFloorY();
+        int bz = getFloorZ();
+        int maxY = this.level.getMaxBlockY();
+        if (this.chunk instanceof cn.nukkit.level.format.leveldb.structure.LevelDBChunk ldbChunk
+                && ldbChunk.getClass() == cn.nukkit.level.format.leveldb.structure.LevelDBChunk.class
+                && ldbChunk.getX() == (bx >> 4) && ldbChunk.getZ() == (bz >> 4)
+                && cn.nukkit.utils.nativeaccel.NukkitNative.isChunkEnabled()) {
+            cn.nukkit.utils.nativeaccel.NukkitNativeBackend nativeBackend =
+                    cn.nukkit.utils.nativeaccel.NukkitNative.backend();
+            if (nativeBackend != null) {
+                int localX = bx & 15;
+                int localZ = bz & 15;
+                boolean fastDone = true;
+                for (int y = by + 1; y <= maxY; y++) {
+                    int sectionY = y >> 4;
+                    cn.nukkit.level.format.ChunkSection section = ldbChunk.getSection(sectionY);
+                    if (section == null || section.getClass() == cn.nukkit.level.format.generic.EmptyChunkSection.class) {
+                        if (!Block.isBlockTransparentById(Block.AIR)) {
+                            return false;
+                        }
+                        y = Math.min(maxY, (sectionY << 4) | 15);
+                        continue;
+                    }
+                    if (section.getClass() == cn.nukkit.level.format.leveldb.structure.LevelDBChunkSection.class) {
+                        int yEnd = Math.min(maxY, (sectionY << 4) | 15);
+                        int nativeRes = ((cn.nukkit.level.format.leveldb.structure.LevelDBChunkSection) section)
+                                .checkSkyTransparentColumnNative(nativeBackend, localX, localZ, y & 15, yEnd & 15);
+                        if (nativeRes == 0) {
+                            return false;
+                        }
+                        if (nativeRes == 1) {
+                            y = yEnd;
+                            continue;
+                        }
+                    }
+                    fastDone = false;
+                    break;
+                }
+                if (fastDone) {
+                    return true;
+                }
+            }
+        }
         //Check every block from our y coord to the top of the world
-        for (int y = getFloorY() + 1; y <= this.level.getMaxBlockY(); y++) {
-            int testBlockId = level.getBlockIdAt(chunk, getFloorX(), y, getFloorZ());
+        for (int y = by + 1; y <= maxY; y++) {
+            int testBlockId = level.getBlockIdAt(chunk, bx, y, bz);
             if (!Block.isBlockTransparentById(testBlockId)) {
                 //There is no sky access
                 return false;
@@ -185,12 +229,29 @@ public class BlockEntityBeacon extends BlockEntitySpawnable {
     }
 
     private int calculatePowerLevel() {
+        int bx = getFloorX();
+        int by = getFloorY();
+        int bz = getFloorZ();
+        cn.nukkit.utils.nativeaccel.NukkitNativeBackend nativeBackend =
+                (this.level != null && cn.nukkit.utils.nativeaccel.NukkitNative.isChunkEnabled())
+                        ? cn.nukkit.utils.nativeaccel.NukkitNative.backend()
+                        : null;
+
         //The power level that we're testing for
         for (int powerLevel = 1; powerLevel <= POWER_LEVEL_MAX; powerLevel++) {
-            int queryY = getFloorY() - powerLevel; //Layer below the beacon block
+            int queryY = by - powerLevel; //Layer below the beacon block
+            if (nativeBackend != null && this.level.isYInRange(queryY)) {
+                int fastLayer = this.tryCheckPyramidLayerNative(nativeBackend, bx, bz, powerLevel, queryY >> 4, queryY & 15);
+                if (fastLayer == 0) {
+                    return powerLevel - 1;
+                }
+                if (fastLayer == 1) {
+                    continue;
+                }
+            }
 
-            for (int queryX = getFloorX() - powerLevel; queryX <= getFloorX() + powerLevel; queryX++) {
-                for (int queryZ = getFloorZ() - powerLevel; queryZ <= getFloorZ() + powerLevel; queryZ++) {
+            for (int queryX = bx - powerLevel; queryX <= bx + powerLevel; queryX++) {
+                for (int queryZ = bz - powerLevel; queryZ <= bz + powerLevel; queryZ++) {
 
                     int testBlockId = this.getBlockIdIfLoaded(queryX, queryY, queryZ);
                     if (testBlockId == -1) {
@@ -211,6 +272,71 @@ public class BlockEntityBeacon extends BlockEntitySpawnable {
         }
 
         return POWER_LEVEL_MAX;
+    }
+
+    private int tryCheckPyramidLayerNative(cn.nukkit.utils.nativeaccel.NukkitNativeBackend backend,
+                                           int bx, int bz, int powerLevel, int secY, int ly) {
+        int minX = bx - powerLevel;
+        int maxX = bx + powerLevel;
+        int minZ = bz - powerLevel;
+        int maxZ = bz + powerLevel;
+        int minCx = minX >> 4;
+        int maxCx = maxX >> 4;
+        int minCz = minZ >> 4;
+        int maxCz = maxZ >> 4;
+
+        cn.nukkit.level.format.leveldb.structure.LevelDBChunk c00 = null;
+        cn.nukkit.level.format.leveldb.structure.LevelDBChunk c01 = null;
+        cn.nukkit.level.format.leveldb.structure.LevelDBChunk c10 = null;
+        cn.nukkit.level.format.leveldb.structure.LevelDBChunk c11 = null;
+        for (int cx = minCx; cx <= maxCx; cx++) {
+            for (int cz = minCz; cz <= maxCz; cz++) {
+                cn.nukkit.level.format.FullChunk c =
+                        (this.chunk != null && this.chunk.getX() == cx && this.chunk.getZ() == cz)
+                                ? this.chunk
+                                : this.level.getChunkIfLoaded(cx, cz);
+                if (c == null || c.getClass() != cn.nukkit.level.format.leveldb.structure.LevelDBChunk.class) {
+                    return -1;
+                }
+                cn.nukkit.level.format.leveldb.structure.LevelDBChunk ldb =
+                        (cn.nukkit.level.format.leveldb.structure.LevelDBChunk) c;
+                if (cx == minCx) {
+                    if (cz == minCz) c00 = ldb; else c01 = ldb;
+                } else {
+                    if (cz == minCz) c10 = ldb; else c11 = ldb;
+                }
+            }
+        }
+
+        for (int cx = minCx; cx <= maxCx; cx++) {
+            int x0 = Math.max(minX, cx << 4) & 15;
+            int x1 = Math.min(maxX, (cx << 4) | 15) & 15;
+            for (int cz = minCz; cz <= maxCz; cz++) {
+                cn.nukkit.level.format.leveldb.structure.LevelDBChunk ldb =
+                        cx == minCx ? (cz == minCz ? c00 : c01) : (cz == minCz ? c10 : c11);
+                if (ldb == null) {
+                    return -1;
+                }
+                cn.nukkit.level.format.ChunkSection sec = ldb.getSection(secY);
+                if (sec == null || sec.getClass() == cn.nukkit.level.format.generic.EmptyChunkSection.class) {
+                    return 0;
+                }
+                if (sec.getClass() != cn.nukkit.level.format.leveldb.structure.LevelDBChunkSection.class) {
+                    return -1;
+                }
+                int z0 = Math.max(minZ, cz << 4) & 15;
+                int z1 = Math.min(maxZ, (cz << 4) | 15) & 15;
+                int res = ((cn.nukkit.level.format.leveldb.structure.LevelDBChunkSection) sec)
+                        .checkBeaconMineralLayerNative(backend, x0, ly, z0, x1, z1);
+                if (res < 0) {
+                    return -1;
+                }
+                if (res == 0) {
+                    return 0;
+                }
+            }
+        }
+        return 1;
     }
 
     public int getPowerLevel() {

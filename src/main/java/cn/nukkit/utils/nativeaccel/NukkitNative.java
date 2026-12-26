@@ -28,7 +28,9 @@ public final class NukkitNative {
     private static final boolean CHUNK_PROP = parseBoolProp("nukkit.native.chunk", true);
     private static final Boolean CRYPTO_PROP = parseOptionalBoolProp("nukkit.native.crypto");
     private static final boolean SIM_PROP = parseBoolProp("nukkit.native.sim", true);
-    private static final boolean ASTAR_PROP = parseBoolProp("nukkit.native.astar", true);
+    // Opt-in only: native A* uses floor grid coordinates and deterministic binary-heap tie-breaking,
+    // which can pick an alternate equal-cost path compared to Java's (int)-truncated open list.
+    private static final boolean ASTAR_PROP = parseBoolProp("nukkit.native.astar", false);
     // Opt-in only: GraalVM x86_64 JIT beats native scalar/4-wide Perlin noise (~0.300 vs 0.328 ms/chunk on 9950X),
     // while ARM64 C2 gains ~1.12x; keep off unless explicitly enabled with -Dnukkit.native.worldgen=true.
     private static final boolean WORLDGEN_PROP = parseBoolProp("nukkit.native.worldgen", false);
@@ -41,6 +43,9 @@ public final class NukkitNative {
     // enable explicitly with -Dnukkit.native.network=true or invoke the SoA batch encoders directly.
     private static final boolean NETWORK_PROP = parseBoolProp("nukkit.native.network", false);
     private static final boolean INBOUND_PROP = parseBoolProp("nukkit.native.inbound", true);
+    private static final boolean ORDER_CHUNKS_PROP = parseBoolProp("nukkit.native.chunk.orderChunks", false);
+    private static volatile boolean orderChunksEnabled = ORDER_CHUNKS_PROP;
+    private static final boolean READ_ALL_PROP = parseBoolProp("nukkit.native.nbt.readAll", false);
     private static final boolean NBT_PROP = parseBoolProp("nukkit.native.nbt", true);
     private static final boolean VOXEL_PROP = parseBoolProp("nukkit.native.voxel", true);
     private static final boolean ANTIXRAY3D_PROP = parseBoolProp("nukkit.native.antixray3d", false);
@@ -77,6 +82,7 @@ public final class NukkitNative {
     private static volatile boolean nbtEnabled;
     private static volatile boolean voxelEnabled;
     private static volatile boolean antiXray3dEnabled;
+    private static volatile boolean nbtTestOverrideActive;
 
     private static final AtomicBoolean BANNER_LOGGED = new AtomicBoolean(false);
 
@@ -124,6 +130,7 @@ public final class NukkitNative {
         DEFAULT_ANTIXRAY3D = hasNative && ANTIXRAY3D_PROP && (FEATURES & NukkitNativeBackend.FEAT_CHUNK) != 0L;
 
         zlibEnabled = DEFAULT_ZLIB;
+        orderChunksEnabled = ORDER_CHUNKS_PROP;
         chunkEnabled = DEFAULT_CHUNK;
         cryptoEnabled = DEFAULT_CRYPTO;
         simEnabled = DEFAULT_SIM;
@@ -136,17 +143,15 @@ public final class NukkitNative {
         nbtEnabled = DEFAULT_NBT;
         voxelEnabled = DEFAULT_VOXEL;
         antiXray3dEnabled = DEFAULT_ANTIXRAY3D;
+        nbtTestOverrideActive = false;
     }
 
     private NukkitNative() {
     }
 
     private static boolean parseBoolProp(String key, boolean defaultValue) {
-        String val = System.getProperty(key);
-        if (val == null || val.isBlank()) {
-            return defaultValue;
-        }
-        return !("false".equalsIgnoreCase(val.trim()) || "0".equals(val.trim()));
+        Boolean parsed = parseOptionalBoolProp(key);
+        return parsed != null ? parsed : defaultValue;
     }
 
     private static Boolean parseOptionalBoolProp(String key) {
@@ -155,10 +160,12 @@ public final class NukkitNative {
             return null;
         }
         String trimmed = val.trim();
-        if ("true".equalsIgnoreCase(trimmed) || "1".equals(trimmed)) {
+        if ("true".equalsIgnoreCase(trimmed) || "1".equals(trimmed)
+                || "yes".equalsIgnoreCase(trimmed) || "on".equalsIgnoreCase(trimmed)) {
             return Boolean.TRUE;
         }
-        if ("false".equalsIgnoreCase(trimmed) || "0".equals(trimmed)) {
+        if ("false".equalsIgnoreCase(trimmed) || "0".equals(trimmed)
+                || "no".equalsIgnoreCase(trimmed) || "off".equalsIgnoreCase(trimmed)) {
             return Boolean.FALSE;
         }
         return null;
@@ -186,6 +193,14 @@ public final class NukkitNative {
 
     public static boolean isZlibEnabled() {
         return zlibEnabled;
+    }
+
+    public static boolean isOrderChunksEnabled() {
+        return orderChunksEnabled && chunkEnabled;
+    }
+
+    public static boolean isReadAllEnabled() {
+        return (READ_ALL_PROP || isNbtTestOverrideActive()) && isNbtEnabled();
     }
 
     public static boolean isChunkEnabled() {
@@ -292,6 +307,7 @@ public final class NukkitNative {
     public static void setOverridesForTest(boolean zlib, boolean chunk, boolean crypto, boolean sim, boolean astar, boolean worldgen) {
         boolean ok = BACKEND != null;
         zlibEnabled = ok && zlib && (FEATURES & NukkitNativeBackend.FEAT_ZLIB) != 0L;
+        orderChunksEnabled = chunk;
         chunkEnabled = ok && chunk && (FEATURES & NukkitNativeBackend.FEAT_CHUNK) != 0L;
         cryptoEnabled = ok && crypto && (FEATURES & NukkitNativeBackend.FEAT_CRYPTO) != 0L;
         simEnabled = ok && sim && (FEATURES & NukkitNativeBackend.FEAT_SIM) != 0L;
@@ -304,6 +320,7 @@ public final class NukkitNative {
         nbtEnabled = false;
         voxelEnabled = false;
         antiXray3dEnabled = false;
+        nbtTestOverrideActive = false;
     }
 
     @ApiStatus.Internal
@@ -316,6 +333,12 @@ public final class NukkitNative {
         nbtEnabled = ok && nbt && (FEATURES & NukkitNativeBackend.FEAT_NBT) != 0L;
         voxelEnabled = ok && voxel && (FEATURES & NukkitNativeBackend.FEAT_VOXEL) != 0L;
         antiXray3dEnabled = ok && antiXray3d && (FEATURES & NukkitNativeBackend.FEAT_CHUNK) != 0L;
+        nbtTestOverrideActive = nbt;
+    }
+
+    @ApiStatus.Internal
+    public static boolean isNbtTestOverrideActive() {
+        return nbtTestOverrideActive;
     }
 
     @ApiStatus.Internal
@@ -331,6 +354,7 @@ public final class NukkitNative {
     @ApiStatus.Internal
     public static void resetOverridesForTest() {
         zlibEnabled = DEFAULT_ZLIB;
+        orderChunksEnabled = ORDER_CHUNKS_PROP;
         chunkEnabled = DEFAULT_CHUNK;
         cryptoEnabled = DEFAULT_CRYPTO;
         simEnabled = DEFAULT_SIM;
@@ -343,5 +367,6 @@ public final class NukkitNative {
         nbtEnabled = DEFAULT_NBT;
         voxelEnabled = DEFAULT_VOXEL;
         antiXray3dEnabled = DEFAULT_ANTIXRAY3D;
+        nbtTestOverrideActive = false;
     }
 }

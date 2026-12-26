@@ -72,7 +72,9 @@ final class NukkitNativePlatform {
                 }
             };
             Class<?> implClass = memLoader.loadClass(VERSIONED_IMPL);
-            Object instance = implClass.getConstructor().newInstance();
+            var ctor = implClass.getDeclaredConstructor();
+            ctor.setAccessible(true);
+            Object instance = ctor.newInstance();
             if (instance instanceof NukkitNativeBackend backend) {
                 return backend;
             }

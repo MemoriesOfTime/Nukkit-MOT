@@ -1291,4 +1291,114 @@ public class LevelDBChunkSection implements ChunkSection {
         }
     }
 
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public long getSaveRevision() {
+        return this.saveRevision;
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public boolean hasCompressedLight() {
+        return this.compressedLight != null;
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public boolean canStageRuntimeBlockLight() {
+        if (this.getClass() != LevelDBChunkSection.class) {
+            return false;
+        }
+        this.readLock.lock();
+        try {
+            return this.compressedLight == null && !(this.blockLight == null && this.hasBlockLight);
+        } finally {
+            this.readLock.unlock();
+        }
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public boolean stageRuntimeBlockLightSection(int slot, int[] secMeta,
+                                                 int[][] wordsHolder, int[] wordsCursor,
+                                                 byte[][] palHolder, int[] palCursor,
+                                                 byte[] allBlIo) {
+        if (this.getClass() != LevelDBChunkSection.class || this.compressedLight != null) {
+            return false;
+        }
+        this.readLock.lock();
+        try {
+            if (this.compressedLight != null) {
+                return false;
+            }
+            byte[] existingBl = this.blockLight;
+            if (existingBl == null && this.hasBlockLight) {
+                return false;
+            }
+            int flags = (15 << 12);
+            if (existingBl != null) {
+                flags |= NukkitNativeBackend.BL_SEC_FLAG_HAS_EXISTING_BL;
+                System.arraycopy(existingBl, 0, allBlIo, slot << 11, 2048);
+            }
+            StateBlockStorage[] cur = this.storages;
+            StateBlockStorage s0 = (cur != null && cur.length > 0) ? cur[0] : null;
+            if (s0 == null) {
+                int base = slot * 7;
+                secMeta[base] = flags | NukkitNativeBackend.BL_SEC_FLAG_EMPTY;
+                secMeta[base + 1] = 0;
+                secMeta[base + 2] = 0;
+                secMeta[base + 3] = 0;
+                secMeta[base + 4] = 0;
+                secMeta[base + 5] = 0;
+                secMeta[base + 6] = 0;
+                return true;
+            }
+            return s0.stageRuntimeLightFilterForNative(
+                    slot, flags, secMeta,
+                    wordsHolder, wordsCursor,
+                    palHolder, palCursor);
+        } finally {
+            this.readLock.unlock();
+        }
+    }
+
+    void commitStagedBlockLight(byte[] allBlIo, int off) {
+        this.writeLock.lock();
+        try {
+            byte[] existing = this.blockLight;
+            if (existing != null) {
+                System.arraycopy(allBlIo, off, existing, 0, 2048);
+            } else {
+                this.blockLight = Arrays.copyOfRange(allBlIo, off, off + 2048);
+            }
+            this.hasBlockLight = true;
+            this.dirty = true;
+            this.saveRevision++;
+        } finally {
+            this.writeLock.unlock();
+        }
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public int checkBeaconMineralLayerNative(NukkitNativeBackend backend, int x0, int ly, int z0, int x1, int z1) {
+        if (this.getClass() != LevelDBChunkSection.class) {
+            return -1;
+        }
+        StateBlockStorage s0 = this.layer0StorageOrNull();
+        if (s0 == null) {
+            return 0;
+        }
+        int res = s0.checkPaletteMaskBoxOptimistic(backend, false, x0, ly, z0, x1, ly, z1);
+        return this.layer0StorageOrNull() == s0 ? res : -1;
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public int checkSkyTransparentColumnNative(NukkitNativeBackend backend, int lx, int lz, int y0, int y1) {
+        if (this.getClass() != LevelDBChunkSection.class) {
+            return -1;
+        }
+        StateBlockStorage s0 = this.layer0StorageOrNull();
+        if (s0 == null) {
+            return Block.isBlockTransparentById(BlockID.AIR) ? 1 : 0;
+        }
+        int res = s0.checkPaletteMaskBoxOptimistic(backend, true, lx, y0, lz, lx, y1, lz);
+        return this.layer0StorageOrNull() == s0 ? res : -1;
+    }
+
 }

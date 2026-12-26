@@ -224,13 +224,17 @@ public class StateBlockStorage {
         return storage;
     }
 
+    private static final ThreadLocal<int[]> TL_SAFE_NATIVE_WORDS_2048 =
+            ThreadLocal.withInitial(() -> new int[2048]);
+
     @org.jetbrains.annotations.ApiStatus.Internal
     public boolean tryUnpackCanonicalBlastResistances(
             double[] outRes4096, double[] palScratch256, double airSentinel) {
         long stamp = this.cellsLock.tryOptimisticRead();
         if (stamp != 0L) {
             try {
-                boolean ok = this.unpackCanonicalBlastResistancesBody(outRes4096, palScratch256, airSentinel);
+                boolean ok = this.unpackCanonicalBlastResistancesBody(
+                        outRes4096, palScratch256, airSentinel, true, stamp);
                 if (this.cellsLock.validate(stamp)) {
                     return ok;
                 }
@@ -240,7 +244,8 @@ public class StateBlockStorage {
         }
         long rStamp = this.cellsLock.readLock();
         try {
-            return this.unpackCanonicalBlastResistancesBody(outRes4096, palScratch256, airSentinel);
+            return this.unpackCanonicalBlastResistancesBody(
+                    outRes4096, palScratch256, airSentinel, false, rStamp);
         } finally {
             this.cellsLock.unlockRead(rStamp);
         }
@@ -353,7 +358,8 @@ public class StateBlockStorage {
     }
 
     private boolean unpackCanonicalBlastResistancesBody(
-            double[] outRes4096, double[] palScratch256, double airSentinel) {
+            double[] outRes4096, double[] palScratch256, double airSentinel,
+            boolean snapshotWordsForNative, long stamp) {
         List<BlockStateSnapshot> pal = this.palette;
         BitArray cells = this.bitArray;
         if (pal == null || cells == null || cells.size() != SECTION_SIZE) {
@@ -408,8 +414,20 @@ public class StateBlockStorage {
         }
         NukkitNativeBackend backend = NukkitNative.backend();
         if (backend != null && (NukkitNative.isChunkEnabled() || NukkitNative.isExplosionEnabled())) {
+            int wLen = words.length;
+            int[] nativeWords = words;
+            if (snapshotWordsForNative) {
+                if (wLen > 2048) {
+                    return false;
+                }
+                nativeWords = TL_SAFE_NATIVE_WORDS_2048.get();
+                System.arraycopy(words, 0, nativeWords, 0, wLen);
+                if (!this.cellsLock.validate(stamp)) {
+                    return false;
+                }
+            }
             int rc = backend.chunkUnpackBlastResistances(
-                    words, words.length, ver.getId(), palScratch256, palSize, outRes4096);
+                    nativeWords, wLen, ver.getId(), palScratch256, palSize, outRes4096);
             if (rc == 0) {
                 return true;
             }
@@ -2195,5 +2213,228 @@ public class StateBlockStorage {
         } finally {
             this.cellsLock.unlockRead(stamp);
         }
+    }
+
+    boolean stageRuntimeLightFilterForNative(int slot, int flagsBase, int[] secMeta,
+                                             int[][] wordsHolder, int[] wordsCursor,
+                                             byte[][] palHolder, int[] palCursor) {
+        if (this.getClass() != StateBlockStorage.class || !this.networkCacheable) {
+            return false;
+        }
+        int savedWordsCursor = wordsCursor[0];
+        int savedPalCursor = palCursor[0];
+        long stamp = this.cellsLock.tryOptimisticRead();
+        if (stamp != 0L) {
+            try {
+                boolean ok = this.stageRuntimeLightFilterBody(
+                        slot, flagsBase, secMeta, wordsHolder, wordsCursor, palHolder, palCursor);
+                if (this.cellsLock.validate(stamp)) {
+                    return ok;
+                }
+            } catch (IndexOutOfBoundsException | NullPointerException | java.util.ConcurrentModificationException ignored) {
+                // Restore cursors and retry under shared read lock below.
+            }
+            wordsCursor[0] = savedWordsCursor;
+            palCursor[0] = savedPalCursor;
+        }
+        long rStamp = this.cellsLock.readLock();
+        try {
+            return this.stageRuntimeLightFilterBody(
+                    slot, flagsBase, secMeta, wordsHolder, wordsCursor, palHolder, palCursor);
+        } finally {
+            this.cellsLock.unlockRead(rStamp);
+        }
+    }
+
+    private boolean stageRuntimeLightFilterBody(int slot, int flagsBase, int[] secMeta,
+                                                int[][] wordsHolder, int[] wordsCursor,
+                                                byte[][] palHolder, int[] palCursor) {
+        List<BlockStateSnapshot> pal = this.palette;
+        BitArray cells = this.bitArray;
+        if (pal == null || cells == null || cells.size() != SECTION_SIZE) {
+            return false;
+        }
+        int palSize = pal.size();
+        if (palSize <= 0 || palSize > SECTION_SIZE) {
+            return false;
+        }
+        Class<?> cls = cells.getClass();
+        int srcBits;
+        int singletonIdx = -1;
+        int wOff = 0;
+        int wLen = 0;
+        if (cls == SingletonBitArray.class) {
+            srcBits = 0;
+            singletonIdx = cells.get(0);
+            if (singletonIdx < 0 || singletonIdx >= palSize) {
+                return false;
+            }
+        } else if (cls == Pow2BitArray.class || cls == PaddedBitArray.class) {
+            srcBits = cells.getVersion().getId();
+            int[] srcWords = cells.getWords();
+            wLen = srcWords.length;
+            wOff = wordsCursor[0];
+            int[] dstWords = wordsHolder[0];
+            if (wOff + wLen > dstWords.length) {
+                int nextCap = Math.max(dstWords.length << 1, wOff + wLen);
+                dstWords = Arrays.copyOf(dstWords, nextCap);
+                wordsHolder[0] = dstWords;
+            }
+            System.arraycopy(srcWords, 0, dstWords, wOff, wLen);
+            wordsCursor[0] = wOff + wLen;
+        } else {
+            return false;
+        }
+
+        int pOff = palCursor[0];
+        byte[] dstPal = palHolder[0];
+        if (pOff + palSize > dstPal.length) {
+            int nextCap = Math.max(dstPal.length << 1, pOff + palSize);
+            dstPal = Arrays.copyOf(dstPal, nextCap);
+            palHolder[0] = dstPal;
+        }
+        int[] lightFilterTable = Block.lightFilter;
+        for (int i = 0; i < palSize; i++) {
+            BlockStateSnapshot snap = pal.get(i);
+            if (snap == null || snap.isCustom()) {
+                return false;
+            }
+            int id = snap.getLegacyId();
+            if (id < 0) {
+                return false;
+            }
+            int filter = (lightFilterTable == null || id >= Block.MAX_BLOCK_ID || id >= lightFilterTable.length)
+                    ? 15
+                    : lightFilterTable[id];
+            if (filter < 0 || filter > 15) {
+                return false;
+            }
+            dstPal[pOff + i] = (byte) (filter & 0x0F);
+        }
+        palCursor[0] = pOff + palSize;
+
+        int base = slot * 7;
+        secMeta[base] = flagsBase;
+        secMeta[base + 1] = wOff;
+        secMeta[base + 2] = wLen;
+        secMeta[base + 3] = srcBits;
+        secMeta[base + 4] = singletonIdx;
+        secMeta[base + 5] = pOff;
+        secMeta[base + 6] = palSize;
+        return true;
+    }
+
+    private static boolean isBeaconMineralBlockId(int id) {
+        return id == Block.IRON_BLOCK
+                || id == Block.GOLD_BLOCK
+                || id == Block.EMERALD_BLOCK
+                || id == Block.DIAMOND_BLOCK
+                || id == Block.NETHERITE_BLOCK;
+    }
+
+    private record BeaconPaletteMemo(int version, List<BlockStateSnapshot> paletteRef,
+                                     long mineralMask, long transparentMask) {}
+
+    private volatile BeaconPaletteMemo beaconPaletteMemo;
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public int checkPaletteMaskBoxOptimistic(NukkitNativeBackend backend, boolean transparentMode,
+                                             int x0, int y0, int z0, int x1, int y1, int z1) {
+        if (this.getClass() != StateBlockStorage.class || !this.networkCacheable) {
+            return -1;
+        }
+        long stamp = this.cellsLock.tryOptimisticRead();
+        if (stamp != 0L) {
+            try {
+                int res = this.checkPaletteMaskBoxBody(
+                        backend, transparentMode, x0, y0, z0, x1, y1, z1, true, stamp);
+                if (res >= 0 && this.cellsLock.validate(stamp)) {
+                    return res;
+                }
+            } catch (IndexOutOfBoundsException | NullPointerException | java.util.ConcurrentModificationException ignored) {
+                // Concurrent writer mutated palette/cells; retry under shared readLock below.
+            }
+        }
+        long rStamp = this.cellsLock.readLock();
+        try {
+            return this.checkPaletteMaskBoxBody(
+                    backend, transparentMode, x0, y0, z0, x1, y1, z1, false, rStamp);
+        } finally {
+            this.cellsLock.unlockRead(rStamp);
+        }
+    }
+
+    private int checkPaletteMaskBoxBody(NukkitNativeBackend backend, boolean transparentMode,
+                                        int x0, int y0, int z0, int x1, int y1, int z1,
+                                        boolean snapshotWordsForNative, long stamp) {
+        List<BlockStateSnapshot> pal = this.palette;
+        BitArray cells = this.bitArray;
+        int ver = this.version;
+        if (pal == null || cells == null || cells.size() != SECTION_SIZE) {
+            return -1;
+        }
+        int palSize = pal.size();
+        if (palSize <= 0 || palSize > 64) {
+            return -1;
+        }
+        BeaconPaletteMemo memo = this.beaconPaletteMemo;
+        long mask64;
+        if (memo != null && memo.version == ver && memo.paletteRef == pal) {
+            mask64 = transparentMode ? memo.transparentMask : memo.mineralMask;
+        } else {
+            long mineralMask = 0L;
+            long transparentMask = 0L;
+            for (int i = 0; i < palSize; i++) {
+                BlockStateSnapshot snap = pal.get(i);
+                if (snap == null || snap.isCustom()) {
+                    return -1;
+                }
+                int id = snap.getLegacyId();
+                if (id < 0) {
+                    return -1;
+                }
+                long bit = 1L << i;
+                if (isBeaconMineralBlockId(id)) {
+                    mineralMask |= bit;
+                }
+                if (Block.isBlockTransparentById(id)) {
+                    transparentMask |= bit;
+                }
+            }
+            this.beaconPaletteMemo = new BeaconPaletteMemo(ver, pal, mineralMask, transparentMask);
+            mask64 = transparentMode ? transparentMask : mineralMask;
+        }
+        Class<?> cls = cells.getClass();
+        if (cls == SingletonBitArray.class) {
+            int sIdx = cells.get(0);
+            if (sIdx < 0 || sIdx >= palSize) {
+                return -1;
+            }
+            return ((mask64 >>> sIdx) & 1L) != 0L ? 1 : 0;
+        }
+        if (mask64 == 0L) {
+            return 0;
+        }
+        boolean isPow2 = cls == Pow2BitArray.class;
+        if (!isPow2 && cls != PaddedBitArray.class) {
+            return -1;
+        }
+        int[] words = cells.getWords();
+        int wLen = words.length;
+        int[] nativeWords = words;
+        if (snapshotWordsForNative) {
+            if (wLen > 2048) {
+                return -1;
+            }
+            nativeWords = TL_SAFE_NATIVE_WORDS_2048.get();
+            System.arraycopy(words, 0, nativeWords, 0, wLen);
+            if (!this.cellsLock.validate(stamp)) {
+                return -1;
+            }
+        }
+        int rc = backend.chunkCheckPaletteMaskBox(
+                nativeWords, wLen, cells.getVersion().getId(), isPow2, mask64,
+                x0, y0, z0, x1, y1, z1);
+        return rc >= 0 ? rc : -1;
     }
 }

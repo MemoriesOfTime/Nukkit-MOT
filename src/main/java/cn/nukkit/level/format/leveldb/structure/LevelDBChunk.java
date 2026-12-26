@@ -1250,4 +1250,42 @@ public class LevelDBChunk extends BaseChunk {
         }
         this.initializeBiomeColumns(biomes256);
     }
+
+    private static final byte[] ZERO_LIGHT_2048 = new byte[2048];
+
+    private static boolean isAllZero2048(byte[] buf, int off) {
+        return Arrays.mismatch(buf, off, off + 2048, ZERO_LIGHT_2048, 0, 2048) < 0;
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public boolean canCommitRuntimeBlockLightSlot(int secY, byte[] allBlIo, int off) {
+        ChunkSection sec = this.getSection(secY);
+        if (sec == null) {
+            return isAllZero2048(allBlIo, off);
+        }
+        return sec.getClass() == EmptyChunkSection.class || sec.getClass() == LevelDBChunkSection.class;
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public void commitRuntimeBlockLightSlot(int secY, byte[] allBlIo, int off) {
+        ChunkSection sec = this.getSection(secY);
+        if (sec == null || sec.getClass() == EmptyChunkSection.class) {
+            if (isAllZero2048(allBlIo, off)) {
+                return;
+            }
+            synchronized (this.sections) {
+                if (this.getSection(secY) instanceof EmptyChunkSection) {
+                    ChunkSection materialized = this.materializeSection(secY);
+                    if (materialized != null) {
+                        this.setInternalSection(secY, materialized);
+                    }
+                }
+            }
+            sec = this.getSection(secY);
+        }
+        if (sec != null && sec.getClass() == LevelDBChunkSection.class) {
+            ((LevelDBChunkSection) sec).commitStagedBlockLight(allBlIo, off);
+            this.subChunksDirty = true;
+        }
+    }
 }

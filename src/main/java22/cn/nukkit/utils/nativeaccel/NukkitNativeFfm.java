@@ -19,59 +19,41 @@ import java.util.Locale;
  * Java 22+ Foreign Function &amp; Memory (FFM) binding for {@code libnukkit_native}.
  * Compiled into {@code META-INF/versions/22} with {@code --release 22}.
  */
-public final class NukkitNativeFfm extends NukkitNativeBackend {
+final class NukkitNativeFfm extends NukkitNativeBackend {
 
     private final String libPath;
     private final int abi;
     private final long feat;
     private final long caps;
 
-    private final MethodHandle mhZlibBound;
     private final MethodHandle mhZlibCompress;
     private final MethodHandle mhZlibCompressPrefixed;
     private final MethodHandle mhZlibDecompress;
 
     private final MethodHandle mhChunkWriteNet;
     private final MethodHandle mhChunkReadWordsLe;
-    private final MethodHandle mhChunkFillPairs;
     private final MethodHandle mhChunkRepackWords;
     private final MethodHandle mhChunkCompactSection;
-    private final MethodHandle mhChunkSeedBlockLight;
     private final MethodHandle mhChunkPopulateSkyLight;
     private final MethodHandle mhChunkScanHeightMapSection;
-    private final MethodHandle mhChunkPopulateBlockLight;
     private final MethodHandle mhChunkPackBiomeColumns2d;
     private final MethodHandle mhChunkWritePalettedSection;
-    private final MethodHandle mhChunkScanLeveldbSubchunk;
 
     private final MethodHandle mhCipherCreate;
     private final MethodHandle mhCipherDestroy;
     private final MethodHandle mhCipherEncrypt;
     private final MethodHandle mhCipherCompressEncrypt;
     private final MethodHandle mhCipherDecrypt;
-    private final MethodHandle mhCipherDecryptDecompress;
 
     private final MethodHandle mhWorldCreate;
     private final MethodHandle mhWorldDestroy;
-    private final MethodHandle mhWorldClear;
-    private final MethodHandle mhWorldRemoveSection;
     private final MethodHandle mhWorldRemoveChunk;
     private final MethodHandle mhWorldFinalizeChunk;
     private final MethodHandle mhWorldSyncSingleton;
     private final MethodHandle mhWorldSyncPacked;
     private final MethodHandle mhSimClipAabb;
-    private final MethodHandle mhSimClearRay;
-    private final MethodHandle mhSimStepWalkers;
-    private final MethodHandle mhSimStepWalkersV2;
-    private final MethodHandle mhSimStepWalkersV3;
-    private final MethodHandle mhSimStepPickups;
-    private final MethodHandle mhSimStepFallingBlocks;
-    private final MethodHandle mhSimStepProjectiles;
-    private final MethodHandle mhSimStepTnt;
-    private final MethodHandle mhSimStepJumpers;
     private final MethodHandle mhSimSweepSlenderProjectile;
     private final MethodHandle mhSimAstarWalker;
-    private final MethodHandle mhSimAstarSafeWalker;
     private final MethodHandle mhSimExplosionRays;
     private final MethodHandle mhWorldgenOctavesD;
     private final MethodHandle mhChunkComputeHiddenOresMask64;
@@ -113,8 +95,12 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
     private final MethodHandle mhCryptoP384EcdhSha256;
     private final MethodHandle mhCryptoSkinFingerprintSha256;
     private final MethodHandle mhRgbaIsFullyTransparent;
+    private final MethodHandle mhChunkUpdateBlockLightLocal;
+    private final MethodHandle mhChunkOrderPlayerView;
+    private final MethodHandle mhNbtParseTape;
+    private final MethodHandle mhChunkCheckPaletteMaskBox;
 
-    public NukkitNativeFfm() throws Throwable {
+    NukkitNativeFfm() throws Throwable {
         Path resolved = resolveLibraryPath();
         this.libPath = resolved.toString();
 
@@ -139,9 +125,6 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
         this.caps = (long) mhCaps.invokeExact();
 
         // Zlib
-        this.mhZlibBound = bind(linker, lookup, "nukkit_zlib_compress_bound",
-                FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT),
-                criticalOffHeap);
         this.mhZlibCompress = bind(linker, lookup, "nukkit_zlib_compress",
                 FunctionDescriptor.of(ValueLayout.JAVA_INT,
                         ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
@@ -173,15 +156,6 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
                 FunctionDescriptor.of(ValueLayout.JAVA_INT,
                         ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
                 criticalHeap);
-        this.mhChunkFillPairs = bind(linker, lookup, "nukkit_chunk_fill_pairs_cuboid",
-                FunctionDescriptor.of(ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
-                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
-                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT),
-                criticalHeap);
         this.mhChunkRepackWords = bind(linker, lookup, "nukkit_chunk_repack_words",
                 FunctionDescriptor.of(ValueLayout.JAVA_INT,
                         ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
@@ -193,13 +167,6 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
                         ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
                         ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
                         ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
-                criticalHeap);
-        this.mhChunkSeedBlockLight = bind(linker, lookup, "nukkit_chunk_seed_blocklight",
-                FunctionDescriptor.of(ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
-                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS),
                 criticalHeap);
         this.mhChunkPopulateSkyLight = bind(linker, lookup, "nukkit_chunk_populate_skylight",
                 FunctionDescriptor.of(ValueLayout.JAVA_INT,
@@ -217,14 +184,6 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
                         ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
                         ValueLayout.ADDRESS, ValueLayout.ADDRESS),
                 criticalHeap);
-        this.mhChunkPopulateBlockLight = bind(linker, lookup, "nukkit_chunk_populate_blocklight",
-                FunctionDescriptor.of(ValueLayout.JAVA_LONG,
-                        ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
-                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
-                        ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
-                criticalHeap);
         this.mhChunkPackBiomeColumns2d = bind(linker, lookup, "nukkit_chunk_pack_biome_columns_2d",
                 FunctionDescriptor.of(ValueLayout.JAVA_INT,
                         ValueLayout.ADDRESS,
@@ -238,12 +197,6 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
                         ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
                         ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
                         ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
-                criticalHeap);
-        this.mhChunkScanLeveldbSubchunk = bind(linker, lookup, "nukkit_chunk_scan_leveldb_subchunk",
-                FunctionDescriptor.of(ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
-                        ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
-                        ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS),
                 criticalHeap);
 
         // Crypto
@@ -270,23 +223,12 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
                 FunctionDescriptor.of(ValueLayout.JAVA_INT,
                         ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG),
                 criticalHeap);
-        this.mhCipherDecryptDecompress = bind(linker, lookup, "nukkit_cipher_decrypt_verify_decompress",
-                FunctionDescriptor.of(ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG,
-                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS),
-                criticalHeap);
 
         // WorldMirror & Sim
         this.mhWorldCreate = bind(linker, lookup, "nukkit_sim_world_create",
                 FunctionDescriptor.of(ValueLayout.ADDRESS));
         this.mhWorldDestroy = bind(linker, lookup, "nukkit_sim_world_destroy",
                 FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
-        this.mhWorldClear = bind(linker, lookup, "nukkit_sim_world_clear",
-                FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
-        this.mhWorldRemoveSection = bind(linker, lookup, "nukkit_sim_world_remove_section",
-                FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
         this.mhWorldRemoveChunk = bind(linker, lookup, "nukkit_sim_world_remove_chunk",
                 FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
         this.mhWorldFinalizeChunk = bind(linker, lookup, "nukkit_sim_world_finalize_chunk",
@@ -308,88 +250,6 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
                         ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
                         ValueLayout.ADDRESS),
                 criticalHeap);
-        this.mhSimClearRay = bind(linker, lookup, "nukkit_sim_clear_ray",
-                FunctionDescriptor.of(ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS,
-                        ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE,
-                        ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE),
-                criticalOffHeap);
-        this.mhSimStepWalkers = bind(linker, lookup, "nukkit_sim_step_walkers_batch",
-                FunctionDescriptor.of(ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
-                        ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                        ValueLayout.JAVA_LONG),
-                criticalHeap);
-        this.mhSimStepWalkersV2 = bind(linker, lookup, "nukkit_sim_step_walkers_batch_v2",
-                FunctionDescriptor.of(ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
-                        ValueLayout.JAVA_LONG,
-                        ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                        ValueLayout.JAVA_LONG),
-                criticalHeap);
-        this.mhSimStepWalkersV3 = bind(linker, lookup, "nukkit_sim_step_walkers_batch_v3",
-                FunctionDescriptor.of(ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
-                        ValueLayout.JAVA_LONG,
-                        ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                        ValueLayout.JAVA_LONG),
-                criticalHeap);
-        this.mhSimStepPickups = bind(linker, lookup, "nukkit_sim_step_pickups_batch",
-                FunctionDescriptor.of(ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT),
-                criticalHeap);
-        this.mhSimStepFallingBlocks = bind(linker, lookup, "nukkit_sim_step_falling_blocks_batch",
-                FunctionDescriptor.of(ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT),
-                criticalHeap);
-        this.mhSimStepProjectiles = bind(linker, lookup, "nukkit_sim_step_projectiles_batch",
-                FunctionDescriptor.of(ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT),
-                criticalHeap);
-        this.mhSimStepTnt = bind(linker, lookup, "nukkit_sim_step_tnt_batch",
-                FunctionDescriptor.of(ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT),
-                criticalHeap);
-        this.mhSimStepJumpers = bind(linker, lookup, "nukkit_sim_step_jumpers_batch",
-                FunctionDescriptor.of(ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
-                        ValueLayout.JAVA_LONG,
-                        ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                        ValueLayout.JAVA_LONG),
-                criticalHeap);
         this.mhSimSweepSlenderProjectile = bind(linker, lookup, "nukkit_sim_sweep_slender_projectile",
                 FunctionDescriptor.of(ValueLayout.JAVA_INT,
                         ValueLayout.ADDRESS,
@@ -404,14 +264,6 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
                         ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
                         ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
                         ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
-                criticalHeap);
-        this.mhSimAstarSafeWalker = bind(linker, lookup, "nukkit_sim_astar_safe_walker",
-                FunctionDescriptor.of(ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS,
-                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
                 criticalHeap);
         this.mhSimExplosionRays = bind(linker, lookup, "nukkit_sim_explosion_rays",
                 FunctionDescriptor.of(ValueLayout.JAVA_INT,
@@ -712,6 +564,41 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
         this.mhRgbaIsFullyTransparent = bind(linker, lookup, "nukkit_rgba_is_fully_transparent",
                 FunctionDescriptor.of(ValueLayout.JAVA_INT,
                         ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT),
+                criticalHeap);
+        this.mhChunkUpdateBlockLightLocal = bind(linker, lookup, "nukkit_chunk_update_block_light_local",
+                FunctionDescriptor.of(ValueLayout.JAVA_LONG,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
+                criticalHeap);
+        this.mhChunkOrderPlayerView = bind(linker, lookup, "nukkit_chunk_order_player_view",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS),
+                criticalHeap);
+        this.mhNbtParseTape = bind(linker, lookup, "nukkit_nbt_parse_tape_at",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS),
+                criticalHeap);
+        this.mhChunkCheckPaletteMaskBox = bind(linker, lookup, "nukkit_chunk_check_palette_mask_box",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_LONG,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT),
                 criticalHeap);
     }
 
@@ -1028,7 +915,7 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
         }
 
         MemorySegment doubles(int slot, double[] arr, int minLen) {
-            if (arr == null || arr.length < minLen) {
+            if (arr == null || minLen < 0 || arr.length < minLen) {
                 throw new IndexOutOfBoundsException();
             }
             if (arr.length == 0) {
@@ -1046,7 +933,7 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
         }
 
         MemorySegment floats(int slot, float[] arr, int minLen) {
-            if (arr == null || arr.length < minLen) {
+            if (arr == null || minLen < 0 || arr.length < minLen) {
                 throw new IndexOutOfBoundsException();
             }
             if (arr.length == 0) {
@@ -1064,7 +951,7 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
         }
 
         MemorySegment shorts(int slot, short[] arr, int minLen) {
-            if (arr == null || arr.length < minLen) {
+            if (arr == null || minLen < 0 || arr.length < minLen) {
                 throw new IndexOutOfBoundsException();
             }
             if (arr.length == 0) {
@@ -1082,7 +969,7 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
         }
 
         MemorySegment ints(int slot, int[] arr, int minLen) {
-            if (arr == null || arr.length < minLen) {
+            if (arr == null || minLen < 0 || arr.length < minLen) {
                 throw new IndexOutOfBoundsException();
             }
             if (arr.length == 0) {
@@ -1100,7 +987,7 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
         }
 
         MemorySegment longs(int slot, long[] arr, int minLen) {
-            if (arr == null || arr.length < minLen) {
+            if (arr == null || minLen < 0 || arr.length < minLen) {
                 throw new IndexOutOfBoundsException();
             }
             if (arr.length == 0) {
@@ -2297,8 +2184,8 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
                             boolean allowMultiRoot, int maxDepth,
                             int[] outConsumed1) {
         if (src == null || srcOff < 0 || srcLen < 0 || srcOff > src.length - srcLen
-                || srcFmt < NBT_FMT_LE || srcFmt > NBT_FMT_NETWORK
-                || dstFmt < NBT_FMT_LE || dstFmt > NBT_FMT_NETWORK
+                || srcFmt < NBT_FMT_LE || srcFmt > NBT_FMT_NETWORK_BE
+                || dstFmt < NBT_FMT_LE || dstFmt > NBT_FMT_NETWORK_BE
                 || maxDepth <= 0 || maxDepth > 512
                 || (outConsumed1 != null && outConsumed1.length < 1)) {
             return -1;
@@ -2877,9 +2764,9 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
                                        boolean extraTypeByte,
                                        byte[] out, int outOff, int outCap) {
         if (count < 0 || strBytesLen < 0 || out == null || outCap <= 0
-                || (count > 0 && (keysTypes2x == null || keysTypes2x.length < count * 2
-                        || vals == null || vals.length < count))
-                || (aux3x != null && count > 0 && (aux3x.length < count * 3 || aux3x == keysTypes2x))
+                || (count > 0 && (keysTypes2x == null || count > keysTypes2x.length / 2
+                        || vals == null || count > vals.length))
+                || (aux3x != null && count > 0 && (count > aux3x.length / 3 || aux3x == keysTypes2x))
                 || (strBytesLen > 0 && (strBytes == null || strBytesLen > strBytes.length || strBytes == out))) {
             return -1;
         }
@@ -3179,6 +3066,155 @@ public final class NukkitNativeFfm extends NukkitNativeBackend {
             CallSegments segs = CALL_SEGMENTS.get();
             return (int) this.mhRgbaIsFullyTransparent.invokeExact(
                     segs.bytesBase(CallSegments.SLOT_SKIN_A, rgba, off, len), off, len);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    // ---------- ABI v16: Runtime 3D Block-Light BFS, Player View Orderer, NBT Tape Parser & Palette-Mask Cuboid ----------
+
+    @Override
+    public long chunkUpdateBlockLightLocal(int secSpan, int boxMinY, int worldMinY, int worldMaxY,
+                                           int[] secMeta7x,
+                                           int[] allWords, int allWordsLen,
+                                           byte[] allPal, int allPalLen,
+                                           int airFilter,
+                                           int[] packedRoots, int rootsCount,
+                                           byte[] blIo, int blIoLen) {
+        int slotCount = 9 * secSpan;
+        if (secSpan <= 0 || secSpan > 7 || worldMinY > worldMaxY
+                || secMeta7x == null || blIo == null
+                || secMeta7x.length < slotCount * 7
+                || rootsCount < 0 || (rootsCount > 0 && (packedRoots == null || rootsCount > packedRoots.length))
+                || allWordsLen < 0 || (allWordsLen > 0 && (allWords == null || allWordsLen > allWords.length))
+                || allPalLen < 0 || (allPalLen > 0 && (allPal == null || allPalLen > allPal.length))
+                || blIoLen < slotCount * 2048 || blIoLen > blIo.length
+                || (allWords != null && (allWords == secMeta7x || allWords == packedRoots))
+                || (packedRoots != null && packedRoots == secMeta7x)
+                || (allPal != null && allPal == blIo)) {
+            return -1L;
+        }
+        if (rootsCount == 0) {
+            return 0L;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            MemorySegment wordsSeg = allWordsLen == 0
+                    ? MemorySegment.NULL
+                    : segs.ints(CallSegments.SLOT_CHUNK_WORDS, allWords, allWordsLen);
+            MemorySegment palSeg = allPalLen == 0
+                    ? MemorySegment.NULL
+                    : segs.bytes(CallSegments.SLOT_LIGHT_LUT, allPal, 0, allPalLen);
+            return (long) this.mhChunkUpdateBlockLightLocal.invokeExact(
+                    secSpan, boxMinY, worldMinY, worldMaxY,
+                    segs.ints(CallSegments.SLOT_BL_SEC_META, secMeta7x, slotCount * 7),
+                    wordsSeg, allWordsLen,
+                    palSeg, allPalLen,
+                    airFilter,
+                    segs.ints(CallSegments.SLOT_CHUNK_IDS, packedRoots, rootsCount), rootsCount,
+                    segs.bytes(CallSegments.SLOT_LIGHT_IO, blIo, 0, blIoLen), blIoLen);
+        } catch (Throwable t) {
+            return -1L;
+        }
+    }
+
+    @Override
+    public int chunkOrderPlayerView(int centerX, int centerZ, int radius, int nearRing,
+                                    int fovMode, double dirX, double dirZ, double fovParam,
+                                    int[] offsets, int offsetsLen,
+                                    long[] usedKeys, int usedCount,
+                                    long[] usedSentBits, int usedSentWords,
+                                    long[] outLoad, int outLoadCap,
+                                    long[] outUnload, int outUnloadCap,
+                                    int[] outCounts2) {
+        int neededSentWords = (usedCount + 63) >>> 6;
+        if (radius < 0 || radius > 32
+                || offsetsLen < 0 || offsetsLen > 4489
+                || (offsetsLen > 0 && (offsets == null || offsetsLen > offsets.length))
+                || usedCount < 0
+                || (usedCount > 0 && (usedKeys == null || usedCount > usedKeys.length
+                        || usedSentBits == null || usedSentWords < neededSentWords || usedSentWords > usedSentBits.length))
+                || outLoadCap < offsetsLen || (offsetsLen > 0 && (outLoad == null || outLoadCap > outLoad.length))
+                || outUnloadCap < usedCount || (usedCount > 0 && (outUnload == null || outUnloadCap > outUnload.length))
+                || outCounts2 == null || outCounts2.length < 2
+                || (offsets != null && offsets == outCounts2)
+                || (outLoad != null && (outLoad == usedKeys || outLoad == usedSentBits || outLoad == outUnload))
+                || (outUnload != null && (outUnload == usedKeys || outUnload == usedSentBits))) {
+            return -1;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            MemorySegment offSeg = offsetsLen == 0 ? MemorySegment.NULL
+                    : segs.ints(CallSegments.SLOT_CHUNK_ORDER, offsets, offsetsLen);
+            MemorySegment ukSeg = usedCount == 0 ? MemorySegment.NULL
+                    : segs.longs(CallSegments.SLOT_CHUNK_PAIRS, usedKeys, usedCount);
+            MemorySegment usSeg = usedCount == 0 ? MemorySegment.NULL
+                    : segs.longs(CallSegments.SLOT_HM_UNRESOLVED, usedSentBits, neededSentWords);
+            MemorySegment loadSeg = offsetsLen == 0 ? MemorySegment.NULL
+                    : segs.longs(CallSegments.SLOT_CHUNK_PAIRS_OUT, outLoad, outLoadCap);
+            MemorySegment unloadSeg = usedCount == 0 ? MemorySegment.NULL
+                    : segs.longs(CallSegments.SLOT_INV_SRC, outUnload, outUnloadCap);
+            return (int) this.mhChunkOrderPlayerView.invokeExact(
+                    centerX, centerZ, radius, nearRing,
+                    fovMode, dirX, dirZ, fovParam,
+                    offSeg, offsetsLen,
+                    ukSeg, usedCount,
+                    usSeg, usedCount == 0 ? 0 : neededSentWords,
+                    loadSeg, outLoadCap,
+                    unloadSeg, outUnloadCap,
+                    segs.ints(CallSegments.SLOT_CHUNK_IDS, outCounts2, 2));
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    @Override
+    public int nbtParseTape(byte[] src, int srcOff, int srcLen, int fmt,
+                            boolean allowMultiRoot, int maxDepth,
+                            long[] outTape, int outTapeCapLongs,
+                            int[] outMeta2) {
+        if (srcOff < 0 || srcLen < 0 || outTapeCapLongs < 0 || maxDepth <= 0 || maxDepth > 512
+                || outMeta2 == null || outMeta2.length < 2
+                || (srcLen > 0 && (src == null || srcOff > src.length - srcLen))
+                || (srcLen == 0 && src != null && srcOff > src.length)
+                || (outTapeCapLongs > 0 && (outTape == null || outTapeCapLongs > outTape.length))) {
+            return ZLIB_ERR_INVALID_ARG;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            MemorySegment srcSeg = srcLen == 0
+                    ? MemorySegment.NULL
+                    : segs.bytesBase(CallSegments.SLOT_ZLIB_SRC, src, srcOff, srcLen);
+            MemorySegment tapeSeg = outTapeCapLongs == 0
+                    ? MemorySegment.NULL
+                    : segs.longs(CallSegments.SLOT_CHUNK_PAIRS_OUT, outTape, outTapeCapLongs);
+            return (int) this.mhNbtParseTape.invokeExact(
+                    srcSeg, srcLen == 0 ? 0 : srcOff, srcLen,
+                    fmt, allowMultiRoot ? 1 : 0, maxDepth,
+                    tapeSeg, outTapeCapLongs,
+                    segs.ints(CallSegments.SLOT_SCAN_META, outMeta2, 2));
+        } catch (Throwable t) {
+            return ZLIB_ERR_INVALID_ARG;
+        }
+    }
+
+    @Override
+    public int chunkCheckPaletteMaskBox(int[] srcWords, int srcWordsLen, int srcBits, boolean isPow2,
+                                        long allowedMask64,
+                                        int x0, int y0, int z0, int x1, int y1, int z1) {
+        if (srcWords == null || srcWordsLen <= 0 || srcWordsLen > srcWords.length
+                || srcBits <= 0 || srcBits > 16
+                || x0 < 0 || y0 < 0 || z0 < 0 || x1 > 15 || y1 > 15 || z1 > 15
+                || x0 > x1 || y0 > y1 || z0 > z1) {
+            return -1;
+        }
+        try {
+            CallSegments segs = CALL_SEGMENTS.get();
+            return (int) this.mhChunkCheckPaletteMaskBox.invokeExact(
+                    segs.ints(CallSegments.SLOT_CHUNK_WORDS, srcWords, srcWordsLen), srcWordsLen,
+                    srcBits, isPow2 ? 1 : 0,
+                    allowedMask64,
+                    x0, y0, z0, x1, y1, z1);
         } catch (Throwable t) {
             return -1;
         }

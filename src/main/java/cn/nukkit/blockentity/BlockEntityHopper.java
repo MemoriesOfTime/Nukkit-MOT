@@ -309,7 +309,8 @@ public class BlockEntityHopper extends BlockEntitySpawnableContainer implements 
     }
 
     private boolean pullItemsWithRevisionSkip(BlockEntity blockEntityAbove, Block blockAbove) {
-        if (blockEntityAbove instanceof InventoryHolder holder
+        if (cn.nukkit.utils.nativeaccel.NukkitNative.isSimEnabled()
+                && blockEntityAbove instanceof InventoryHolder holder
                 && this.inventory instanceof HopperInventory selfInv
                 && InventoryMoveItemEvent.getHandlers().getRegisteredListeners().length == 0) {
             Inventory source = holder.getInventory();
@@ -544,7 +545,8 @@ public class BlockEntityHopper extends BlockEntitySpawnableContainer implements 
             Inventory target = ((InventoryHolder) be).getInventory();
             long[] dstIds = null;
             int[] dstRevs = null;
-            boolean canCachePushSkip = InventoryMoveItemEvent.getHandlers().getRegisteredListeners().length == 0;
+            boolean canCachePushSkip = cn.nukkit.utils.nativeaccel.NukkitNative.isSimEnabled()
+                    && InventoryMoveItemEvent.getHandlers().getRegisteredListeners().length == 0;
             if (canCachePushSkip) {
                 dstIds = REV_IDS_SCRATCH.get();
                 dstRevs = REV_VALS_SCRATCH.get();

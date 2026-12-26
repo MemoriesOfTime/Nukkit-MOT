@@ -84,6 +84,15 @@ class NukkitNativeAccelTest {
         NukkitNative.resetOverridesForTest();
     }
 
+    private static void requireNativeAvailable() {
+        if (Boolean.getBoolean("nukkit.native") || Boolean.getBoolean("nukkit.native.loadOnly")) {
+            assertTrue(NukkitNative.isAvailable(),
+                    () -> "NukkitNative expected available on Java 22+: " + NukkitNative.loadDiagnostic());
+        } else {
+            Assumptions.assumeTrue(NukkitNative.isAvailable(), "Native library not built/loaded on this JDK");
+        }
+    }
+
     @Test
     void testDefaultOptInDisabledAndAbiHandshake() {
         if (!Boolean.getBoolean("nukkit.native")) {
@@ -105,14 +114,15 @@ class NukkitNativeAccelTest {
             assertTrue(NukkitNative.isNbtEnabled());
             assertTrue(NukkitNative.isVoxelEnabled());
         }
+        assertFalse(NukkitNative.isAstarEnabled(), "A* pathfinding must remain explicitly opt-in");
         assertFalse(NukkitNative.isWorldgenEnabled());
         assertFalse(NukkitNative.isNetworkEnabled());
         assertFalse(NukkitNative.isAntiXray3dEnabled());
 
-        Assumptions.assumeTrue(NukkitNative.isAvailable(), "Native library not built/loaded on this JDK");
+        requireNativeAvailable();
         NukkitNativeBackend backend = NukkitNative.backend();
         assertNotNull(backend);
-        assertEquals(15, NukkitNativeBackend.EXPECTED_ABI_VERSION);
+        assertEquals(16, NukkitNativeBackend.EXPECTED_ABI_VERSION);
         assertEquals(NukkitNativeBackend.EXPECTED_ABI_VERSION, backend.abiVersion());
         long required = NukkitNativeBackend.FEAT_ZLIB
                 | NukkitNativeBackend.FEAT_CHUNK
@@ -128,7 +138,7 @@ class NukkitNativeAccelTest {
 
     @Test
     void testZlibCrossInteroperabilityAndLimits() throws Exception {
-        Assumptions.assumeTrue(NukkitNative.isAvailable());
+        requireNativeAvailable();
         ZlibThreadLocal zlib = new ZlibThreadLocal();
         Random rng = new Random(0x5EED1234L);
 
@@ -177,7 +187,7 @@ class NukkitNativeAccelTest {
 
     @Test
     void testChunkSerializationAntiXray64Biomes3dAndVerifiedNativeLightingParity() {
-        Assumptions.assumeTrue(NukkitNative.isAvailable());
+        requireNativeAvailable();
         Random rng = new Random(0xC400B10CL);
 
         // 1. StateBlockStorage network write + compress + grow parity
@@ -347,7 +357,7 @@ class NukkitNativeAccelTest {
 
     @Test
     void testRakNetFusedCryptoAndSessionSendPacketsWireFramingRoundTrip() throws Exception {
-        Assumptions.assumeTrue(NukkitNative.isAvailable());
+        requireNativeAvailable();
         NukkitNativeBackend backend = NukkitNative.backend();
         assertNotNull(backend);
 
@@ -500,7 +510,7 @@ class NukkitNativeAccelTest {
 
     @Test
     void testWorldgenPerlinAndOverworldTerrainFusedChunkZeroUlpParity() {
-        Assumptions.assumeTrue(NukkitNative.isAvailable());
+        requireNativeAvailable();
         NukkitRandom r1 = new NukkitRandom(123456789L);
         NukkitRandom r2 = new NukkitRandom(123456789L);
         NoiseGeneratorOctavesD javaNoise = new NoiseGeneratorOctavesD(r1, 16);
@@ -572,7 +582,7 @@ class NukkitNativeAccelTest {
 
     @Test
     void testWorldMirrorClipSweepAndAstarFreshnessAndExactGoalSemantics(@TempDir Path tempDir) throws Exception {
-        Assumptions.assumeTrue(NukkitNative.isAvailable());
+        requireNativeAvailable();
         NukkitNativeBackend backend = NukkitNative.backend();
         assertNotNull(backend);
 
@@ -675,7 +685,7 @@ class NukkitNativeAccelTest {
 
     @Test
     void testBinaryNbtTranscoderSingleAndMultiRootAllFormatPairs() throws Exception {
-        Assumptions.assumeTrue(NukkitNative.isAvailable());
+        requireNativeAvailable();
 
         CompoundTag t1 = new CompoundTag("")
                 .putString("id", "Chest")
@@ -728,7 +738,7 @@ class NukkitNativeAccelTest {
 
     @Test
     void testSpatialSapRaycastAmanatidesWooAndVoxelMorphologyParity(@TempDir Path tempDir) throws Exception {
-        Assumptions.assumeTrue(NukkitNative.isAvailable());
+        requireNativeAvailable();
 
         // 1. Spatial SAP & single-box filter
         Random rng = new Random(0x5A9911L);
@@ -838,7 +848,7 @@ class NukkitNativeAccelTest {
 
     @Test
     void testAbiV12WorldgenNetherLiquidExplosionHopperAndDirectZlibZeroUlpParity(@TempDir Path tempDir) throws Exception {
-        Assumptions.assumeTrue(NukkitNative.isAvailable());
+        requireNativeAvailable();
         NukkitNativeBackend backend = NukkitNative.backend();
         assertNotNull(backend);
         assertTrue(backend.abiVersion() >= 12);
@@ -1160,9 +1170,7 @@ class NukkitNativeAccelTest {
 
     @Test
     void wave16AbiV13SnappyData3dSubchunkWorldMirrorAndMetadataParity(@TempDir java.nio.file.Path tempDir) throws Exception {
-        if (!NukkitNative.isAvailable()) {
-            return;
-        }
+        requireNativeAvailable();
         NukkitNativeBackend backend = NukkitNative.backend();
         assertNotNull(backend);
         assertTrue(backend.abiVersion() >= 13);
@@ -1500,7 +1508,7 @@ class NukkitNativeAccelTest {
 
     @Test
     void wave17AbiV14GzipNbtIoSingletonChunkWirePlayerAuthInputAndBatchScannerParity() throws Exception {
-        Assumptions.assumeTrue(NukkitNative.isAvailable());
+        requireNativeAvailable();
         NukkitNativeBackend backend = NukkitNative.backend();
         assertNotNull(backend);
         assertTrue(backend.abiVersion() >= 14);
@@ -1863,9 +1871,9 @@ class NukkitNativeAccelTest {
 
     @Test
     void testAbiV15FusedInboundScanP384Es384EcdhSkinSha256AndRgbaParity() throws Exception {
-        Assumptions.assumeTrue(Runtime.version().feature() >= 22, "Requires JDK 22+ FFM");
+        requireNativeAvailable();
         NukkitNativeBackend backend = NukkitNative.backend();
-        Assumptions.assumeTrue(backend != null, "Native library must be built for JDK 22+ test");
+        assertNotNull(backend);
         assertTrue(backend.abiVersion() >= 15);
 
         // 1. Multi-packet encrypted RakNet batch through cipherDecryptVerifyDecompressScanAddress & Array + decodePrescannedBatchDirect
@@ -2108,5 +2116,431 @@ class NukkitNativeAccelTest {
         }
         assertEquals(Float.floatToRawIntBits(expected.x), Float.floatToRawIntBits(actual.x));
         assertEquals(Float.floatToRawIntBits(expected.y), Float.floatToRawIntBits(actual.y));
+    }
+
+    @Test
+    void testAbiV16RuntimeBlockLightOrderChunksNbtTapeBeaconAndMechanismsParity(@TempDir Path tempDir) throws Exception {
+        requireNativeAvailable();
+        cn.nukkit.potion.Effect.init();
+        cn.nukkit.potion.Potion.init();
+        cn.nukkit.item.Item.init();
+
+        NukkitNativeBackend backend = NukkitNative.backend();
+        assertNotNull(backend);
+        assertEquals(16, NukkitNativeBackend.EXPECTED_ABI_VERSION);
+        assertEquals(16, backend.abiVersion());
+
+        cn.nukkit.Server server = cn.nukkit.Server.getInstance();
+        Mockito.lenient().when(server.getLanguage()).thenReturn(new cn.nukkit.lang.BaseLang("eng"));
+        Mockito.lenient().when(server.getPrimaryThread()).thenReturn(Thread.currentThread());
+        Mockito.lenient().when(server.isPrimaryThread()).thenReturn(true);
+        Mockito.lenient().when(server.getViewDistance()).thenReturn(8);
+        if (server.getPluginManager() == null) {
+            Mockito.lenient().when(server.getPluginManager())
+                    .thenReturn(Mockito.mock(cn.nukkit.plugin.PluginManager.class, Mockito.withSettings().stubOnly()));
+        }
+        server.lightUpdates = true;
+
+        String jPath = tempDir.resolve("v16-light-java").toString() + "/";
+        String rPath = tempDir.resolve("v16-light-rust").toString() + "/";
+        LevelDBProvider.generate(jPath, "v16j", 16L, cn.nukkit.level.generator.Flat.class);
+        LevelDBProvider.generate(rPath, "v16r", 16L, cn.nukkit.level.generator.Flat.class);
+        Level javaLevel = new Level(server, "v16j", jPath, LevelDBProvider.class);
+        Level rustLevel = new Level(server, "v16r", rPath, LevelDBProvider.class);
+        javaLevel.initLevel();
+        rustLevel.initLevel();
+        try {
+            for (int cx = -1; cx <= 4; cx++) {
+                for (int cz = -1; cz <= 4; cz++) {
+                    javaLevel.loadChunk(cx, cz, true);
+                    rustLevel.loadChunk(cx, cz, true);
+                }
+            }
+            for (int y = 12; y <= 22; y++) {
+                for (int z = 18; z <= 28; z++) {
+                    int id = (y == 16) ? BlockID.GLASS : ((z & 1) == 0 ? BlockID.STONE : BlockID.CAULDRON_BLOCK);
+                    javaLevel.setBlockAt(23, y, z, id, 0);
+                    rustLevel.setBlockAt(23, y, z, id, 0);
+                }
+            }
+            for (int x = 18; x <= 21; x++) {
+                javaLevel.setBlockAt(x, 15, 22, BlockID.STILL_WATER, 0);
+                rustLevel.setBlockAt(x, 15, 22, BlockID.STILL_WATER, 0);
+            }
+
+            java.lang.reflect.Field lqField = Level.class.getDeclaredField("lightQueue");
+            lqField.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            var jQueue = (java.util.Map<Long, java.util.Set<Integer>>) lqField.get(javaLevel);
+            @SuppressWarnings("unchecked")
+            var rQueue = (java.util.Map<Long, java.util.Set<Integer>>) lqField.get(rustLevel);
+            jQueue.clear();
+            rQueue.clear();
+
+            int[][] lightScript = {
+                    {20, 16, 20, BlockID.GLOWSTONE},
+                    {26, 16, 20, BlockID.REDSTONE_TORCH},
+                    {22, 18, 25, BlockID.SEA_LANTERN},
+                    {31, 16, 22, BlockID.TORCH},
+                    {32, 16, 22, BlockID.GLOWSTONE},
+                    {20, 16, 20, BlockID.AIR},
+                    {32, 16, 22, BlockID.REDSTONE_TORCH},
+                    {22, 18, 25, BlockID.AIR},
+                    {26, 16, 20, BlockID.GLOWSTONE},
+                    {31, 16, 22, BlockID.AIR},
+                    {32, 16, 22, BlockID.AIR},
+                    {26, 16, 20, BlockID.AIR}
+            };
+
+            for (int step = 0; step < lightScript.length; step++) {
+                int lx = lightScript[step][0];
+                int ly = lightScript[step][1];
+                int lz = lightScript[step][2];
+                int bid = lightScript[step][3];
+
+                NukkitNative.setOverridesForTest(false, false, false, false, false);
+                javaLevel.setBlockAt(lx, ly, lz, bid, 0);
+                javaLevel.addLightUpdate(lx, ly, lz);
+                if (step == 4) {
+                    javaLevel.setBlockAt(31, 17, 22, BlockID.REDSTONE_TORCH, 0);
+                    javaLevel.addLightUpdate(31, 17, 22);
+                }
+                javaLevel.updateBlockLight(jQueue);
+
+                NukkitNative.setOverridesForTest(false, true, false, false, false);
+                rustLevel.setBlockAt(lx, ly, lz, bid, 0);
+                rustLevel.addLightUpdate(lx, ly, lz);
+                if (step == 4) {
+                    rustLevel.setBlockAt(31, 17, 22, BlockID.REDSTONE_TORCH, 0);
+                    rustLevel.addLightUpdate(31, 17, 22);
+                }
+                rustLevel.updateBlockLight(rQueue);
+
+                for (int cx = 0; cx <= 3; cx++) {
+                    for (int cz = 0; cz <= 3; cz++) {
+                        var jc = javaLevel.getChunk(cx, cz);
+                        var rc = rustLevel.getChunk(cx, cz);
+                        for (int y = 4; y <= 34; y++) {
+                            for (int x = 0; x < 16; x++) {
+                                for (int z = 0; z < 16; z++) {
+                                    int jb = jc.getBlockLight(x, y, z);
+                                    int rb = rc.getBlockLight(x, y, z);
+                                    if (jb != rb) {
+                                        fail("BlockLight mismatch at step=" + step + " chunk=(" + cx + "," + cz
+                                                + ") local=(" + x + "," + y + "," + z + ") java=" + jb + " rust=" + rb);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Cross-Chunk 4-Layer Beacon Pyramid + Sky Access Parity
+            int bx = 15, by = 14, bz = 15;
+            int[] layerBlocks = {
+                    BlockID.IRON_BLOCK, BlockID.GOLD_BLOCK, BlockID.DIAMOND_BLOCK,
+                    BlockID.EMERALD_BLOCK, BlockID.NETHERITE_BLOCK
+            };
+            for (int pl = 1; pl <= 4; pl++) {
+                int py = by - pl;
+                for (int px = bx - pl; px <= bx + pl; px++) {
+                    for (int pz = bz - pl; pz <= bz + pl; pz++) {
+                        int mineral = layerBlocks[Math.abs(px * 7 + pz * 3 + pl) % layerBlocks.length];
+                        javaLevel.setBlockAt(px, py, pz, mineral, 0);
+                        rustLevel.setBlockAt(px, py, pz, mineral, 0);
+                    }
+                }
+            }
+            for (int y = by + 1; y <= 64; y++) {
+                javaLevel.setBlockAt(bx, y, bz, BlockID.AIR, 0);
+                rustLevel.setBlockAt(bx, y, bz, BlockID.AIR, 0);
+            }
+            javaLevel.setBlockAt(bx, 30, bz, BlockID.GLASS, 0);
+            rustLevel.setBlockAt(bx, 30, bz, BlockID.GLASS, 0);
+            javaLevel.setBlockAt(bx, by, bz, BlockID.BEACON, 0);
+            rustLevel.setBlockAt(bx, by, bz, BlockID.BEACON, 0);
+
+            CompoundTag beaconNbt = cn.nukkit.blockentity.BlockEntity.getDefaultCompound(
+                    new cn.nukkit.math.Vector3(bx, by, bz), cn.nukkit.blockentity.BlockEntity.BEACON);
+            cn.nukkit.blockentity.BlockEntityBeacon beaconJ =
+                    new cn.nukkit.blockentity.BlockEntityBeacon(javaLevel.getChunk(0, 0), beaconNbt.copy());
+            cn.nukkit.blockentity.BlockEntityBeacon beaconR =
+                    new cn.nukkit.blockentity.BlockEntityBeacon(rustLevel.getChunk(0, 0), beaconNbt.copy());
+
+            NukkitNative.setOverridesForTest(false, false, false, false, false);
+            beaconJ.onUpdate();
+            NukkitNative.setOverridesForTest(false, true, false, false, false);
+            beaconR.onUpdate();
+            assertEquals(4, beaconJ.getPowerLevel());
+            assertEquals(4, beaconR.getPowerLevel());
+
+            javaLevel.setBlockAt(bx + 3, by - 3, bz - 2, BlockID.DIRT, 0);
+            rustLevel.setBlockAt(bx + 3, by - 3, bz - 2, BlockID.DIRT, 0);
+            cn.nukkit.blockentity.BlockEntityBeacon beaconJ2 =
+                    new cn.nukkit.blockentity.BlockEntityBeacon(javaLevel.getChunk(0, 0), beaconNbt.copy());
+            cn.nukkit.blockentity.BlockEntityBeacon beaconR2 =
+                    new cn.nukkit.blockentity.BlockEntityBeacon(rustLevel.getChunk(0, 0), beaconNbt.copy());
+            NukkitNative.setOverridesForTest(false, false, false, false, false);
+            beaconJ2.onUpdate();
+            NukkitNative.setOverridesForTest(false, true, false, false, false);
+            beaconR2.onUpdate();
+            assertEquals(2, beaconJ2.getPowerLevel());
+            assertEquals(2, beaconR2.getPowerLevel());
+
+            // 3. Differential Player.orderChunks Octant-Spiral View Planner Parity
+            cn.nukkit.network.SourceInterface srcIface = Mockito.mock(cn.nukkit.network.SourceInterface.class);
+            java.net.InetSocketAddress addrJ = new java.net.InetSocketAddress("127.0.0.1", 19311);
+            java.net.InetSocketAddress addrR = new java.net.InetSocketAddress("127.0.0.1", 19312);
+            Mockito.when(srcIface.getSession(addrJ)).thenReturn(Mockito.mock(cn.nukkit.network.session.NetworkPlayerSession.class));
+            Mockito.when(srcIface.getSession(addrR)).thenReturn(Mockito.mock(cn.nukkit.network.session.NetworkPlayerSession.class));
+
+            class OrderProbePlayer extends cn.nukkit.Player {
+                final List<Long> unloaded = new ArrayList<>();
+                OrderProbePlayer(java.net.InetSocketAddress a) {
+                    super(srcIface, null, a);
+                }
+                @Override
+                public void unloadChunk(int x, int z, Level l) {
+                    long k = Level.chunkHash(x, z);
+                    this.usedChunks.remove(k);
+                    this.unloaded.add(k);
+                }
+                void initRadius(int r) {
+                    this.chunkRadius = r;
+                }
+                boolean runOrder() {
+                    return this.orderChunks();
+                }
+                long[] snapshotQueue() {
+                    return this.loadQueue.toLongArray();
+                }
+            }
+
+            OrderProbePlayer pJava = new OrderProbePlayer(addrJ);
+            OrderProbePlayer pRust = new OrderProbePlayer(addrR);
+            for (OrderProbePlayer p : new OrderProbePlayer[]{pJava, pRust}) {
+                p.closed = false;
+                p.spawned = true;
+                p.level = rustLevel;
+                p.initRadius(8);
+                p.protocol = ProtocolInfo.CURRENT_PROTOCOL;
+            }
+
+            double[][] poses = {
+                    {20.5, 20.5, 0.0},
+                    {20.5, 20.5, 137.5},
+                    {36.5, 52.5, 245.0},
+                    {-1440.5, 1413.5, 62.0}
+            };
+            for (int step = 0; step < poses.length; step++) {
+                for (OrderProbePlayer p : new OrderProbePlayer[]{pJava, pRust}) {
+                    p.x = poses[step][0];
+                    p.z = poses[step][1];
+                    p.yaw = poses[step][2];
+                    p.unloaded.clear();
+                }
+                NukkitNative.setOverridesForTest(false, false, false, false, false);
+                assertTrue(pJava.runOrder());
+                NukkitNative.setOverridesForTest(false, true, false, false, false);
+                assertTrue(pRust.runOrder());
+
+                long[] qJ = pJava.snapshotQueue();
+                long[] qR = pRust.snapshotQueue();
+                assertArrayEquals(qJ, qR, "Player.orderChunks loadQueue mismatch at step=" + step);
+                assertEquals(new java.util.HashSet<>(pJava.unloaded), new java.util.HashSet<>(pRust.unloaded),
+                        "Player.orderChunks unload set mismatch at step=" + step);
+
+                for (int i = 0; i < qJ.length; i++) {
+                    if ((i % 3) == 0) {
+                        pJava.usedChunks.put(qJ[i], Boolean.TRUE);
+                        pRust.usedChunks.put(qR[i], Boolean.TRUE);
+                    } else if ((i % 3) == 1) {
+                        pJava.usedChunks.put(qJ[i], Boolean.FALSE);
+                        pRust.usedChunks.put(qR[i], Boolean.FALSE);
+                    }
+                }
+                long extraCorner = Level.chunkHash(((int) poses[step][0] >> 4) + 8, ((int) poses[step][1] >> 4) + 8);
+                pJava.usedChunks.put(extraCorner, Boolean.TRUE);
+                pRust.usedChunks.put(extraCorner, Boolean.TRUE);
+            }
+
+            // 4. Mechanism Parity: BlockLiquid single-pass BFS tied drops + BlockRedstoneWire 16-state LUT + CrafterInventory revision
+            for (int lx = 0; lx < 48; lx++) {
+                for (int lz = 0; lz < 48; lz++) {
+                    rustLevel.setBlockAt(lx, 63, lz, Block.STONE, 0);
+                }
+            }
+            rustLevel.setBlockAt(21, 63, 24, Block.AIR, 0);
+            rustLevel.setBlockAt(24, 63, 27, Block.AIR, 0);
+            rustLevel.setBlockAt(25, 64, 24, Block.STONE, 0);
+            cn.nukkit.block.BlockWaterStill water = (cn.nukkit.block.BlockWaterStill) Block.get(Block.STILL_WATER, 0);
+            water.position(new cn.nukkit.level.Position(24, 64, 24, rustLevel));
+            var optMethod = cn.nukkit.block.BlockLiquid.class.getDeclaredMethod("getOptimalFlowDirections");
+            optMethod.setAccessible(true);
+            int dirs = (Integer) optMethod.invoke(water);
+            assertEquals((1 << 0) | (1 << 3), dirs, "Tied shortest drops at (-X) and (+Z) must both win");
+            byte[] oracleGrid = new byte[121];
+            oracleGrid[4 * 11 + 5] = 0;
+            oracleGrid[3 * 11 + 5] = 0;
+            oracleGrid[2 * 11 + 5] = 1; // (-X) drop at dist=2
+            oracleGrid[5 * 11 + 6] = 0;
+            oracleGrid[5 * 11 + 7] = 0;
+            oracleGrid[5 * 11 + 8] = 1; // (+Z) drop at dist=2
+            oracleGrid[6 * 11 + 5] = 2; // (+X) blocked
+            oracleGrid[5 * 11 + 4] = 0;
+            assertEquals((1 << 0) | (1 << 3), backend.simLiquidFlowDirections(oracleGrid, 4, false));
+
+            rustLevel.setBlockAt(36, 64, 36, Block.REDSTONE_WIRE, 15);
+            rustLevel.setBlockAt(37, 64, 36, Block.REDSTONE_WIRE, 14);
+            Block eastWestWire = rustLevel.getBlock(36, 64, 36);
+            assertEquals(15, eastWestWire.getWeakPower(cn.nukkit.math.BlockFace.EAST));
+            assertEquals(15, eastWestWire.getWeakPower(cn.nukkit.math.BlockFace.WEST));
+            assertEquals(0, eastWestWire.getWeakPower(cn.nukkit.math.BlockFace.NORTH));
+            assertEquals(0, eastWestWire.getWeakPower(cn.nukkit.math.BlockFace.SOUTH));
+
+            cn.nukkit.blockentity.BlockEntityCrafter crafterHolder =
+                    Mockito.mock(cn.nukkit.blockentity.BlockEntityCrafter.class);
+            cn.nukkit.inventory.CrafterInventory crafterInv = new cn.nukkit.inventory.CrafterInventory(crafterHolder);
+            int cRev0 = crafterInv.getContentRevision();
+            assertTrue(crafterInv.setSlotDisabled(2, true));
+            assertTrue(crafterInv.getContentRevision() > cRev0, "CrafterInventory.setSlotDisabled must bump contentRevision");
+        } finally {
+            javaLevel.close();
+            rustLevel.close();
+        }
+
+        // 5. Binary NBT Tape Parser Parity across BE, LE, NETWORK, NETWORK_BE, Multi-Root, 5th-byte VarInt & Duplicate Keys
+        CompoundTag rich = new CompoundTag("RootTile")
+                .putString("id", "BrewingStand")
+                .putString("CustomName", "Brewing Tower \uD83D\uDD25 #3")
+                .putString("EmptyStr", "")
+                .putByte("bNeg", -42)
+                .putShort("CookTime", 399)
+                .putInt("x", -1441)
+                .putInt("y", 104)
+                .putInt("z", 1413)
+                .putLong("LastTick", -987654321012345L)
+                .putFloat("RotY", 137.25f)
+                .putDouble("ExactX", -1441.875d)
+                .putByteArray("MaskBytes", new byte[]{0, 1, -1, 127, -128})
+                .putIntArray("Heights", new int[]{Integer.MIN_VALUE, -1, 0, 64, 319, Integer.MAX_VALUE})
+                .put("BitWords", new LongArrayTag("BitWords",
+                        new long[]{Long.MIN_VALUE, -123456789L, 0L, 42L, Long.MAX_VALUE}));
+        ListTag<CompoundTag> itemsList = new ListTag<>("Items");
+        for (int slot = 0; slot < 18; slot++) {
+            itemsList.add(new CompoundTag()
+                    .putByte("Slot", slot)
+                    .putString("Name", "minecraft:potion")
+                    .putShort("Damage", slot * 3)
+                    .putByte("Count", 1));
+        }
+        rich.putList(itemsList);
+
+        for (Object[] mode : new Object[][]{
+                {ByteOrder.BIG_ENDIAN, false},
+                {ByteOrder.LITTLE_ENDIAN, false},
+                {ByteOrder.LITTLE_ENDIAN, true},
+                {ByteOrder.BIG_ENDIAN, true}
+        }) {
+            ByteOrder order = (ByteOrder) mode[0];
+            boolean net = (Boolean) mode[1];
+            byte[] wire = NBTIO.write(rich, order, net);
+
+            NukkitNative.setV11OverridesForTest(false, false, false, false, false);
+            CompoundTag jParsed = NBTIO.read(wire, order, net);
+            NukkitNative.setV11OverridesForTest(false, false, true, false, false);
+            CompoundTag rParsed = NBTIO.read(wire, order, net);
+            assertEquals(jParsed, rParsed, "NBTIO.read mismatch for order=" + order + " net=" + net);
+
+            byte[] padded = new byte[17 + wire.length + 11];
+            Arrays.fill(padded, (byte) 0x7E);
+            System.arraycopy(wire, 0, padded, 17, wire.length);
+            int[] jConsumed = new int[1];
+            int[] rConsumed = new int[1];
+            NukkitNative.setV11OverridesForTest(false, false, false, false, false);
+            CompoundTag jSlice = NBTIO.readSlice(padded, 17, wire.length + 11, order, net, jConsumed);
+            NukkitNative.setV11OverridesForTest(false, false, true, false, false);
+            CompoundTag rSlice = NBTIO.readSlice(padded, 17, wire.length + 11, order, net, rConsumed);
+            assertEquals(wire.length, jConsumed[0]);
+            assertEquals(jConsumed[0], rConsumed[0]);
+            assertEquals(jSlice, rSlice);
+
+            byte[] multiWire = NBTIO.write(List.of(rich, rich.copy().putInt("x", 1), rich.copy().putInt("x", 2)), order, net);
+            List<CompoundTag> jAll = new ArrayList<>();
+            List<CompoundTag> rAll = new ArrayList<>();
+            NukkitNative.setV11OverridesForTest(false, false, false, false, false);
+            NBTIO.readAll(multiWire, order, net, jAll::add);
+            NukkitNative.setV11OverridesForTest(false, false, true, false, false);
+            NBTIO.readAll(multiWire, order, net, rAll::add);
+            assertEquals(jAll, rAll);
+        }
+
+        byte[] nonCanonNet = new byte[]{0x0A, 0x00, 0x03, 0x01, 'x', (byte) 0x80, (byte) 0x80, (byte) 0x80, (byte) 0x80, 0x10, 0x00};
+        NukkitNative.setV11OverridesForTest(false, false, false, false, false);
+        CompoundTag jNonCanon = NBTIO.read(nonCanonNet, ByteOrder.LITTLE_ENDIAN, true);
+        NukkitNative.setV11OverridesForTest(false, false, true, false, false);
+        CompoundTag rNonCanon = NBTIO.read(nonCanonNet, ByteOrder.LITTLE_ENDIAN, true);
+        assertEquals(Integer.MIN_VALUE, jNonCanon.getInt("x"));
+        assertEquals(jNonCanon.getInt("x"), rNonCanon.getInt("x"));
+
+        java.io.ByteArrayOutputStream dupRaw = new java.io.ByteArrayOutputStream();
+        dupRaw.write(0x0A); dupRaw.write(0x00); dupRaw.write(0x00);
+        for (int k = 1; k <= 14; k++) {
+            dupRaw.write(0x01); dupRaw.write(0x00); dupRaw.write(0x01); dupRaw.write('a'); dupRaw.write(k);
+        }
+        dupRaw.write(0x01); dupRaw.write(0x00); dupRaw.write(0x01); dupRaw.write('p'); dupRaw.write(99);
+        dupRaw.write(0x00);
+        byte[] dupBytes = dupRaw.toByteArray();
+        NukkitNative.setV11OverridesForTest(false, false, false, false, false);
+        CompoundTag jDup = NBTIO.read(dupBytes, ByteOrder.BIG_ENDIAN, false);
+        NukkitNative.setV11OverridesForTest(false, false, true, false, false);
+        CompoundTag rDup = NBTIO.read(dupBytes, ByteOrder.BIG_ENDIAN, false);
+        assertArrayEquals(
+                NBTIO.write(jDup, ByteOrder.BIG_ENDIAN, false),
+                NBTIO.write(rDup, ByteOrder.BIG_ENDIAN, false),
+                "Duplicate-key CompoundTag re-serialization order must match byte-for-byte");
+
+        byte[] netBeBytes = NBTIO.write(rich, ByteOrder.BIG_ENDIAN, true);
+        byte[] transcodedBe = NBTIO.transcode(netBeBytes, ByteOrder.BIG_ENDIAN, true, ByteOrder.BIG_ENDIAN, false, false);
+        CompoundTag fromTranscodedBe = NBTIO.read(transcodedBe, ByteOrder.BIG_ENDIAN, false);
+        assertEquals(399, fromTranscodedBe.getShort("CookTime"));
+        assertEquals(rich, fromTranscodedBe);
+
+        // 6. Audit Regression: Inbound batch-decoded PlayerAuthInputPacket preserves exact wire frame byte accounting!
+        cn.nukkit.network.Network network = new cn.nukkit.network.Network(cn.nukkit.Server.getInstance());
+        BinaryStream authBody = new BinaryStream();
+        authBody.putLFloat(0.0f); authBody.putLFloat(90.0f);
+        authBody.putLFloat(10.0f); authBody.putLFloat(64.0f); authBody.putLFloat(10.0f);
+        authBody.putLFloat(0.0f); authBody.putLFloat(1.0f); authBody.putLFloat(90.0f);
+        authBody.putUnsignedVarInt(0);
+        authBody.putUnsignedVarInt(1); authBody.putUnsignedVarInt(0); authBody.putVarInt(2);
+        authBody.putLFloat(0.0f); authBody.putLFloat(90.0f);
+        authBody.putUnsignedVarLong(10L);
+        authBody.putLFloat(0.0f); authBody.putLFloat(0.0f); authBody.putLFloat(0.0f);
+        for (int b = 0; b < 5; b++) authBody.putBoolean(false);
+        for (int f = 0; f < 7; f++) authBody.putLFloat(0.0f);
+        BinaryStream framedAuth = new BinaryStream();
+        framedAuth.putUnsignedVarInt(ProtocolInfo.PLAYER_AUTH_INPUT_PACKET & 0xFF);
+        framedAuth.put(authBody.getBuffer());
+        byte[] rawFrame = framedAuth.getBuffer();
+        BinaryStream batch200 = new BinaryStream();
+        for (int k = 0; k < 4; k++) batch200.putByteArray(rawFrame);
+        byte[] compBatch = cn.nukkit.utils.SnappyCompression.compress(batch200.getBuffer());
+
+        cn.nukkit.Player mockP = Mockito.mock(cn.nukkit.Player.class);
+        mockP.protocol = GameVersion.V1_26_60.getProtocol();
+        Mockito.when(mockP.getGameVersion()).thenReturn(GameVersion.V1_26_60);
+        Mockito.when(mockP.getSkin()).thenReturn(new cn.nukkit.entity.data.Skin());
+
+        NukkitNative.setOverridesForTest(true, true, true, true, true);
+        NukkitNative.setInboundOverrideForTest(true);
+        List<cn.nukkit.network.protocol.DataPacket> outPkts = new ArrayList<>();
+        assertTrue(network.processBatchMeasured(compBatch, outPkts, CompressionProvider.SNAPPY, 11, mockP, false).success());
+        assertEquals(4, outPkts.size());
+        for (var pk : outPkts) {
+            assertEquals(rawFrame.length, pk.inboundAccountingBytes(),
+                    "Batch-decoded PlayerAuthInputPacket must preserve exact wire frame byte count for rate-limiter");
+        }
     }
 }

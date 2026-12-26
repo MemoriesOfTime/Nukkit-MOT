@@ -19,12 +19,20 @@ if ! command -v cargo >/dev/null 2>&1; then
   if [ -x "$HOME/.cargo/bin/cargo" ]; then
     export PATH="$HOME/.cargo/bin:$PATH"
   else
+    if [ "${NUKKIT_REQUIRE_NATIVE_BUILD:-0}" = "1" ]; then
+      echo "[nukkit-native] error: cargo not found on PATH and NUKKIT_REQUIRE_NATIVE_BUILD=1" >&2
+      exit 1
+    fi
     echo "[nukkit-native] cargo not found on PATH; skipping native library build (Java fallback remains active)" >&2
     exit 0
   fi
 fi
 
 if [ ! -f "$CRATE_DIR/Cargo.toml" ]; then
+  if [ "${NUKKIT_REQUIRE_NATIVE_BUILD:-0}" = "1" ]; then
+    echo "[nukkit-native] error: crate missing at $CRATE_DIR and NUKKIT_REQUIRE_NATIVE_BUILD=1" >&2
+    exit 1
+  fi
   echo "[nukkit-native] crate missing at $CRATE_DIR; skipping" >&2
   exit 0
 fi
@@ -35,6 +43,10 @@ case "$UNAME_S" in
   Linux)  OS_TAG="linux";  LIB_EXT="so" ;;
   Darwin) OS_TAG="darwin"; LIB_EXT="dylib" ;;
   *)
+    if [ "${NUKKIT_REQUIRE_NATIVE_BUILD:-0}" = "1" ]; then
+      echo "[nukkit-native] error: unsupported build OS $UNAME_S and NUKKIT_REQUIRE_NATIVE_BUILD=1" >&2
+      exit 1
+    fi
     echo "[nukkit-native] unsupported build OS $UNAME_S; skipping" >&2
     exit 0
     ;;
@@ -43,6 +55,10 @@ case "$UNAME_M" in
   x86_64|amd64) ARCH_TAG="x86_64" ;;
   arm64|aarch64) ARCH_TAG="aarch64" ;;
   *)
+    if [ "${NUKKIT_REQUIRE_NATIVE_BUILD:-0}" = "1" ]; then
+      echo "[nukkit-native] error: unsupported build arch $UNAME_M and NUKKIT_REQUIRE_NATIVE_BUILD=1" >&2
+      exit 1
+    fi
     echo "[nukkit-native] unsupported build arch $UNAME_M; skipping" >&2
     exit 0
     ;;

@@ -101,6 +101,53 @@ public abstract class BaseInventory implements Inventory {
             }
             super.putAll(m);
         }
+
+        @Override
+        public Item replace(Integer key, Item value) {
+            contentRevision++;
+            return super.replace(key, value);
+        }
+
+        @Override
+        public boolean replace(Integer key, Item oldValue, Item newValue) {
+            boolean replaced = super.replace(key, oldValue, newValue);
+            if (replaced) {
+                contentRevision++;
+            }
+            return replaced;
+        }
+
+        @Override
+        public void replaceAll(java.util.function.BiFunction<? super Integer, ? super Item, ? extends Item> function) {
+            if (!this.isEmpty()) {
+                contentRevision++;
+            }
+            super.replaceAll(function);
+        }
+
+        @Override
+        public Item compute(Integer key, java.util.function.BiFunction<? super Integer, ? super Item, ? extends Item> remappingFunction) {
+            contentRevision++;
+            return super.compute(key, remappingFunction);
+        }
+
+        @Override
+        public Item computeIfAbsent(Integer key, java.util.function.Function<? super Integer, ? extends Item> mappingFunction) {
+            contentRevision++;
+            return super.computeIfAbsent(key, mappingFunction);
+        }
+
+        @Override
+        public Item computeIfPresent(Integer key, java.util.function.BiFunction<? super Integer, ? super Item, ? extends Item> remappingFunction) {
+            contentRevision++;
+            return super.computeIfPresent(key, remappingFunction);
+        }
+
+        @Override
+        public Item merge(Integer key, Item value, java.util.function.BiFunction<? super Item, ? super Item, ? extends Item> remappingFunction) {
+            contentRevision++;
+            return super.merge(key, value, remappingFunction);
+        }
     }
 
     public final Map<Integer, Item> slots = new RevisionedSlotMap();
@@ -165,6 +212,11 @@ public abstract class BaseInventory implements Inventory {
     @ApiStatus.Internal
     public final int getContentRevision() {
         return this.contentRevision;
+    }
+
+    @ApiStatus.Internal
+    public final void bumpContentRevision() {
+        this.contentRevision++;
     }
 
     private static boolean isCanonicalHopperContainer(Inventory inv) {

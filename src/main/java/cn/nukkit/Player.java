@@ -392,6 +392,89 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     private LongArrayList inFovScratch;
     private LongArrayList outFovScratch;
 
+    private static final int MAX_CACHED_SPIRAL_RADIUS = 32;
+    private static final int[][] SPIRAL_OFFSETS_CACHE = new int[MAX_CACHED_SPIRAL_RADIUS + 1][];
+
+    private static int[] spiralChunkOffsets(int radius) {
+        int[] cached = SPIRAL_OFFSETS_CACHE[radius];
+        if (cached != null) {
+            return cached;
+        }
+        int radiusSqr = radius * radius;
+        int[] buf = new int[(2 * radius + 2) * (2 * radius + 2)];
+        int n = 0;
+        for (int x = 0; x <= radius; x++) {
+            int xx = x * x;
+            for (int z = 0; z <= x; z++) {
+                if (xx + z * z > radiusSqr) {
+                    continue;
+                }
+                buf[n++] = (x << 16) | (z & 0xFFFF);
+                buf[n++] = ((-x - 1) << 16) | (z & 0xFFFF);
+                buf[n++] = (x << 16) | ((-z - 1) & 0xFFFF);
+                buf[n++] = ((-x - 1) << 16) | ((-z - 1) & 0xFFFF);
+                if (x != z) {
+                    buf[n++] = (z << 16) | (x & 0xFFFF);
+                    buf[n++] = ((-z - 1) << 16) | (x & 0xFFFF);
+                    buf[n++] = (z << 16) | ((-x - 1) & 0xFFFF);
+                    buf[n++] = ((-z - 1) << 16) | ((-x - 1) & 0xFFFF);
+                }
+            }
+        }
+        int[] built = Arrays.copyOf(buf, n);
+        SPIRAL_OFFSETS_CACHE[radius] = built;
+        return built;
+    }
+
+    private static final class NativeOrderViewScratch {
+        long[] usedKeys = new long[512];
+        long[] usedSentBits = new long[8];
+        long[] outLoad = new long[512];
+        long[] outUnload = new long[512];
+        final int[] counts2 = new int[2];
+        boolean inUse;
+
+        void ensureUsedCap(int cap) {
+            if (this.usedKeys.length < cap) {
+                int next = Math.max(cap, this.usedKeys.length << 1);
+                this.usedKeys = new long[next];
+                this.outUnload = new long[next];
+                int words = (next + 63) >>> 6;
+                if (this.usedSentBits.length < words) {
+                    this.usedSentBits = new long[words];
+                }
+            } else {
+                int words = (cap + 63) >>> 6;
+                if (this.usedSentBits.length < words) {
+                    this.usedSentBits = new long[words];
+                }
+                if (this.outUnload.length < cap) {
+                    this.outUnload = new long[cap];
+                }
+            }
+        }
+
+        void ensureLoadCap(int cap) {
+            if (this.outLoad.length < cap) {
+                this.outLoad = new long[Math.max(cap, this.outLoad.length << 1)];
+            }
+        }
+
+        void trimIfOversized() {
+            if (this.usedKeys.length > 8192) {
+                this.usedKeys = new long[512];
+                this.usedSentBits = new long[8];
+                this.outUnload = new long[512];
+            }
+            if (this.outLoad.length > 8192) {
+                this.outLoad = new long[512];
+            }
+        }
+    }
+
+    private static final ThreadLocal<NativeOrderViewScratch> NATIVE_ORDER_VIEW_SCRATCH =
+            ThreadLocal.withInitial(NativeOrderViewScratch::new);
+
     record ChunkOrderState(Level level, long deliveryEpoch, int centerX, int centerZ,
                            int chunkRadius, int orderRadius, boolean spawned) { }
 
@@ -2168,6 +2251,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         this.lastOrderChunkZ = centerZ;
         this.lastOrderYaw = this.yaw;
 
+        if (this.tryOrderChunksNative(centerX, centerZ, radius, sourceLevel, sourceEpoch, sourceOrderEpoch)) {
+            return true;
+        }
+
         Long2ObjectOpenHashMap<Boolean> lastChunk = this.queueViewChunks(centerX, centerZ, radius);
         // 即使只走过一条区块边界，缓存补发也可能堵住下一张图的落脚列。
         // Cache misses from even a single view shift can stall the next world's landing column.
@@ -2269,6 +2356,120 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (inFov.elements().length <= 1024) this.inFovScratch = inFov;
         if (outFov.elements().length <= 1024) this.outFovScratch = outFov;
         return lastChunk;
+    }
+
+    private boolean tryOrderChunksNative(int centerX, int centerZ, int radius,
+                                         Level sourceLevel, long sourceEpoch, long sourceOrderEpoch) {
+        if (radius < 0 || radius > MAX_CACHED_SPIRAL_RADIUS
+                || !cn.nukkit.utils.nativeaccel.NukkitNative.isOrderChunksEnabled()) {
+            return false;
+        }
+        cn.nukkit.utils.nativeaccel.NukkitNativeBackend backend =
+                cn.nukkit.utils.nativeaccel.NukkitNative.backend();
+        if (backend == null) {
+            return false;
+        }
+        NativeOrderViewScratch tl = NATIVE_ORDER_VIEW_SCRATCH.get();
+        boolean own = tl.inUse;
+        NativeOrderViewScratch sc = own ? new NativeOrderViewScratch() : tl;
+        if (!own) {
+            sc.inUse = true;
+        }
+        try {
+            int[] offsets = spiralChunkOffsets(radius);
+            sc.ensureLoadCap(offsets.length);
+
+            Map<Long, Boolean> map = this.usedChunks;
+            sc.ensureUsedCap(Math.max(16, map.size() + 8));
+            int idx = 0;
+            int wordsInit = (sc.usedKeys.length + 63) >>> 6;
+            Arrays.fill(sc.usedSentBits, 0, Math.min(wordsInit, sc.usedSentBits.length), 0L);
+            for (Map.Entry<Long, Boolean> entry : map.entrySet()) {
+                Long kObj = entry.getKey();
+                if (kObj == null) {
+                    continue;
+                }
+                if (idx >= sc.usedKeys.length) {
+                    int prevWords = (sc.usedKeys.length + 63) >>> 6;
+                    long[] oldKeys = sc.usedKeys;
+                    long[] oldBits = sc.usedSentBits;
+                    sc.ensureUsedCap(oldKeys.length << 1);
+                    System.arraycopy(oldKeys, 0, sc.usedKeys, 0, idx);
+                    int nextWords = (sc.usedKeys.length + 63) >>> 6;
+                    System.arraycopy(oldBits, 0, sc.usedSentBits, 0, Math.min(prevWords, oldBits.length));
+                    if (nextWords > prevWords) {
+                        Arrays.fill(sc.usedSentBits, prevWords, nextWords, 0L);
+                    }
+                }
+                sc.usedKeys[idx] = kObj.longValue();
+                if (entry.getValue() == Boolean.TRUE) {
+                    sc.usedSentBits[idx >>> 6] |= (1L << (idx & 63));
+                }
+                idx++;
+            }
+            int usedCount = idx;
+
+            double yawRadians = Math.toRadians(this.yaw);
+            double dirX = -Math.sin(yawRadians);
+            double dirZ = Math.cos(yawRadians);
+            double cosFov = Math.cos(Math.toRadians(FOV_DEGREES));
+            int sentWords = (usedCount + 63) >>> 6;
+            int rc = backend.chunkOrderPlayerView(
+                    centerX, centerZ, radius, -1,
+                    cn.nukkit.utils.nativeaccel.NukkitNativeBackend.FOV_MODE_EUCLIDEAN_COS,
+                    dirX, dirZ, cosFov,
+                    offsets, offsets.length,
+                    sc.usedKeys, usedCount,
+                    sc.usedSentBits, sentWords,
+                    sc.outLoad, offsets.length,
+                    sc.outUnload, usedCount,
+                    sc.counts2);
+            if (rc != 0) {
+                return false;
+            }
+            this.loadQueue.clear();
+            int loadCount = sc.counts2[0];
+            int unloadCount = sc.counts2[1];
+            for (int i = 0; i < loadCount; i++) {
+                this.loadQueue.add(sc.outLoad[i]);
+            }
+
+            if (!this.loadQueue.isEmpty() && PlayerChunkTransfer.needsNetEaseViewSync(this.gameVersion)) {
+                this.sendingViewChunks = true;
+            }
+            if (this.resumeWorldViewTick != 0) {
+                this.loadQueue.removeIf((long index) -> !this.isLandingColumn(index));
+            }
+            for (int i = 0; i < unloadCount; i++) {
+                long index = sc.outUnload[i];
+                this.unloadChunk(Level.getHashX(index), Level.getHashZ(index));
+                if (!this.connected || this.level != sourceLevel || this.chunkDeliveryEpoch != sourceEpoch
+                        || this.chunkOrderEpoch != sourceOrderEpoch) {
+                    return true;
+                }
+            }
+            if (this.chunkTransfer != null) {
+                this.chunkTransfer.clearOutsideView();
+                if (!this.connected || this.level != sourceLevel || this.chunkDeliveryEpoch != sourceEpoch
+                        || this.chunkOrderEpoch != sourceOrderEpoch) {
+                    return true;
+                }
+            }
+            if (this.protocol >= ProtocolInfo.v1_8_0) {
+                if (this.chunkPublisherUpdatePending || !loadQueue.isEmpty() || unloadCount > 0) {
+                    NetworkChunkPublisherUpdatePacket packet = new NetworkChunkPublisherUpdatePacket();
+                    packet.position = this.asBlockVector3();
+                    packet.radius = this.chunkPublisherRadius();
+                    this.sendChunkViewPacket(packet);
+                }
+            }
+            return true;
+        } finally {
+            if (!own) {
+                sc.trimIfOversized();
+                sc.inUse = false;
+            }
+        }
     }
 
     private int chunkPublisherRadius() {

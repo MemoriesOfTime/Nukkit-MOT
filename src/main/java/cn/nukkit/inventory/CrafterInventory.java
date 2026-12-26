@@ -38,6 +38,7 @@ public class CrafterInventory extends ContainerInventory {
         }
 
         this.getHolder().setDisabledSlots(newMask);
+        this.bumpContentRevision();
         this.sendContents(this.getViewers());
         this.updateComparatorOutputLevel();
         return true;

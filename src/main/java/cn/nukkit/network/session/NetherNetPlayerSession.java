@@ -725,7 +725,7 @@ public class NetherNetPlayerSession extends SimpleChannelInboundHandler<ByteBuf>
     }
 
     private static int packetBytes(DataPacket packet) {
-        return Math.max(packet.getCount(), 1);
+        return packet.inboundAccountingBytes();
     }
 
     /** Called only on the event loop. Never decrypt retained payloads a second time. */

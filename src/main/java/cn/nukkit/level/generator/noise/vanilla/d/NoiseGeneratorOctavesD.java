@@ -84,6 +84,9 @@ public class NoiseGeneratorOctavesD {
                                 out, xOffset, yOffset, zOffset,
                                 xSize, ySize, zSize,
                                 xScale, yScale, zScale) == 0) {
+                            if (out.length > total) {
+                                Arrays.fill(out, total, out.length, 0.0D);
+                            }
                             return out;
                         }
                     }

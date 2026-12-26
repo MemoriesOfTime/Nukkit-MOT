@@ -387,7 +387,7 @@ public class Explosion {
                 for (int cz = czMin; cz <= czMax; cz++) {
                     int zLo = Math.max(bz0, cz << 4);
                     int zHi = Math.min(bz1, (cz << 4) | 15);
-                    FullChunk chunk = this.level.getChunk(cx, cz, true);
+                    FullChunk chunk = this.level.getChunkIfLoaded(cx, cz);
                     if (chunk == null || chunk.getClass() != LevelDBChunk.class) {
                         return 0;
                     }
@@ -468,7 +468,7 @@ public class Explosion {
                                     for (int k = 0; k < lenY; k++) {
                                         double r0 = secRes0[srcCol + k];
                                         double r1 = secRes1[srcCol + k];
-                                        denseRes[dstCol + k] = r0 == AIR_RESISTANCE_SENTINEL ? r1
+                                        denseRes[dstCol + k] = r0 == AIR_RESISTANCE_SENTINEL ? AIR_RESISTANCE_SENTINEL
                                                 : (r1 == AIR_RESISTANCE_SENTINEL ? r0 : Math.max(r0, r1));
                                     }
                                 }
