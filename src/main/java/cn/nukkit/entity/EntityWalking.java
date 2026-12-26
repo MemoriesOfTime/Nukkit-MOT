@@ -10,15 +10,11 @@ import cn.nukkit.entity.passive.EntitySkeletonHorse;
 import cn.nukkit.entity.route.RouteFinder;
 import cn.nukkit.entity.route.RouteFinderSearchTask;
 import cn.nukkit.entity.route.RouteFinderThreadPool;
+import cn.nukkit.entity.route.WalkerRouteFinder;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.particle.BubbleParticle;
-import cn.nukkit.math.AxisAlignedBB;
-import cn.nukkit.math.SimpleAxisAlignedBB;
-import cn.nukkit.math.BlockFace;
-import cn.nukkit.math.NukkitMath;
-import cn.nukkit.math.Vector2;
-import cn.nukkit.math.Vector3;
+import cn.nukkit.math.*;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.utils.Utils;
 import lombok.Getter;
@@ -44,7 +40,9 @@ public abstract class EntityWalking extends BaseEntity {
             return;
         }
 
-        if (this.followTarget != null && !this.followTarget.closed && this.followTarget.isAlive() && this.followTarget.canBeFollowed() && targetOption((EntityCreature) this.followTarget, this.distanceSquared(this.followTarget)) && this.target != null) {
+        if (followTarget instanceof EntityCreature creature && !creature.closed && creature.isAlive()
+                && creature.canBeFollowed() && targetOption(creature, distanceSquared(creature))
+                && (target != null || route instanceof WalkerRouteFinder)) {
             return;
         }
 
@@ -252,195 +250,173 @@ public abstract class EntityWalking extends BaseEntity {
         return true;
     }
 
+    private void steer(int blockId, Block block, boolean inWater) {
+        if (isLookupForTarget()) {
+            checkTarget();
+        }
+        boolean following = followTarget != null && !followTarget.closed && followTarget.isAlive()
+                && followTarget.canBeFollowed();
+        double stop = getWidth() / 2 + 0.3;
+        boolean nearEnemy = following && distance(followTarget) <= stop * nearbyDistanceMultiplier();
+        Vector3 point = target;
+        if (route != null && route.getClass() == WalkerRouteFinder.class) {
+            Vector3 goal = following ? followTarget : target instanceof Entity ? target : null;
+            Vector3 waypoint = ((WalkerRouteFinder) route).waypoint(nearEnemy ? null : goal);
+            if (waypoint != null) {
+                point = waypoint;
+            } else if (goal != null || route.getDestination() != null) {
+                point = inWater || nearEnemy ? goal : this;
+            }
+        }
+        if (point == null) {
+            return;
+        }
+        double dx = point.x - x, dz = point.z - z;
+        double diff = Math.abs(dx) + Math.abs(dz);
+        // 中间节点的到达半径不受远程攻击距离影响。
+        // Only live targets use the ranged combat stopping distance.
+        boolean nearPoint = distance(point) <= stop * (point instanceof EntityLiving ? nearbyDistanceMultiplier() : 1);
+        if (riding != null || diff <= 0.001 || !inWater && (stayTime > 0 || nearPoint || nearEnemy)) {
+            if (!isInsideOfWater()) {
+                motionX = 0;
+                motionZ = 0;
+            }
+        } else if (blockId == BlockID.WATER) {
+            BlockWater water = (BlockWater) (block != null ? block : level.getBlock(chunk, getFloorX(), getFloorY(), getFloorZ(), false));
+            Vector3 flow = water.getFlowVector();
+            motionX = flow.getX() * FLOW_MULTIPLIER;
+            motionZ = flow.getZ() * FLOW_MULTIPLIER;
+        } else {
+            double speed = getSpeed() * moveMultiplier * (inWater ? 0.05 : 0.15);
+            motionX = speed * (dx / diff);
+            motionZ = speed * (dz / diff);
+            if (inWater) {
+                swimTowardsTarget(diff);
+            }
+        }
+        if (noRotateTicks <= 0 && (passengers.isEmpty() || this instanceof EntityLlama || this instanceof EntityPig)
+                && stayTime <= 0 && diff > 0.001) {
+            if (following) {
+                lookAt(followTarget);
+            }
+            turnBodyTowards(FastMath.toDegrees(-FastMath.atan2(dx / diff, dz / diff)));
+        }
+    }
+
+    private void swimTowardsTarget(double diff) {
+        if (!(this instanceof EntityDrowned || this instanceof EntityIronGolem || this instanceof EntitySkeletonHorse)) {
+            level.addParticle(new BubbleParticle(add(Utils.rand(-2.0, 2.0), Utils.rand(-0.5, 0), Utils.rand(-2.0, 2.0))));
+        } else if (followTarget != null) {
+            double dy = followTarget.y - y;
+            motionY = getSpeed() * moveMultiplier * 0.05 * (dy / (diff + Math.abs(dy)));
+        }
+    }
+
+    private void applyGravity(boolean inWater) {
+        if (this.onGround && !inWater) {
+            this.motionY = 0;
+        } else if (this.motionY > -this.getGravity() * 4) {
+            int headX = NukkitMath.floorDouble(this.x);
+            int headY = (int) (this.y + 0.8);
+            int headZ = NukkitMath.floorDouble(this.z);
+            int headId = this.getBuiltinBlockIdAt(headX, headY, headZ, 0);
+            boolean headLiquid = headId < 0 ? level.getBlock(headX, headY, headZ) instanceof BlockLiquid
+                    : headId == BlockID.WATER || headId == BlockID.STILL_WATER
+                    || headId == BlockID.LAVA || headId == BlockID.STILL_LAVA;
+            if (!headLiquid) {
+                this.motionY -= this.getGravity();
+            }
+        } else {
+            if ((this instanceof EntityDrowned || this instanceof EntityIronGolem || this instanceof EntitySkeletonHorse) && inWater && this.motionY < 0) {
+                this.motionY = this.getGravity() * -0.3;
+                this.stayTime = 40;
+            } else {
+                this.motionY -= this.getGravity();
+            }
+        }
+    }
+
+    private void moveKnockback() {
+        if (riding != null) {
+            return;
+        }
+        move(motionX, motionY, motionZ);
+        motionY -= this instanceof EntityDrowned && isInsideOfWater() ? getGravity() * 0.3 : getGravity();
+        updateMovement();
+    }
+
     @Override
     public Vector3 updateMove(int tickDiff) {
-        if (!this.isInTickingRange()) {
+        if (!this.isInTickingRange() || isImmobile()) {
             return null;
         }
 
-        if (!isImmobile()) {
-            if (this.age % 10 == 0 && this.route != null && !this.route.isSearching()) {
-                // Only start the search: reading next() here raced with the async rebuild and
-                // returned the fresh path's first node, a point right beside the entity.
-                RouteFinderThreadPool.executeRouteFinderThread(new RouteFinderSearchTask(this.route));
-            }
-
-            if (this.isKnockback()) {
-                if (this.riding == null) {
-                    this.move(this.motionX, this.motionY, this.motionZ);
-                    if (this instanceof EntityDrowned && this.isInsideOfWater()) {
-                        this.motionY -= this.getGravity() * 0.3;
-                    } else {
-                        this.motionY -= this.getGravity();
-                    }
-                    this.updateMovement();
-                }
-                return this.followTarget != null ? this.followTarget : this.target;
-            }
-
-            Level level = this.level;
-            int fx = this.getFloorX();
-            int fy = this.getFloorY();
-            int fz = this.getFloorZ();
-            int levelBlockId = this.getBuiltinBlockIdAt(fx, fy, fz, 0);
-            Block levelBlock = null;
-            if (levelBlockId < 0) {
-                levelBlock = this.getLevelBlock();
-                levelBlockId = levelBlock.getId();
-            }
-            boolean inWater = levelBlockId == BlockID.WATER || levelBlockId == BlockID.STILL_WATER;
-            int downId = this.getBuiltinBlockIdAt(fx, fy - 1, fz, 0);
-            Block down = null;
-            if (downId < 0) {
-                down = level.getBlock(chunk, fx, fy - 1, fz, false);
-                downId = down.getId();
-            }
-            if (inWater && (downId == 0 || downId == 8 || downId == 9 || downId == BlockID.LAVA || downId == BlockID.STILL_LAVA || downId == BlockID.SIGN_POST || downId == BlockID.WALL_SIGN)) {
-                onGround = false;
-            }
-            if (downId == 0 || downId == BlockID.SIGN_POST || downId == BlockID.WALL_SIGN) {
-                onGround = false;
-            }
-
-            if (this.getServer().getMobAiEnabled()) {
-                if (this.followTarget != null && !this.followTarget.closed && this.followTarget.isAlive() && this.target != null && this.followTarget.canBeFollowed()) {
-                    double x = this.target.x - this.x;
-                    double z = this.target.z - this.z;
-
-                    double diff = Math.abs(x) + Math.abs(z);
-                    if (this.riding != null || diff <= 0.001 || !inWater && (this.stayTime > 0 || this.distance(this.followTarget) <= (this.getWidth() / 2 + 0.3) * nearbyDistanceMultiplier())) {
-                        if (!this.isInsideOfWater()) {
-                            this.motionX = 0;
-                            this.motionZ = 0;
-                        }
-                    } else {
-                        if (levelBlockId == BlockID.WATER) {
-                            BlockWater blockWater = (BlockWater) (levelBlock != null ? levelBlock : level.getBlock(chunk, fx, fy, fz, false));
-                            Vector3 flowVector = blockWater.getFlowVector();
-                            motionX = flowVector.getX() * FLOW_MULTIPLIER;
-                            motionZ = flowVector.getZ() * FLOW_MULTIPLIER;
-                        } else if (levelBlockId == BlockID.STILL_WATER) {
-                            this.motionX = this.getSpeed() * moveMultiplier * 0.05 * (x / diff);
-                            this.motionZ = this.getSpeed() * moveMultiplier * 0.05 * (z / diff);
-                            if (!(this instanceof EntityDrowned || this instanceof EntityIronGolem || this instanceof EntitySkeletonHorse)) {
-                                this.level.addParticle(new BubbleParticle(this.add(Utils.rand(-2.0, 2.0), Utils.rand(-0.5, 0), Utils.rand(-2.0, 2.0))));
-                            }
-                        } else {
-                            this.motionX = this.getSpeed() * moveMultiplier * 0.1 * (x / diff);
-                            this.motionZ = this.getSpeed() * moveMultiplier * 0.1 * (z / diff);
-                        }
-                    }
-                    if (this.noRotateTicks <= 0 && (this.passengers.isEmpty() || this instanceof EntityLlama || this instanceof EntityPig) && this.stayTime <= 0 && diff != 0) {
-                        this.lookAt(this.followTarget);
-                    }
-                }
-
-                if (this.isLookupForTarget()) {
-                    this.checkTarget();
-                }
-                if (this.target != null) {
-                    double x = this.target.x - this.x;
-                    double z = this.target.z - this.z;
-
-                    double diff = Math.abs(x) + Math.abs(z);
-                    boolean distance = false;
-                    // A route node is a navigation point, not a ranged combat target.
-                    double stopDistance = this.getWidth() / 2 + 0.3;
-                    boolean nearTarget = this.distance(this.target) <= stopDistance
-                            * (this.target instanceof EntityLiving ? nearbyDistanceMultiplier() : 1);
-                    boolean nearFollowTarget = this.followTarget != null && !this.followTarget.closed
-                            && this.followTarget.isAlive() && this.followTarget.canBeFollowed()
-                            && this.distance(this.followTarget) <= stopDistance * nearbyDistanceMultiplier();
-                    if (this.riding != null || diff <= 0.001 || !inWater && (this.stayTime > 0 || nearTarget || nearFollowTarget)) {
-                        if (!this.isInsideOfWater()) {
-                            this.motionX = 0;
-                            this.motionZ = 0;
-                        }
-                    } else {
-                        if (levelBlockId == BlockID.WATER) {
-                            BlockWater blockWater = (BlockWater) (levelBlock != null ? levelBlock : level.getBlock(chunk, fx, fy, fz, false));
-                            Vector3 flowVector = blockWater.getFlowVector();
-                            motionX = flowVector.getX() * FLOW_MULTIPLIER;
-                            motionZ = flowVector.getZ() * FLOW_MULTIPLIER;
-                        } else if (levelBlockId == BlockID.STILL_WATER) {
-                            this.motionX = this.getSpeed() * moveMultiplier * 0.05 * (x / diff);
-                            this.motionZ = this.getSpeed() * moveMultiplier * 0.05 * (z / diff);
-                            if (!(this instanceof EntityDrowned || this instanceof EntityIronGolem || this instanceof EntitySkeletonHorse)) {
-                                this.level.addParticle(new BubbleParticle(this.add(Utils.rand(-2.0, 2.0), Utils.rand(-0.5, 0), Utils.rand(-2.0, 2.0))));
-                            } else if (this.followTarget != null) {
-                                double y = this.followTarget.y - this.y;
-                                this.motionY = this.getSpeed() * moveMultiplier * 0.05 * (y / (diff + Math.abs(y)));
-                            }
-                        } else {
-                            this.motionX = this.getSpeed() * moveMultiplier * 0.15 * (x / diff);
-                            this.motionZ = this.getSpeed() * moveMultiplier * 0.15 * (z / diff);
-                        }
-                    }
-                    if (this.noRotateTicks <= 0 && !distance && (this.passengers.isEmpty() || this instanceof EntityLlama || this instanceof EntityPig) && this.stayTime <= 0 && diff > 0.001) {
-                        this.turnBodyTowards(FastMath.toDegrees(-FastMath.atan2(x / diff, z / diff)));
-                    }
-                }
-            }
-
-            double dx = this.motionX;
-            double dz = this.motionZ;
-            boolean isJump = this.checkJump(dx, dz);
-            if (this.stayTime > 0 && !inWater) {
-                this.stayTime -= tickDiff;
-                this.move(0, this.motionY, 0);
-            } else {
-                if (this.onGround) {
-                    if (down == null) {
-                        down = level.getBlock(chunk, fx, fy - 1, fz, false);
-                    }
-                    double friction = (1 - this.getDrag()) * down.getFrictionFactor();
-                    this.motionX *= friction;
-                    this.motionZ *= friction;
-                }
-                Vector2 be = new Vector2(this.x + this.motionX, this.z + this.motionZ);
-                this.move(this.motionX, this.motionY, this.motionZ);
-                Vector2 af = new Vector2(this.x, this.z);
-
-                if ((be.x != af.x || be.y != af.y) && !isJump) {
-                    this.moveTime -= 90;
-                }
-            }
-
-            if (!isJump) {
-                if (this.onGround && !inWater) {
-                    this.motionY = 0;
-                } else if (this.motionY > -this.getGravity() * 4) {
-                    int headX = NukkitMath.floorDouble(this.x);
-                    int headY = (int) (this.y + 0.8);
-                    int headZ = NukkitMath.floorDouble(this.z);
-                    int headId = this.getBuiltinBlockIdAt(headX, headY, headZ, 0);
-                    boolean headLiquid = headId < 0 ? level.getBlock(headX, headY, headZ) instanceof BlockLiquid
-                            : headId == BlockID.WATER || headId == BlockID.STILL_WATER
-                            || headId == BlockID.LAVA || headId == BlockID.STILL_LAVA;
-                    if (!headLiquid) {
-                        this.motionY -= this.getGravity();
-                    }
-                } else {
-                    if ((this instanceof EntityDrowned || this instanceof EntityIronGolem || this instanceof EntitySkeletonHorse) && inWater && this.motionY < 0) {
-                        this.motionY = this.getGravity() * -0.3;
-                        this.stayTime = 40;
-                    } else {
-                        this.motionY -= this.getGravity();
-                    }
-                }
-            }
-
-            this.updateMovement();
-
-            if (this.route != null && !this.route.isSearching()) {
-                if (this.route.hasCurrentNode() && this.route.hasArrivedNode(this)) {
-                    if (this.route.hasNext()) {
-                        this.target = this.route.next();
-                    }
-                }
-            }
+        if (this.isKnockback()) {
+            moveKnockback();
             return this.followTarget != null ? this.followTarget : this.target;
         }
-        return null;
+
+        Level level = this.level;
+        int fx = this.getFloorX();
+        int fy = this.getFloorY();
+        int fz = this.getFloorZ();
+        int levelBlockId = this.getBuiltinBlockIdAt(fx, fy, fz, 0);
+        Block levelBlock = null;
+        if (levelBlockId < 0) {
+            levelBlock = this.getLevelBlock();
+            levelBlockId = levelBlock.getId();
+        }
+        boolean inWater = levelBlockId == BlockID.WATER || levelBlockId == BlockID.STILL_WATER;
+        int downId = this.getBuiltinBlockIdAt(fx, fy - 1, fz, 0);
+        Block down = null;
+        if (downId < 0) {
+            down = level.getBlock(chunk, fx, fy - 1, fz, false);
+            downId = down.getId();
+        }
+        if (inWater && (downId == 0 || downId == 8 || downId == 9 || downId == BlockID.LAVA || downId == BlockID.STILL_LAVA || downId == BlockID.SIGN_POST || downId == BlockID.WALL_SIGN)) {
+            onGround = false;
+        }
+        if (downId == 0 || downId == BlockID.SIGN_POST || downId == BlockID.WALL_SIGN) {
+            onGround = false;
+        }
+
+        if (this.getServer().getMobAiEnabled()) {
+            this.steer(levelBlockId, levelBlock, inWater);
+        }
+
+        boolean isJump = this.checkJump(motionX, motionZ);
+        if (this.stayTime > 0 && !inWater) {
+            this.stayTime -= tickDiff;
+            this.move(0, this.motionY, 0);
+        } else {
+            if (this.onGround) {
+                if (down == null) {
+                    down = level.getBlock(chunk, fx, fy - 1, fz, false);
+                }
+                double friction = (1 - this.getDrag()) * down.getFrictionFactor();
+                this.motionX *= friction;
+                this.motionZ *= friction;
+            }
+            double expectedX = x + motionX, expectedZ = z + motionZ;
+            this.move(this.motionX, this.motionY, this.motionZ);
+            if ((expectedX != x || expectedZ != z) && !isJump) {
+                this.moveTime -= 90;
+            }
+        }
+
+        if (!isJump) {
+            this.applyGravity(inWater);
+        }
+        this.updateMovement();
+
+        if (this.route != null && this.route.getClass() != WalkerRouteFinder.class && !this.route.isSearching()) {
+            if (this.route.hasArrivedNode(this)) {
+                this.target = this.route.next();
+            }
+            if (this.age % 10 == 0) {
+                RouteFinderThreadPool.executeRouteFinderThread(new RouteFinderSearchTask(this.route));
+            }
+        }
+        return this.followTarget != null ? this.followTarget : this.target;
     }
 }

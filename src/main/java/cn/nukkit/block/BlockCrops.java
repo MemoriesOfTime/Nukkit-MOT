@@ -81,6 +81,18 @@ public abstract class BlockCrops extends BlockFlowable implements BlockPropertie
         return false;
     }
 
+    public boolean growOneStage() {
+        int growth = getPropertyValue(GROWTH);
+        if (growth >= GROWTH.getMaxValue()) {
+            return false;
+        }
+        BlockCrops next = (BlockCrops) clone();
+        next.setPropertyValue(GROWTH, growth + 1);
+        BlockGrowEvent event = new BlockGrowEvent(this, next);
+        Server.getInstance().getPluginManager().callEvent(event);
+        return !event.isCancelled() && level.setBlock(this, event.getNewState(), false, true);
+    }
+
     @Override
     public int onUpdate(int type) {
         if (type == Level.BLOCK_UPDATE_NORMAL) {

@@ -1,5 +1,6 @@
 package cn.nukkit.dispenser;
 
+import cn.nukkit.block.BlockBeehive;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemID;
@@ -56,6 +57,13 @@ public final class DispenseBehaviorRegister {
         registerBehavior(BlockID.TNT, new TNTDispenseBehavior());
         registerBehavior(ItemID.FIRE_CHARGE, new FireChargeDispenseBehavior());
         registerBehavior(ItemID.SHEARS, new ShearsDispenseBehaviour());
+        registerBehavior(ItemID.GLASS_BOTTLE, (block, face, item) -> {
+            if (block.getSide(face) instanceof BlockBeehive hive && hive.isFull()) {
+                hive.honeyCollected(null);
+                return Item.get(ItemID.HONEY_BOTTLE);
+            }
+            return defaultBehavior.dispense(block, face, item);
+        });
         registerBehavior(ItemID.POTION, new PotionDispenseBehaviour());
         registerBehavior(ItemID.ARROW, new ProjectileDispenseBehavior("Arrow") {
             @Override

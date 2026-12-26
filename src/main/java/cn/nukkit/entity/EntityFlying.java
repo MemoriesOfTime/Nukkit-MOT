@@ -1,6 +1,8 @@
 package cn.nukkit.entity;
 
 import cn.nukkit.block.Block;
+import cn.nukkit.entity.route.FlightNavigation;
+import cn.nukkit.entity.route.FlightPath;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.math.Vector2;
 import cn.nukkit.math.Vector3;
@@ -9,6 +11,8 @@ import cn.nukkit.utils.Utils;
 import org.apache.commons.math3.util.FastMath;
 
 public abstract class EntityFlying extends BaseEntity {
+    private FlightPath detour;
+    private int retryFlightAt;
 
     public EntityFlying(FullChunk chunk, CompoundTag nbt) {
         super(chunk, nbt);
@@ -73,6 +77,80 @@ public abstract class EntityFlying extends BaseEntity {
         }
     }
 
+    private Vector3 steer() {
+        Vector3 before = target;
+        boolean following = followTarget != null && !followTarget.closed && followTarget.isAlive()
+                && followTarget.canBeFollowed();
+        if (!following) {
+            checkTarget();
+        }
+        Vector3 goal = following ? followTarget : target;
+        if (goal == null || stayTime > 0) {
+            detour = null;
+            return goal;
+        }
+        double stop = (getWidth() / 2 + 0.05) * (following ? 1 : nearbyDistanceMultiplier());
+        if (distanceSquared(goal) <= stop * stop) {
+            detour = null;
+            motionX = motionZ = 0;
+            motionY = getSpeed() * 0.01 * (goal.y - y);
+            return goal;
+        }
+        boolean navigating = detour != null;
+        if (followDetour(goal)) {
+            return goal;
+        }
+        if (following || goal instanceof EntityCreature || before != goal || navigating) {
+            double dx = goal.x - x, dy = goal.y - y, dz = goal.z - z;
+            double diff = Math.abs(dx) + Math.abs(dz);
+            if (diff == 0) {
+                motionX = motionZ = 0;
+                motionY = getSpeed() * 0.01 * dy;
+            } else {
+                motionX = getSpeed() * 0.15 * dx / diff;
+                motionY = getSpeed() * 0.27 * dy / diff;
+                motionZ = getSpeed() * 0.15 * dz / diff;
+                turnBodyTowards(FastMath.toDegrees(-FastMath.atan2(dx, dz)));
+            }
+        }
+        return goal;
+    }
+
+    private boolean followDetour(Vector3 goal) {
+        if (detour != null && (detour.arrived(this) || detour.target().distanceSquared(goal) > 4)) {
+            detour = null;
+        }
+        if (detour == null) {
+            if (!isCollidedHorizontally || age < retryFlightAt || !FlightPath.fitsCell(this)) {
+                return false;
+            }
+            FlightNavigation.Result result = level.getFlightNavigation().findRoute(this,
+                    new FlightNavigation.Point(goal.asBlockVector3()));
+            if (result.deferred()) {
+                return false;
+            }
+            detour = result.flight();
+            retryFlightAt = age + (detour == null ? 40 : 10);
+            if (detour == null) {
+                return false;
+            }
+        }
+        Vector3 next = detour.waypoint(this);
+        if (next == null) {
+            detour = null;
+            return false;
+        }
+        double dx = next.x - x, dy = next.y - y, dz = next.z - z;
+        double speed = Math.min(1, getSpeed() * 0.15 / Math.max(0.001, distance(next)));
+        motionX = dx * speed;
+        motionY = dy * speed;
+        motionZ = dz * speed;
+        if (dx != 0 || dz != 0) {
+            turnBodyTowards(FastMath.toDegrees(-FastMath.atan2(dx, dz)));
+        }
+        return true;
+    }
+
     @Override
     public Vector3 updateMove(int tickDiff) {
         if (!this.isInTickingRange()) {
@@ -86,53 +164,10 @@ public abstract class EntityFlying extends BaseEntity {
                 return null;
             }
 
-            if (this.getServer().getMobAiEnabled()) {
-                if (this.followTarget != null && !this.followTarget.closed && this.followTarget.isAlive() && this.followTarget.canBeFollowed()) {
-                    double x = this.followTarget.x - this.x;
-                    double y = this.followTarget.y - this.y;
-                    double z = this.followTarget.z - this.z;
-
-                    double diff = Math.abs(x) + Math.abs(z);
-                    if (diff == 0 ||this.stayTime > 0 || this.distance(this.followTarget) <= (this.getWidth() / 2 + 0.05)) {
-                        this.motionX = 0;
-                        this.motionY = this.getSpeed() * 0.01 * y;
-                        this.motionZ = 0;
-                    } else {
-                        this.motionX = this.getSpeed() * 0.15 * (x / diff);
-                        this.motionY = this.getSpeed() * 0.27 * (y / diff);
-                        this.motionZ = this.getSpeed() * 0.15 * (z / diff);
-                    }
-                    if (this.stayTime <= 0 && diff != 0) {
-                        this.turnBodyTowards(FastMath.toDegrees(-FastMath.atan2(x / diff, z / diff)));
-                    }
-                    return this.followTarget;
-                }
-
-                Vector3 before = this.target;
-                this.checkTarget();
-                if (this.target instanceof EntityCreature || before != this.target) {
-                    double x = this.target.x - this.x;
-                    double y = this.target.y - this.y;
-                    double z = this.target.z - this.z;
-
-                    double diff = Math.abs(x) + Math.abs(z);
-                    if (diff == 0 || this.stayTime > 0 || this.distance(this.target) <= (this.getWidth() / 2 + 0.05) * nearbyDistanceMultiplier()) {
-                        this.motionX = 0;
-                        this.motionY = this.getSpeed() * 0.01 * y;
-                        this.motionZ = 0;
-                    } else {
-                        this.motionX = this.getSpeed() * 0.15 * (x / diff);
-                        this.motionY = this.getSpeed() * 0.27 * (y / diff);
-                        this.motionZ = this.getSpeed() * 0.15 * (z / diff);
-                    }
-                    if (this.stayTime <= 0 && diff != 0) {
-                        this.turnBodyTowards(FastMath.toDegrees(-FastMath.atan2(x / diff, z / diff)));
-                    }
-                }
-            }
+            Vector3 goal = this.getServer().getMobAiEnabled() ? steer() : this.target;
 
             int block;
-            if (this.stayTime <= 0 && this.motionY == 0 && (Math.abs(motionX) > 0 || Math.abs(motionZ) > 0) &&
+            if (detour == null && this.stayTime <= 0 && this.motionY == 0 && (Math.abs(motionX) > 0 || Math.abs(motionZ) > 0) &&
                     (Block.isBlockSolidById(block = this.level.getBlockIdAt(this.getFloorX(), this.getFloorY() - 1, this.getFloorZ())) || block == Block.WATER || block == Block.STILL_WATER || block == Block.LAVA || block == Block.STILL_LAVA)) {
                 this.motionY = 0.05;
             }
@@ -160,7 +195,7 @@ public abstract class EntityFlying extends BaseEntity {
             }
 
             this.updateMovement();
-            return this.target;
+            return goal;
         }
         return null;
     }

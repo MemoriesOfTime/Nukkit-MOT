@@ -80,6 +80,12 @@ public class BlockPitcherCrop extends BlockCrops implements BlockPropertiesHelpe
     }
 
     @Override
+    public boolean growOneStage() {
+        BlockPitcherCrop lower = getLowerCrop();
+        return lower != null && lower.growToStage(lower.getGrowthStage() + 1);
+    }
+
+    @Override
     public boolean onActivate(Item item, Player player) {
         if (item.getId() != Item.DYE || item.getDamage() != ItemDye.BONE_MEAL) {
             return false;

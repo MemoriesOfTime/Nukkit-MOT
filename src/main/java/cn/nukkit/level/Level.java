@@ -8,6 +8,7 @@ import cn.nukkit.api.OnlyNetEase;
 import cn.nukkit.block.*;
 import cn.nukkit.block.util.RedstoneToggleHelper;
 import cn.nukkit.blockentity.BlockEntity;
+import cn.nukkit.blockentity.BlockEntityBeehive;
 import cn.nukkit.entity.BaseEntity;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.EntityRideable;
@@ -20,6 +21,7 @@ import cn.nukkit.entity.mob.EntitySnowGolem;
 import cn.nukkit.entity.mob.enderdragon.EnderDragonFight;
 import cn.nukkit.entity.passive.EntityIronGolem;
 import cn.nukkit.entity.projectile.EntityArrow;
+import cn.nukkit.entity.route.FlightNavigation;
 import cn.nukkit.entity.weather.EntityLightning;
 import cn.nukkit.event.block.BlockBreakEvent;
 import cn.nukkit.event.block.BlockPlaceEvent;
@@ -421,6 +423,9 @@ public class Level implements ChunkManager, Metadatable {
     private final Object2ObjectMap<GameVersion, ConcurrentMap<Long, Int2ObjectMap<Player>>> chunkSendQueues = new Object2ObjectOpenHashMap<>();
     private final Object2ObjectMap<GameVersion, LongSet> chunkSendTasks = new Object2ObjectOpenHashMap<>();
     private final Object2ObjectMap<GameVersion, LongSet> pendingChunkRequests = new Object2ObjectOpenHashMap<>();
+
+    @Getter
+    private final FlightNavigation flightNavigation = new FlightNavigation();
 
     private final Cache<Long, Boolean> entityNearbyCacheDirty = Caffeine.newBuilder()
             .maximumSize(512)
@@ -1511,6 +1516,7 @@ public class Level implements ChunkManager, Metadatable {
         }
 
         this.levelCurrentTick++;
+        this.flightNavigation.reset();
 
         if (this.levelCurrentTick % 10 == 0) {
             this.unloadChunks();
@@ -3446,7 +3452,13 @@ public class Level implements ChunkManager, Metadatable {
 
         BlockEntity blockEntity = this.getBlockEntity(target);
         if (blockEntity != null) {
-            blockEntity.onBreak();
+            if (blockEntity instanceof BlockEntityBeehive hive) {
+                if (!isSilkTouch) {
+                    hive.onBreak(player);
+                }
+            } else {
+                blockEntity.onBreak();
+            }
             blockEntity.close();
 
             this.updateComparatorOutputLevel(target);
@@ -3543,6 +3555,9 @@ public class Level implements ChunkManager, Metadatable {
         }
 
         if (player != null) {
+            boolean harvesting = target instanceof BlockBeehive hive && hive.isFull()
+                    && (item.getId() == ItemID.GLASS_BOTTLE || item.getId() == ItemID.SHEARS);
+            long heldRevision = harvesting ? player.getInventory().getHeldItemRevision() : 0;
             PlayerInteractEvent ev = new PlayerInteractEvent(player, item, target, face, Action.RIGHT_CLICK_BLOCK);
 
             if (player.getGamemode() > Player.ADVENTURE) {
@@ -3558,6 +3573,9 @@ public class Level implements ChunkManager, Metadatable {
             if (!ev.isCancelled()) {
                 if (target.onTouch(vector, item, face, fx, fy, fz, player, ev.getAction()) != 0) {
                     return item;
+                }
+                if (harvesting && heldRevision != player.getInventory().getHeldItemRevision()) {
+                    return null;
                 }
 
                 if ((!player.isSneaking() || player.getInventory().getItemInHand().isNull()) && target.canBeActivated()) {
