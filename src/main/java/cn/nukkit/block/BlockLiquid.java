@@ -456,7 +456,7 @@ public abstract class BlockLiquid extends BlockTransparentMeta {
         return 500;
     }
 
-    private int getOptimalFlowDirections() {
+    final int getOptimalFlowDirections() {
         int maxCost = 4 / this.getFlowDecayPerBlock();
         if (maxCost <= 4
                 && this.flowCostVisited.isEmpty()

@@ -2168,14 +2168,8 @@ class NukkitNativeAccelTest {
                 rustLevel.setBlockAt(x, 15, 22, BlockID.STILL_WATER, 0);
             }
 
-            java.lang.reflect.Field lqField = Level.class.getDeclaredField("lightQueue");
-            lqField.setAccessible(true);
-            @SuppressWarnings("unchecked")
-            var jQueue = (java.util.Map<Long, java.util.Set<Integer>>) lqField.get(javaLevel);
-            @SuppressWarnings("unchecked")
-            var rQueue = (java.util.Map<Long, java.util.Set<Integer>>) lqField.get(rustLevel);
-            jQueue.clear();
-            rQueue.clear();
+            var jQueue = new java.util.concurrent.ConcurrentHashMap<Long, java.util.Set<Integer>>();
+            var rQueue = new java.util.concurrent.ConcurrentHashMap<Long, java.util.Set<Integer>>();
 
             int[][] lightScript = {
                     {20, 16, 20, BlockID.GLOWSTONE},
@@ -2200,19 +2194,19 @@ class NukkitNativeAccelTest {
 
                 NukkitNative.setOverridesForTest(false, false, false, false, false);
                 javaLevel.setBlockAt(lx, ly, lz, bid, 0);
-                javaLevel.addLightUpdate(lx, ly, lz);
+                queueLightUpdate(jQueue, javaLevel, lx, ly, lz);
                 if (step == 4) {
                     javaLevel.setBlockAt(31, 17, 22, BlockID.REDSTONE_TORCH, 0);
-                    javaLevel.addLightUpdate(31, 17, 22);
+                    queueLightUpdate(jQueue, javaLevel, 31, 17, 22);
                 }
                 javaLevel.updateBlockLight(jQueue);
 
                 NukkitNative.setOverridesForTest(false, true, false, false, false);
                 rustLevel.setBlockAt(lx, ly, lz, bid, 0);
-                rustLevel.addLightUpdate(lx, ly, lz);
+                queueLightUpdate(rQueue, rustLevel, lx, ly, lz);
                 if (step == 4) {
                     rustLevel.setBlockAt(31, 17, 22, BlockID.REDSTONE_TORCH, 0);
-                    rustLevel.addLightUpdate(31, 17, 22);
+                    queueLightUpdate(rQueue, rustLevel, 31, 17, 22);
                 }
                 rustLevel.updateBlockLight(rQueue);
 
@@ -2376,9 +2370,7 @@ class NukkitNativeAccelTest {
             rustLevel.setBlockAt(25, 64, 24, Block.STONE, 0);
             cn.nukkit.block.BlockWaterStill water = (cn.nukkit.block.BlockWaterStill) Block.get(Block.STILL_WATER, 0);
             water.position(new cn.nukkit.level.Position(24, 64, 24, rustLevel));
-            var optMethod = cn.nukkit.block.BlockLiquid.class.getDeclaredMethod("getOptimalFlowDirections");
-            optMethod.setAccessible(true);
-            int dirs = (Integer) optMethod.invoke(water);
+            int dirs = cn.nukkit.block.LiquidFlowProbe.directions(water);
             assertEquals((1 << 0) | (1 << 3), dirs, "Tied shortest drops at (-X) and (+Z) must both win");
             byte[] oracleGrid = new byte[121];
             oracleGrid[4 * 11 + 5] = 0;
@@ -2542,5 +2534,12 @@ class NukkitNativeAccelTest {
             assertEquals(rawFrame.length, pk.inboundAccountingBytes(),
                     "Batch-decoded PlayerAuthInputPacket must preserve exact wire frame byte count for rate-limiter");
         }
+    }
+
+    private static void queueLightUpdate(java.util.Map<Long, java.util.Set<Integer>> queue,
+                                         Level level, int x, int y, int z) {
+        queue.computeIfAbsent(Level.chunkHash(x >> 4, z >> 4),
+                key -> java.util.concurrent.ConcurrentHashMap.newKeySet())
+                .add(Level.localBlockHash(x, y, z, level.getDimensionData()));
     }
 }
