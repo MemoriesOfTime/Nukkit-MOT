@@ -8,7 +8,10 @@ import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.item.EntityEndCrystal;
 import cn.nukkit.entity.mob.EntityEnderDragon;
 import cn.nukkit.event.entity.EntityDamageEvent;
-import cn.nukkit.level.*;
+import cn.nukkit.level.ChunkLoader;
+import cn.nukkit.level.Level;
+import cn.nukkit.level.Position;
+import cn.nukkit.level.Sound;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseLevelProvider;
@@ -325,7 +328,7 @@ public final class EnderDragonFight implements ChunkLoader {
             this.findOrCreateDragon();
             this.save();
             for (EntityEndCrystal crystal : crystals) {
-                new Explosion(Position.fromObject(crystal, this.level), 6, crystal).explodeB();
+                new DragonRespawnExplosion(Position.fromObject(crystal, this.level), crystal).explodeB();
             }
         }
     }

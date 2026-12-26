@@ -408,8 +408,7 @@ public class Explosion {
             data.putFloat(prefix + "z", (float) pos.z);
         }
 
-        this.level.addParticle(new HugeExplodeSeedParticle(this.source));
-        this.level.addSound(this.source, Sound.RANDOM_EXPLODE);
+        this.sendExplosionEffects(this.source, data);
 
         Object initiator = null;
         if (this.sourceObject instanceof ExplosionSource.EntitySource entitySource) {
@@ -420,6 +419,11 @@ public class Explosion {
         this.level.getVibrationManager().callVibrationEvent(new VibrationEvent(initiator, this.source.clone(), VibrationType.EXPLODE));
 
         return true;
+    }
+
+    protected void sendExplosionEffects(Position center, CompoundTag data) {
+        this.level.addParticle(new HugeExplodeSeedParticle(center));
+        this.level.addSound(center, Sound.RANDOM_EXPLODE);
     }
 
     private void processBlockUpdate(Vector3 pos) {
