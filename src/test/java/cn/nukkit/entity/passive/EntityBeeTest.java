@@ -19,6 +19,7 @@ import cn.nukkit.event.player.PlayerInteractEvent;
 import cn.nukkit.inventory.PlayerInventory;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.enchantment.Enchantment;
+import cn.nukkit.lang.BaseLang;
 import cn.nukkit.level.DimensionEnum;
 import cn.nukkit.level.GameRule;
 import cn.nukkit.level.GameRules;
@@ -26,7 +27,6 @@ import cn.nukkit.level.Level;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.anvil.Anvil;
 import cn.nukkit.level.format.anvil.Chunk;
-import cn.nukkit.level.vibration.VibrationManager;
 import cn.nukkit.math.BlockFace;
 import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.math.Vector3;
@@ -56,6 +56,7 @@ class EntityBeeTest {
     @BeforeAll
     static void init() {
         MockServer.init();
+        when(MockServer.get().getLanguage()).thenReturn(mock(BaseLang.class));
         Effect.init();
         Entity.registerEntity("Bee", EntityBee.class);
         BlockEntity.registerBlockEntity(BlockEntity.BEEHIVE, BlockEntityBeehive.class);
@@ -66,11 +67,14 @@ class EntityBeeTest {
         var server = MockServer.get();
         when(server.getMobAiEnabled()).thenReturn(true);
         when(server.getDifficulty()).thenReturn(2);
-        level = mock(Level.class);
+        try (var providers = mockConstruction(Anvil.class, (provider, context) ->
+                when(provider.getGenerator()).thenReturn("flat"))) {
+            level = mock(Level.class, withSettings().useConstructor(server, "bees", "", Anvil.class));
+        }
         level.isBeingConverted = true;
-        when(level.getFlightNavigation()).thenReturn(new FlightNavigation());
-        when(level.getServer()).thenReturn(server);
-        when(level.getVibrationManager()).thenReturn(mock(VibrationManager.class));
+        when(level.getFlightNavigation()).thenCallRealMethod();
+        when(level.getServer()).thenCallRealMethod();
+        when(level.getVibrationManager()).thenCallRealMethod();
         when(level.getDimensionData()).thenReturn(DimensionEnum.OVERWORLD.getDimensionData());
         when(level.getMaxBlockY()).thenReturn(255);
         when(level.isDaytime()).thenReturn(true);
@@ -88,7 +92,8 @@ class EntityBeeTest {
         when(player.getBoundingBox()).thenReturn(new SimpleAxisAlignedBB(8, 64, 8, 9, 66, 9));
         when(player.isSurvival()).thenReturn(true);
         when(level.getPlayers()).thenReturn(Map.of(1L, player));
-        Anvil provider = mock(Anvil.class);
+        when(level.getProvider()).thenCallRealMethod();
+        var provider = level.getProvider();
         when(provider.getLevel()).thenReturn(level);
         chunk = Chunk.getEmptyChunk(0, 0);
         chunk.setProvider(provider);
@@ -505,11 +510,8 @@ class EntityBeeTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    void breakingNeverDuplicatesTheOccupant(boolean silkTouch) throws ReflectiveOperationException {
+    void breakingNeverDuplicatesTheOccupant(boolean silkTouch) {
         level.gameRules = level.getGameRules();
-        var vibrations = Level.class.getDeclaredField("vibrationManager");
-        vibrations.setAccessible(true);
-        vibrations.set(level, level.getVibrationManager());
         Item tool = Item.get(Item.DIAMOND_AXE);
         if (silkTouch) {
             tool.addEnchantment(Enchantment.getEnchantment(Enchantment.ID_SILK_TOUCH).setLevel(1));
@@ -576,14 +578,11 @@ class EntityBeeTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void interactionCannotHarvestAfterReplacingTheHand(boolean restoreBottles) throws ReflectiveOperationException {
+    void interactionCannotHarvestAfterReplacingTheHand(boolean restoreBottles) {
         hive.setHoneyLevel(5);
         PlayerInventory inventory = hold(Item.get(Item.GLASS_BOTTLE, 0, 2));
         Item bottles = inventory.getItemInHand();
         Item diamonds = Item.get(Item.DIAMOND, 0, 9);
-        var server = Level.class.getDeclaredField("server");
-        server.setAccessible(true);
-        server.set(level, MockServer.get());
         when(level.isYInRange(anyInt())).thenReturn(true);
         doCallRealMethod().when(level).useItemOn(NEST, bottles, BlockFace.UP, 0, 0, 0, player, true);
         var plugins = MockServer.get().getPluginManager();

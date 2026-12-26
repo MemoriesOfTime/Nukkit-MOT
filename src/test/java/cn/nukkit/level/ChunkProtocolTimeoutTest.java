@@ -4,6 +4,7 @@ import cn.nukkit.GameVersion;
 import cn.nukkit.MockServer;
 import cn.nukkit.Player;
 import cn.nukkit.Server;
+import cn.nukkit.entity.route.FlightNavigation;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.scheduler.BlockUpdateScheduler;
@@ -26,8 +27,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 @Isolated("MockServer")
@@ -128,6 +131,7 @@ class ChunkProtocolTimeoutTest {
 
         Fixture() throws Exception {
             set(level, "server", server); set(level, "provider", provider);
+            doReturn(new FlightNavigation()).when(level).getFlightNavigation();
             for (String name : new String[]{"chunkSendQueues", "chunkSendTasks", "pendingChunkRequests"})
                 set(level, name, new Object2ObjectOpenHashMap<>());
             set(level, "chunkSendTaskStartTick", new Object2ObjectOpenHashMap<>());

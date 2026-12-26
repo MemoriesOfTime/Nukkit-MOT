@@ -2,6 +2,7 @@ package cn.nukkit.level;
 
 import cn.nukkit.MockServer;
 import cn.nukkit.entity.Entity;
+import cn.nukkit.entity.route.FlightNavigation;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.scheduler.BlockUpdateScheduler;
 import cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap;
@@ -20,8 +21,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntPredicate;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.CALLS_REAL_METHODS;
-import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.*;
 
 /** Callback order and admission remain those of a key snapshot, not a live entity iterator. */
 class LevelEntityTickSnapshotTest {
@@ -142,6 +142,7 @@ class LevelEntityTickSnapshotTest {
         Fixture() throws Exception {
             MockServer.init();
             level = mock(Level.class, CALLS_REAL_METHODS);
+            doReturn(new FlightNavigation()).when(level).getFlightNavigation();
             set(level, "server", MockServer.get());
             set(level, "provider", mock(LevelProvider.class));
             set(level, "updateEntities", new Long2ObjectNonBlockingMap<Entity>());

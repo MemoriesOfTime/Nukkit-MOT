@@ -1516,7 +1516,7 @@ public class Level implements ChunkManager, Metadatable {
         }
 
         this.levelCurrentTick++;
-        this.flightNavigation.reset();
+        this.getFlightNavigation().reset();
 
         if (this.levelCurrentTick % 10 == 0) {
             this.unloadChunks();

@@ -6,6 +6,7 @@ import cn.nukkit.block.Block;
 import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.blockentity.BlockEntityChest;
 import cn.nukkit.blockentity.BlockEntityHopper;
+import cn.nukkit.entity.route.FlightNavigation;
 import cn.nukkit.event.EventPriority;
 import cn.nukkit.event.Listener;
 import cn.nukkit.event.inventory.InventoryMoveItemEvent;
@@ -227,6 +228,7 @@ public class LevelHopperPolicyRetryTest {
         when(server.getLogger()).thenReturn(mock(MainLogger.class));
         Level level = mock(Level.class);
         when(level.getServer()).thenReturn(server);
+        when(level.getFlightNavigation()).thenReturn(new FlightNavigation());
         when(level.getFolderName()).thenReturn("world");
         when(level.getChunkPlayers(anyInt(), anyInt())).thenReturn(Collections.emptyMap());
         when(level.isChunkLoaded(anyInt(), anyInt())).thenReturn(true);
