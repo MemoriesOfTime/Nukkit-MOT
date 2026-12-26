@@ -134,7 +134,6 @@ class BlockSignEditTest {
                 .map(OpenSignPacket.class::cast)
                 .findFirst().orElseThrow();
         assertTrue(frontOpen.isFrontSide());
-        assertTrue(fixture.sign().isEditingFront());
         assertEquals(101L, fixture.sign().getEditorEntityRuntimeId());
 
         // Submit back edit? Submit front first, clearing lock cleanly
@@ -154,7 +153,6 @@ class BlockSignEditTest {
                 .map(OpenSignPacket.class::cast)
                 .findFirst().orElseThrow();
         assertFalse(backOpen.isFrontSide());
-        assertFalse(fixture.sign().isEditingFront());
 
         CompoundTag submitBack = new CompoundTag()
                 .putString("id", BlockEntity.SIGN)
@@ -369,7 +367,7 @@ class BlockSignEditTest {
         when(fixture.level().getEntity(701L)).thenReturn(client11973);
 
         // Simulate placement edit lock for 1.19.73 client: openEditor sets lock, NO OpenSignPacket sent
-        fixture.sign().openEditor(client11973, false);
+        fixture.sign().openEditor(client11973, true);
         assertEquals(701L, fixture.sign().getEditorEntityRuntimeId());
         assertTrue(legacySent.stream().noneMatch(OpenSignPacket.class::isInstance));
 

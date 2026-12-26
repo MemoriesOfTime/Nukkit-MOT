@@ -171,7 +171,7 @@ public class BlockSignPost extends BlockTransparentMeta implements Faceable, Blo
 
     @Override
     public boolean onActivate(Item item, Player player) {
-        if (this.level == null || !(this.level.getBlockEntity(this) instanceof BlockEntitySign sign)) {
+        if (!(this.level.getBlockEntity(this) instanceof BlockEntitySign sign)) {
             return false;
         }
         if (player != null && (player.isAdventure() || this.level.isDenyProtected(this, player) || sign.isEditedByOther(player))) {
@@ -179,7 +179,7 @@ public class BlockSignPost extends BlockTransparentMeta implements Faceable, Blo
         }
 
         // 斧头去蜡 / Axe scrapes wax off
-        if (item.isAxe() && sign.isWaxed() && (player == null || !player.isSneaking())) {
+        if (item.isAxe() && sign.isWaxed()) {
             sign.setEditorEntityRuntimeId(null);
             sign.setWaxed(false);
             sign.spawnToAll();
@@ -190,24 +190,20 @@ public class BlockSignPost extends BlockTransparentMeta implements Faceable, Blo
             return true;
         }
 
-        // 蜜脾涂蜡 / Honeycomb waxes the sign
-        if (item.getId() == Item.HONEYCOMB) {
-            if (!sign.isWaxed()) {
-                sign.setEditorEntityRuntimeId(null);
-                sign.setWaxed(true);
-                sign.spawnToAll();
-                this.level.addLevelEvent(this.add(0.5, 0.5, 0.5), LevelEventPacket.EVENT_PARTICLE_WAX_ON);
-                if (player != null && !player.isCreative()) {
-                    item.count--;
-                }
-                return true;
-            }
+        if (sign.isWaxed()) {
             this.level.addSound(this.add(0.5, 0.5, 0.5), Sound.BLOCK_SIGN_WAXED_INTERACT_FAIL);
             return true;
         }
 
-        if (sign.isWaxed()) {
-            this.level.addSound(this.add(0.5, 0.5, 0.5), Sound.BLOCK_SIGN_WAXED_INTERACT_FAIL);
+        // 蜜脾涂蜡 / Honeycomb waxes the sign
+        if (item.getId() == Item.HONEYCOMB) {
+            sign.setEditorEntityRuntimeId(null);
+            sign.setWaxed(true);
+            sign.spawnToAll();
+            this.level.addLevelEvent(this.add(0.5, 0.5, 0.5), LevelEventPacket.EVENT_PARTICLE_WAX_ON);
+            if (player != null && !player.isCreative()) {
+                item.count--;
+            }
             return true;
         }
 
@@ -239,7 +235,7 @@ public class BlockSignPost extends BlockTransparentMeta implements Faceable, Blo
 
                 this.level.addLevelEvent(this, LevelEventPacket.EVENT_SOUND_INK_SACE_USED);
 
-                if (player != null && (player.getGamemode() & 0x01) == 0) {
+                if (player != null && !player.isCreative()) {
                     item.count--;
                 }
 
@@ -266,7 +262,7 @@ public class BlockSignPost extends BlockTransparentMeta implements Faceable, Blo
 
             this.level.addLevelEvent(this, LevelEventPacket.EVENT_SOUND_DYE_USED);
 
-            if (player != null && (player.getGamemode() & 0x01) == 0) {
+            if (player != null && !player.isCreative()) {
                 item.count--;
             }
 
@@ -276,22 +272,8 @@ public class BlockSignPost extends BlockTransparentMeta implements Faceable, Blo
         return openEditor(player, sign);
     }
 
-    /**
-     * 再次右键告示牌时打开编辑器（仅 >=1.19.80 客户端；已涂蜡或被他人编辑中则不打开）。
-     * Re-open the sign editor on right click (>=1.19.80 clients only; skipped if waxed or edited by another player).
-     */
-    protected boolean openEditor(Player player) {
-        if (this.level == null || !(this.level.getBlockEntity(this) instanceof BlockEntitySign sign)) {
-            return false;
-        }
-        return openEditor(player, sign);
-    }
-
-    protected boolean openEditor(Player player, BlockEntitySign sign) {
+    private boolean openEditor(Player player, BlockEntitySign sign) {
         if (player == null || player.isSneaking() || player.protocol < ProtocolInfo.v1_19_80) {
-            return false;
-        }
-        if (sign.isWaxed() || player.isAdventure() || this.level.isDenyProtected(this, player) || sign.isEditedByOther(player)) {
             return false;
         }
         sign.openEditor(player, isFrontSide(player));

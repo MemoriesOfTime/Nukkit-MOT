@@ -2,7 +2,6 @@ package cn.nukkit.blockentity;
 
 import cn.nukkit.Player;
 import cn.nukkit.block.Block;
-import cn.nukkit.entity.Entity;
 import cn.nukkit.event.block.SignChangeEvent;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.nbt.tag.CompoundTag;
@@ -164,40 +163,28 @@ public class BlockEntitySign extends BlockEntitySpawnable {
      */
     public boolean isEditedByOther(Player player) {
         long editorId = this.getEditorEntityRuntimeId();
-        if (editorId <= 0L || (player != null && editorId == player.getId())) {
-            return false;
-        }
-        Entity editor = this.level.getEntity(editorId);
-        if (!(editor instanceof Player editorPlayer)) {
-            return false;
-        }
-        return editorPlayer.protocol >= ProtocolInfo.v1_19_80
-                && editorPlayer.distanceSquared(this) <= MAX_EDITOR_DISTANCE * MAX_EDITOR_DISTANCE;
+        return editorId > 0L
+                && editorId != player.getId()
+                && this.level.getEntity(editorId) instanceof Player editor
+                && editor.protocol >= ProtocolInfo.v1_19_80
+                && editor.distanceSquared(this) <= MAX_EDITOR_DISTANCE * MAX_EDITOR_DISTANCE;
     }
 
     /**
-     * 为玩家锁定告示牌并同步实体 NBT；若为 &gt;=1.19.80 客户端，下发 OpenSignPacket 打开编辑界面。
+     * 为玩家锁定告示牌；若为 &gt;=1.19.80 客户端，同步实体 NBT 并下发 OpenSignPacket 打开对应面编辑界面。
      */
     public void openEditor(Player player, boolean front) {
-        boolean resolvedFront = player.protocol < ProtocolInfo.v1_19_80 || front;
         this.setEditorEntityRuntimeId(player.getId());
-        this.setEditingFront(resolvedFront);
-        this.spawnTo(player);
+        this.editingFront = front;
 
         if (player.protocol >= ProtocolInfo.v1_19_80) {
+            this.spawnTo(player);
+
             OpenSignPacket packet = new OpenSignPacket();
             packet.setPosition(this.asBlockVector3());
-            packet.setFrontSide(resolvedFront);
+            packet.setFrontSide(front);
             player.dataPacket(packet);
         }
-    }
-
-    public boolean isEditingFront() {
-        return editingFront;
-    }
-
-    public void setEditingFront(boolean editingFront) {
-        this.editingFront = editingFront;
     }
 
     @Override
@@ -304,52 +291,48 @@ public class BlockEntitySign extends BlockEntitySpawnable {
             return false;
         }
         boolean isCurrentEditor = this.getEditorEntityRuntimeId() == player.getId();
-        try {
-            if (this.isWaxed()) {
-                return false;
-            }
-            final boolean front = player.protocol < ProtocolInfo.v1_19_80 || this.editingFront;
-            String[] lines = new String[4];
-            Arrays.fill(lines, "");
-            String[] splitLines;
-            if (player.protocol >= ProtocolInfo.v1_19_80) { //1.19.80 =+ 开始支持双面文本，按正在编辑的一面读取
-                splitLines = nbt.getCompound(front ? TAG_FRONT_TEXT : TAG_BACK_TEXT).getString(TAG_TEXT_BLOB).split("\n", 4);
-            } else if (player.protocol < ProtocolInfo.v1_2_0) {
-                splitLines = readLegacyLines(nbt);
-            } else {
-                splitLines = nbt.getString(TAG_TEXT_BLOB).split("\n", 4);
-            }
-            System.arraycopy(splitLines, 0, lines, 0, Math.min(splitLines.length, 4));
-
-            sanitizeText(lines);
-
-            SignChangeEvent signChangeEvent = new SignChangeEvent(this.getBlock(), player, lines, front);
-
-            if (!isCurrentEditor) {
-                signChangeEvent.setCancelled();
-            }
-
-            if (player.getRemoveFormat()) {
-                for (int i = 0; i < lines.length; i++) {
-                    lines[i] = TextFormat.clean(lines[i]);
-                }
-            }
-
-            this.server.getPluginManager().callEvent(signChangeEvent);
-
-            if (!signChangeEvent.isCancelled()) {
-                this.setText(front, signChangeEvent.getLines());
-                return true;
-            }
-
+        // 低版本任何改动都会触发 updateCompoundTag，所以仅 >=1.19.80 提交或退出编辑后才清除编辑者
+        if (isCurrentEditor && player.protocol >= ProtocolInfo.v1_19_80) {
+            this.setEditorEntityRuntimeId(null);
+        }
+        if (this.isWaxed()) {
             return false;
-        } finally {
-            // 低版本任何改动都会触发 updateCompoundTag，所以仅 >=1.19.80 提交或退出编辑后才清除编辑者
-            if (isCurrentEditor && player.protocol >= ProtocolInfo.v1_19_80) {
-                this.setEditorEntityRuntimeId(null);
-                this.editingFront = true;
+        }
+        final boolean front = player.protocol < ProtocolInfo.v1_19_80 || this.editingFront;
+        String[] lines = new String[4];
+        Arrays.fill(lines, "");
+        String[] splitLines;
+        if (player.protocol >= ProtocolInfo.v1_19_80) { //1.19.80 =+ 开始支持双面文本，按正在编辑的一面读取
+            splitLines = nbt.getCompound(front ? TAG_FRONT_TEXT : TAG_BACK_TEXT).getString(TAG_TEXT_BLOB).split("\n", 4);
+        } else if (player.protocol < ProtocolInfo.v1_2_0) {
+            splitLines = readLegacyLines(nbt);
+        } else {
+            splitLines = nbt.getString(TAG_TEXT_BLOB).split("\n", 4);
+        }
+        System.arraycopy(splitLines, 0, lines, 0, Math.min(splitLines.length, 4));
+
+        sanitizeText(lines);
+
+        SignChangeEvent signChangeEvent = new SignChangeEvent(this.getBlock(), player, lines, front);
+
+        if (!isCurrentEditor) {
+            signChangeEvent.setCancelled();
+        }
+
+        if (player.getRemoveFormat()) {
+            for (int i = 0; i < lines.length; i++) {
+                lines[i] = TextFormat.clean(lines[i]);
             }
         }
+
+        this.server.getPluginManager().callEvent(signChangeEvent);
+
+        if (!signChangeEvent.isCancelled()) {
+            this.setText(front, signChangeEvent.getLines());
+            return true;
+        }
+
+        return false;
     }
 
     @Override
