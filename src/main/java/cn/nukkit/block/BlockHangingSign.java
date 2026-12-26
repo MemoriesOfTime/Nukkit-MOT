@@ -10,8 +10,6 @@ import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.Tag;
-import cn.nukkit.network.protocol.OpenSignPacket;
-import cn.nukkit.network.protocol.ProtocolInfo;
 import org.jetbrains.annotations.NotNull;
 
 public abstract class BlockHangingSign extends BlockSignPost {
@@ -136,13 +134,7 @@ public abstract class BlockHangingSign extends BlockSignPost {
 
         BlockEntity blockEntity = BlockEntity.createBlockEntity(BlockEntity.HANGING_SIGN, this.level.getChunk(block.getChunkX(), block.getChunkZ()), nbt);
         if (player != null && blockEntity instanceof BlockEntitySign blockEntitySign) {
-            blockEntitySign.setEditorEntityRuntimeId(player.getId());
-            if (player.protocol >= ProtocolInfo.v1_19_80) {
-                OpenSignPacket openSignPacket = new OpenSignPacket();
-                openSignPacket.setPosition(this.asBlockVector3());
-                openSignPacket.setFrontSide(true);
-                player.dataPacket(openSignPacket);
-            }
+            blockEntitySign.openEditor(player, true);
         }
 
         return true;
@@ -161,6 +153,20 @@ public abstract class BlockHangingSign extends BlockSignPost {
             }
         }
         return 0;
+    }
+
+    @Override
+    public boolean onActivate(Item item, Player player) {
+        // Let hanging signs be chained instead of opening the editor
+        if (item.getBlockUnsafe() instanceof BlockHangingSign) {
+            return false;
+        }
+        return super.onActivate(item, player);
+    }
+
+    @Override
+    protected boolean isFrontSide(Player player) {
+        return this.isFrontSide(player, isAttached() ? getAttachedDirection() * 22.5 : getBlockFace().getHorizontalAngle(), 0);
     }
 
     @Override
