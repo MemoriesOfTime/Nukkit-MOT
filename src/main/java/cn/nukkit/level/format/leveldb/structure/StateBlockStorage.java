@@ -490,6 +490,49 @@ public class StateBlockStorage {
         this.writeTo(GameVersion.byProtocol(protocol, Server.getInstance().onlyNetEaseMode), stream, antiXray);
     }
 
+    @javax.annotation.Nullable
+    private synchronized BlockStateSnapshot uniformState() {
+        if (getClass() != StateBlockStorage.class || this.bitArray.size() != SECTION_SIZE || this.palette.isEmpty()) {
+            return null;
+        }
+        Class<?> type = this.bitArray.getClass();
+        if (type == SingletonBitArray.class) {
+            return this.palette.get(this.bitArray.get(0));
+        }
+        if (type != Pow2BitArray.class && type != PaddedBitArray.class) {
+            return null;
+        }
+
+        // 调色板可能有未使用的条目。无填充时，重复索引的整字循环移一格后不变。
+        // Palettes may retain unused entries. Without padding a uniform word repeats after a one-cell rotation.
+        int[] words = this.bitArray.getWords();
+        int first = words[0];
+        if (first != 0 && (type == PaddedBitArray.class
+                || Integer.rotateRight(first, this.bitArray.getVersion().getId()) != first)) {
+            return null;
+        }
+        for (int word : words) {
+            if (word != first) {
+                return null;
+            }
+        }
+        return this.palette.get(this.bitArray.get(0));
+    }
+
+    // 仅区块发送使用 V0，保留插件直接调用 writeTo 时的调色板格式。
+    // Only chunk sends use V0. Direct plugin calls to writeTo retain the original palette format.
+    boolean tryWriteSingleton(GameVersion version, BinaryStream stream, boolean antiXray) {
+        BlockStateSnapshot state = uniformState();
+        if (state == null) {
+            return false;
+        }
+        int id = networkId(GlobalBlockPalette.getPaletteByProtocol(version),
+                GlobalBlockPalette.shouldUseHashedBlockNetworkIds(version), antiXray, state);
+        stream.putByte((byte) getPaletteHeader(BitArrayVersion.V0, true));
+        stream.putVarInt(id);
+        return true;
+    }
+
     public synchronized void writeTo(GameVersion protocol, BinaryStream stream, boolean antiXray) {
         // No upper protocol bound: from v1_16_100 on the layer bytes depend on the protocol only through the
         // block palette, the hash-ID mode and the network ids, and all three are part of the cache key below.
@@ -947,6 +990,14 @@ public class StateBlockStorage {
                 compressed = true;
             }
         }
+    }
+
+    boolean isAirLayer() {
+        if (getClass() != StateBlockStorage.class) {
+            return isEmpty();
+        }
+        BlockStateSnapshot state = uniformState();
+        return state != null && !state.isCustom() && state.getLegacyId() == BlockID.AIR;
     }
 
     public boolean isEmpty() {
