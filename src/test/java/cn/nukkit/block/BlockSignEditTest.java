@@ -8,6 +8,8 @@ import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.blockentity.BlockEntityHangingSign;
 import cn.nukkit.blockentity.BlockEntitySign;
 import cn.nukkit.event.block.SignChangeEvent;
+import cn.nukkit.event.block.SignColorChangeEvent;
+import cn.nukkit.event.block.SignGlowEvent;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemDye;
 import cn.nukkit.item.ItemHoneycomb;
@@ -17,7 +19,9 @@ import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.math.BlockFace;
 import cn.nukkit.math.Vector3;
+import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.CompoundTag;
+import cn.nukkit.network.protocol.BlockEntityDataPacket;
 import cn.nukkit.network.protocol.DataPacket;
 import cn.nukkit.network.protocol.LevelEventPacket;
 import cn.nukkit.network.protocol.OpenSignPacket;
@@ -29,9 +33,11 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -258,6 +264,13 @@ class BlockSignEditTest {
         assertFalse(fixture.sign().isWaxed());
         assertTrue(axe.getDamage() > 0);
         verify(fixture.level()).addLevelEvent(any(Vector3.class), eq(LevelEventPacket.EVENT_PARTICLE_WAX_OFF));
+
+        // Axe on an unwaxed sign falls through to opening the editor without consuming durability
+        Item unwaxedClickAxe = Item.get(Item.DIAMOND_AXE);
+        sent.clear();
+        assertTrue(post.onActivate(unwaxedClickAxe, player));
+        assertEquals(0, unwaxedClickAxe.getDamage());
+        assertTrue(sent.stream().anyMatch(OpenSignPacket.class::isInstance));
     }
 
     @Test
@@ -275,6 +288,9 @@ class BlockSignEditTest {
         assertTrue(fixture.sign().isGlowing(false));
         assertFalse(fixture.sign().isGlowing(true));
         assertEquals(1, glowInk.getCount());
+        ArgumentCaptor<SignGlowEvent> glowCaptor = ArgumentCaptor.forClass(SignGlowEvent.class);
+        verify(fixture.pluginManager()).callEvent(glowCaptor.capture());
+        assertFalse(glowCaptor.getValue().isFrontSide());
 
         // Clicking back side again with glow ink when already glowing opens editor on back side!
         backSent.clear();
@@ -291,6 +307,9 @@ class BlockSignEditTest {
         assertTrue(post.onActivate(redDye, frontPlayer));
         assertEquals(DyeColor.RED.getSignColor(), fixture.sign().getColor(true));
         assertEquals(DyeColor.BLACK.getSignColor(), fixture.sign().getColor(false));
+        ArgumentCaptor<SignColorChangeEvent> colorCaptor = ArgumentCaptor.forClass(SignColorChangeEvent.class);
+        verify(fixture.pluginManager()).callEvent(colorCaptor.capture());
+        assertTrue(colorCaptor.getValue().isFrontSide());
 
         frontSent.clear();
         assertTrue(post.onActivate(redDye, frontPlayer));
@@ -389,10 +408,13 @@ class BlockSignEditTest {
         assertTrue(post.onActivate(Item.AIR_ITEM.clone(), client120));
         assertTrue(modernSent.stream().anyMatch(OpenSignPacket.class::isInstance));
 
-        // Same-dye click on 1.19.73 returns false cleanly instead of opening editor
+        // Same-dye click on 1.19.73 returns false and resends BlockEntityDataPacket sync instead of opening editor
         fixture.sign().setEditorEntityRuntimeId(null);
+        legacySent.clear();
         Item blackDye = new ItemDye(DyeColor.BLACK.getDyeData(), 1);
         assertFalse(post.onActivate(blackDye, client11973));
+        assertTrue(legacySent.stream().anyMatch(BlockEntityDataPacket.class::isInstance));
+        assertTrue(legacySent.stream().noneMatch(OpenSignPacket.class::isInstance));
 
         // Legacy 1.1 client uses Text1..Text4 and keeps its lock during editing
         Player client11 = mockPlayer(703L, ProtocolInfo.v1_1_0, 0.5, 64, 2.0, new ArrayList<>());
@@ -428,5 +450,52 @@ class BlockSignEditTest {
         when(fixture.level().isDenyProtected(post, player)).thenReturn(true);
         assertFalse(post.onActivate(Item.AIR_ITEM.clone(), player));
         assertTrue(sent.isEmpty());
+    }
+
+    @Test
+    void standingSignMeta8FacesNorth() {
+        // meta=8 faces north (-Z): z < block center is front, z > block center is back
+        BlockSignPost northPost = new BlockSignPost(8);
+        createSignFixture(northPost, 10, 64, 10, null);
+        List<DataPacket> sent = new ArrayList<>();
+        Player northFront = mockPlayer(901L, ProtocolInfo.v1_20_10, 10.5, 64, 8.0, sent);
+        assertTrue(northPost.onActivate(Item.AIR_ITEM.clone(), northFront));
+        assertTrue(sent.stream().filter(OpenSignPacket.class::isInstance).map(OpenSignPacket.class::cast).findFirst().orElseThrow().isFrontSide());
+
+        sent.clear();
+        Player northBack = mockPlayer(902L, ProtocolInfo.v1_20_10, 10.5, 64, 12.5, sent);
+        assertTrue(northPost.onActivate(Item.AIR_ITEM.clone(), northBack));
+        assertFalse(sent.stream().filter(OpenSignPacket.class::isInstance).map(OpenSignPacket.class::cast).findFirst().orElseThrow().isFrontSide());
+    }
+
+    @Test
+    void chunkLoadDoesNotBroadcastStaleEditorLock() throws Exception {
+        Level level = mock(Level.class);
+        FullChunk chunk = mock(FullChunk.class);
+        LevelProvider provider = mock(LevelProvider.class);
+        when(chunk.getX()).thenReturn(0);
+        when(chunk.getZ()).thenReturn(0);
+        when(chunk.getProvider()).thenReturn(provider);
+        when(provider.getLevel()).thenReturn(level);
+        when(level.getServer()).thenReturn(MockServer.get());
+
+        List<DataPacket> viewerPackets = new ArrayList<>();
+        // 观察者的运行时 ID 恰好等于磁盘中残留的锁 ID，最容易被误判为编辑者
+        Player viewer = mockPlayer(999L, ProtocolInfo.v1_20_10, 0.5, 64, 2.0, viewerPackets);
+        viewer.spawned = true;
+        when(level.getChunkPlayers(0, 0)).thenReturn(Map.of(1, viewer));
+
+        CompoundTag diskNbt = new CompoundTag()
+                .putString("id", BlockEntity.SIGN)
+                .putInt("x", 0).putInt("y", 64).putInt("z", 0)
+                .putLong(BlockEntitySign.TAG_LOCKED_FOR_EDITING_BY, 999L);
+        new BlockEntitySign(chunk, diskNbt);
+
+        BlockEntityDataPacket spawnPkt = viewerPackets.stream()
+                .filter(BlockEntityDataPacket.class::isInstance)
+                .map(BlockEntityDataPacket.class::cast)
+                .findFirst().orElseThrow();
+        CompoundTag syncedNbt = NBTIO.read(spawnPkt.namedTag, ByteOrder.LITTLE_ENDIAN, true);
+        assertEquals(-1L, syncedNbt.getLong(BlockEntitySign.TAG_LOCKED_FOR_EDITING_BY));
     }
 }

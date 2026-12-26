@@ -97,9 +97,10 @@ public class BlockEntitySign extends BlockEntitySpawnable {
 
         this.updateLegacyCompoundTag();
 
-        super.initBlockEntity();
-        // 区块加载或服务端重启后实体运行时 ID 会重排，必须清空持久化锁避免永久锁定告示牌
+        // 区块加载或服务端重启后实体运行时 ID 会重排，必须在 spawnToAll() 前清空持久化锁避免广播陈旧锁定状态
         this.setEditorEntityRuntimeId(null);
+
+        super.initBlockEntity();
     }
 
     private void updateLegacyCompoundTag() {

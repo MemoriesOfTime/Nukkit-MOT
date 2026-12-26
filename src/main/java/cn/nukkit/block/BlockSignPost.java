@@ -3,6 +3,7 @@ package cn.nukkit.block;
 import cn.nukkit.Player;
 import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.blockentity.BlockEntitySign;
+import cn.nukkit.event.Event;
 import cn.nukkit.event.block.SignColorChangeEvent;
 import cn.nukkit.event.block.SignGlowEvent;
 import cn.nukkit.item.Item;
@@ -178,98 +179,101 @@ public class BlockSignPost extends BlockTransparentMeta implements Faceable, Blo
             return false;
         }
 
-        // 斧头去蜡 / Axe scrapes wax off
         if (item.isAxe() && sign.isWaxed()) {
-            sign.setEditorEntityRuntimeId(null);
-            sign.setWaxed(false);
-            sign.spawnToAll();
-            this.level.addLevelEvent(this.add(0.5, 0.5, 0.5), LevelEventPacket.EVENT_PARTICLE_WAX_OFF);
-            if (player != null && !player.isCreative()) {
-                item.useOn(this);
-            }
-            return true;
+            return scrapeWax(item, player, sign);
         }
-
         if (sign.isWaxed()) {
             this.level.addSound(this.add(0.5, 0.5, 0.5), Sound.BLOCK_SIGN_WAXED_INTERACT_FAIL);
             return true;
         }
-
-        // 蜜脾涂蜡 / Honeycomb waxes the sign
         if (item.getId() == Item.HONEYCOMB) {
-            sign.setEditorEntityRuntimeId(null);
-            sign.setWaxed(true);
-            sign.spawnToAll();
-            this.level.addLevelEvent(this.add(0.5, 0.5, 0.5), LevelEventPacket.EVENT_PARTICLE_WAX_ON);
-            if (player != null && !player.isCreative()) {
-                item.count--;
-            }
-            return true;
+            return applyWax(item, player, sign);
         }
-
         if (item.getId() == Item.DYE) {
-            // 作用于玩家面对的那一面（1.19.80 以下只有正面）
-            final boolean front = player == null || player.protocol < ProtocolInfo.v1_19_80 || isFrontSide(player);
+            return applyDye(item, player, sign);
+        }
+        return openEditor(player, sign);
+    }
 
-            int meta = item.getDamage();
-            if (meta == ItemDye.INK_SAC || meta == ItemDye.GLOW_INK_SAC) {
-                boolean glow = meta == ItemDye.GLOW_INK_SAC;
-                if (sign.isGlowing(front) == glow) {
-                    // 状态未变化：视为普通右键，>=1.19.80 时弹出对应面编辑器
-                    return openEditor(player, sign);
-                }
+    private boolean scrapeWax(Item item, Player player, BlockEntitySign sign) {
+        sign.setEditorEntityRuntimeId(null);
+        sign.setWaxed(false);
+        sign.spawnToAll();
+        this.level.addLevelEvent(this.add(0.5, 0.5, 0.5), LevelEventPacket.EVENT_PARTICLE_WAX_OFF);
+        if (player != null && !player.isCreative()) {
+            item.useOn(this);
+        }
+        return true;
+    }
 
-                SignGlowEvent event = new SignGlowEvent(this, player, glow);
-                this.level.getServer().getPluginManager().callEvent(event);
-                if (event.isCancelled()) {
-                    if (player != null) {
-                        sign.spawnTo(player);
-                    }
-                    return false;
-                }
+    private boolean applyWax(Item item, Player player, BlockEntitySign sign) {
+        sign.setEditorEntityRuntimeId(null);
+        sign.setWaxed(true);
+        sign.spawnToAll();
+        this.level.addLevelEvent(this.add(0.5, 0.5, 0.5), LevelEventPacket.EVENT_PARTICLE_WAX_ON);
+        if (player != null && !player.isCreative()) {
+            item.count--;
+        }
+        return true;
+    }
 
-                // 在实际广播前清掉残留锁，防止 >=1.19.80 客户端因 LockedForEditingBy 等于自己而意外弹窗
-                sign.setEditorEntityRuntimeId(null);
-                sign.setGlowing(front, glow);
-                sign.spawnToAll();
+    private boolean applyDye(Item item, Player player, BlockEntitySign sign) {
+        // 作用于玩家面对的那一面（1.19.80 以下只有正面）
+        final boolean front = player == null || player.protocol < ProtocolInfo.v1_19_80 || isFrontSide(player);
+        int meta = item.getDamage();
 
-                this.level.addLevelEvent(this, LevelEventPacket.EVENT_SOUND_INK_SACE_USED);
-
-                if (player != null && !player.isCreative()) {
-                    item.count--;
-                }
-
-                return true;
+        if (meta == ItemDye.INK_SAC || meta == ItemDye.GLOW_INK_SAC) {
+            boolean glow = meta == ItemDye.GLOW_INK_SAC;
+            if (sign.isGlowing(front) == glow) {
+                return onSameDyeState(player, sign, front);
             }
-
-            BlockColor color = DyeColor.getByDyeData(meta).getSignColor();
-            if (color.equals(sign.getColor(front))) {
-                return openEditor(player, sign);
-            }
-
-            SignColorChangeEvent event = new SignColorChangeEvent(this, player, color);
-            this.level.getServer().getPluginManager().callEvent(event);
-            if (event.isCancelled()) {
-                if (player != null) {
-                    sign.spawnTo(player);
-                }
-                return false;
-            }
-
-            sign.setEditorEntityRuntimeId(null);
-            sign.setColor(front, color);
-            sign.spawnToAll();
-
-            this.level.addLevelEvent(this, LevelEventPacket.EVENT_SOUND_DYE_USED);
-
-            if (player != null && !player.isCreative()) {
-                item.count--;
-            }
-
-            return true;
+            return applyAppearanceChange(item, player, sign,
+                    new SignGlowEvent(this, player, glow, front),
+                    LevelEventPacket.EVENT_SOUND_INK_SACE_USED,
+                    () -> sign.setGlowing(front, glow));
         }
 
-        return openEditor(player, sign);
+        BlockColor color = DyeColor.getByDyeData(meta).getSignColor();
+        if (color.equals(sign.getColor(front))) {
+            return onSameDyeState(player, sign, front);
+        }
+        return applyAppearanceChange(item, player, sign,
+                new SignColorChangeEvent(this, player, color, front),
+                LevelEventPacket.EVENT_SOUND_DYE_USED,
+                () -> sign.setColor(front, color));
+    }
+
+    private boolean applyAppearanceChange(Item item, Player player, BlockEntitySign sign,
+                                          Event event, int soundEvent, Runnable mutation) {
+        this.level.getServer().getPluginManager().callEvent(event);
+        if (event.isCancelled()) {
+            if (player != null) {
+                sign.spawnTo(player);
+            }
+            return false;
+        }
+        // 在实际广播前清掉残留锁，防止 >=1.19.80 客户端因 LockedForEditingBy 等于自己而意外弹窗
+        sign.setEditorEntityRuntimeId(null);
+        mutation.run();
+        sign.spawnToAll();
+        this.level.addLevelEvent(this, soundEvent);
+        if (player != null && !player.isCreative()) {
+            item.count--;
+        }
+        return true;
+    }
+
+    private boolean onSameDyeState(Player player, BlockEntitySign sign, boolean front) {
+        if (player == null) {
+            return false;
+        }
+        if (player.protocol >= ProtocolInfo.v1_19_80) {
+            sign.openEditor(player, front);
+            return true;
+        }
+        // 1.19.80 以下状态未变时保持原有 NBT 重同步，避免旧客户端本地预测与服务端不一致
+        sign.spawnTo(player);
+        return false;
     }
 
     private boolean openEditor(Player player, BlockEntitySign sign) {

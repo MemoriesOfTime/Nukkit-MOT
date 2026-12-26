@@ -15,11 +15,17 @@ public class SignGlowEvent extends BlockEvent implements Cancellable {
 
     private final Player player;
     private final boolean glowing;
+    private final boolean frontSide;
 
     public SignGlowEvent(Block block, Player player, boolean glowing) {
+        this(block, player, glowing, true);
+    }
+
+    public SignGlowEvent(Block block, Player player, boolean glowing, boolean frontSide) {
         super(block);
         this.player = player;
         this.glowing = glowing;
+        this.frontSide = frontSide;
     }
 
     public Player getPlayer() {
@@ -28,5 +34,9 @@ public class SignGlowEvent extends BlockEvent implements Cancellable {
 
     public boolean isGlowing() {
         return this.glowing;
+    }
+
+    public boolean isFrontSide() {
+        return this.frontSide;
     }
 }
