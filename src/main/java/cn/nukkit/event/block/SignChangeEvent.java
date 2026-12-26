@@ -19,6 +19,7 @@ public class SignChangeEvent extends BlockEvent implements Cancellable {
     private final Player player;
 
     private final String[] lines;
+    private final boolean frontSide;
 
     /**
      * This event is called when a sign is being edited.
@@ -27,13 +28,29 @@ public class SignChangeEvent extends BlockEvent implements Cancellable {
      * @param lines Sign text (String[4]) after the edit.
      */
     public SignChangeEvent(Block block, Player player, String[] lines) {
+        this(block, player, lines, true);
+    }
+
+    /**
+     * This event is called when a sign is being edited.
+     * @param block Sign block.
+     * @param player Player that edited the sign.
+     * @param lines Sign text (String[4]) after the edit.
+     * @param frontSide Whether the edited face is the front side ({@code true}) or back side ({@code false}).
+     */
+    public SignChangeEvent(Block block, Player player, String[] lines, boolean frontSide) {
         super(block);
         this.player = player;
         this.lines = lines;
+        this.frontSide = frontSide;
     }
 
     public Player getPlayer() {
         return player;
+    }
+
+    public boolean isFrontSide() {
+        return frontSide;
     }
 
     public String[] getLines() {
