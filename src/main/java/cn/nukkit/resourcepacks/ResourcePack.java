@@ -29,11 +29,12 @@ public interface ResourcePack {
     }
 
     /**
-     * 设置资源包加密密钥
+     * 设置资源包加密密钥。{@code null} 表示未配置，资源包可回退到自身内嵌的密钥。
      * <p>
-     * Set the encryption key for this resource pack
+     * Set the encryption key. {@code null} means unconfigured, so a pack may fall back to a
+     * key it carries itself.
      *
-     * @param key the encryption key, or null/empty for no encryption
+     * @param key the encryption key; empty disables encryption, {@code null} clears the configured key
      */
     default void setEncryptionKey(String key) {
     }

@@ -1454,6 +1454,10 @@ public class Server {
         }
 
         this.pluginManager.clearPlugins();
+        // Drop loaders registered by the plugins that were just disabled; re-enabled
+        // plugins will register fresh instances. Old loaders would otherwise accumulate
+        // on every reload and pin unloaded plugin class loaders.
+        this.resourcePackManager.clearPluginPackLoaders();
         this.commandMap.clearCommands();
 
         // Reload server.properties
@@ -1491,6 +1495,11 @@ public class Server {
         }
         this.enablePlugins(PluginLoadOrder.STARTUP);
         this.enablePlugins(PluginLoadOrder.POSTWORLD);
+
+        // Reload after plugins so pack loaders registered during plugin enable
+        // are included, and plugin-jar resource packs pick up updated jars.
+        log.info("Reloading resource packs...");
+        this.resourcePackManager.reloadPacks();
     }
 
     public void shutdown() {
