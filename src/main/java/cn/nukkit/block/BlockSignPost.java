@@ -10,12 +10,12 @@ import cn.nukkit.item.ItemDye;
 import cn.nukkit.item.ItemSign;
 import cn.nukkit.item.ItemTool;
 import cn.nukkit.level.Level;
+import cn.nukkit.level.Sound;
 import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.Tag;
 import cn.nukkit.network.protocol.LevelEventPacket;
-import cn.nukkit.network.protocol.OpenSignPacket;
 import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.utils.BlockColor;
 import cn.nukkit.utils.DyeColor;
@@ -119,13 +119,7 @@ public class BlockSignPost extends BlockTransparentMeta implements Faceable, Blo
 
             BlockEntity blockEntity = BlockEntity.createBlockEntity(BlockEntity.SIGN, this.level.getChunk(block.getChunkX(), block.getChunkZ()), nbt);
             if (player != null && blockEntity instanceof BlockEntitySign blockEntitySign) {
-                blockEntitySign.setEditorEntityRuntimeId(player.getId());
-                if (player.protocol >= ProtocolInfo.v1_19_80) {
-                    OpenSignPacket openSignPacket = new OpenSignPacket();
-                    openSignPacket.setPosition(this.asBlockVector3());
-                    openSignPacket.setFrontSide(true);
-                    player.dataPacket(openSignPacket);
-                }
+                blockEntitySign.openEditor(player, true);
             }
             return true;
         }
@@ -175,15 +169,34 @@ public class BlockSignPost extends BlockTransparentMeta implements Faceable, Blo
         return false;
     }
 
+    /**
+     * @return whether the player stands on the side of the front text
+     */
+    protected boolean isFrontSide(Player player) {
+        return this.isFrontSide(player, (this.getDamage() & 0x0f) * 22.5, 0);
+    }
+
+    /**
+     * @param frontYaw    yaw the front text faces, in degrees
+     * @param boardOffset distance from the block center to the board, towards the front
+     */
+    protected final boolean isFrontSide(Player player, double frontYaw, double boardOffset) {
+        double yaw = Math.toRadians(frontYaw);
+        return (player.z - this.z - 0.5) * Math.cos(yaw) - (player.x - this.x - 0.5) * Math.sin(yaw) >= boardOffset;
+    }
+
     @Override
     public boolean onActivate(Item item, Player player) {
-        if (item.getId() == Item.DYE) {
-            BlockEntity blockEntity = this.level.getBlockEntity(this);
-            if (!(blockEntity instanceof BlockEntitySign)) {
-                return false;
-            }
-            BlockEntitySign sign = (BlockEntitySign) blockEntity;
+        if (!(this.level.getBlockEntity(this) instanceof BlockEntitySign sign)) {
+            return false;
+        }
 
+        if (sign.isWaxed()) {
+            this.level.addSound(this.add(0.5, 0.5, 0.5), Sound.BLOCK_SIGN_WAXED_INTERACT_FAIL);
+            return true;
+        }
+
+        if (item.getId() == Item.DYE) {
             int meta = item.getDamage();
             if (meta == ItemDye.INK_SAC || meta == ItemDye.GLOW_INK_SAC) {
                 boolean glow = meta == ItemDye.GLOW_INK_SAC;
@@ -243,6 +256,16 @@ public class BlockSignPost extends BlockTransparentMeta implements Faceable, Blo
 
             return true;
         }
-        return false;
+
+        // Clients older than 1.19.80 can only edit a sign while placing it
+        if (player == null || player.protocol < ProtocolInfo.v1_19_80) {
+            return false;
+        }
+        if (player.isAdventure() || this.level.isDenyProtected(this, player) || sign.isEditedByOther(player)) {
+            return false;
+        }
+
+        sign.openEditor(player, this.isFrontSide(player));
+        return true;
     }
 }
