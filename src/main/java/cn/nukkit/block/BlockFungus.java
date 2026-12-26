@@ -1,8 +1,11 @@
 package cn.nukkit.block;
 
 import cn.nukkit.Player;
+import cn.nukkit.event.level.StructureGrowEvent;
 import cn.nukkit.item.Item;
+import cn.nukkit.item.ItemDye;
 import cn.nukkit.level.Level;
+import cn.nukkit.level.generator.object.mushroom.HugeFungus;
 import cn.nukkit.level.particle.BoneMealParticle;
 import cn.nukkit.math.BlockFace;
 import org.jetbrains.annotations.NotNull;
@@ -36,47 +39,49 @@ public abstract class BlockFungus extends BlockFlowable {
 
     @Override
     public boolean onActivate(Item item, Player player) {
-        if (item.isNull() || !(item.getId() == Item.DYE && item.getDamage() == 0x0F)) {
+        if (item.isNull() || item.getId() != Item.DYE || item.getDamage() != ItemDye.BONE_MEAL || !isCurrentFungus()) {
+            return false;
+        }
+
+        Block support = down();
+        boolean growable = canGrow(support);
+        // 玩家可以对能存活但不能长大的小菌使用骨粉。
+        // Players can fertilize a fungus even where it can only survive.
+        if (!growable && (player == null || !isValidSupport(support))) {
             return false;
         }
 
         level.addParticle(new BoneMealParticle(this));
-
-        if (player != null && !player.isCreative()) {
+        boolean creative = player != null && player.isCreative();
+        if (player != null && !creative) {
             item.count--;
         }
 
-        Block down = down();
-        if (!isValidSupport(down)) {
-            level.useBreakOn(this);
-            return true;
+        if (growable && (creative || ThreadLocalRandom.current().nextFloat() < 0.4f)) {
+            grow(player);
         }
-
-        if (!canGrowOn(down) || ThreadLocalRandom.current().nextFloat() >= 0.4) {
-            return true;
-        }
-
-        grow(player);
-
         return true;
+    }
+
+    private boolean isCurrentFungus() {
+        if (!isValid() || y <= level.getMinBlockY() || y > level.getMaxBlockY()) {
+            return false;
+        }
+        var chunk = level.getChunkIfLoaded(getChunkX(), getChunkZ());
+        return chunk != null && chunk.isGenerated() && getLevelBlock().getId() == getId();
+    }
+
+    private boolean canGrow(Block support) {
+        return y < level.getMaxBlockY() && canGrowOn(support);
     }
 
     protected abstract boolean canGrowOn(Block support);
 
     protected boolean isValidSupport(Block support) {
-        switch (support.getId()) {
-            case GRASS:
-            case DIRT:
-            case PODZOL:
-            case FARMLAND:
-            case CRIMSON_NYLIUM:
-            case WARPED_NYLIUM:
-            case SOUL_SOIL:
-            case MYCELIUM:
-                return true;
-            default:
-                return false;
-        }
+        return switch (support.getId()) {
+            case CRIMSON_NYLIUM, WARPED_NYLIUM, SOUL_SOIL -> true;
+            default -> BlockBush.isSupportValid(support);
+        };
     }
 
     @Override
@@ -84,5 +89,40 @@ public abstract class BlockFungus extends BlockFlowable {
         return true;
     }
 
-    public abstract boolean grow(@Nullable Player cause);
+    public boolean grow(@Nullable Player cause) {
+        if (!isCurrentFungus() || !canGrow(down())) {
+            return false;
+        }
+
+        var blocks = HugeFungus.generate(this, ThreadLocalRandom.current());
+        if (blocks.isEmpty()) {
+            return false;
+        }
+        StructureGrowEvent event = new StructureGrowEvent(this, blocks);
+        event.call();
+        if (event.isCancelled() || !isCurrentFungus() || !canGrow(down())) {
+            return false;
+        }
+
+        boolean changed = false;
+        for (Block block : event.getBlockList()) {
+            changed |= placeGrowthBlock(block);
+        }
+        return changed;
+    }
+
+    private boolean placeGrowthBlock(Block block) {
+        var chunk = level.getChunkIfLoaded(block.getChunkX(), block.getChunkZ());
+        if (chunk == null || !chunk.isGenerated()) return false;
+
+        Block target = level.getBlock(block);
+        if (block.equals(this)) {
+            return target.getId() == getId() && level.setBlock(block, block);
+        }
+        if (!HugeFungus.canReplace(target, block.getId())) return false;
+        if (!target.isAir() && !(target instanceof BlockLiquid) && !target.down().isAir()) {
+            level.useBreakOn(target);
+        }
+        return level.setBlock(block, block);
+    }
 }
