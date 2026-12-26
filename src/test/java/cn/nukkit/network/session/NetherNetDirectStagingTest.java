@@ -3,25 +3,35 @@ package cn.nukkit.network.session;
 import cn.nukkit.GameVersion;
 import cn.nukkit.network.CompressionProvider;
 import cn.nukkit.network.protocol.ProtocolInfo;
+import cn.nukkit.utils.AdaptiveMagazineWait;
 import io.netty.buffer.*;
-import io.netty.channel.*;
+import io.netty.channel.ChannelFuture;
+import io.netty.channel.EventLoop;
+import io.netty.channel.IoEventLoop;
+import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.nio.NioIoHandler;
 import io.netty.util.concurrent.FastThreadLocalThread;
 import io.netty.util.internal.ThreadExecutorMap;
 import org.cloudburstmc.netty.channel.nethernet.NetherNetChannel;
 import org.cloudburstmc.netty.channel.nethernet.NetherNetChildChannel;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.parallel.Isolated;
 
 import java.io.ByteArrayOutputStream;
 import java.lang.management.ManagementFactory;
-import java.lang.reflect.*;
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
-import java.nio.file.*;
-import java.util.*;
-import java.util.concurrent.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
@@ -137,6 +147,7 @@ public class NetherNetDirectStagingTest {
             direct.set(global,replacement);
             stamp=lock.writeLock();
             io.submit(() -> { try {
+                worker.set(Thread.currentThread());
                 assertTrue(FastThreadLocalThread.currentThreadWillCleanupFastThreadLocals()); assertSame(io,ThreadExecutorMap.currentExecutor());
                 ByteBuf small=fixture.send(data(4096)); small.release();
             } catch(Exception error){throw new RuntimeException(error);} }).get(5,TimeUnit.SECONDS);
@@ -145,10 +156,10 @@ public class NetherNetDirectStagingTest {
                 ByteBuf frame=fixture.send(data(65536)); try { assertArrayEquals(expected(data(65536),GameVersion.V1_26_50,true),bytes(frame)); }
                 finally { frame.release(); }
             } catch(Exception error){throw new RuntimeException(error);} });
-            try { future.get(200,TimeUnit.MILLISECONDS); completed=true; }
-            catch(TimeoutException expected) {
+            completed=AdaptiveMagazineWait.awaitCompletion(future,worker.get());
+            if(!completed) {
                 StackTraceElement[] stack=worker.get().getStackTrace();
-                nativeStack=Arrays.stream(stack).anyMatch(f -> f.getClassName().equals("io.netty.buffer.AdaptivePoolingAllocator$Magazine")&&f.getMethodName().equals("free"));
+                nativeStack=AdaptiveMagazineWait.isMagazineRetirement(stack);
                 System.out.println("NETHER_WAIT_STACK "+Arrays.toString(stack));
             }
         } finally {

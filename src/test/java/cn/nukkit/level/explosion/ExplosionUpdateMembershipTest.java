@@ -3,15 +3,12 @@ package cn.nukkit.level.explosion;
 import cn.nukkit.MockServer;
 import cn.nukkit.Server;
 import cn.nukkit.block.Block;
+import cn.nukkit.block.BlockLayer;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.event.Event;
 import cn.nukkit.event.block.BlockUpdateEvent;
 import cn.nukkit.event.entity.EntityExplodeEvent;
-import cn.nukkit.level.Explosion;
-import cn.nukkit.level.Level;
-import cn.nukkit.level.Position;
-import cn.nukkit.level.StrongExplosion;
-import cn.nukkit.level.WeakExplosion;
+import cn.nukkit.level.*;
 import cn.nukkit.level.vibration.VibrationManager;
 import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
@@ -22,14 +19,10 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.HashSet;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Set;
+import java.util.*;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
@@ -59,11 +52,13 @@ class ExplosionUpdateMembershipTest {
         affected.add(at(level, 0, 0, 1, 0));
         affected.add(at(level, 4, -2, -4, 0));
         affected.add(at(level, 10, 0, 10, 1));
+        if (route == Route.ORDINARY) affected.add(at(level, 12, 0, 12, 2));
         List<String> trace = new ArrayList<>();
         when(level.getBlock(anyInt(), anyInt(), anyInt(), anyInt())).thenAnswer(call ->
                 at(level, call.getArgument(0), call.getArgument(1), call.getArgument(2), call.getArgument(3)));
         when(level.getBlock(any(Vector3.class))).thenAnswer(call -> tracked(level, call.getArgument(0), 0, trace));
-        when(level.getBlock(any(Vector3.class), eq(1))).thenAnswer(call -> tracked(level, call.getArgument(0), 1, trace));
+        when(level.getBlock(any(Vector3.class), eq(BlockLayer.WATERLOGGED)))
+                .thenAnswer(call -> tracked(level, call.getArgument(0), 1, trace));
         doAnswer(call -> {
             Event event = call.getArgument(0);
             if (event instanceof EntityExplodeEvent explosion) {
@@ -113,7 +108,8 @@ class ExplosionUpdateMembershipTest {
         assertEquals(expected, trace);
         if (route == Route.ORDINARY) {
             verify(level, times(affected.size())).setBlock(any(Vector3.class), anyInt(), any(Block.class));
-            verify(level, times(visited.size())).getBlock(any(Vector3.class), eq(1));
+            verify(level).setBlock(eq(new Vector3(12, 0, 12)), eq(2), any(Block.class));
+            verify(level, times(visited.size())).getBlock(any(Vector3.class), eq(BlockLayer.WATERLOGGED));
         } else {
             verify(level, times(affected.size())).setBlockAt(anyInt(), anyInt(), anyInt(), eq(Block.AIR));
         }

@@ -83,6 +83,10 @@ public class BlockEntityJukebox extends BlockEntitySpawnable {
                         yield LevelSoundEventPacket.SOUND_RECORD_TEARS;
                     case Item.MUSIC_DISC_LAVA_CHICKEN:
                         yield LevelSoundEventPacket.SOUND_RECORD_LAVA_CHICKEN;
+                    case Item.MUSIC_DISC_BOUNCE:
+                        yield LevelSoundEventPacket.SOUND_RECORD_BOUNCE;
+                    case Item.MUSIC_DISC_FLURRY:
+                        yield LevelSoundEventPacket.SOUND_RECORD_FLURRY;
                 }
                 throw new IllegalStateException("Sound is not implemented for item: " + recordItem.getNamespaceId());
             }
@@ -175,6 +179,8 @@ public class BlockEntityJukebox extends BlockEntitySpawnable {
                         case Item.MUSIC_DISC_CREATOR -> 12;
                         case Item.MUSIC_DISC_PRECIPICE -> 13;
                         case Item.MUSIC_DISC_TEARS, Item.MUSIC_DISC_LAVA_CHICKEN -> 15;
+                        case Item.MUSIC_DISC_BOUNCE -> 8;
+                        case Item.MUSIC_DISC_FLURRY -> 7;
                         default -> 0;
                     };
             }

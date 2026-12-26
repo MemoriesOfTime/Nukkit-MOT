@@ -117,6 +117,40 @@ public final class StructureAPI {
     }
 
     /**
+     * 模板是否存在于内存或 {@code structures/} 下。
+     * <p>
+     * Whether a template exists in memory or as a file under {@code structures/}.
+     */
+    public static boolean exists(String name) {
+        if (MEMORY.containsKey(name)) {
+            return true;
+        }
+        File file = resolvePath(name);
+        return file != null && file.isFile();
+    }
+
+    /**
+     * 删除模板的内存与磁盘副本；磁盘删除失败时保留内存副本并返回 false。
+     * <p>
+     * Deletes both the in-memory and on-disk copy; keeps the memory copy and returns false
+     * when the file cannot be deleted.
+     */
+    public static boolean delete(String name) {
+        File file = resolvePath(name);
+        if (file == null || !file.isFile()) {
+            return MEMORY.remove(name) != null;
+        }
+        try {
+            Files.delete(file.toPath());
+        } catch (IOException e) {
+            log.error("Cannot delete structure {}", name, e);
+            return false;
+        }
+        MEMORY.remove(name);
+        return true;
+    }
+
+    /**
      * 校验并把模板名映射到 {@code structures/} 内的文件，拒绝路径穿越。
      * <p>
      * Resolves a template name to a file inside {@code structures/}, rejecting path traversal.

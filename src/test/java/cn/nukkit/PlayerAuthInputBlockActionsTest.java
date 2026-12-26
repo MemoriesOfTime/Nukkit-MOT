@@ -2,6 +2,7 @@ package cn.nukkit;
 
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockAir;
+import cn.nukkit.block.BlockLayer;
 import cn.nukkit.block.BlockStone;
 import cn.nukkit.event.player.PlayerInteractEvent;
 import cn.nukkit.event.server.DataPacketReceiveEvent;
@@ -68,6 +69,22 @@ class PlayerAuthInputBlockActionsTest extends AbstractPacketRegressionTest {
         assertEquals(List.of(rejectedX), harness.restored,
                 "A rejected prediction must resend that block without restoring the accepted neighbor");
         harness.assertRestoredLayers(List.of(rejectedX));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {Player.SURVIVAL, Player.ADVENTURE})
+    void onlySuccessfulPredictedBreaksConsumeFood(int gameMode) {
+        Harness harness = new Harness(2169, 2);
+        harness.player.gamemode = gameMode;
+        harness.player.foodData = Mockito.spy(new PlayerFood(harness.player, 20, 0));
+
+        harness.player.handleDataPacket(input(2169,
+                action(BLOCK_PREDICT_DESTROY, 1), action(BLOCK_PREDICT_DESTROY, 2)));
+
+        assertEquals(List.of(1, 2), harness.breaks);
+        assertEquals(List.of(2), harness.restored);
+        Mockito.verify(harness.player.foodData).addBedrockExhaustion(0.005);
+        Mockito.verify(harness.player.foodData).updateFoodExpLevel(0.005);
     }
 
     @ParameterizedTest(name = "v{0}")
@@ -255,6 +272,8 @@ class PlayerAuthInputBlockActionsTest extends AbstractPacketRegressionTest {
             Mockito.when(level.isYInRange(64)).thenReturn(true);
             Mockito.when(level.getChunkIfLoaded(0, 0)).thenReturn(loaded);
             Mockito.when(level.getBlock(Mockito.same(loaded), Mockito.anyInt(), Mockito.eq(64),
+                    Mockito.eq(0), Mockito.any(BlockLayer.class), Mockito.eq(false))).thenCallRealMethod();
+            Mockito.when(level.getBlock(Mockito.same(loaded), Mockito.anyInt(), Mockito.eq(64),
                     Mockito.eq(0), Mockito.anyInt(), Mockito.eq(false))).thenAnswer(invocation -> {
                 int layer = invocation.getArgument(4);
                 assertTrue(layer == 0 || layer == 1);
@@ -302,6 +321,8 @@ class PlayerAuthInputBlockActionsTest extends AbstractPacketRegressionTest {
                 trace.add("break:" + x);
                 return x == rejectedX ? null : invocation.getArgument(2);
             });
+            Mockito.doCallRealMethod().when(level).sendBlocks(Mockito.any(Player[].class), Mockito.any(Vector3[].class),
+                    Mockito.anyInt(), Mockito.any(BlockLayer.class));
             Mockito.doAnswer(invocation -> {
                 Player[] recipients = invocation.getArgument(0);
                 assertEquals(List.of(player), List.of(recipients));

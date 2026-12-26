@@ -3,6 +3,8 @@ package cn.nukkit.level.format;
 import cn.nukkit.GameVersion;
 import cn.nukkit.Server;
 import cn.nukkit.block.Block;
+import cn.nukkit.block.BlockLayer;
+import cn.nukkit.level.BlockLayerWriter;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.utils.BinaryStream;
 import it.unimi.dsi.fastutil.ints.IntSet;
@@ -11,7 +13,7 @@ import it.unimi.dsi.fastutil.ints.IntSet;
  * @author MagicDroidX
  * Nukkit Project
  */
-public interface ChunkSection {
+public interface ChunkSection extends BlockLayerWriter {
 
     int getY();
 
@@ -19,17 +21,33 @@ public interface ChunkSection {
 
     int getBlockId(int x, int y, int z, int layer);
 
+    default int getBlockId(int x, int y, int z, BlockLayer layer) {
+        return getBlockId(x, y, z, layer.ordinal());
+    }
+
     void setBlockId(int x, int y, int z, int id);
 
     boolean setFullBlockId(int x, int y, int z, int layer, int fullId);
+
+    default boolean setFullBlockId(int x, int y, int z, BlockLayer layer, int fullId) {
+        return setFullBlockId(x, y, z, layer.ordinal(), fullId);
+    }
 
     int getBlockData(int x, int y, int z);
 
     int getBlockData(int x, int y, int z, int layer);
 
+    default int getBlockData(int x, int y, int z, BlockLayer layer) {
+        return getBlockData(x, y, z, layer.ordinal());
+    }
+
     void setBlockData(int x, int y, int z, int data);
 
     void setBlockData(int x, int y, int z, int layer, int data);
+
+    default void setBlockData(int x, int y, int z, BlockLayer layer, int data) {
+        setBlockData(x, y, z, layer.ordinal(), data);
+    }
 
     int getFullBlock(int x, int y, int z);
 
@@ -41,22 +59,40 @@ public interface ChunkSection {
         return new int[] {getBlockId(x, y, z, layer), getBlockData(x, y, z, layer)};
     }
 
+    default int[] getBlockState(int x, int y, int z, BlockLayer layer) {
+        return getBlockState(x, y, z, layer.ordinal());
+    }
+
     Block getAndSetBlock(int x, int y, int z, int layer, Block block);
+
+    default Block getAndSetBlock(int x, int y, int z, BlockLayer layer, Block block) {
+        return getAndSetBlock(x, y, z, layer.ordinal(), block);
+    }
 
     Block getAndSetBlock(int x, int y, int z, Block block);
 
     void setBlockId(int x, int y, int z, int layer, int id);
 
+    default void setBlockId(int x, int y, int z, BlockLayer layer, int id) {
+        setBlockId(x, y, z, layer.ordinal(), id);
+    }
+
     boolean setFullBlockId(int x, int y, int z, int fullId);
 
     int getFullBlock(int x, int y, int z, int layer);
+
+    default int getFullBlock(int x, int y, int z, BlockLayer layer) {
+        return getFullBlock(x, y, z, layer.ordinal());
+    }
 
     boolean setBlock(int x, int y, int z, int blockId);
 
     boolean setBlock(int x, int y, int z, int blockId, int meta);
 
+    @Override
     boolean setBlockAtLayer(int x, int y, int z, int layer, int blockId);
 
+    @Override
     boolean setBlockAtLayer(int x, int y, int z, int layer, int blockId, int meta);
 
     int getBlockSkyLight(int x, int y, int z);

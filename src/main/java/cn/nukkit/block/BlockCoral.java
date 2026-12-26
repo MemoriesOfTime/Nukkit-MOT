@@ -76,7 +76,7 @@ public class BlockCoral extends BlockFlowable {
             }
             return type;
         } else if (type == Level.BLOCK_UPDATE_SCHEDULED) {
-            if (!this.isDead() && !(this.getLevelBlockAtLayer(1) instanceof BlockWater)  && !(this.getLevelBlockAtLayer(1) instanceof BlockIceFrosted)) {
+            if (!this.isDead() && !(this.getLevelBlock(BlockLayer.WATERLOGGED) instanceof BlockWater)  && !(this.getLevelBlock(BlockLayer.WATERLOGGED) instanceof BlockIceFrosted)) {
                 BlockFadeEvent event = new BlockFadeEvent(this, new BlockCoral(this.getDamage() | 0x8));
                 event.call();
                 if (!event.isCancelled()) {
@@ -99,7 +99,7 @@ public class BlockCoral extends BlockFlowable {
         }
         if (this.getLevel().setBlock(this, this, true, true)) {
             if (block instanceof BlockWater) {
-                this.getLevel().setBlock((int) this.x, (int) this.y, (int) this.z, BlockLayer.WATERLOGGED.ordinal(), Block.get(Block.STILL_WATER), true, true);
+                this.getLevel().setBlock((int) this.x, (int) this.y, (int) this.z, BlockLayer.WATERLOGGED, Block.get(Block.STILL_WATER), true, true);
             }
             return true;
         }

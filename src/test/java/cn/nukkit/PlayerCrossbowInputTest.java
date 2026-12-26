@@ -559,6 +559,8 @@ class PlayerCrossbowInputTest extends AbstractPacketRegressionTest {
         packet.setPosition(new Vector3f());
         packet.setMotion(new Vector2());
         packet.getInputData().add(AuthInputAction.START_USING_ITEM);
+        packet.getInputData().add(AuthInputAction.PERFORM_ITEM_INTERACTION);
+        packet.setItemUseTransaction(clickPacket(UseItemData.TRIGGER_PLAYER_INPUT));
         player.handleDataPacket(packet);
 
         boolean accepted = movement == AuthMovement.UNCHANGED || movement == AuthMovement.CHANGED;
@@ -640,6 +642,7 @@ class PlayerCrossbowInputTest extends AbstractPacketRegressionTest {
     void earlyReleaseCancelsAndAStartSignalCannotFireALoadedCrossbow() {
         click(100, 1);
         release(119);
+        assertFalse(player.tryStartUsingHeldItem(held()));
         click(120, 2);
         assertFalse(held().isLoaded());
         assertFalse(player.isUsingItem());
@@ -670,6 +673,7 @@ class PlayerCrossbowInputTest extends AbstractPacketRegressionTest {
 
     @Test
     void startUsingSignalHonoursOnClickAirVeto() {
+        player.javaClient = true;
         player.getInventory().setItemInHand(new VetoCrossbow());
 
         assertFalse(player.tryStartUsingHeldItem(held()));
@@ -960,6 +964,13 @@ class PlayerCrossbowInputTest extends AbstractPacketRegressionTest {
     }
 
     private static final class TestPlayer extends Player {
+        private boolean javaClient;
+
+        @Override
+        public boolean isJavaClient() {
+            return javaClient;
+        }
+
         TestPlayer(SourceInterface source, Level level, FullChunk chunk) {
             super(source, 1L, new InetSocketAddress("127.0.0.1", 19132));
             protocol = GameVersion.V1_21_124.getProtocol();

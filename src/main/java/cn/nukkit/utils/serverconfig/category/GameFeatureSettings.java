@@ -39,10 +39,6 @@ public class GameFeatureSettings extends OkaeriConfig {
     @CustomKey("anvils-enabled")
     private boolean anvilsEnabled = true;
 
-    @Comment("Enable vanilla boss bars")
-    @CustomKey("vanilla-bossbars")
-    private boolean vanillaBossbars = false;
-
     @Comment("Use client-side spectator mode")
     @CustomKey("use-client-spectator")
     private boolean useClientSpectator = true;

@@ -12,6 +12,7 @@ public class ServerboundDataStorePacket extends DataPacket {
     public static final int NETWORK_ID = ProtocolInfo.SERVERBOUND_DATA_STORE_PACKET;
 
     private static final int MAX_KEY_CHARS = 1000;
+    private static final int MAX_VARIABLE_NAME_CHARS = 2000;
     private static final int MAX_STRING_VALUE_CHARS = 5000;
 
     private DataStoreUpdate update;
@@ -25,9 +26,15 @@ public class ServerboundDataStorePacket extends DataPacket {
     @Override
     public void decode() {
         DataStoreUpdate update = new DataStoreUpdate();
-        update.setDataStoreName(requireKey(this.getString(MAX_KEY_CHARS), "Data Store Name"));
-        update.setProperty(requireKey(this.getString(MAX_KEY_CHARS), "Property"));
-        update.setPath(this.getString(MAX_KEY_CHARS));
+        if (this.protocol >= ProtocolInfo.v1_26_70) {
+            String variableName = requireKey(this.getString(MAX_VARIABLE_NAME_CHARS), "Variable Name");
+            update.setVariableName(variableName);
+            applyVariableName(update, variableName);
+        } else {
+            update.setDataStoreName(requireKey(this.getString(MAX_KEY_CHARS), "Data Store Name"));
+            update.setProperty(requireKey(this.getString(MAX_KEY_CHARS), "Property"));
+            update.setPath(this.getString(MAX_KEY_CHARS));
+        }
         int control = (int) this.getUnsignedVarInt();
         switch (control) {
             case 0:
@@ -51,7 +58,9 @@ public class ServerboundDataStorePacket extends DataPacket {
                 throw new IllegalStateException("Invalid data store update control: " + control);
         }
         update.setPropertyUpdateCount(this.getLInt());
-        if (this.protocol >= ProtocolInfo.v1_26_0) {
+        if (this.protocol >= ProtocolInfo.v1_26_70) {
+            update.setPathUpdateCount(update.getPropertyUpdateCount());
+        } else if (this.protocol >= ProtocolInfo.v1_26_0) {
             update.setPathUpdateCount(this.getLInt());
         } else {
             update.setPathUpdateCount(0);
@@ -80,6 +89,17 @@ public class ServerboundDataStorePacket extends DataPacket {
 
     public void setUpdate(DataStoreUpdate update) {
         this.update = update;
+    }
+
+    private static void applyVariableName(DataStoreUpdate update, String variableName) {
+        int firstDot = variableName.indexOf('.');
+        int secondDot = firstDot < 0 ? -1 : variableName.indexOf('.', firstDot + 1);
+        String store = firstDot < 0 ? variableName : variableName.substring(0, firstDot);
+        String property = firstDot < 0 ? "" : variableName.substring(
+                firstDot + 1, secondDot < 0 ? variableName.length() : secondDot);
+        update.setDataStoreName(store);
+        update.setProperty(property);
+        update.setPath(secondDot < 0 ? "" : variableName.substring(secondDot + 1));
     }
 
     private static String requireKey(String key, String field) {

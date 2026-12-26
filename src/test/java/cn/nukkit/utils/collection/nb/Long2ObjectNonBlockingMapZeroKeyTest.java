@@ -2,6 +2,8 @@ package cn.nukkit.utils.collection.nb;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -9,6 +11,43 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.*;
 
 class Long2ObjectNonBlockingMapZeroKeyTest {
+    @Test
+    void firstVersionReadEnablesTrackingOnlyBeforeAnyWrite() {
+        var map = new Long2ObjectNonBlockingMap<String>();
+        long initial = map.getModificationVersion();
+        assertNotEquals(0, initial);
+        map.put(0L, "first");
+        assertTrue(map.trackModifications());
+        assertNotEquals(initial, map.getModificationVersion());
+        var copy = map.clone();
+        assertFalse(copy.trackModifications());
+        assertEquals("first", copy.get(0L));
+        copy.clear(true);
+        assertFalse(copy.trackModifications());
+        assertEquals("first", map.get(0L));
+    }
+
+    @Test
+    void valueForEachKeepsThePrefetchedValueButReadsLaterChanges() {
+        var map = new Long2ObjectNonBlockingMap<String>();
+        assertThrows(NullPointerException.class, () -> map.values().forEach(null));
+        map.put(0L, "zero");
+        map.put(1L, "one");
+        map.put(2L, "two");
+        List<String> visited = new ArrayList<>();
+        map.values().forEach(value -> {
+            visited.add(value);
+            if (value.equals("zero")) {
+                map.remove(1L);
+                map.replace(2L, "replaced");
+            }
+        });
+        assertEquals(List.of("zero", "one", "replaced"), visited);
+        visited.clear();
+        map.values().forEach(visited::add);
+        assertEquals(List.of("zero", "replaced"), visited);
+    }
+
     @Test
     void zeroKeyRetriesAfterAConcurrentEqualReplacementInsteadOfReportingAnUnperformedWrite() throws Exception {
         checkConcurrentReplacement(true);

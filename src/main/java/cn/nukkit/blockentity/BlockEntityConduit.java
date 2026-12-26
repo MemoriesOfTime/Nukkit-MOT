@@ -170,9 +170,9 @@ public class BlockEntityConduit extends BlockEntitySpawnable {
         for (int xx = -1; xx <= 1; xx++) {
             for (int zz = -1; zz <= 1; zz++) {
                 for (int yy = -1; yy <= 1; yy++) {
-                    Block block = level.getBlock(this.chunk, tileX + xx, tileY + yy, tileZ + zz, BlockLayer.NORMAL.ordinal(), false);
+                    Block block = level.getBlock(this.chunk, tileX + xx, tileY + yy, tileZ + zz, BlockLayer.NORMAL, false);
                     if (!block.isWater()) {
-                        block = level.getBlock(this.chunk, tileX + xx, tileY + yy, tileZ + zz, BlockLayer.WATERLOGGED.ordinal(), false);
+                        block = level.getBlock(this.chunk, tileX + xx, tileY + yy, tileZ + zz, BlockLayer.WATERLOGGED, false);
                         if (!block.isWater()) {
                             return false;
                         }

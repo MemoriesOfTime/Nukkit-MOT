@@ -154,7 +154,7 @@ public class TeleportCommand extends VanillaCommand {
                         }
                         log.addSuccess("commands.tp.success", sb.toString(), target.getName());
                     } else {
-                        log.addError("commands.tp.safeTeleportFail ", sb.toString(), target.getName()).output();
+                        log.addError("commands.tp.safeTeleportFail", sb.toString(), target.getName()).output();
                         return 0;
                     }
                 } else {
@@ -197,7 +197,7 @@ public class TeleportCommand extends VanillaCommand {
                         }
                         log.addSuccess("commands.tp.success.coordinates", sb.toString(), String.valueOf(target.getFloorX()), String.valueOf(target.getFloorY()), String.valueOf(target.getFloorZ()));
                     } else {
-                        log.addError("commands.tp.safeTeleportFail ", sb.toString(), target.toString()).output();
+                        log.addError("commands.tp.safeTeleportFail", sb.toString(), target.toString()).output();
                         return 0;
                     }
                 } else {
@@ -233,7 +233,7 @@ public class TeleportCommand extends VanillaCommand {
                         }
                         log.addSuccess("commands.tp.success.coordinates", sb.toString(), String.valueOf(target.getFloorX()), String.valueOf(target.getFloorY()), String.valueOf(target.getFloorZ()));
                     } else {
-                        log.addError("commands.tp.safeTeleportFail ", sb.toString(), target.getFloorX() + " " + target.getFloorY() + " " + target.getFloorZ()).output();
+                        log.addError("commands.tp.safeTeleportFail", sb.toString(), target.getFloorX() + " " + target.getFloorY() + " " + target.getFloorZ()).output();
                         return 0;
                     }
                 } else {
@@ -279,7 +279,7 @@ public class TeleportCommand extends VanillaCommand {
                         }
                         log.addSuccess("commands.tp.success.coordinates", sb.toString(), String.valueOf(target.getFloorX()), String.valueOf(target.getFloorY()), String.valueOf(target.getFloorZ()));
                     } else {
-                        log.addError("commands.tp.safeTeleportFail ", sb.toString(), target.toString()).output();
+                        log.addError("commands.tp.safeTeleportFail", sb.toString(), target.toString()).output();
                         return 0;
                     }
                 } else {
@@ -315,7 +315,7 @@ public class TeleportCommand extends VanillaCommand {
                         sender.asEntity().teleport(target, PlayerTeleportEvent.TeleportCause.COMMAND);
                         log.addSuccess("commands.tp.success.coordinates", sender.getName(), String.valueOf(target.getFloorX()), String.valueOf(target.getFloorY()), String.valueOf(target.getFloorZ()));
                     } else {
-                        log.addError("commands.tp.safeTeleportFail ", sender.getName(), target.toString()).output();
+                        log.addError("commands.tp.safeTeleportFail", sender.getName(), target.toString()).output();
                         return 0;
                     }
                 } else {
@@ -343,7 +343,7 @@ public class TeleportCommand extends VanillaCommand {
                         sender.asEntity().teleport(target, PlayerTeleportEvent.TeleportCause.COMMAND);
                         log.addSuccess("commands.tp.success.coordinates", sender.asEntity().getName(), String.valueOf(target.getFloorX()), String.valueOf(target.getFloorY()), String.valueOf(target.getFloorZ()));
                     } else {
-                        log.addError("commands.tp.safeTeleportFail ", sender.asEntity().getName(), target.toString()).output();
+                        log.addError("commands.tp.safeTeleportFail", sender.asEntity().getName(), target.toString()).output();
                         return 0;
                     }
                 } else {

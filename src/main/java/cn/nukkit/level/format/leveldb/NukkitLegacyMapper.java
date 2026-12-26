@@ -31,12 +31,21 @@ public class NukkitLegacyMapper implements LegacyStateMapper {
             }
             //noinspection ResultOfMethodCallIgnored
             nbtMap.hashCode(); // cache hashCode
-            blockStateMapping.registerState(i, nbtMap, getOverrideLegacyId(nbtMap), -1);
+            int legacyId = getOverrideLegacyId(nbtMap);
+            int legacyData = switch (legacyId) {
+                case BlockID.FIRE, BlockID.SOUL_FIRE -> nbtMap.getCompound("states").getInt("age");
+                case BlockID.REDSTONE_WIRE -> nbtMap.getCompound("states").getInt("redstone_signal");
+                case BlockID.CHORUS_PLANT -> 0;
+                default -> -1;
+            };
+            blockStateMapping.registerState(i, nbtMap, legacyId, legacyData);
         }
     }
 
     /**
-     * 返回需要覆盖的 legacy id / Returns the override legacy id, or -1 for no override.
+     * 部分状态共享游戏逻辑的 legacy ID 和 meta，磁盘仍能保留完整的状态 NBT。
+     * <p>
+     * Some states share a gameplay legacy ID and meta while retaining their full NBT on disk.
      * <p>
      * vanilla 1.20+ 把 {@code lava_cauldron} 合并进 {@code cauldron}（用 {@code cauldron_liquid=lava} 区分），
      * 但 Nukkit 内部仍用独立的 {@code LAVA_CAULDRON=465}。调色板反查时 id 118 会遮蔽 id 465，
@@ -47,13 +56,15 @@ public class NukkitLegacyMapper implements LegacyStateMapper {
      * misidentifying lava cauldrons as water on world load; this preset restores the correct round-trip.
      */
     private static int getOverrideLegacyId(NbtMap nbtMap) {
-        if ("minecraft:cauldron".equals(nbtMap.getString("name"))) {
-            NbtMap states = nbtMap.getCompound("states");
-            if ("lava".equals(states.getString("cauldron_liquid"))) {
-                return BlockID.LAVA_CAULDRON;
-            }
-        }
-        return -1;
+        return switch (nbtMap.getString("name")) {
+            case "minecraft:cauldron" -> "lava".equals(nbtMap.getCompound("states").getString("cauldron_liquid"))
+                    ? BlockID.LAVA_CAULDRON : -1;
+            case "minecraft:fire" -> BlockID.FIRE;
+            case "minecraft:soul_fire" -> BlockID.SOUL_FIRE;
+            case "minecraft:redstone_wire" -> BlockID.REDSTONE_WIRE;
+            case "minecraft:chorus_plant" -> BlockID.CHORUS_PLANT;
+            default -> -1;
+        };
     }
 
     public static List<NbtMap> loadBlockPalette() {

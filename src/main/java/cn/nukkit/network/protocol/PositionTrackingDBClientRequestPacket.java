@@ -37,8 +37,11 @@ public class PositionTrackingDBClientRequestPacket extends DataPacket {
 
     @Override
     public void decode() {
-        int aByte = getByte();
-        action = ACTIONS[aByte];
+        int actionId = getByte();
+        if (actionId < 0 || actionId >= ACTIONS.length) {
+            throw new IllegalArgumentException("Unknown PositionTrackingDBClientRequest action: " + actionId);
+        }
+        action = ACTIONS[actionId];
         trackingId = getVarInt();
     }
 

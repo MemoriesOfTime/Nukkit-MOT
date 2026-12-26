@@ -6,6 +6,7 @@ import cn.nukkit.Player;
 import cn.nukkit.Server;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
+import cn.nukkit.block.BlockLayer;
 import cn.nukkit.block.BlockWater;
 import cn.nukkit.blockentity.BlockEntityPistonArm;
 import cn.nukkit.entity.custom.CustomEntity;
@@ -31,7 +32,9 @@ import cn.nukkit.item.enchantment.Enchantment;
 import cn.nukkit.level.*;
 import cn.nukkit.level.format.ChunkSection;
 import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.level.format.anvil.Chunk;
 import cn.nukkit.level.format.generic.EmptyChunkSection;
+import cn.nukkit.level.format.leveldb.LevelDBProvider;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunkSection;
 import cn.nukkit.level.vibration.VibrationEvent;
@@ -110,6 +113,7 @@ public abstract class Entity extends Location implements Metadatable {
     public static final int DATA_DISPLAY_ITEM = 16; //int (id | (data << 16))
     public static final int DATA_DISPLAY_OFFSET = 17; //int
     public static final int DATA_FIREWORK_DIRECTION = DATA_DISPLAY_OFFSET; //vec3f
+    public static final int DATA_TICKS_BEFORE_REMOVAL = DATA_DISPLAY_OFFSET; //int (ominous item spawner)
     public static final int DATA_HAS_DISPLAY = 18; //byte (must be 1 for minecart to show block inside)
     public static final int DATA_ARROW_AUX_VALUE = DATA_HAS_DISPLAY; //byte (tipped arrow item meta)
     public static final int DATA_SWELL = 19;
@@ -491,6 +495,7 @@ public abstract class Entity extends Location implements Metadatable {
         initEntityIdentifiers(ProtocolInfo.v1_19_0, AvailableEntityIdentifiersPacket.NBT527);
         initEntityIdentifiers(ProtocolInfo.v1_19_20, AvailableEntityIdentifiersPacket.NBT544);
         initEntityIdentifiers(ProtocolInfo.v1_19_80, AvailableEntityIdentifiersPacket.TAG);
+        initEntityIdentifiers(ProtocolInfo.v1_26_70, AvailableEntityIdentifiersPacket.NBT2259);
     }
 
     public final Map<Integer, Player> hasSpawned = new ConcurrentHashMap<>();
@@ -1067,6 +1072,9 @@ public abstract class Entity extends Location implements Metadatable {
     }
 
     public void removeAllEffects(EntityPotionEffectEvent.Cause cause) {
+        if (this.effects.isEmpty()) {
+            return;
+        }
         for (Integer effectId : this.effects.keySet().toArray(new Integer[0])) {
             this.removeEffect(effectId, cause);
         }
@@ -1202,18 +1210,32 @@ public abstract class Entity extends Location implements Metadatable {
     }
 
     protected void recalculateEffectColor() {
-        int[] color = new int[3];
+        if (this.effects.isEmpty()) {
+            this.setDataProperty(new IntEntityData(Entity.DATA_POTION_COLOR, 0));
+            this.setDataProperty(new ByteEntityData(Entity.DATA_POTION_AMBIENT, 0));
+            this.setDataProperty(new LongEntityData(Entity.DATA_VISIBLE_MOB_EFFECTS, 0L));
+            return;
+        }
+        int red = 0, green = 0, blue = 0;
         int count = 0;
         boolean ambient = true;
         long effectsData = 0;
         int packedEffectsCount = 0;
         for (Effect effect : this.effects.values()) {
             if (effect.isVisible()) {
-                int[] c = effect.getColor();
-                color[0] += c[0] * (effect.getAmplifier() + 1);
-                color[1] += c[1] * (effect.getAmplifier() + 1);
-                color[2] += c[2] * (effect.getAmplifier() + 1);
-                count += effect.getAmplifier() + 1;
+                if (effect.getClass() == Effect.class) {
+                    int weight = effect.getAmplifier() + 1;
+                    red += effect.getRed() * weight;
+                    green += effect.getGreen() * weight;
+                    blue += effect.getBlue() * weight;
+                    count += weight;
+                } else {
+                    int[] c = effect.getColor();
+                    red += c[0] * (effect.getAmplifier() + 1);
+                    green += c[1] * (effect.getAmplifier() + 1);
+                    blue += c[2] * (effect.getAmplifier() + 1);
+                    count += effect.getAmplifier() + 1;
+                }
                 if (!effect.isAmbient()) {
                     ambient = false;
                 }
@@ -1225,9 +1247,9 @@ public abstract class Entity extends Location implements Metadatable {
         }
 
         if (count > 0) {
-            int r = (color[0] / count) & 0xff;
-            int g = (color[1] / count) & 0xff;
-            int b = (color[2] / count) & 0xff;
+            int r = (red / count) & 0xff;
+            int g = (green / count) & 0xff;
+            int b = (blue / count) & 0xff;
 
             this.setDataProperty(new IntEntityData(Entity.DATA_POTION_COLOR, (r << 16) + (g << 8) + b));
             this.setDataProperty(new ByteEntityData(Entity.DATA_POTION_AMBIENT, ambient ? 1 : 0));
@@ -1472,7 +1494,9 @@ public abstract class Entity extends Location implements Metadatable {
     }
 
     public static int correctEntityIdentifiersProtocol(int protocolId) {
-        if (protocolId >= ProtocolInfo.v1_19_80) {
+        if (protocolId >= ProtocolInfo.v1_26_70) {
+            return ProtocolInfo.v1_26_70;
+        } else if (protocolId >= ProtocolInfo.v1_19_80) {
             return ProtocolInfo.v1_19_80;
         } else if (protocolId >= ProtocolInfo.v1_19_20) {
             return ProtocolInfo.v1_19_20;
@@ -1663,14 +1687,29 @@ public abstract class Entity extends Location implements Metadatable {
                 player.dataPacket(pkk);
             }
 
-            if (this.server.vanillaBossBar && this instanceof EntityBoss) {
-                BossEventPacket pkBoss = new BossEventPacket();
-                pkBoss.bossEid = this.id;
-                pkBoss.type = BossEventPacket.TYPE_SHOW;
-                pkBoss.title = this.getName();
-                pkBoss.healthPercent = player.protocol >= 361 ? this.health / 100 : this.health;
-                player.dataPacket(pkBoss);
-            }
+            this.sendBossBarShow(player);
+        }
+    }
+
+    protected void sendBossBarShow(Player player) {
+        if (this instanceof EntityBoss) {
+            BossEventPacket packet = new BossEventPacket();
+            packet.bossEid = this.id;
+            packet.type = BossEventPacket.TYPE_SHOW;
+            packet.title = this.getName();
+            packet.filteredTitle = packet.title;
+            int maxHealth = this.getMaxHealth();
+            packet.healthPercent = maxHealth <= 0 ? 0 : this.health / maxHealth;
+            EntityBoss.sendBossBar(player, packet, maxHealth);
+        }
+    }
+
+    protected void sendBossBarHide(Player player) {
+        if (this instanceof EntityBoss) {
+            BossEventPacket packet = new BossEventPacket();
+            packet.bossEid = this.id;
+            packet.type = BossEventPacket.TYPE_HIDE;
+            player.dataPacket(packet);
         }
     }
 
@@ -1705,6 +1744,9 @@ public abstract class Entity extends Location implements Metadatable {
     }
 
     public void sendPotionEffects(Player player) {
+        if (this.effects.isEmpty()) {
+            return;
+        }
         for (Effect effect : this.effects.values()) {
             if (!player.canReceiveEffectPacket(effect.getId())) {
                 continue;
@@ -1766,6 +1808,7 @@ public abstract class Entity extends Location implements Metadatable {
             RemoveEntityPacket pk = new RemoveEntityPacket();
             pk.eid = this.id;
             player.dataPacket(pk);
+            this.sendBossBarHide(player);
             this.hasSpawned.remove(player.getLoaderId());
         }
     }
@@ -1806,6 +1849,7 @@ public abstract class Entity extends Location implements Metadatable {
         if (this instanceof EntityLiving
                 && source instanceof EntityDamageByEntityEvent damageByEntityEvent
                 && !(source instanceof EntityDamageByChildEntityEvent)
+                && damageByEntityEvent.isAutomaticCriticalHitAllowed()
                 && !source.isApplicable(EntityDamageEvent.DamageModifier.CRITICAL)
                 && damageByEntityEvent.getDamager() instanceof Player damager
                 && canCriticalHit(damager)) {
@@ -2466,17 +2510,6 @@ public abstract class Entity extends Location implements Metadatable {
 
         this.updateMovement();
 
-        /*if (server.vanillaBB && this instanceof EntityBoss && currentTick % 100 == 0) { //TODO: Figure out why doesn't the boss bar length change
-            for (Player p : this.hasSpawned.values()) {
-                BossEventPacket pkBoss = new BossEventPacket();
-                pkBoss.bossEid = this.id;
-                pkBoss.type = BossEventPacket.TYPE_HEALTH_PERCENT;
-                pkBoss.title = this.getName();
-                pkBoss.healthPercent = p.protocol >= 361 ? this.health / 100 : this.health;
-                p.dataPacket(pkBoss);
-            }
-        }*/
-
         return hasUpdate;
     }
 
@@ -2628,6 +2661,9 @@ public abstract class Entity extends Location implements Metadatable {
     }
 
     public void setAbsorption(float absorption) {
+        if (Float.isNaN(absorption)) {
+            absorption = 0.0f;
+        }
         if (absorption != this.absorption || (this instanceof Player player && player.protocol >= ProtocolInfo.v1_21_60)) {
             this.absorption = absorption;
             if (this instanceof Player player) player.setAttribute(Attribute.getAttribute(Attribute.ABSORPTION).setValue(absorption));
@@ -2724,15 +2760,7 @@ public abstract class Entity extends Location implements Metadatable {
                         }
                     }
 
-                    if (this instanceof Player player) {
-                        PlayerInventory inv = player.getInventory();
-                        if (inv != null) {
-                            final int level = inv.getBootsFast().getEnchantmentLevel(Enchantment.ID_PROTECTION_FALL);
-                            if (level != 0) {
-                                damage -= damage / 100 * (level * 12);
-                            }
-                        }
-                    }
+                    damage = applyLegacyFeatherFalling(damage);
 
                     if (damage > 0 && (!(this instanceof Player) || level.getGameRules().getBoolean(GameRule.FALL_DAMAGE))) {
                         if (!this.isSneaking()) {
@@ -2759,6 +2787,19 @@ public abstract class Entity extends Location implements Metadatable {
                 }
             }
         }
+    }
+
+    private float applyLegacyFeatherFalling(float damage) {
+        // 旧版在随机 EPF 结算前还会额外减伤，原版只在附魔结算时计算一次。
+        if (!(this instanceof Player player) || this.server.getServerConfig().gameFeatureSettings().vanillaArmorReduction()) {
+            return damage;
+        }
+        PlayerInventory inv = player.getInventory();
+        if (inv == null) {
+            return damage;
+        }
+        int level = inv.getBootsFast().getEnchantmentLevel(Enchantment.ID_PROTECTION_FALL);
+        return level == 0 ? damage : damage - damage / 100 * (level * 12);
     }
 
     protected boolean canTrampleFarmland() {
@@ -2911,45 +2952,69 @@ public abstract class Entity extends Location implements Metadatable {
      * <p>
      * Reads ordinary block IDs only through loaded built-in paths; -1 requires materialisation.
      */
+    protected final int getBuiltinBlockIdAt(int x, int y, int z, BlockLayer layer) {
+        return getBuiltinBlockIdAt(x, y, z, layer.ordinal());
+    }
+
     protected final int getBuiltinBlockIdAt(int x, int y, int z, int layer) {
+        ChunkSection section = this.getBuiltinSectionAt(x, y, z);
+        if (section == null) {
+            return -1;
+        }
+        if (section.getClass() == EmptyChunkSection.class) {
+            return Block.AIR;
+        }
+        int id = section.getBlockId(x & 0xF, y & 0xF, z & 0xF, layer);
+        return id >= 0 && id < Block.MAX_BLOCK_ID ? id : -1;
+    }
+
+    private ChunkSection getBuiltinSectionAt(int x, int y, int z) {
         Level level = this.level;
         if (level == null || level.getClass() != Level.class || !level.isYInRange(y)) {
-            return -1;
+            return null;
         }
         FullChunk chunk = this.chunk;
         if (chunk == null || chunk.getX() != x >> 4 || chunk.getZ() != z >> 4) {
             chunk = level.getChunkIfLoaded(x >> 4, z >> 4);
         }
         if (chunk == null || chunk.getClass() != LevelDBChunk.class) {
-            return -1;
+            return null;
         }
         ChunkSection section = ((LevelDBChunk) chunk).getSection(y >> 4);
-        if (section.getClass() == EmptyChunkSection.class) {
-            return Block.AIR;
-        }
-        if (section.getClass() != LevelDBChunkSection.class) {
-            return -1;
-        }
-        int id = section.getBlockId(x & 0xF, y & 0xF, z & 0xF, layer);
-        return id >= 0 && id < Block.MAX_BLOCK_ID ? id : -1;
+        return section != null && (section.getClass() == LevelDBChunkSection.class
+                || section.getClass() == EmptyChunkSection.class) ? section : null;
     }
 
     public boolean isSubmerged() {
         int blockX = NukkitMath.floorDouble(this.x);
         int blockY = NukkitMath.floorDouble(this.y + this.getEyeHeight());
         int blockZ = NukkitMath.floorDouble(this.z);
-        int id0 = this.getBuiltinBlockIdAt(blockX, blockY, blockZ, 0);
-        if (id0 >= 0) {
-            if (id0 == Block.WATER || id0 == Block.STILL_WATER) {
-                return true;
+        ChunkSection section = this.getBuiltinSectionAt(blockX, blockY, blockZ);
+        // Anvil 原来通过 Level 读当前区块，保留挂载行为和插件自定义 section 的读取路径。
+        // Keep the original Level lookup for Anvil, including mounting and custom section handling.
+        if (section == null && this.chunk instanceof Chunk anvil && anvil.getClass() == Chunk.class
+                && this.level.getClass() == Level.class && this.level.isYInRange(blockY)
+                && this.level.getChunk(blockX >> 4, blockZ >> 4) == anvil) {
+            section = anvil.getSection(blockY >> 4);
+            if (section.getClass() != EmptyChunkSection.class && section.getClass() != cn.nukkit.level.format.anvil.ChunkSection.class) {
+                section = null;
             }
-            int id1 = this.getBuiltinBlockIdAt(blockX, blockY, blockZ, 1);
-            if (id1 >= 0) {
-                return id1 == Block.WATER || id1 == Block.STILL_WATER;
+        }
+        if (section != null) {
+            if (section.getClass() == EmptyChunkSection.class) {
+                return false;
+            }
+            int lx = blockX & 0xF, ly = blockY & 0xF, lz = blockZ & 0xF;
+            int id = section.getBlockId(lx, ly, lz, BlockLayer.NORMAL);
+            if (!mayMaterialiseAsWater(id)) {
+                id = section.getBlockId(lx, ly, lz, BlockLayer.WATERLOGGED);
+            }
+            if (id >= 0 && id < Block.MAX_BLOCK_ID) {
+                return id == Block.WATER || id == Block.STILL_WATER;
             }
         }
         Block block = this.level.getBlock(this.temporalVector.setComponents(blockX, blockY, blockZ));
-        return block instanceof BlockWater || this.level.getBlock(block, 1) instanceof BlockWater;
+        return block instanceof BlockWater || this.level.getBlock(block, BlockLayer.WATERLOGGED) instanceof BlockWater;
     }
 
     /**
@@ -2964,18 +3029,18 @@ public abstract class Entity extends Location implements Metadatable {
         int fx = this.getFloorX();
         int fy = this.getFloorY();
         int fz = this.getFloorZ();
-        int id0 = this.getBuiltinBlockIdAt(fx, fy, fz, 0);
+        int id0 = this.getBuiltinBlockIdAt(fx, fy, fz, BlockLayer.NORMAL);
         if (id0 >= 0) {
             if (id0 == Block.WATER || id0 == Block.STILL_WATER) {
                 return true;
             }
-            int id1 = this.getBuiltinBlockIdAt(fx, fy, fz, 1);
+            int id1 = this.getBuiltinBlockIdAt(fx, fy, fz, BlockLayer.WATERLOGGED);
             if (id1 >= 0 && id1 != Block.WATER && id1 != Block.STILL_WATER) {
                 return false;
             }
         }
         Block block = level.getBlock(fx, fy, fz);
-        return block.isWater() || block.getWaterloggingType() != Block.WaterloggingType.NO_WATERLOGGING && block.getLevelBlockAtLayer(1).isWater();
+        return block.isWater() || block.getWaterloggingType() != Block.WaterloggingType.NO_WATERLOGGING && block.getLevelBlock(BlockLayer.WATERLOGGED).isWater();
     }
 
     public boolean isInsideOfLava() {
@@ -2986,7 +3051,14 @@ public abstract class Entity extends Location implements Metadatable {
         int blockX = NukkitMath.floorDouble(this.x);
         int blockY = NukkitMath.floorDouble(this.y + this.getEyeHeight());
         int blockZ = NukkitMath.floorDouble(this.z);
-        if (this.getBuiltinBlockIdAt(blockX, blockY, blockZ, 0) == Block.AIR) {
+        int id = this.getBuiltinBlockIdAt(blockX, blockY, blockZ, BlockLayer.NORMAL);
+        if (id == Block.AIR) {
+            return false;
+        }
+        // 区块被替换后，实体可能仍持有旧区块中的水。
+        // After chunk replacement the entity may still see water in the old chunk.
+        if ((id == Block.WATER || id == Block.STILL_WATER) && this.chunk != null
+                && this.level.getChunk(blockX >> 4, blockZ >> 4) == this.chunk) {
             return false;
         }
         Block block = this.level.getBlock(
@@ -3205,8 +3277,8 @@ public abstract class Entity extends Location implements Metadatable {
 
     protected void handleBlockCollision(Block block) {
         block.onEntityCollide(this);
-        if (block.getLevel().getBlockIdAt(block.getFloorX(), block.getFloorY(), block.getFloorZ(), 1) != Block.AIR) {
-            block.getLevelBlockAtLayer(1).onEntityCollide(this);
+        if (block.getLevel().getBlockIdAt(block.getFloorX(), block.getFloorY(), block.getFloorZ(), BlockLayer.WATERLOGGED) != Block.AIR) {
+            block.getLevelBlock(BlockLayer.WATERLOGGED).onEntityCollide(this);
         }
     }
 
@@ -3281,8 +3353,8 @@ public abstract class Entity extends Location implements Metadatable {
     }
 
     protected void checkChunks() {
-        int cx = (int) this.x >> 4;
-        int cz = (int) this.z >> 4;
+        int cx = this.getChunkX();
+        int cz = this.getChunkZ();
         if (this.chunk == null || (this.chunk.getX() != cx) || this.chunk.getZ() != cz) {
             if (this.chunk != null) {
                 this.chunk.removeEntity(this);
@@ -3440,6 +3512,10 @@ public abstract class Entity extends Location implements Metadatable {
             to = ev.getTo();
         }
 
+        if (this instanceof Player player && !player.checkTeleportDestination(to)) {
+            return false;
+        }
+
         if (this.riding != null && !this.riding.dismountEntity(this)) {
             return false;
         }
@@ -3552,15 +3628,27 @@ public abstract class Entity extends Location implements Metadatable {
         if (this.chunk != null && !(this instanceof Player)) {
             this.chunk.setChanged();
         }
+        if (data.getId() == DATA_ALWAYS_SHOW_NAMETAG) {
+            Object value = data.getData();
+            this.setDataFlag(DATA_FLAGS, DATA_FLAG_ALWAYS_SHOW_NAMETAG,
+                    value instanceof Number number && number.intValue() != 0, false);
+        }
         if (send) {
-            EntityMetadata metadata = new EntityMetadata();
-            metadata.put(this.dataProperties.get(data.getId()));
-            if (data.getId() == DATA_FLAGS2) {
-                metadata.put(this.dataProperties.get(DATA_FLAGS));
-            }
-            this.sendData(this.hasSpawned.values().toArray(Player.EMPTY_ARRAY), metadata);
+            this.sendData(this.hasSpawned.values().toArray(Player.EMPTY_ARRAY), dataPropertyUpdate(data.getId()));
         }
         return true;
+    }
+
+    private EntityMetadata dataPropertyUpdate(int id) {
+        EntityMetadata update = new EntityMetadata().put(this.dataProperties.get(id));
+        if (id == DATA_FLAGS_EXTENDED || id == DATA_ALWAYS_SHOW_NAMETAG) {
+            update.put(this.dataProperties.get(DATA_FLAGS));
+        }
+        // LAYING_DOWN shares the first word with the base flags on older clients.
+        if (id != DATA_FLAGS_EXTENDED && update.exists(DATA_FLAGS) && getGenericFlag(DATA_FLAG_LAYING_DOWN)) {
+            update.put(this.dataProperties.get(DATA_FLAGS_EXTENDED));
+        }
+        return update;
     }
 
     protected boolean removeDataProperty(int id) {
@@ -3571,10 +3659,9 @@ public abstract class Entity extends Location implements Metadatable {
         if (!Objects.equals(data, this.dataProperties.get(data.getId()))) {
             this.dataProperties.put(data);
             if (this instanceof Player player) {
-                EntityMetadata d = new EntityMetadata().put(this.dataProperties.get(data.getId()));
                 SetEntityDataPacket pk = new SetEntityDataPacket();
                 pk.eid = this.id;
-                pk.metadata = d == null ? this.dataProperties.clone() : d;
+                pk.metadata = dataPropertyUpdate(data.getId());
                 player.dataPacket(pk);
             }
             return true;
@@ -3654,39 +3741,8 @@ public abstract class Entity extends Location implements Metadatable {
                     flags ^= 1 << id;
                     this.setDataProperty(new ByteEntityData(propertyId, flags), send);
                 } else {
-                    LongEntityData longEntityData = (LongEntityData)this.dataProperties.getOrDefault(propertyId, new LongEntityData(propertyId, 0L));
-                    long flags = longEntityData.getData() ^ 1L << id;
-                    LongEntityData newLongEntityData = new LongEntityData(propertyId, flags);
-                    if (propertyId == DATA_FLAGS) {
-                        long data291;
-                        long data223;
-                        long data137;
-
-                        int id291 = id > 46 ? id - 1 : id;
-                        int id223 = id291 > 30 ? id291 - 1 : id291;
-                        int id137 = (id223 >= 23 && id223 < 43) || (id223 >= 46) ? id223 - 1 : id223;
-
-                        if (longEntityData.dataVersions != null && longEntityData.dataVersions.length == 3) {
-                            data291 = longEntityData.dataVersions[2];
-                            data223 = longEntityData.dataVersions[1];
-                            data137 = longEntityData.dataVersions[0];
-                        } else {
-                            data291 = 0L;
-                            data223 = 0L;
-                            data137 = 0L;
-                        }
-
-                        newLongEntityData.dataVersions = new long[] {
-                                data137 ^ 1L << id137,
-                                data223 ^ 1L << id223,
-                                data291 ^ 1L << id291
-                        };
-                    } else if (propertyId == DATA_FLAGS_EXTENDED) {
-                        int id2 = id > 46 ? id - 1 : id;
-                        flags = longEntityData.dataVersions != null && longEntityData.dataVersions.length == 1 ? longEntityData.dataVersions[0] : 0L;
-                        newLongEntityData.dataVersions = new long[]{flags ^ 1L << id2};
-                    }
-                    this.setDataProperty(newLongEntityData, send);
+                    long flags = this.dataProperties.getLong(propertyId) ^ (1L << id);
+                    this.setDataProperty(new LongEntityData(propertyId, flags), send);
                 }
             }
         }
@@ -3702,46 +3758,15 @@ public abstract class Entity extends Location implements Metadatable {
                     flags ^= 1 << id;
                     this.setDataPropertyAndSendOnlyToSelf(new ByteEntityData(propertyId, flags));
                 } else {
-                    LongEntityData longEntityData = (LongEntityData)this.dataProperties.getOrDefault(propertyId, new LongEntityData(propertyId, 0L));
-                    long flags = longEntityData.getData() ^ 1L << id;
-                    LongEntityData newLongEntityData = new LongEntityData(propertyId, flags);
-                    if (propertyId == DATA_FLAGS) {
-                        long data291;
-                        long data223;
-                        long data137;
-
-                        int id291 = id > 46 ? id - 1 : id;
-                        int id223 = id291 > 30 ? id291 - 1 : id291;
-                        int id137 = id223 >= 23 && id223 < 43 || id223 >= 46 ? id223 - 1 : id223;
-
-                        if (longEntityData.dataVersions != null && longEntityData.dataVersions.length == 3) {
-                            data291 = longEntityData.dataVersions[2];
-                            data223 = longEntityData.dataVersions[1];
-                            data137 = longEntityData.dataVersions[0];
-                        } else {
-                            data291 = 0L;
-                            data223 = 0L;
-                            data137 = 0L;
-                        }
-
-                        newLongEntityData.dataVersions = new long[] {
-                                data137 ^ 1L << id137,
-                                data223 ^ 1L << id223,
-                                data291 ^ 1L << id291
-                        };
-                    } else if (propertyId == DATA_FLAGS_EXTENDED) {
-                        int id2 = id > 46 ? id - 1 : id;
-                        flags = longEntityData.dataVersions != null && longEntityData.dataVersions.length == 1 ? longEntityData.dataVersions[0] : 0L;
-                        newLongEntityData.dataVersions = new long[]{flags ^ 1L << id2};
-                    }
-                    this.setDataPropertyAndSendOnlyToSelf(newLongEntityData);
+                    long flags = this.dataProperties.getLong(propertyId) ^ (1L << id);
+                    this.setDataPropertyAndSendOnlyToSelf(new LongEntityData(propertyId, flags));
                 }
             }
         }
     }
 
     public boolean getDataFlag(int propertyId, int id) {
-        return (((propertyId == EntityHuman.DATA_PLAYER_FLAGS ? this.getDataPropertyByte(propertyId) & 0xff : this.getDataPropertyLong(propertyId))) & (1L << id)) > 0;
+        return (((propertyId == EntityHuman.DATA_PLAYER_FLAGS ? this.getDataPropertyByte(propertyId) & 0xff : this.getDataPropertyLong(propertyId))) & (1L << id)) != 0;
     }
 
     public void setGenericFlag(int propertyId, boolean value) {
@@ -3833,7 +3858,49 @@ public abstract class Entity extends Location implements Metadatable {
         int px = this.getFloorX();
         int py = this.getFloorY();
         int pz = this.getFloorZ();
-        for (int i = this.level.getMaxBlockY(); i >= py; i--) {
+        int top = this.level.getMaxBlockY();
+        // Scan native columns up to a section at a time without trusting the heightmap.
+        // Custom bounds/offset getters and sections retain every original scalar callback.
+        if (top >= py && (top & 15) == 15 && this.level.getClass() == Level.class
+                && this.chunk != null && this.chunk.getClass() == LevelDBChunk.class
+                && this.chunk.getX() == px >> 4 && this.chunk.getZ() == pz >> 4) {
+            var provider = this.level.getProvider();
+            if (provider != null && provider.getClass() == LevelDBProvider.class
+                    && provider.getLevel() == this.level) {
+                DimensionData dimension = this.level.getDimensionData();
+                LevelDBChunk nativeChunk = (LevelDBChunk) this.chunk;
+                if (dimension != null && (dimension.getClass() == DimensionData.class
+                        || dimension == DimensionData.LEGACY_DIMENSION)
+                        && top >= dimension.getMinHeight() && nativeChunk.hasStableSectionOffset()) {
+                    int min = dimension.getMinHeight();
+                    int offset = nativeChunk.getSectionOffset();
+                    ChunkSection[] sections = nativeChunk.getSections();
+                    while (top >= py && top >= min && top >= Integer.MIN_VALUE + 16) {
+                        // Match getSection(float); invalid indices must keep its diagnostic path.
+                        int index = (int) (offset + (float) (top >> 4));
+                        if (sections == null || index < 0 || index >= sections.length) {
+                            break;
+                        }
+                        ChunkSection section = sections[index];
+                        if (section == null) break;
+                        if (section.getClass() == EmptyChunkSection.class) {
+                            top -= 16;
+                            continue;
+                        }
+                        if (section.getClass() != LevelDBChunkSection.class) break;
+                        int bottom = Math.max(Math.max(py, min), top - 15);
+                        Boolean covered = ((LevelDBChunkSection) section).tryHasNonAirInColumn(
+                                px & 15, pz & 15, bottom & 15, top & 15);
+                        if (covered == null || sections[index] != section || nativeChunk.getSections() != sections) {
+                            break;
+                        }
+                        if (covered) return false;
+                        top -= 16;
+                    }
+                }
+            }
+        }
+        for (int i = top; i >= py; i--) {
             if (level.getBlockIdAt(chunk, px, i, pz) != 0) {
                 return false;
             }

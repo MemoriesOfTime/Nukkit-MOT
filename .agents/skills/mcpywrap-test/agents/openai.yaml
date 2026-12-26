@@ -1,0 +1,4 @@
+interface:
+  display_name: "mcpywrap Integration Tests"
+  short_description: "Test Nukkit-MOT with the NetEase client via mcpywrap"
+  default_prompt: "Use $mcpywrap-test to verify a NetEase client can join this Nukkit-MOT build and reach the HUD, then report the evidence."

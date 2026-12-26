@@ -1,5 +1,6 @@
 package cn.nukkit.level.format.leveldb.structure;
 
+import cn.nukkit.block.BlockID;
 import cn.nukkit.level.DimensionData;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.ChunkSection;
@@ -156,6 +157,7 @@ public class ChunkBuilder {
                 state
         );
 
+        normalizeAbsoluteHeights(levelDBChunk);
         this.chunkDataLoaders.forEach(loader -> loader.initChunk(levelDBChunk, this.provider));
 
         if (this.needsLegacyConnectionFix) {
@@ -168,6 +170,24 @@ public class ChunkBuilder {
         }
 
         return levelDBChunk;
+    }
+
+    // 少数旧区块保存了绝对 Y。仅在全部列都与实际方块吻合时转为相对高度，读取本身不触发存盘。
+    // Some older chunks stored absolute Y. Require every column to match the blocks and keep the loaded copy clean.
+    private static void normalizeAbsoluteHeights(LevelDBChunk chunk) {
+        if (chunk.getState() != ChunkState.FINISHED || !chunk.has3dBiomes()) return;
+        DimensionData dimension = chunk.getChunkDimensionData();
+        int minY = dimension.getMinHeight();
+        if (minY >= 0) return;
+
+        short[] heights = chunk.getHeightMapArray();
+        for (int i = 0; i < heights.length; i++) {
+            int y = heights[i] - 1;
+            int x = i & 15, z = i >> 4;
+            if (y < 0 || y > dimension.getMaxHeight() || chunk.getBlockId(x, y, z) == BlockID.AIR
+                    || chunk.getHighestBlockAt(x, z, false) != y) return;
+        }
+        for (int i = 0; i < heights.length; i++) heights[i] -= minY;
     }
 
     public boolean has3dBiomes() {

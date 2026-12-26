@@ -114,7 +114,7 @@ public abstract class BlockLiquid extends BlockTransparentMeta {
 
     protected int getFlowDecay(Block block) {
         if (block.getId() != this.getId()) {
-            Block layer1 = block.getLevelBlockAtLayer(1);
+            Block layer1 = block.getLevelBlock(BlockLayer.WATERLOGGED);
             if (layer1.getId() != this.getId()) {
                 return -1;
             } else {
@@ -126,7 +126,7 @@ public abstract class BlockLiquid extends BlockTransparentMeta {
 
     protected int getEffectiveFlowDecay(Block block) {
         if (block.getId() != this.getId()) {
-            block = block.getLevelBlockAtLayer(1);
+            block = block.getLevelBlock(BlockLayer.WATERLOGGED);
             if (block.getId() != this.getId()) {
                 return -1;
             }
@@ -249,12 +249,12 @@ public abstract class BlockLiquid extends BlockTransparentMeta {
         if (type == Level.BLOCK_UPDATE_NORMAL) {
             this.checkForHarden();
             if (this.usesWaterLogging() && layer > 0) {
-                Block layer0 = this.level.getBlock(this, 0);
+                Block layer0 = this.level.getBlock(this, BlockLayer.NORMAL);
                 if (layer0.getId() == 0) {
-                    this.level.setBlock(this, 1, Block.get(Block.AIR), false, false);
-                    this.level.setBlock(this, 0, this, false, false);
+                    this.level.setBlock(this, layer, Block.get(Block.AIR), false, false);
+                    this.level.setBlock(this, BlockLayer.NORMAL, this, false, false);
                 } else if (layer0.getWaterloggingType() == WaterloggingType.NO_WATERLOGGING || (layer0.getWaterloggingType() == WaterloggingType.WHEN_PLACED_IN_WATER && getDamage() > 0)) {
-                    this.level.setBlock(this, 1, Block.get(Block.AIR), true, true);
+                    this.level.setBlock(this, layer, Block.get(Block.AIR), true, true);
                 }
             }
             this.level.scheduleUpdate(this, this.tickRate());
@@ -284,7 +284,7 @@ public abstract class BlockLiquid extends BlockTransparentMeta {
                     } else if (bottomBlock instanceof BlockWater && bottomBlock.getDamage() == 0) {
                         newDecay = 0;
                     } else {
-                        bottomBlock = bottomBlock.getLevelBlockAtLayer(1);
+                        bottomBlock = bottomBlock.getLevelBlock(BlockLayer.WATERLOGGED);
                         if (bottomBlock instanceof BlockWater && bottomBlock.getDamage() == 0) {
                             newDecay = 0;
                         }
@@ -347,7 +347,7 @@ public abstract class BlockLiquid extends BlockTransparentMeta {
     protected void flowIntoBlock(Block block, int newFlowDecay) {
         if (this.canFlowInto(block) && !(block instanceof BlockLiquid)) {
             if (this.usesWaterLogging()) {
-                Block waterlogged = block.getLevelBlockAtLayer(1);
+                Block waterlogged = block.getLevelBlock(BlockLayer.WATERLOGGED);
                 if (waterlogged instanceof BlockLiquid) {
                     return;
                 }
@@ -510,7 +510,7 @@ public abstract class BlockLiquid extends BlockTransparentMeta {
             return false;
         }
         this.level.setBlock(this, event.getTo(), true, true);
-        this.level.setBlock(this, 1, Block.get(Block.AIR), true, true);
+        this.level.setBlock(this, BlockLayer.WATERLOGGED, Block.get(Block.AIR), true, true);
         this.getLevel().addLevelSoundEvent(this.add(0.5, 0.5, 0.5), LevelSoundEventPacket.SOUND_FIZZ);
         return true;
     }
@@ -518,7 +518,7 @@ public abstract class BlockLiquid extends BlockTransparentMeta {
     protected boolean canFlowInto(Block block) {
         if (this.usesWaterLogging()) {
             if (block.canWaterloggingFlowInto()) {
-                Block blockLayer1 = block.getLevelBlockAtLayer(1);
+                Block blockLayer1 = block.getLevelBlock(BlockLayer.WATERLOGGED);
                 return !(block instanceof BlockLiquid && block.getDamage() == 0) && !(blockLayer1 instanceof BlockLiquid && blockLayer1.getDamage() == 0);
             }
         }

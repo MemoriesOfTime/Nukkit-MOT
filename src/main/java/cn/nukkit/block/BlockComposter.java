@@ -26,6 +26,10 @@ public class BlockComposter extends BlockSolidMeta implements ItemID {
         registerBlocks(50, CACTUS, DRIED_KELP_BLOCK, AZALEA_LEAVES_FLOWERED, GLOW_LICHEN, TWISTING_VINES, VINES, WEEPING_VINES);
         registerBlocks(65, AZALEA, BIG_DRIPLEAF, DOUBLE_PLANT, DANDELION, RED_FLOWER, WITHER_ROSE, CRIMSON_FUNGUS, WARPED_FUNGUS, LILY_PAD, MELON_BLOCK, MOSS_BLOCK, BROWN_MUSHROOM, RED_MUSHROOM, PUMPKIN, CARVED_PUMPKIN, CRIMSON_ROOTS, WARPED_ROOTS, SEA_PICKLE, SHROOMLIGHT);
         registerBlocks(85, FLOWERING_AZALEA, HAY_BALE, BROWN_MUSHROOM_BLOCK, RED_MUSHROOM_BLOCK, BLOCK_NETHER_WART_BLOCK, PITCHER_PLANT, TORCHFLOWER, WARPED_WART_BLOCK);
+        // 菌柄与蘑菇方块共用 id，全菌柄态(15)单独按 65% 登记；否则会落到上面的 85% 兜底。
+        // The stem shares the huge-mushroom block id; register its all-stem state (15) at 65%,
+        // otherwise the 85% fallback above would apply.
+        registerBlock(65, BROWN_MUSHROOM_BLOCK, 15);
         registerBlock(50, TALL_GRASS, 0);
         registerBlock(50, TALL_GRASS, 1);
         registerBlock(65, TALL_GRASS, 2);

@@ -17,6 +17,8 @@ public final class BlockTypes {
     private static final BitSet FENCE_GATES = new BitSet(MAX_BLOCK_ID);
     private static final BitSet TRAPDOORS = new BitSet(MAX_BLOCK_ID);
     private static final BitSet DOORS = new BitSet(MAX_BLOCK_ID);
+    private static final BitSet WALLS = new BitSet(MAX_BLOCK_ID);
+    private static final BitSet THIN = new BitSet(MAX_BLOCK_ID);
 
     private static final short[] SLAB_IDS = {
             BlockID.SLAB,
@@ -175,7 +177,20 @@ public final class BlockTypes {
             BlockID.BLUE_CONCRETE_STAIRS,
             BlockID.PURPLE_CONCRETE_STAIRS,
             BlockID.MAGENTA_CONCRETE_STAIRS,
-            BlockID.PINK_CONCRETE_STAIRS
+            BlockID.PINK_CONCRETE_STAIRS,
+            BlockID.POLISHED_GRANITE_STAIRS,
+            BlockID.CINNABAR_STAIRS,
+            BlockID.POLISHED_CINNABAR_STAIRS,
+            BlockID.CINNABAR_BRICK_STAIRS,
+            BlockID.SULFUR_STAIRS,
+            BlockID.POLISHED_SULFUR_STAIRS,
+            BlockID.SULFUR_BRICK_STAIRS,
+            BlockID.PACKED_ICE_BRICK_STAIRS,
+            BlockID.SNOW_BRICK_STAIRS,
+            BlockID.CALCITE_STAIRS,
+            BlockID.POLISHED_CALCITE_STAIRS,
+            BlockID.POLISHED_CALCITE_BRICK_STAIRS,
+            BlockID.WAXED_OXIDIZED_CUT_COPPER_STAIRS
     };
 
     private static final short[] PRESSURE_PLATE_IDS = {
@@ -297,6 +312,50 @@ public final class BlockTypes {
             BlockID.WAXED_OXIDIZED_COPPER_DOOR
     };
 
+    private static final short[] WALL_IDS = {
+            BlockID.STONE_WALL,
+            BlockID.BORDER_BLOCK,
+            BlockID.BLACKSTONE_WALL,
+            BlockID.POLISHED_BLACKSTONE_BRICK_WALL,
+            BlockID.POLISHED_BLACKSTONE_WALL,
+            BlockID.COBBLED_DEEPSLATE_WALL,
+            BlockID.POLISHED_DEEPSLATE_WALL,
+            BlockID.DEEPSLATE_TILE_WALL,
+            BlockID.DEEPSLATE_BRICK_WALL,
+            BlockID.MUD_BRICK_WALL,
+            BlockID.TUFF_WALL,
+            BlockID.POLISHED_TUFF_WALL,
+            BlockID.TUFF_BRICK_WALL,
+            BlockID.RESIN_BRICK_WALL,
+            BlockID.SULFUR_WALL,
+            BlockID.POLISHED_SULFUR_WALL,
+            BlockID.SULFUR_BRICK_WALL,
+            BlockID.CINNABAR_WALL,
+            BlockID.POLISHED_CINNABAR_WALL,
+            BlockID.CINNABAR_BRICK_WALL,
+            BlockID.PACKED_ICE_BRICK_WALL,
+            BlockID.SNOW_BRICK_WALL,
+            BlockID.CALCITE_WALL,
+            BlockID.POLISHED_CALCITE_WALL,
+            BlockID.POLISHED_CALCITE_BRICK_WALL
+    };
+
+    private static final short[] THIN_IDS = {
+            BlockID.IRON_BARS,
+            BlockID.GLASS_PANE,
+            BlockID.STAINED_GLASS_PANE,
+            BlockID.HARD_GLASS_PANE,
+            BlockID.HARD_STAINED_GLASS_PANE,
+            BlockID.COPPER_BARS,
+            BlockID.EXPOSED_COPPER_BARS,
+            BlockID.WEATHERED_COPPER_BARS,
+            BlockID.OXIDIZED_COPPER_BARS,
+            BlockID.WAXED_COPPER_BARS,
+            BlockID.WAXED_EXPOSED_COPPER_BARS,
+            BlockID.WAXED_WEATHERED_COPPER_BARS,
+            BlockID.WAXED_OXIDIZED_COPPER_BARS
+    };
+
     static {
         initBitSet(SLABS, SLAB_IDS);
         initBitSet(STAIRS, STAIRS_IDS);
@@ -306,6 +365,8 @@ public final class BlockTypes {
         initBitSet(FENCE_GATES, FENCE_GATE_IDS);
         initBitSet(TRAPDOORS, TRAPDOOR_IDS);
         initBitSet(DOORS, DOOR_IDS);
+        initBitSet(WALLS, WALL_IDS);
+        initBitSet(THIN, THIN_IDS);
     }
 
     private static void initBitSet(BitSet bitSet, short[] ids) {
@@ -352,5 +413,23 @@ public final class BlockTypes {
 
     public static boolean isDoor(int id) {
         return id >= 0 && id < MAX_BLOCK_ID && DOORS.get(id);
+    }
+
+    /**
+     * 带 {@code wall_connection_type_*} 状态的墙方块（含边界方块）。
+     * <p>
+     * Wall blocks carrying {@code wall_connection_type_*} states, border block included.
+     */
+    public static boolean isWall(int id) {
+        return id >= 0 && id < MAX_BLOCK_ID && WALLS.get(id);
+    }
+
+    /**
+     * 玻璃板、铁栏与铜栏杆等 {@code BlockThin} 方块。
+     * <p>
+     * {@code BlockThin} blocks: glass panes, iron bars and copper bars.
+     */
+    public static boolean isThin(int id) {
+        return id >= 0 && id < MAX_BLOCK_ID && THIN.get(id);
     }
 }

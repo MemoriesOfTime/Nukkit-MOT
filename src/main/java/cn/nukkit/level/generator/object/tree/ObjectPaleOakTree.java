@@ -22,7 +22,7 @@ public class ObjectPaleOakTree extends TreeGenerator {
         int k = position.getFloorY();
         int l = position.getFloorZ();
 
-        if (k >= 1 && k + i + 1 < 256) {
+        if (k > level.getMinBlockY() && k + i + 1 <= level.getMaxBlockY()) {
             Vector3 blockpos = position.down();
             int block = level.getBlockIdAt(blockpos.getFloorX(), blockpos.getFloorY(), blockpos.getFloorZ());
 

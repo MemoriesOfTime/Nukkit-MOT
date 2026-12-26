@@ -4,13 +4,13 @@ import cn.nukkit.Player;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.passive.EntityHappyGhast;
 import cn.nukkit.event.entity.CreatureSpawnEvent;
-import cn.nukkit.level.Level;
-import cn.nukkit.level.Position;
-import cn.nukkit.math.Vector3;
-import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemBlock;
+import cn.nukkit.level.Level;
+import cn.nukkit.level.Position;
 import cn.nukkit.math.BlockFace;
+import cn.nukkit.math.Vector3;
+import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.utils.Faceable;
 
 /**
@@ -91,7 +91,7 @@ public class BlockDriedGhast extends BlockTransparentMeta implements Faceable {
     }
 
     private boolean hasWater() {
-        return this.level.getBlock(this, 1) instanceof BlockWater;
+        return this.level.getBlock(this, BlockLayer.WATERLOGGED) instanceof BlockWater;
     }
 
     private void ensureHydrationUpdate() {

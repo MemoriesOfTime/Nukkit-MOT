@@ -4,6 +4,8 @@ import cn.nukkit.Server;
 import cn.nukkit.block.*;
 import cn.nukkit.block.custom.CustomBlockManager;
 import cn.nukkit.entity.Entity;
+import cn.nukkit.entity.mob.EntityEnderDragon;
+import cn.nukkit.entity.projectile.EntityProjectile;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.ChunkSection;
 import cn.nukkit.level.format.FullChunk;
@@ -1002,10 +1004,13 @@ public record CollisionHelper(Entity entity, CollisionHelper.ScanCache scanCache
         List<Entity> nearby = new ArrayList<>();
 
         if ((entity == null || entity.canCollide()) && isFinite(boundingBox)) {
-            int minX = NukkitMath.floorDouble((boundingBox.getMinX() - 2) / 16);
-            int maxX = NukkitMath.floorDouble((boundingBox.getMaxX() + 2) / 16);
-            int minZ = NukkitMath.floorDouble((boundingBox.getMinZ() - 2) / 16);
-            int maxZ = NukkitMath.floorDouble((boundingBox.getMaxZ() + 2) / 16);
+            // 龙只登记在中心区块，投射物可能先在相邻区块碰到龙头。
+            // Dragons are indexed by their centre chunk even when a projectile hits the head in an adjacent chunk.
+            double padding = entity instanceof EntityProjectile ? EntityEnderDragon.WIDTH / 2 : 2;
+            int minX = NukkitMath.floorDouble((boundingBox.getMinX() - padding) / 16);
+            int maxX = NukkitMath.floorDouble((boundingBox.getMaxX() + padding) / 16);
+            int minZ = NukkitMath.floorDouble((boundingBox.getMinZ() - padding) / 16);
+            int maxZ = NukkitMath.floorDouble((boundingBox.getMaxZ() + padding) / 16);
 
             // Guard against oversized chunk ranges (e.g. from corrupted positions): a 1M-block sweep is already unreasonable.
             long chunkRange = (long) (maxX - minX + 1) * (maxZ - minZ + 1);

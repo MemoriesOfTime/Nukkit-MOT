@@ -14,25 +14,21 @@ public class MapCloningRecipe extends MultiRecipe {
     }
 
     @Override
-    public boolean canExecute(Player player, Item outputItem, List<Item> inputs) {
-        if (outputItem.getId() != Item.MAP) {
+    public boolean canExecute(Player player, Item output, List<Item> inputs) {
+        if (output.getId() != Item.MAP) {
             return false;
         }
-        int filledMap = 0;
-        int emptyMap = 0;
+        int maps = 0;
+        int emptyMaps = 0;
         for (Item input : inputs) {
-            if (input.getId() == Item.MAP) {
-                filledMap += input.getCount();
-            } else if (input.getId() == Item.EMPTY_MAP) {
-                emptyMap += input.getCount();
+            if (input.getId() == Item.EMPTY_MAP) {
+                emptyMaps += input.getCount();
+            } else if (input.equals(output, true, true)) {
+                maps += input.getCount();
+            } else {
+                return false;
             }
         }
-        if (filledMap == 0 || emptyMap == 0) {
-            return false;
-        }
-        if (outputItem.getCount() - 1 != emptyMap) {
-            return false;
-        }
-        return true;
+        return maps == 1 && emptyMaps >= 1 && emptyMaps <= 8 && output.getCount() == emptyMaps + 1;
     }
 }

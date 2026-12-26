@@ -93,6 +93,9 @@ public class ItemDye extends Item {
 
     @Override
     public boolean isSupportedOn(GameVersion protocolId) {
+        if (protocolId.getProtocol() < ProtocolInfo.v1_2_0) {
+            return this.getDamage() < 16;
+        }
         return this.getDamage() < 20 || protocolId.getProtocol() >= ProtocolInfo.v1_17_0;
     }
 }

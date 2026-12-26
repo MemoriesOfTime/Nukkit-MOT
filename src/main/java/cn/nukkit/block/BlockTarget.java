@@ -5,7 +5,6 @@ import cn.nukkit.blockentity.BlockEntityTarget;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.projectile.EntityArrow;
 import cn.nukkit.entity.projectile.EntityProjectile;
-import cn.nukkit.entity.projectile.EntitySmallFireBall;
 import cn.nukkit.entity.projectile.EntityThrownTrident;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemBlock;
@@ -96,8 +95,12 @@ public class BlockTarget extends BlockSolid implements BlockEntityHolder<BlockEn
     @Override
     public int getWeakPower(BlockFace face) {
         for (Entity e : level.getCollidingEntities(new SimpleAxisAlignedBB(x - 0.000001, y - 0.000001, z - 0.000001, x + 1.000001, y + 1.000001, z + 1.000001))) {
-            if (e instanceof EntityProjectile && ((level.getServer().getTick() - ((EntityProjectile) e).getCollidedTick()) < ((e instanceof EntityArrow || e instanceof EntityThrownTrident) ? 10 : 4))) {
-                return 10;
+            if (e instanceof EntityProjectile projectile) {
+                boolean arrowOrTrident = projectile instanceof EntityArrow || projectile instanceof EntityThrownTrident;
+                if (projectile.getCollidedTick() > 0
+                        && level.getServer().getTick() - projectile.getCollidedTick() < (arrowOrTrident ? 20 : 8)) {
+                    return 10;
+                }
             }
         }
 
@@ -158,10 +161,7 @@ public class BlockTarget extends BlockSolid implements BlockEntityHolder<BlockEn
 
     @Override
     public void onEntityCollide(@NotNull Entity entity) {
-        int ticks = 4;
-        if (entity instanceof EntityArrow || entity instanceof EntityThrownTrident || entity instanceof EntitySmallFireBall) {
-            ticks = 10;
-        }
+        int ticks = entity instanceof EntityArrow || entity instanceof EntityThrownTrident ? 20 : 8;
         Position position = entity.getPosition();
         Vector3 motion = position.add(new Vector3(entity.lastMotionX, entity.lastMotionY, entity.lastMotionZ));
         MovingObjectPosition intercept = calculateIntercept(position, position.add(motion.multiply(2)));

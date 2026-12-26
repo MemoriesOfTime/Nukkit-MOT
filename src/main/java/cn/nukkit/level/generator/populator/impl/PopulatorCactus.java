@@ -2,6 +2,7 @@ package cn.nukkit.level.generator.populator.impl;
 
 import cn.nukkit.block.Block;
 import cn.nukkit.level.ChunkManager;
+import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.generator.populator.helper.EnsureAround;
 import cn.nukkit.level.generator.populator.helper.EnsureBelow;
@@ -19,6 +20,7 @@ public class PopulatorCactus extends PopulatorSurfaceBlock {
         //不生成在边界，防止和其他区块上的方块相邻
         int x = random.nextBoundedInt(14) + 1;
         int z = random.nextBoundedInt(14) + 1;
+        if (chunk != null && !EnumBiome.canPlant(this, chunk.getBiomeId(x, z), level)) return;
         int y = getHighestWorkableBlock(level, x, z, chunk);
         int height = 1;
         int range = random.nextBoundedInt(18);

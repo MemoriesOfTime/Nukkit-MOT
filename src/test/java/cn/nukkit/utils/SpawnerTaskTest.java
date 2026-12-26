@@ -1,6 +1,9 @@
 package cn.nukkit.utils;
 
 import cn.nukkit.Player;
+import cn.nukkit.Server;
+import cn.nukkit.block.Block;
+import cn.nukkit.block.BlockID;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.mob.EntityEnderman;
 import cn.nukkit.entity.mob.EntityWitch;
@@ -8,6 +11,13 @@ import cn.nukkit.entity.passive.EntityCod;
 import cn.nukkit.entity.passive.EntityCow;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.Position;
+import cn.nukkit.level.biome.EnumBiome;
+import cn.nukkit.level.format.generic.BaseFullChunk;
+import cn.nukkit.math.Vector3;
+import cn.nukkit.utils.spawners.DrownedSpawner;
+import cn.nukkit.utils.spawners.HuskSpawner;
+import cn.nukkit.utils.spawners.SlimeSpawner;
+import cn.nukkit.utils.spawners.WitchSpawner;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import org.junit.jupiter.api.Test;
 
@@ -18,6 +28,100 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class SpawnerTaskTest {
+
+    @Test
+    void spawnFloorSearchReachesCavesBelowZero() {
+        Level level = mock(Level.class);
+        BaseFullChunk chunk = mock(BaseFullChunk.class);
+        when(level.getMinBlockY()).thenReturn(-64);
+        when(level.getMaxBlockY()).thenReturn(319);
+        when(level.getChunk(-1, 0, true)).thenReturn(chunk);
+        when(level.getBlockIdAt(chunk, -2, -28, 5)).thenReturn(BlockID.DEEPSLATE);
+        assertEquals(-28, SpawnerTask.getSafeYCoord(level, new Position(-2, -20, 5, level)));
+        assertEquals(-64, SpawnerTask.getSafeYCoord(level, new Position(-2, -30, 5, level)));
+        when(level.getBlockIdAt(chunk, -2, -29, 5)).thenReturn(BlockID.DEEPSLATE);
+        when(level.getBlockIdAt(chunk, -2, -23, 5)).thenReturn(BlockID.STONE);
+        assertEquals(-28, SpawnerTask.getSafeYCoord(level, new Position(-1.5, -28.5, 5, level)));
+        when(level.getBlockIdAt(chunk, -2, 317, 5)).thenReturn(BlockID.STONE);
+        assertEquals(320, SpawnerTask.getSafeYCoord(level, new Position(-2, 317, 5, level)));
+    }
+
+    @Test
+    void waterMobOffsetCannotTurnAFailedFloorSearchIntoASpawn() {
+        Level level = mock(Level.class);
+        Player player = mock(Player.class);
+        Server server = mock(Server.class);
+        when(server.getOnlinePlayers()).thenReturn(Map.of(UUID.randomUUID(), player));
+        when(player.getLevel()).thenReturn(level);
+        when(player.getFloorY()).thenReturn(319);
+        when(level.isMobSpawningAllowed()).thenReturn(true);
+        when(level.getMinBlockY()).thenReturn(-64);
+        when(level.getMaxBlockY()).thenReturn(319);
+        when(level.getEntities()).thenReturn(new Entity[0]);
+        BaseFullChunk chunk = mock(BaseFullChunk.class);
+        when(level.getChunkIfLoaded(0, 0)).thenReturn(chunk);
+        when(level.getChunk(0, 0, true)).thenReturn(chunk);
+        when(chunk.isGenerated()).thenReturn(true);
+        when(chunk.isPopulated()).thenReturn(true);
+        when(level.getBlockIdAt(chunk, 0, 319, 0)).thenReturn(BlockID.STILL_WATER);
+        Block water = Block.get(BlockID.STILL_WATER);
+        when(level.getBlock(any(Vector3.class), eq(false))).thenReturn(water);
+        AbstractEntitySpawner spawner = mock(AbstractEntitySpawner.class, CALLS_REAL_METHODS);
+        when(spawner.getEntityNetworkId()).thenReturn(EntityCod.NETWORK_ID);
+        when(spawner.isWaterMob()).thenReturn(true);
+        try (var instance = mockStatic(Server.class); var random = mockStatic(Utils.class)) {
+            instance.when(Server::getInstance).thenReturn(server);
+            spawner.spawn();
+        }
+        verify(level).getBlockIdAt(chunk, 0, 319, 0);
+        verify(spawner, never()).spawn(eq(player), any(Position.class), eq(level));
+    }
+
+    @Test
+    void landAndWaterSpawnersSampleTheCellOccupiedByTheMob() {
+        Level level = mock(Level.class);
+        doCallRealMethod().when(level).getBiomeId(any(Vector3.class));
+        Position origin = new Position(3, -28, 7, level);
+        when(level.isMobSpawningAllowedByTime()).thenReturn(true);
+        when(level.getBiomeId(3, -27, 7)).thenReturn(EnumBiome.DESERT.id);
+        when(level.getBiomeId(3, -28, 7)).thenReturn(EnumBiome.PLAINS.id);
+        when(level.getBiomeId(3, -29, 7)).thenReturn(EnumBiome.RIVER.id);
+        when(level.getBlockIdAt(3, -28, 7)).thenReturn(BlockID.WATER);
+        when(level.getBlockIdAt(3, -29, 7)).thenReturn(BlockID.WATER);
+        SpawnerTask task = mock(SpawnerTask.class);
+        new HuskSpawner(task).spawn(null, origin, level);
+        new DrownedSpawner(task).spawn(null, origin, level);
+        verify(task).createEntity("Husk", origin.add(0.5, 1, 0.5));
+        verify(task).createEntity("Drowned", origin.add(0.5, -1, 0.5));
+    }
+
+    @Test
+    void mangroveSwampsUseSwampSpawnsAtTheOccupiedHeight() {
+        Level level = mock(Level.class);
+        Position floor = new Position(3, 63, 7, level);
+        when(level.getBiomeId(floor.up())).thenReturn(EnumBiome.MANGROVE_SWAMP.id);
+        when(level.isMobSpawningAllowedByTime()).thenReturn(true);
+        SpawnerTask task = mock(SpawnerTask.class);
+        try (var random = mockStatic(Utils.class)) {
+            random.when(() -> Utils.rand(1, 5)).thenReturn(1);
+            new SlimeSpawner(task).spawn(null, floor, level);
+            new WitchSpawner(task).spawn(null, floor, level);
+        }
+        verify(task).createEntity("Slime", floor.add(0.5, 1, 0.5));
+        verify(task).createEntity("Witch", floor.add(0.5, 1, 0.5));
+    }
+
+    @Test
+    void deepDarkBlocksNaturalSpawnBeforeEntityCreation() {
+        Level level = mock(Level.class);
+        Position spawn = new Position(3.5, -27, 7.5, level);
+        when(level.getBiomeId(spawn)).thenReturn(EnumBiome.DEEP_DARK.id);
+        SpawnerTask task = mock(SpawnerTask.class, CALLS_REAL_METHODS);
+        try (var factory = mockStatic(Entity.class)) {
+            assertNull(task.createEntity("Zombie", spawn));
+            factory.verifyNoInteractions();
+        }
+    }
 
     @Test
     void saturatedCowCapStopsBeforeTheUnrelatedWorldTail() {

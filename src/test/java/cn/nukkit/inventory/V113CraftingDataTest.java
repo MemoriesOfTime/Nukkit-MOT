@@ -16,6 +16,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -62,6 +63,26 @@ class V113CraftingDataTest {
         BatchPacket packet = manager.getCachedPacket(GameVersion.V1_1_0);
         assertNotNull(packet);
         assertPacketParsesLikeTheClient(packet);
+    }
+
+    @Test
+    void itemsAddedIn12AreExcludedFrom113() {
+        int[] limited = {BlockID.UNDYED_SHULKER_BOX, BlockID.JUKEBOX, Item.BOOK_AND_QUILL, Item.WRITTEN_BOOK,
+                Item.FIREWORKS, Item.FIREWORKSCHARGE, Item.ARMOR_STAND, Item.BANNER};
+        for (int id : limited) {
+            Item item = Item.get(id);
+            assertFalse(item.isSupportedOn(GameVersion.V1_1_0), "1.1.5 客户端不认识 1.2.0 才加入的物品: " + id);
+            assertTrue(item.isSupportedOn(GameVersion.V1_2_0), "1.2.0 应恢复物品: " + id);
+        }
+        for (int id : new int[]{Item.RECORD_13, Item.RECORD_CAT, Item.RECORD_WAIT}) {
+            assertFalse(Item.get(id).isSupportedOn(GameVersion.V1_1_0), "音乐唱片 1.2.0 才加入: " + id);
+            assertTrue(Item.get(id).isSupportedOn(GameVersion.V1_2_0), "1.2.0 应恢复音乐唱片: " + id);
+        }
+        assertFalse(Item.get(Item.TRIDENT).isSupportedOn(GameVersion.V1_1_0), "三叉戟 1.4.0 才加入");
+        for (int id : new int[]{Item.SPARKLER, Item.EYE_DROP, Item.BALLOON,
+                Item.SUPER_FERTILIZER, Item.BLEACH, Item.ICE_BOMB}) {
+            assertFalse(Item.get(id).isSupportedOn(GameVersion.V1_1_0), "1.1.5 物品表不存在的 id: " + id);
+        }
     }
 
     @ParameterizedTest
@@ -281,22 +302,24 @@ class V113CraftingDataTest {
     }
 
     /**
-     * 1.1.5 实际存在的 legacy id 段，与生产端 Item.isSupportedOn 的 1.1.x 门一致。
-     * Legacy id ranges that exist in 1.1.5, mirroring Item.isSupportedOn's 1.1.x gate.
+     * 1.1.5.0 客户端 Item/Block 注册表实际存在的 legacy id。
+     * 由 1.1.5.0 libminecraftpe.so 的 Item::registerItems、Block::initBlocks 与
+     * Item::addBlockItems 反编译核对得出；255 在客户端注册为 reserved6 方块物品。
+     * <p>
+     * Legacy ids actually registered by the 1.1.5.0 client item table, checked against the
+     * client's Item::registerItems, Block::initBlocks and Item::addBlockItems implementations;
+     * id 255 is registered client-side as the reserved6 block item.
      */
+    private static final Set<Integer> UNKNOWN_TO_113 = Set.of(
+            // Block::initBlocks 未注册的方块（1.2.0 内容及 Education/实验方块）。
+            // Blocks absent from Block::initBlocks (1.2.0 content and Education/experimental blocks).
+            36, 84, 166, 176, 177, 190, 191, 192, 202, 204, 205, 210, 211, 212, 217, 230, 238, 239, 242, 252, 253, 254,
+            // Item::registerItems 未注册的独立物品 id（含 1.2.0 物品与空洞）。
+            // Standalone item ids absent from Item::registerItems (1.2.0 items and holes).
+            326, 327, 335, 343, 386, 387, 401, 402, 425, 434, 435, 436, 439, 440, 442, 446, 447, 448, 449, 451, 453, 454,
+            455, 456, 464, 465);
+
     private static boolean isKnownTo113(int id) {
-        if (id >= 1 && id <= 255) {
-            return true;
-        }
-        if (id >= 256 && id <= 424) {
-            return true;
-        }
-        if (id >= 426 && id <= 445) {
-            return true;
-        }
-        if (id >= 447 && id <= 463) {
-            return true;
-        }
-        return id == 466 || (id >= 500 && id <= 511);
+        return id >= 1 && id <= 466 && !UNKNOWN_TO_113.contains(id);
     }
 }

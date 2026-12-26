@@ -1,12 +1,10 @@
 package cn.nukkit.level.generator.populator.impl;
 
-import cn.nukkit.entity.Entity;
-import cn.nukkit.entity.item.EntityEndCrystal;
 import cn.nukkit.level.ChunkManager;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.generator.populator.type.Populator;
 import cn.nukkit.math.NukkitRandom;
-import cn.nukkit.math.Vector3;
+import cn.nukkit.math.SimpleAxisAlignedBB;
 import com.google.common.cache.CacheBuilder;
 import com.google.common.cache.CacheLoader;
 import com.google.common.cache.LoadingCache;
@@ -35,11 +33,6 @@ public class PopulatorEndObsidianPillar extends Populator {
         }
 
         this.place(level);
-
-        var nbt = Entity.getDefaultNBT(new Vector3(x + 0.5, this.obsidianPillar.getHeight() + 1, z + 0.5));
-        var entity = Entity.createEntity("EndCrystal", chunk, nbt);
-        ((EntityEndCrystal) entity).setShowBase(true);
-        entity.spawnToAll();
     }
 
     public void place(ChunkManager level) {
@@ -116,6 +109,11 @@ public class PopulatorEndObsidianPillar extends Populator {
 
         public boolean isGuarded() {
             return this.guarded;
+        }
+
+        public SimpleAxisAlignedBB getTopBox() {
+            return new SimpleAxisAlignedBB(centerX - radius, height, centerZ - radius,
+                    centerX + radius + 1, height + 4, centerZ + radius + 1);
         }
 
         private static class ObsidianPillarCacheLoader extends CacheLoader<Long, ObsidianPillar[]> {

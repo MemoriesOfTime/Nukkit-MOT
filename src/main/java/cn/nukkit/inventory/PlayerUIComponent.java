@@ -10,7 +10,7 @@ public class PlayerUIComponent extends BaseInventory {
 
     public static final int CREATED_ITEM_OUTPUT_UI_SLOT = 50;
 
-    private final PlayerUIInventory playerUI;
+    final PlayerUIInventory playerUI;
     private final int offset;
     private final int size;
 

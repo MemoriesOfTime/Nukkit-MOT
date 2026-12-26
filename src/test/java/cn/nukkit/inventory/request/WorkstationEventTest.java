@@ -5,6 +5,7 @@ import cn.nukkit.MockServer;
 import cn.nukkit.Player;
 import cn.nukkit.Server;
 import cn.nukkit.block.Block;
+import cn.nukkit.event.entity.EntityInventoryChangeEvent;
 import cn.nukkit.event.inventory.*;
 import cn.nukkit.inventory.*;
 import cn.nukkit.item.Item;
@@ -15,6 +16,8 @@ import cn.nukkit.network.protocol.DataPacket;
 import cn.nukkit.network.protocol.ItemStackResponsePacket;
 import cn.nukkit.network.protocol.PlayerEnchantOptionsPacket;
 import cn.nukkit.network.protocol.types.inventory.ContainerSlotType;
+import cn.nukkit.network.protocol.types.inventory.descriptor.DefaultDescriptor;
+import cn.nukkit.network.protocol.types.inventory.descriptor.ItemDescriptorWithCount;
 import cn.nukkit.network.protocol.types.inventory.itemstack.request.ItemStackRequest;
 import cn.nukkit.network.protocol.types.inventory.itemstack.request.ItemStackRequestSlotData;
 import cn.nukkit.network.protocol.types.inventory.itemstack.request.action.*;
@@ -28,6 +31,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
@@ -165,6 +169,29 @@ class WorkstationEventTest {
             int total() { return count(anvil.getInputSlot()) + count(main.getItem(0))
                     + count(ui.getItem(PlayerUIComponent.CREATED_ITEM_OUTPUT_UI_SLOT)); }
             private static int count(Item item) { return item.isNull() ? 0 : item.getCount(); }
+        }
+
+        @Test
+        void refusedEnchantOutputDoesNotChargeLevelsOrReleaseTheOption() throws Exception {
+            EnchantFixture f = new EnchantFixture(GameVersion.V1_26_50, 2, 30, 30, 3);
+            doAnswer(invocation -> {
+                EntityInventoryChangeEvent event = invocation.getArgument(0);
+                if (event.getSlot() == PlayerUIComponent.CREATED_ITEM_OUTPUT_UI_SLOT) {
+                    event.setCancelled();
+                }
+                return null;
+            }).when(f.plugins).callEvent(any(EntityInventoryChangeEvent.class));
+            ItemStackRequestAction[] actions = {
+                    new CraftRecipeAction(f.recipeId, 1),
+                    EnchantFixture.consume(1, ContainerSlotType.ENCHANTING_INPUT, 14, f.originalInput),
+                    EnchantFixture.consume(3, ContainerSlotType.ENCHANTING_MATERIAL, 15, f.originalLapis)
+            };
+
+            ItemStackRequestHandler.handleRequests(f.actor, List.of(new ItemStackRequest(1, actions, new String[0])));
+
+            verify(f.plugins).callEvent(any(EnchantItemEvent.class));
+            f.assertUnchanged();
+            assertTrue(f.enchant.hasPublishedOption(f.recipeId));
         }
 
         @ParameterizedTest
@@ -428,6 +455,75 @@ class WorkstationEventTest {
         }
 
         @Test
+        void twoGrindstoneActionsCannotSpendTheSameSword() {
+            GrindstoneInventory grindstone = new GrindstoneInventory(ui, position());
+            bindWindow(grindstone, Player.GRINDSTONE_WINDOW_ID);
+            Item input = Item.get(Item.DIAMOND_SWORD, 200, 1);
+            input.addEnchantment(Enchantment.getEnchantment(Enchantment.ID_DAMAGE_ALL).setLevel(1));
+            assertTrue(grindstone.setItem(0, input, false));
+            CraftGrindstoneAction grind = new CraftGrindstoneAction(0, 1, 0);
+
+            ItemStackResponseStatus status = requestStatus(new String[0],
+                    grind, place(1, 1), grind, place(2, 1),
+                    consume(1, ContainerSlotType.GRINDSTONE_INPUT, 16, grindstone.getEquipment()));
+
+            assertEquals(ItemStackResponseStatus.ERROR, status);
+            assertTrue(grindstone.getEquipment().equalsExact(input));
+            assertTrue(inventory.getItem(1).isNull());
+            assertTrue(inventory.getItem(2).isNull());
+            Mockito.verify(pluginManager).callEvent(Mockito.any(GrindItemEvent.class));
+            Mockito.verify(level, never()).dropExpOrb(Mockito.any(), anyInt());
+        }
+
+        @Test
+        void anvilAndAutoCraftCannotShareOneWheatStack() {
+            AnvilInventory anvil = new AnvilInventory(ui, position());
+            bindWindow(anvil, Player.ANVIL_WINDOW_ID);
+            Item wheat = Item.get(Item.WHEAT, 0, 3);
+            assertTrue(anvil.setItem(0, wheat, false));
+            int bread = manager.getRecipes().stream()
+                    .filter(recipe -> recipe instanceof ShapedRecipe && recipe.getResult().getId() == Item.BREAD)
+                    .mapToInt(recipe -> ((ShapedRecipe) recipe).getNetworkId()).findFirst().orElseThrow();
+
+            ItemStackResponseStatus status = requestStatus(new String[]{"renamed"},
+                    new CraftRecipeOptionalAction(0, 0), place(0, 3),
+                    new AutoCraftRecipeAction(bread, 1, 1, List.of(
+                            new ItemDescriptorWithCount(new DefaultDescriptor(Item.WHEAT, 0), 3))),
+                    consume(3, ContainerSlotType.ANVIL_INPUT, 1, anvil.getInputSlot()), place(1, 1));
+
+            assertEquals(ItemStackResponseStatus.ERROR, status);
+            verify(pluginManager).callEvent(any(RepairItemEvent.class));
+            verify(pluginManager, never()).callEvent(any(CraftItemEvent.class));
+            assertTrue(anvil.getInputSlot().equalsExact(wheat));
+            assertTrue(inventory.getContents().isEmpty());
+        }
+
+        @Test
+        void refusedGrindstoneOutputCannotChargeTheInputOrDropExperience() {
+            GrindstoneInventory grindstone = new GrindstoneInventory(ui, position());
+            bindWindow(grindstone, Player.GRINDSTONE_WINDOW_ID);
+            Item input = Item.get(Item.DIAMOND_SWORD, 200, 1);
+            input.addEnchantment(Enchantment.getEnchantment(Enchantment.ID_DAMAGE_ALL).setLevel(1));
+            assertTrue(grindstone.setItem(0, input, false));
+            doAnswer(invocation -> {
+                EntityInventoryChangeEvent event = invocation.getArgument(0);
+                if (event.getSlot() == PlayerUIComponent.CREATED_ITEM_OUTPUT_UI_SLOT) {
+                    event.setCancelled();
+                }
+                return null;
+            }).when(pluginManager).callEvent(any(EntityInventoryChangeEvent.class));
+
+            ItemStackResponseStatus status = requestStatus(new String[0],
+                    new CraftGrindstoneAction(0, 1, 0),
+                    consume(1, ContainerSlotType.GRINDSTONE_INPUT, 16, grindstone.getEquipment()));
+
+            assertEquals(ItemStackResponseStatus.ERROR, status);
+            verify(pluginManager).callEvent(any(GrindItemEvent.class));
+            assertTrue(grindstone.getEquipment().equalsExact(input));
+            verify(level, never()).dropExpOrb(Mockito.any(), anyInt());
+        }
+
+        @Test
         void enchantEventOutputIsActuallyDelivered() throws Exception {
             EnchantInventory enchant = new EnchantInventory(ui, position());
             bindWindow(enchant, Player.ENCHANT_WINDOW_ID);
@@ -478,24 +574,31 @@ class WorkstationEventTest {
             assertDeliveredTag(3);
         }
 
-        @Test
-        void stonecutterEventOutputIsActuallyDelivered() {
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void stonecutterEventOutputIsActuallyDelivered(boolean auto) {
             StonecutterRecipe recipe = manager.getStonecutterRecipes().stream()
                     .filter(r -> !r.getIngredient().isNull() && !r.getResult().isNull())
                     .findFirst()
                     .orElseThrow();
             StonecutterInventory stonecutter = new StonecutterInventory(ui, position());
             bindWindow(stonecutter, Player.STONECUTTER_WINDOW_ID);
+            int times = auto ? 2 : 1;
             Item input = recipe.getIngredient().clone().autoAssignStackNetworkId();
+            input.setCount(input.getCount() * times);
             assertTrue(stonecutter.setItem(0, input, false));
             input = stonecutter.getInput();
 
             request(new String[0],
-                    new CraftRecipeAction(recipe.getNetworkId(), 1),
-                    consume(recipe.getIngredient().getCount(), ContainerSlotType.STONECUTTER_INPUT, 3, input),
-                    place(4, recipe.getResult().getCount()));
+                    auto ? new AutoCraftRecipeAction(recipe.getNetworkId(), times, 0, List.of(
+                            new ItemDescriptorWithCount(new DefaultDescriptor(input.getId(), input.getDamage()), input.getCount())))
+                            : new CraftRecipeAction(recipe.getNetworkId(), times),
+                    consume(input.getCount(), ContainerSlotType.STONECUTTER_INPUT, 3, input),
+                    place(4, recipe.getResult().getCount() * times));
 
             assertDeliveredTag(4);
+            assertEquals(recipe.getResult().getCount() * times, inventory.getItem(4).getCount());
+            assertTrue(stonecutter.getInput().isNull());
         }
 
         private Position position() {
@@ -522,6 +625,10 @@ class WorkstationEventTest {
         }
 
         private void request(String[] filters, ItemStackRequestAction... actions) {
+            assertEquals(ItemStackResponseStatus.OK, requestStatus(filters, actions));
+        }
+
+        private ItemStackResponseStatus requestStatus(String[] filters, ItemStackRequestAction... actions) {
             ItemStackRequestHandler.handleRequests(player,
                     List.of(new ItemStackRequest(1, actions, filters)));
             ArgumentCaptor<DataPacket> captor = ArgumentCaptor.forClass(DataPacket.class);
@@ -531,7 +638,7 @@ class WorkstationEventTest {
                     .map(ItemStackResponsePacket.class::cast)
                     .reduce((first, second) -> second)
                     .orElseThrow();
-            assertEquals(ItemStackResponseStatus.OK, response.entries.get(0).getResult());
+            return response.entries.get(0).getResult();
         }
 
         private void assertDeliveredTag(int slot) {

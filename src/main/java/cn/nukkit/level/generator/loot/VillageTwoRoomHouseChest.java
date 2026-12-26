@@ -9,7 +9,7 @@ public class VillageTwoRoomHouseChest extends RandomizableContainer {
     private static final VillageTwoRoomHouseChest INSTANCE = new VillageTwoRoomHouseChest();
 
     private VillageTwoRoomHouseChest() {
-        super(Maps.newHashMap(), InventoryType.CHEST.getDefaultSize());
+        super(Maps.newLinkedHashMap(), InventoryType.CHEST.getDefaultSize());
 
         final PoolBuilder pool1 = new PoolBuilder()
             .register(new ItemEntry(Item.POTATO, 0, 8, 5, 10))

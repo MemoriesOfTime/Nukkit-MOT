@@ -9,7 +9,7 @@ public class StrongholdCrossingChest extends RandomizableContainer {
     private static final StrongholdCrossingChest INSTANCE = new StrongholdCrossingChest();
 
     private StrongholdCrossingChest() {
-        super(Maps.newHashMap(), InventoryType.CHEST.getDefaultSize());
+        super(Maps.newLinkedHashMap(), InventoryType.CHEST.getDefaultSize());
 
         final PoolBuilder pool1 = new PoolBuilder()
             .register(new ItemEntry(Item.IRON_INGOT, 0, 5, 50))

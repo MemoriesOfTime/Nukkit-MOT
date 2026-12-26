@@ -10,13 +10,10 @@ import org.cloudburstmc.nbt.NbtMap;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.Lock;
 
@@ -120,37 +117,19 @@ class RandomTickMemoTest {
     }
 
     @Test
-    void changedVersionWithBusyWriterFallsBackWithoutWaitingThenBecomesInert() throws Exception {
+    void changedVersionWithBusyWriterFallsBackWithoutWaitingThenBecomesInert() {
         StateBlockStorage data = storage(BlockID.STONE, BlockID.GRASS);
         LevelDBChunkSection section = section(data);
         assertTrue(section.mayHaveRandomTickBlocks());
         assertTrue(data.compress());
-        CountDownLatch held = new CountDownLatch(1), release = new CountDownLatch(1);
-        AtomicReference<Throwable> failure = new AtomicReference<>();
-        Thread writer = new Thread(() -> {
-            section.writeLock.lock();
-            try {
-                held.countDown();
-                if (!release.await(2, TimeUnit.SECONDS)) {
-                    failure.set(new AssertionError("writer deadline expired"));
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                failure.set(e);
-            } finally {
-                section.writeLock.unlock();
-            }
-        }, "random-tick-memo-bounded-writer");
-        try {
-            writer.start();
-            assertTrue(held.await(1, TimeUnit.SECONDS));
-            assertTimeout(Duration.ofMillis(100), () -> assertTrue(section.mayHaveRandomTickBlocks()));
-        } finally {
-            release.countDown();
-            writer.join(2500);
-        }
-        assertFalse(writer.isAlive());
-        assertNull(failure.get());
+        Lock original = section.readLock;
+        Lock busyWriter = mock(Lock.class);
+        when(busyWriter.tryLock()).thenReturn(false);
+        section.readLock = busyWriter;
+        assertTrue(section.mayHaveRandomTickBlocks());
+        verify(busyWriter).tryLock();
+        verifyNoMoreInteractions(busyWriter);
+        section.readLock = original;
         assertFalse(section.mayHaveRandomTickBlocks(), "after writer release, the compacted inert palette is discoverable");
     }
 

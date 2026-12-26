@@ -70,6 +70,11 @@ public class ZippedResourcePackLoader implements ResourcePackLoader {
     }
 
     @Override
+    public ResourcePackLoader.Type getType() {
+        return Type.SERVER;
+    }
+
+    @Override
     public List<ResourcePack> loadPacks() {
         cleanSnapshotCache();
         var baseLang = Server.getInstance().getLanguage();

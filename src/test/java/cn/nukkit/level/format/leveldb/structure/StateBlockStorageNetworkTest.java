@@ -7,12 +7,16 @@ import cn.nukkit.level.BlockPalette;
 import cn.nukkit.level.GlobalBlockPalette;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.leveldb.BlockStateMapping;
+import cn.nukkit.level.format.leveldb.LevelDBConstants;
 import cn.nukkit.level.util.BitArray;
 import cn.nukkit.level.util.BitArrayVersion;
 import cn.nukkit.level.util.PalettedBlockStorage;
+import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.utils.BinaryStream;
+import cn.nukkit.utils.Hash;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
+import org.cloudburstmc.nbt.NbtMap;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -70,6 +74,155 @@ class StateBlockStorageNetworkTest {
                         protocol + ", hashed=" + hashed + ", antiXray=" + antiXray);
             }
         }
+    }
+
+    @Test
+    void latestProtocolPreservesFullPersistentStateRuntimeIds() {
+        GlobalBlockPalette.setUseHashedBlockNetworkIds(false);
+        List<NbtMap> states = List.of(
+                persistentState("minecraft:fire", NbtMap.builder()
+                        .putInt("age", 5)
+                        .putByte("minecraft:connection_up", (byte) 1)
+                        .putByte("minecraft:connection_north", (byte) 1)
+                        .putByte("minecraft:connection_east", (byte) 0)
+                        .putByte("minecraft:connection_south", (byte) 1)
+                        .putByte("minecraft:connection_west", (byte) 0).build()),
+                persistentState("minecraft:redstone_wire", NbtMap.builder()
+                        .putInt("redstone_signal", 7)
+                        .putString("redstone_north", "side")
+                        .putString("redstone_east", "none")
+                        .putString("redstone_south", "side")
+                        .putString("redstone_west", "up").build()),
+                persistentState("minecraft:chorus_plant", NbtMap.builder()
+                        .putByte("minecraft:connection_up", (byte) 1)
+                        .putByte("minecraft:connection_down", (byte) 0)
+                        .putByte("minecraft:connection_north", (byte) 1)
+                        .putByte("minecraft:connection_east", (byte) 0)
+                        .putByte("minecraft:connection_south", (byte) 1)
+                        .putByte("minecraft:connection_west", (byte) 0).build()),
+                persistentState("minecraft:soul_fire", NbtMap.builder().putInt("age", 5).build()));
+
+        for (NbtMap state : states) {
+            BlockStateSnapshot snapshot = BlockStateMapping.get().getUpdatedOrCustom(state);
+            assertFalse(snapshot.isCustom(), state.getString("name"));
+            StateBlockStorage storage = filledWith(snapshot);
+            BinaryStream actual = new BinaryStream();
+            storage.writeTo(GameVersion.V1_26_70, actual, false);
+            assertArrayEquals(singleStateNetworkBytes(snapshot.getRuntimeId()), actual.getBuffer(), state.getString("name"));
+        }
+    }
+
+    @Test
+    void affectedProtocolsHashTheFullPersistentState() {
+        GlobalBlockPalette.setUseHashedBlockNetworkIds(true);
+        NbtMap state = persistentState("minecraft:redstone_wire", NbtMap.builder()
+                .putInt("redstone_signal", 7)
+                .putString("redstone_north", "side")
+                .putString("redstone_east", "none")
+                .putString("redstone_south", "side")
+                .putString("redstone_west", "up").build());
+        BlockStateSnapshot snapshot = BlockStateMapping.get().getUpdatedOrCustom(state);
+        CompoundTag expectedState = new CompoundTag()
+                .putString("name", "minecraft:redstone_wire")
+                .putCompound("states", new CompoundTag()
+                        .putInt("redstone_signal", 7)
+                        .putString("redstone_north", "side")
+                        .putString("redstone_east", "none")
+                        .putString("redstone_south", "side")
+                        .putString("redstone_west", "up"));
+
+        for (GameVersion version : new GameVersion[]{GameVersion.V1_26_60, GameVersion.V1_26_70}) {
+            BinaryStream actual = new BinaryStream();
+            filledWith(snapshot).writeTo(version, actual, false);
+            assertArrayEquals(singleStateNetworkBytes(version, Hash.hashBlock(expectedState)), actual.getBuffer(), version.toString());
+        }
+    }
+
+    @Test
+    void hashedConnectionBytesKeepTheirNbtTagType() {
+        GlobalBlockPalette.setUseHashedBlockNetworkIds(true);
+        NbtMap state = persistentState("minecraft:fire", NbtMap.builder()
+                .putInt("age", 5)
+                .putByte("minecraft:connection_up", (byte) 1)
+                .putByte("minecraft:connection_north", (byte) 1)
+                .putByte("minecraft:connection_east", (byte) 0)
+                .putByte("minecraft:connection_south", (byte) 1)
+                .putByte("minecraft:connection_west", (byte) 0).build());
+        BlockStateSnapshot snapshot = BlockStateMapping.get().getUpdatedOrCustom(state);
+        CompoundTag expectedState = new CompoundTag()
+                .putString("name", "minecraft:fire")
+                .putCompound("states", new CompoundTag()
+                        .putInt("age", 5)
+                        .putByte("minecraft:connection_up", (byte) 1)
+                        .putByte("minecraft:connection_north", (byte) 1)
+                        .putByte("minecraft:connection_east", (byte) 0)
+                        .putByte("minecraft:connection_south", (byte) 1)
+                        .putByte("minecraft:connection_west", (byte) 0));
+
+        BinaryStream actual = new BinaryStream();
+        filledWith(snapshot).writeTo(GameVersion.V1_26_70, actual, false);
+        assertArrayEquals(singleStateNetworkBytes(Hash.hashBlock(expectedState)), actual.getBuffer());
+    }
+
+    @Test
+    void firstAffectedProtocolUsesItsOwnOfficialRuntimeId() {
+        GlobalBlockPalette.setUseHashedBlockNetworkIds(false);
+        NbtMap state = persistentState("minecraft:redstone_wire", NbtMap.builder()
+                .putInt("redstone_signal", 7)
+                .putString("redstone_north", "side")
+                .putString("redstone_east", "none")
+                .putString("redstone_south", "side")
+                .putString("redstone_west", "up").build());
+        BlockStateSnapshot snapshot = BlockStateMapping.get().getUpdatedOrCustom(state);
+
+        BinaryStream actual = new BinaryStream();
+        filledWith(snapshot).writeTo(GameVersion.V1_26_60, actual, false);
+        assertArrayEquals(singleStateNetworkBytes(GameVersion.V1_26_60, 8504), actual.getBuffer());
+    }
+
+    @Test
+    void previousProtocolKeepsTheLegacyFallback() {
+        GlobalBlockPalette.setUseHashedBlockNetworkIds(false);
+        NbtMap state = persistentState("minecraft:redstone_wire", NbtMap.builder()
+                .putInt("redstone_signal", 7)
+                .putString("redstone_north", "side")
+                .putString("redstone_east", "none")
+                .putString("redstone_south", "side")
+                .putString("redstone_west", "up").build());
+        BlockStateSnapshot snapshot = BlockStateMapping.get().getUpdatedOrCustom(state);
+        int legacyRuntimeId = GlobalBlockPalette.getPaletteByProtocol(GameVersion.V1_26_50)
+                .getRuntimeId(Block.REDSTONE_WIRE, 7);
+
+        BinaryStream actual = new BinaryStream();
+        filledWith(snapshot).writeTo(GameVersion.V1_26_50, actual, false);
+        assertArrayEquals(singleStateNetworkBytes(GameVersion.V1_26_50, legacyRuntimeId), actual.getBuffer());
+    }
+
+    private static NbtMap persistentState(String name, NbtMap states) {
+        return NbtMap.builder().putString("name", name).putCompound("states", states)
+                .putInt("version", LevelDBConstants.STATE_VERSION).build();
+    }
+
+    private static StateBlockStorage filledWith(BlockStateSnapshot snapshot) {
+        StateBlockStorage storage = new StateBlockStorage();
+        for (int i = 0; i < 4096; i++) {
+            storage.set(i, snapshot);
+        }
+        return storage;
+    }
+
+    private static byte[] singleStateNetworkBytes(int networkId) {
+        return singleStateNetworkBytes(GameVersion.V1_26_70, networkId);
+    }
+
+    private static byte[] singleStateNetworkBytes(GameVersion version, int networkId) {
+        PalettedBlockStorage expected = PalettedBlockStorage.createFromBlockPalette(version);
+        for (int i = 0; i < 4096; i++) {
+            expected.setBlock(i, networkId);
+        }
+        BinaryStream stream = new BinaryStream();
+        expected.writeTo(stream);
+        return stream.getBuffer();
     }
 
     /** The previous wire-format algorithm is an independent reference for both palette paths. */

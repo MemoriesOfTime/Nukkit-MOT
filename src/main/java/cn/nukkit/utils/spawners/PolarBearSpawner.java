@@ -21,7 +21,7 @@ public class PolarBearSpawner extends AbstractEntitySpawner {
         if (Utils.rand(1, 3) != 1) {
             return;
         }
-        if (level.getBiomeId((int) pos.x, (int) pos.z) == 12) {
+        if (level.getBiomeId(pos.up()) == 12) {
             if (level.isAnimalSpawningAllowedByTime()) {
                 int blockId = level.getBlockIdAt((int) pos.x, (int) pos.y, (int) pos.z);
                 if (blockId == Block.GRASS || blockId == Block.SNOW_LAYER) {

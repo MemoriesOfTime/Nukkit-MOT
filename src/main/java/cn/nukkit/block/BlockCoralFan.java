@@ -74,7 +74,7 @@ public class BlockCoralFan extends BlockFlowable implements Faceable {
                 return type;
             }
 
-            if (!this.isDead() && !(this.getLevelBlockAtLayer(1) instanceof BlockWater) && !(this.getLevelBlockAtLayer(1) instanceof BlockIceFrosted)) {
+            if (!this.isDead() && !(this.getLevelBlock(BlockLayer.WATERLOGGED) instanceof BlockWater) && !(this.getLevelBlock(BlockLayer.WATERLOGGED) instanceof BlockIceFrosted)) {
                 BlockFadeEvent event = new BlockFadeEvent(this, new BlockCoralFanDead(this.getDamage()));
                 event.call();
                 if (!event.isCancelled()) {
@@ -100,14 +100,14 @@ public class BlockCoralFan extends BlockFlowable implements Faceable {
             return false;
         }
 
-        Block layer1 = block.getLevelBlockAtLayer(1);
+        Block layer1 = block.getLevelBlock(BlockLayer.WATERLOGGED);
         boolean hasWater = layer1 instanceof BlockWater;
         if (layer1.getId() != Block.AIR && (!hasWater || layer1.getDamage() != 0 && layer1.getDamage() != 8)) {
             return false;
         }
 
         if (hasWater && layer1.getDamage() == 8) {
-            this.getLevel().setBlock(this, 1, new BlockWater(), true, false);
+            this.getLevel().setBlock(this, BlockLayer.WATERLOGGED, new BlockWater(), true, false);
         }
 
         if (!target.isSolid() || target.getId() == MAGMA || target.getId() == SOUL_SAND) {
@@ -121,7 +121,7 @@ public class BlockCoralFan extends BlockFlowable implements Faceable {
             }
             int axisBit = rotation >= 0 && rotation < 12 || (342 <= rotation && rotation < 360)? 0x0 : 0x8;
             this.setDamage(this.getDamage() & 0x7 | axisBit);
-            this.getLevel().setBlock(this, 0, hasWater? new BlockCoralFan(this.getDamage()) : new BlockCoralFanDead(this.getDamage()), true, true);
+            this.getLevel().setBlock(this, BlockLayer.NORMAL, hasWater? new BlockCoralFan(this.getDamage()) : new BlockCoralFanDead(this.getDamage()), true, true);
         } else {
             int type = this.getType();
             int typeBit = type % 2;
@@ -158,7 +158,7 @@ public class BlockCoralFan extends BlockFlowable implements Faceable {
                     deadBlockId = CORAL_FAN_HANG3;
                     break;
             }
-            this.getLevel().setBlock(this, 0, Block.get(deadBlockId, deadData), true, true);
+            this.getLevel().setBlock(this, BlockLayer.NORMAL, Block.get(deadBlockId, deadData), true, true);
         }
 
         return true;

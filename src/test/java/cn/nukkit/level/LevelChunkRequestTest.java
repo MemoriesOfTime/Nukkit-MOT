@@ -20,13 +20,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import java.lang.invoke.MethodHandle;
-import java.lang.invoke.MethodHandles;
-import java.lang.invoke.MethodType;
-import java.lang.reflect.Field;
 import java.util.HashMap;
 import java.util.concurrent.ConcurrentMap;
 
+import static cn.nukkit.level.ChunkLifecycleFixture.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -156,19 +153,7 @@ class LevelChunkRequestTest {
         }
 
         private static void process(Level level) throws Throwable {
-            method("processChunkRequest", void.class).invokeExact(level);
-        }
-
-        private static MethodHandle method(String name, Class<?> result, Class<?>... parameters)
-                throws ReflectiveOperationException {
-            return MethodHandles.privateLookupIn(Level.class, MethodHandles.lookup())
-                    .findVirtual(Level.class, name, MethodType.methodType(result, parameters));
-        }
-
-        private static void set(Level level, String name, Object value) throws Exception {
-            Field field = Level.class.getDeclaredField(name);
-            field.setAccessible(true);
-            field.set(level, value);
+            invokeProcessChunkRequest(level);
         }
 
         private final class Fixture {
@@ -198,9 +183,7 @@ class LevelChunkRequestTest {
 
             Player player(int loader, long hash, GameVersion version) throws Exception {
                 Player player = mock(Player.class);
-                Field used = Player.class.getDeclaredField("usedChunks");
-                used.setAccessible(true);
-                used.set(player, new HashMap<Long, Boolean>());
+                setUsedChunks(player, new HashMap<Long, Boolean>());
                 player.usedChunks.put(hash, Boolean.FALSE);
                 when(player.getLoaderId()).thenReturn(loader);
                 when(player.getGameVersion()).thenReturn(version);
@@ -244,19 +227,19 @@ class LevelChunkRequestTest {
             provider = mock(LevelProvider.class);
             server = mock(Server.class);
             when(server.getTick()).thenReturn(1);
-            set(Level.class, level, "server", server);
-            set(Level.class, level, "provider", provider);
+            set(level, "server", server);
+            set(level, "provider", provider);
             for (String name : new String[]{"chunkSendQueues", "chunkSendTasks", "pendingChunkRequests"}) {
-                set(Level.class, level, name, new Object2ObjectOpenHashMap<>());
+                set(level, name, new Object2ObjectOpenHashMap<>());
             }
-            set(Level.class, level, "chunkSendTaskStartTick", new Object2ObjectOpenHashMap<>());
-            set(Level.class, level, "chunkRequestEpochs", new Object2ObjectOpenHashMap());
+            set(level, "chunkSendTaskStartTick", new Object2ObjectOpenHashMap<>());
+            set(level, "chunkRequestEpochs", new Object2ObjectOpenHashMap());
             chunk = mock(BaseFullChunk.class);
             doReturn(chunk).when(level).getChunk(3, 5);
             doReturn(chunk).when(level).getChunkIfLoaded(3, 5);
             doReturn(0).when(level).getDimension();
             player = mock(Player.class);
-            set(Player.class, player, "usedChunks", new cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap<>());
+            set(player, "usedChunks", new cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap<>());
             player.usedChunks.put(hash, Boolean.FALSE);
             when(player.getLoaderId()).thenReturn(1);
             when(player.getGameVersion()).thenReturn(GameVersion.V1_20_0);
@@ -310,7 +293,7 @@ class LevelChunkRequestTest {
         @Test
         void stillServesRemainingRecipientWhenAnotherPlayerLeaves() throws Exception {
             Player departed = mock(Player.class);
-            set(Player.class, departed, "usedChunks", new cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap<>());
+            set(departed, "usedChunks", new cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap<>());
             departed.usedChunks.put(hash, Boolean.FALSE);
             when(departed.getLoaderId()).thenReturn(2);
             when(departed.getGameVersion()).thenReturn(GameVersion.V1_20_0);
@@ -355,7 +338,7 @@ class LevelChunkRequestTest {
          */
         @Test
         void dropsCallbacksThatDoNotMatchTheCurrentSubmission() throws Exception {
-            Object2ObjectMap<GameVersion, Long2LongOpenHashMap> epochs = get(Level.class, level, "chunkRequestEpochs");
+            Object2ObjectMap<GameVersion, Long2LongOpenHashMap> epochs = get(level, "chunkRequestEpochs");
             epochs.computeIfAbsent(GameVersion.V1_20_0, version -> new Long2LongOpenHashMap()).put(hash, 2L);
 
             Assertions.assertTrue(level.isSupersededChunkCallback(callbackWithSubmission(1L)));
@@ -370,21 +353,7 @@ class LevelChunkRequestTest {
         }
 
         private void process() throws Exception {
-            var method = Level.class.getDeclaredMethod("processChunkRequest");
-            method.setAccessible(true);
-            method.invoke(level);
-        }
-
-        private static void set(Class<?> type, Object target, String name, Object value) throws Exception {
-            var field = type.getDeclaredField(name);
-            field.setAccessible(true);
-            field.set(target, value);
-        }
-
-        private static <T> T get(Class<?> type, Object target, String name) throws Exception {
-            var field = type.getDeclaredField(name);
-            field.setAccessible(true);
-            return (T) field.get(target);
+            invokeProcessChunkRequest(level);
         }
     }
 }

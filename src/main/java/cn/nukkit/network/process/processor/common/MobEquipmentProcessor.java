@@ -7,7 +7,6 @@ import cn.nukkit.inventory.Inventory;
 import cn.nukkit.inventory.PlayerInventory;
 import cn.nukkit.item.Item;
 import cn.nukkit.network.process.DataPacketProcessor;
-import cn.nukkit.network.process.UsingItemReceive;
 import cn.nukkit.network.protocol.DataPacket;
 import cn.nukkit.network.protocol.MobEquipmentPacket;
 import cn.nukkit.network.protocol.ProtocolInfo;
@@ -51,13 +50,9 @@ public class MobEquipmentProcessor extends DataPacketProcessor<MobEquipmentPacke
             }
         }
 
-        if (inv instanceof PlayerInventory) {
-            PlayerInventory playerInventory = (PlayerInventory) inv;
-            int previousHeldIndex = playerInventory.getHeldItemIndex();
+        if (inv instanceof PlayerInventory playerInventory) {
+            // PlayerInventory interrupts use only when the selected slot actually changes.
             playerInventory.equipItem(pk.hotbarSlot);
-            if (UsingItemReceive.shouldClearUsingOnMobEquipment(player.isJavaClient(), player.isUsingItem(), previousHeldIndex, pk.hotbarSlot)) {
-                player.setUsingItem(false);
-            }
         } else {
             player.setUsingItem(false);
         }

@@ -63,7 +63,7 @@ public class AddPlayerPacket extends DataPacket {
         this.putString(this.username);
         if (protocol < ProtocolInfo.v1_2_0) {
             this.putEntityUniqueId(this.entityUniqueId);
-            this.putEntityUniqueId(this.entityRuntimeId);
+            this.putEntityRuntimeId(this.entityRuntimeId);
             this.putVector3f(this.x, this.y, this.z);
             this.putVector3f(this.speedX, this.speedY, this.speedZ);
             this.putLFloat(this.pitch);
@@ -122,7 +122,8 @@ public class AddPlayerPacket extends DataPacket {
             }
             this.putUnsignedVarInt(0);
             if (protocol >= ProtocolInfo.v1_26_60) {
-                this.putOptionalNull(this.passengerOfBlockArguments, PassengerOfBlockArguments::put);
+                this.putOptionalNull(this.passengerOfBlockArguments,
+                        (stream, args) -> PassengerOfBlockArguments.put(stream, args, this.protocol));
             }
             this.putString(deviceId);
             if (protocol >= 388) {

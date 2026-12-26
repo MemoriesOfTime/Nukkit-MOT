@@ -3,7 +3,6 @@ package cn.nukkit.entity.projectile;
 import cn.nukkit.Player;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
-import cn.nukkit.utils.CollisionHelper;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.event.entity.ProjectileHitEvent;
 import cn.nukkit.level.MovingObjectPosition;
@@ -13,6 +12,7 @@ import cn.nukkit.math.BVector3;
 import cn.nukkit.math.BlockFace;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
+import cn.nukkit.utils.CollisionHelper;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -116,7 +116,7 @@ public abstract class EntitySlenderProjectile extends EntityProjectile {
             movingObject.typeOfHit = 1;
             movingObject.entityHit = collisionEntity;
             movingObject.hitVector = centerPoint1;
-            onCollideWithEntity(movingObject.entityHit);
+            this.dispatchEntityCollision(movingObject);
             return true;
         }
 

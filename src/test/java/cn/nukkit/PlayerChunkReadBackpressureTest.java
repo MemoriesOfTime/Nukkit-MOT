@@ -102,6 +102,24 @@ class PlayerChunkReadBackpressureTest {
     }
 
     @Test
+    void synchronousLoadSwitchingWorldsKeepsTheNewWorldsQueueIntact() {
+        Level destination = mock(Level.class);
+        when(level.isAsyncChunkLoadEnabled()).thenReturn(false);
+        when(level.populateChunk(3, 5)).thenAnswer(call -> {
+            player.level = destination;
+            player.loadQueue.clear();
+            player.loadQueue.add(hash);
+            return true;
+        });
+
+        player.sendNextChunk();
+
+        assertTrue(player.loadQueue.contains(hash));
+        verify(level, never()).requestChunk(anyInt(), anyInt(), any());
+        verify(destination, never()).requestChunk(anyInt(), anyInt(), any());
+    }
+
+    @Test
     void spawnedPlayerKeepsSendingColumnsBehindAnUnpopulatableOne() {
         when(level.isAsyncChunkLoadEnabled()).thenReturn(false);
         long readyHash = Level.chunkHash(4, 5);

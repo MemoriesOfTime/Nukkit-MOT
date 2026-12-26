@@ -24,49 +24,81 @@ public abstract class PopulatorScatteredStructure extends Populator {
 
     protected final Map<Long, Set<Long>> waitingChunks = Maps.newConcurrentMap();
 
+    /**
+     * 跨区块结构按坐标从传入的 {@link ChunkManager} 解析依赖区块，该 accessor 必须覆盖 3×3 窗口之外；
+     * 区块解析不到时跳过生成且不登记等待。
+     * <p>
+     * Cross-chunk dependencies resolve by coordinate from the supplied {@link ChunkManager}, which must reach
+     * beyond the 3x3 window; unresolvable chunks skip generation without registering waiters.
+     */
     @Override
     public void populate(final ChunkManager level, final int chunkX, final int chunkZ, final NukkitRandom random, final FullChunk chunk) {
-        if (canGenerate(chunkX, chunkZ, random, chunk)) {
-            final ScatteredStructurePiece piece = getPiece(chunkX, chunkZ);
-            final StructureBoundingBox boundingBox = piece.getBoundingBox();
+        if (!canGenerate(chunkX, chunkZ, random, chunk)) {
+            return;
+        }
 
-            if (boundingBox.getMinChunkX() != boundingBox.getMaxChunkX() || boundingBox.getMinChunkZ() != boundingBox.getMaxChunkZ()) { // cross-chunk
-                final Level world = chunk.getProvider().getLevel();
-                final Set<BaseFullChunk> chunks = Sets.newHashSet();
-                final Set<Long> indexes = Sets.newConcurrentHashSet();
+        final ScatteredStructurePiece piece = getPiece(chunkX, chunkZ);
+        final StructureBoundingBox boundingBox = piece.getBoundingBox();
 
-                for (int cX = boundingBox.getMinChunkX(); cX <= boundingBox.getMaxChunkX(); cX++) {
-                    for (int cZ = boundingBox.getMinChunkZ(); cZ <= boundingBox.getMaxChunkZ(); cZ++) {
-                        final BaseFullChunk ck = world.getChunk(cX, cZ, true);
-                        if (!ck.isGenerated()) {
-                            chunks.add(ck);
-                            indexes.add(Level.chunkHash(cX, cZ));
-                        }
+        if (boundingBox.getMinChunkX() != boundingBox.getMaxChunkX() || boundingBox.getMinChunkZ() != boundingBox.getMaxChunkZ()) { // cross-chunk
+            final Level world = chunk.getProvider().getLevel();
+            final Set<BaseFullChunk> chunks = Sets.newHashSet();
+            final Set<Long> indexes = Sets.newConcurrentHashSet();
+
+            for (int cX = boundingBox.getMinChunkX(); cX <= boundingBox.getMaxChunkX(); cX++) {
+                for (int cZ = boundingBox.getMinChunkZ(); cZ <= boundingBox.getMaxChunkZ(); cZ++) {
+                    final BaseFullChunk ck = level.getChunk(cX, cZ);
+                    if (ck == null) {
+                        return;
                     }
-                }
-
-                if (!chunks.isEmpty()) {
-                    waitingChunks.put(Level.chunkHash(chunkX, chunkZ), indexes);
-                    chunks.forEach(ck -> Server.getInstance().getScheduler().scheduleAsyncTask(InternalPlugin.INSTANCE, new CallbackableScatteredGenerationTask(world, ck, this, piece, level, chunkX, chunkZ)));
-                    return;
+                    if (!ck.isGenerated()) {
+                        chunks.add(ck);
+                        indexes.add(Level.chunkHash(cX, cZ));
+                    }
                 }
             }
 
-            generate(level, chunkX, chunkZ, piece);
+            if (!chunks.isEmpty()) {
+                try {
+                    waitingChunks.put(Level.chunkHash(chunkX, chunkZ), indexes);
+                    chunks.forEach(ck -> Server.getInstance().getScheduler().scheduleAsyncTask(InternalPlugin.INSTANCE, new CallbackableScatteredGenerationTask(world, ck, this, piece, level, chunkX, chunkZ)));
+                } catch (RuntimeException | Error failure) {
+                    abandon(chunkX, chunkZ);
+                    Server server = Server.getInstance();
+                    if (server != null) {
+                        server.getLogger().error("Failed to schedule structure generation for chunk " + chunkX + ", " + chunkZ, failure);
+                    }
+                }
+                return;
+            }
         }
+
+        generate(level, chunkX, chunkZ, piece);
     }
 
     protected void generate(final ChunkManager level, final int chunkX, final int chunkZ, final ScatteredStructurePiece piece) {
-        piece.generate(level, new NukkitRandom(0xdeadbeef ^ (long) chunkX << 8 ^ chunkZ ^ level.getSeed()));
-        waitingChunks.remove(Level.chunkHash(chunkX, chunkZ));
+        try {
+            piece.generate(level, new NukkitRandom(0xdeadbeef ^ (long) chunkX << 8 ^ chunkZ ^ level.getSeed()));
+        } finally {
+            waitingChunks.remove(Level.chunkHash(chunkX, chunkZ));
+        }
     }
 
     public void generateChunkCallback(final ChunkManager level, final int startChunkX, final int startChunkZ, final ScatteredStructurePiece piece, final int chunkX, final int chunkZ) {
         final Set<Long> indexes = waitingChunks.get(Level.chunkHash(startChunkX, startChunkZ));
-        indexes.remove(Level.chunkHash(chunkX, chunkZ));
-        if (indexes.isEmpty()) {
+        if (indexes == null) {
+            return;
+        }
+        if (!indexes.remove(Level.chunkHash(chunkX, chunkZ))) {
+            return;
+        }
+        if (indexes.isEmpty() && waitingChunks.remove(Level.chunkHash(startChunkX, startChunkZ), indexes)) {
             generate(level, startChunkX, startChunkZ, piece);
         }
+    }
+
+    private void abandon(final int chunkX, final int chunkZ) {
+        waitingChunks.remove(Level.chunkHash(chunkX, chunkZ));
     }
 
     protected boolean canGenerate(final int chunkX, final int chunkZ, final NukkitRandom random, final FullChunk chunk) {

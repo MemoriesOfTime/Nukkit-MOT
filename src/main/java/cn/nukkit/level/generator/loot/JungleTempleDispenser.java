@@ -7,7 +7,7 @@ public class JungleTempleDispenser extends RandomizableContainer {
     private static final JungleTempleDispenser INSTANCE = new JungleTempleDispenser();
 
     private JungleTempleDispenser() {
-        super(Maps.newHashMap(), 9); //InventoryType.DISPENSER.getDefaultSize()
+        super(Maps.newLinkedHashMap(), 9); //InventoryType.DISPENSER.getDefaultSize()
 
         final PoolBuilder pool1 = new PoolBuilder()
             .register(new ItemEntry(Item.ARROW, 0, 7, 2, 1));

@@ -31,6 +31,11 @@ public class ItemFireCharge extends Item {
     }
 
     @Override
+    public boolean placesBlockOnActivate() {
+        return true;
+    }
+
+    @Override
     public boolean onActivate(Level level, Player player, Block block, Block target, BlockFace face, double fx, double fy, double fz) {
         if (block.getId() == AIR && (target instanceof BlockSolid || target instanceof BlockSolidMeta || target instanceof BlockLeaves)) {
             if (target.getId() == OBSIDIAN) {

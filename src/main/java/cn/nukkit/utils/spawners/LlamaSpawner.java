@@ -24,7 +24,7 @@ public class LlamaSpawner extends AbstractEntitySpawner {
         if (Utils.rand(1, 3) != 1) {
             return;
         }
-        final int biomeId = level.getBiomeId((int) pos.x, (int) pos.z);
+        final int biomeId = level.getBiomeId(pos.up());
         if (biomeId == 35 || biomeId == 36 || biomeId == 163 || biomeId == 164) {
             if (level.isAnimalSpawningAllowedByTime()) {
                 int blockId = level.getBlockIdAt((int) pos.x, (int) pos.y, (int) pos.z);

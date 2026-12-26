@@ -6,12 +6,13 @@ import cn.nukkit.level.Level;
 import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.generic.BaseFullChunk;
-import cn.nukkit.level.generator.Generator;
+import cn.nukkit.level.generator.block.BlockTypes;
 import cn.nukkit.level.generator.loot.ShipwreckMapChest;
 import cn.nukkit.level.generator.loot.ShipwreckSupplyChest;
 import cn.nukkit.level.generator.loot.ShipwreckTreasureChest;
 import cn.nukkit.level.generator.populator.CallbackableTemplateStructurePopulator;
 import cn.nukkit.level.generator.populator.type.Populator;
+import cn.nukkit.level.generator.structure.data.JigsawTemplates;
 import cn.nukkit.level.generator.task.CallbackableChunkGenerationTask;
 import cn.nukkit.level.generator.task.LootSpawnTask;
 import cn.nukkit.level.generator.template.ReadOnlyLegacyStructureTemplate;
@@ -29,27 +30,27 @@ import java.util.Set;
 import java.util.function.Consumer;
 
 public class PopulatorShipwreck extends Populator implements CallbackableTemplateStructurePopulator {
-    public static final boolean[] FILTER = new boolean[512];
-    protected static final ReadableStructureTemplate WITH_MAST = new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/shipwreck/swwithmast.nbt"));
-    protected static final ReadableStructureTemplate UPSIDEDOWN_FULL = new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/shipwreck/swupsidedownfull.nbt"));
-    protected static final ReadableStructureTemplate UPSIDEDOWN_FRONTHALF = new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/shipwreck/swupsidedownfronthalf.nbt"));
-    protected static final ReadableStructureTemplate UPSIDEDOWN_BACKHALF = new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/shipwreck/swupsidedownbackhalf.nbt"));
-    protected static final ReadableStructureTemplate SIDEWAYS_FULL = new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/shipwreck/swsidewaysfull.nbt"));
-    protected static final ReadableStructureTemplate SIDEWAYS_FRONTHALF = new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/shipwreck/swsidewaysfronthalf.nbt"));
-    protected static final ReadableStructureTemplate SIDEWAYS_BACKHALF = new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/shipwreck/swsidewaysbackhalf.nbt"));
-    protected static final ReadableStructureTemplate RIGHTSIDEUP_FULL = new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/shipwreck/swrightsideupfull.nbt"));
-    protected static final ReadableStructureTemplate RIGHTSIDEUP_FRONTHALF = new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/shipwreck/swrightsideupfronthalf.nbt"));
-    protected static final ReadableStructureTemplate RIGHTSIDEUP_BACKHALF = new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/shipwreck/swrightsideupbackhalf.nbt"));
-    protected static final ReadableStructureTemplate WITH_MAST_DEGRADED = new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/shipwreck/swwithmastdegraded.nbt"));
-    protected static final ReadableStructureTemplate UPSIDEDOWN_FULL_DEGRADED = new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/shipwreck/swupsidedownfulldegraded.nbt"));
-    protected static final ReadableStructureTemplate UPSIDEDOWN_FRONTHALF_DEGRADED = new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/shipwreck/swupsidedownfronthalfdegraded.nbt"));
-    protected static final ReadableStructureTemplate UPSIDEDOWN_BACKHALF_DEGRADED = new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/shipwreck/swupsidedownbackhalfdegraded.nbt"));
-    protected static final ReadableStructureTemplate SIDEWAYS_FULL_DEGRADED = new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/shipwreck/swsidewaysfulldegraded.nbt"));
-    protected static final ReadableStructureTemplate SIDEWAYS_FRONTHALF_DEGRADED = new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/shipwreck/swsidewaysfronthalfdegraded.nbt"));
-    protected static final ReadableStructureTemplate SIDEWAYS_BACKHALF_DEGRADED = new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/shipwreck/swsidewaysbackhalfdegraded.nbt"));
-    protected static final ReadableStructureTemplate RIGHTSIDEUP_FULL_DEGRADED = new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/shipwreck/swrightsideupfulldegraded.nbt"));
-    protected static final ReadableStructureTemplate RIGHTSIDEUP_FRONTHALF_DEGRADED = new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/shipwreck/swrightsideupfronthalfdegraded.nbt"));
-    protected static final ReadableStructureTemplate RIGHTSIDEUP_BACKHALF_DEGRADED = new ReadOnlyLegacyStructureTemplate().load(Generator.loadNBT("structures/shipwreck/swrightsideupbackhalfdegraded.nbt"));
+    public static final boolean[] FILTER = BlockTypes.isPlantOrFluid.clone();
+    protected static final ReadableStructureTemplate WITH_MAST = new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("shipwreck/with_mast"));
+    protected static final ReadableStructureTemplate UPSIDEDOWN_FULL = new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("shipwreck/upsidedown_full"));
+    protected static final ReadableStructureTemplate UPSIDEDOWN_FRONTHALF = new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("shipwreck/upsidedown_fronthalf"));
+    protected static final ReadableStructureTemplate UPSIDEDOWN_BACKHALF = new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("shipwreck/upsidedown_backhalf"));
+    protected static final ReadableStructureTemplate SIDEWAYS_FULL = new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("shipwreck/sideways_full"));
+    protected static final ReadableStructureTemplate SIDEWAYS_FRONTHALF = new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("shipwreck/sideways_fronthalf"));
+    protected static final ReadableStructureTemplate SIDEWAYS_BACKHALF = new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("shipwreck/sideways_backhalf"));
+    protected static final ReadableStructureTemplate RIGHTSIDEUP_FULL = new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("shipwreck/rightsideup_full"));
+    protected static final ReadableStructureTemplate RIGHTSIDEUP_FRONTHALF = new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("shipwreck/rightsideup_fronthalf"));
+    protected static final ReadableStructureTemplate RIGHTSIDEUP_BACKHALF = new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("shipwreck/rightsideup_backhalf"));
+    protected static final ReadableStructureTemplate WITH_MAST_DEGRADED = new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("shipwreck/with_mast_degraded"));
+    protected static final ReadableStructureTemplate UPSIDEDOWN_FULL_DEGRADED = new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("shipwreck/upsidedown_full_degraded"));
+    protected static final ReadableStructureTemplate UPSIDEDOWN_FRONTHALF_DEGRADED = new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("shipwreck/upsidedown_fronthalf_degraded"));
+    protected static final ReadableStructureTemplate UPSIDEDOWN_BACKHALF_DEGRADED = new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("shipwreck/upsidedown_backhalf_degraded"));
+    protected static final ReadableStructureTemplate SIDEWAYS_FULL_DEGRADED = new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("shipwreck/sideways_full_degraded"));
+    protected static final ReadableStructureTemplate SIDEWAYS_FRONTHALF_DEGRADED = new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("shipwreck/sideways_fronthalf_degraded"));
+    protected static final ReadableStructureTemplate SIDEWAYS_BACKHALF_DEGRADED = new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("shipwreck/sideways_backhalf_degraded"));
+    protected static final ReadableStructureTemplate RIGHTSIDEUP_FULL_DEGRADED = new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("shipwreck/rightsideup_full_degraded"));
+    protected static final ReadableStructureTemplate RIGHTSIDEUP_FRONTHALF_DEGRADED = new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("shipwreck/rightsideup_fronthalf_degraded"));
+    protected static final ReadableStructureTemplate RIGHTSIDEUP_BACKHALF_DEGRADED = new ReadOnlyLegacyStructureTemplate().load(JigsawTemplates.require("shipwreck/rightsideup_backhalf_degraded"));
     protected static final ReadableStructureTemplate[] STRUCTURE_LOCATION_BEACHED = new ReadableStructureTemplate[]{
         WITH_MAST,
         SIDEWAYS_FULL,
@@ -89,34 +90,7 @@ public class PopulatorShipwreck extends Populator implements CallbackableTemplat
     protected static final int SEPARATION = 4;
 
     static {
-        FILTER[AIR] = true;
-        FILTER[LOG] = true;
-        FILTER[WATER] = true;
-        FILTER[STILL_WATER] = true;
-        FILTER[LAVA] = true;
-        FILTER[STILL_LAVA] = true;
-        FILTER[LEAVES] = true;
-        FILTER[TALL_GRASS] = true;
-        FILTER[DEAD_BUSH] = true;
-        FILTER[DANDELION] = true;
-        FILTER[RED_FLOWER] = true;
-        FILTER[BROWN_MUSHROOM] = true;
-        FILTER[RED_MUSHROOM] = true;
-        FILTER[SNOW_LAYER] = true;
-        FILTER[ICE] = true;
-        FILTER[CACTUS] = true;
-        FILTER[SUGARCANE_BLOCK] = true;
-        FILTER[PUMPKIN] = true;
-        FILTER[BROWN_MUSHROOM_BLOCK] = true;
-        FILTER[RED_MUSHROOM_BLOCK] = true;
-        FILTER[MELON_BLOCK] = true;
-        FILTER[VINE] = true;
-        FILTER[WATER_LILY] = true;
-        FILTER[COCOA] = true;
-        FILTER[LEAVES2] = true;
-        FILTER[LOG2] = true;
-        FILTER[PACKED_ICE] = true;
-        FILTER[DOUBLE_PLANT] = true;
+        FILTER[BLUE_ICE] = false;
     }
 
     protected final Map<Long, Set<Long>> waitingChunks = Maps.newConcurrentMap();
@@ -151,40 +125,37 @@ public class PopulatorShipwreck extends Populator implements CallbackableTemplat
         };
     }
 
+    private static int averageGroundY(FullChunk chunk, BlockVector3 size) {
+        int sumY = 0;
+        int width = Math.min(16, size.x), length = Math.min(16, size.z);
+        for (int x = 0; x < width; x++) {
+            for (int z = 0; z < length; z++) {
+                int y = chunk.getHighestBlockAt(x, z);
+                while (y > 0 && FILTER[chunk.getBlockId(x, y, z)]) y--;
+                sumY += y;
+            }
+        }
+        return sumY / (width * length);
+    }
+
     @Override
     public void populate(final ChunkManager level, final int chunkX, final int chunkZ, final NukkitRandom random, final FullChunk chunk) {
         final int biome = chunk.getBiomeId(5, 5);
-        if ((biome == EnumBiome.BEACH.id || biome >= 44 && biome <= 50)
+        final boolean beached = biome == EnumBiome.BEACH.id || biome == EnumBiome.COLD_BEACH.id;
+        if ((beached || EnumBiome.isOcean(biome))
             && chunkX == (chunkX < 0 ? chunkX - SPACING + 1 : chunkX) / SPACING * SPACING + random.nextBoundedInt(SPACING - SEPARATION)
             && chunkZ == (chunkZ < 0 ? chunkZ - SPACING + 1 : chunkZ) / SPACING * SPACING + random.nextBoundedInt(SPACING - SEPARATION)
         ) {
             final ReadableStructureTemplate template;
 
-            if (biome == EnumBiome.BEACH.id) {
+            if (beached) {
                 template = STRUCTURE_LOCATION_BEACHED[random.nextBoundedInt(STRUCTURE_LOCATION_BEACHED.length)];
             } else {
                 template = STRUCTURE_LOCATION_OCEAN[random.nextBoundedInt(STRUCTURE_LOCATION_OCEAN.length)];
             }
 
             final BlockVector3 size = template.getSize();
-            int sumY = 0;
-            int blockCount = 0;
-
-            for (int x = 0; x < size.x && x < 16; x++) {
-                for (int z = 0; z < size.z && z < 16; z++) {
-                    int y = chunk.getHighestBlockAt(x, z);
-
-                    int id = chunk.getBlockId(x, y, z);
-                    while (FILTER[id] && y > 0) {
-                        id = chunk.getBlockId(x, --y, z);
-                    }
-
-                    sumY += y;
-                    blockCount++;
-                }
-            }
-
-            final int y = sumY / blockCount;
+            final int y = averageGroundY(chunk, size);
 
             final int seed = random.nextInt();
             boolean isLarge = false;

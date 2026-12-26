@@ -46,13 +46,13 @@ public class BlockKelp extends BlockFlowable {
     @Override
     public boolean place(@NotNull Item item, @NotNull Block block, @NotNull Block target, @NotNull BlockFace face, double fx, double fy, double fz, Player player) {
         Block down = this.down();
-        Block layer1Block = block.getLevelBlockAtLayer(1);
+        Block layer1Block = block.getLevelBlock(BlockLayer.WATERLOGGED);
         int waterDamage;
         if ((down.getId() == BLOCK_KELP || down.isSolid()) && down.getId() != MAGMA && down.getId() != ICE && down.getId() != SOUL_SAND &&
                 (layer1Block instanceof BlockWater && ((waterDamage = (block.getDamage())) == 0 || waterDamage == 8))
         ) {
             if (waterDamage == 8) {
-                this.getLevel().setBlock(this, 1, new BlockWater(), true, false);
+                this.getLevel().setBlock(this, BlockLayer.WATERLOGGED, new BlockWater(), true, false);
             }
             
             if (down.getId() == BLOCK_KELP && down.getDamage() != 24) {
@@ -72,7 +72,7 @@ public class BlockKelp extends BlockFlowable {
     @Override
     public int onUpdate(int type) {
         if (type == Level.BLOCK_UPDATE_NORMAL) {
-            Block blockLayer1 = this.getLevelBlockAtLayer(1);
+            Block blockLayer1 = this.getLevelBlock(BlockLayer.WATERLOGGED);
             int waterDamage = 0;
             if (!(blockLayer1 instanceof BlockIceFrosted) &&
                     (!(blockLayer1 instanceof BlockWater) || ((waterDamage = blockLayer1.getDamage()) != 0 && waterDamage != 8))) {
@@ -87,7 +87,7 @@ public class BlockKelp extends BlockFlowable {
             }
         
             if (waterDamage == 8) {
-                this.getLevel().setBlock(this, 1, new BlockWater(), true, false);
+                this.getLevel().setBlock(this, BlockLayer.WATERLOGGED, new BlockWater(), true, false);
             }
             return type;
         } else if (type == Level.BLOCK_UPDATE_RANDOM) {
@@ -110,9 +110,9 @@ public class BlockKelp extends BlockFlowable {
 
                 if (!ev.isCancelled()) {
                     this.setDamage(25);
-                    this.getLevel().setBlock(this, 0, this, true, true);
-                    this.getLevel().setBlock(up, 1, new BlockWater(), true, false);
-                    this.getLevel().setBlock(up, 0, ev.getNewState(), true, true);
+                    this.getLevel().setBlock(this, BlockLayer.NORMAL, this, true, true);
+                    this.getLevel().setBlock(up, BlockLayer.WATERLOGGED, new BlockWater(), true, false);
+                    this.getLevel().setBlock(up, BlockLayer.NORMAL, ev.getNewState(), true, true);
                     return true;
                 }
             }

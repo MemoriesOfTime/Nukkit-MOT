@@ -13,8 +13,18 @@ ARG JAVA_VERSION=21
 # 保证 jar 除 git.properties 外逐字节一致。
 # All runtime variants share this single build stage: same JDK + same sources
 # keeps the jar byte-identical across variants (modulo git.properties).
-FROM maven:3.9-eclipse-temurin-21 AS build
+FROM --platform=$BUILDPLATFORM maven:3.9-eclipse-temurin-21 AS build
 WORKDIR /build
+
+# initialize 绑定的 dependency:properties 会解析全部项目依赖。保留在普通镜像层中，
+# 让 Actions 的 mode=max 缓存跨构建复用 Maven 仓库。
+# initialize runs dependency:properties to resolve all project dependencies.
+# Keep the Maven repository in a regular layer for Actions to export with mode=max.
+COPY pom.xml .
+RUN mvn -B initialize -DskipTests
+
+COPY src ./src
+RUN mvn -B -nsu clean package -DskipTests
 
 # 可选注入 git 元数据：本地 docker build 没传时用 unknown 占位，
 # CI 通过 build-args 传入真实分支与提交，让容器内 JAR 能识别自身版本/分支
@@ -22,14 +32,6 @@ WORKDIR /build
 # CI passes real branch/commit via build-args so the in-container JAR can self-identify.
 ARG GIT_BRANCH=unknown
 ARG GIT_COMMIT=unknown
-
-# 注意：不能用 dependency:go-offline 做依赖缓存层，
-# netty native 分类器依赖 os.detected.* 属性，go-offline 会解析失败（普通 package 不受影响）
-# Note: no dependency:go-offline cache layer — it fails to resolve netty native
-# classifiers (${os.detected.*}); a plain package build is unaffected.
-COPY pom.xml .
-COPY src ./src
-RUN mvn -B clean package -DskipTests
 
 # Docker build context 不含 .git（见 .dockerignore），git-commit-id-plugin 无法生成 git.properties。
 # 这里手工写一份 stub 并注入到 shaded JAR 中，格式与插件生成的 properties 文件一致，

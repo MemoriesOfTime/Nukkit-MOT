@@ -77,7 +77,7 @@ public class BlockWater extends BlockLiquid {
     public int onUpdate(int type) {
         if (type == Level.BLOCK_UPDATE_RANDOM && this.getDamage() == 0) {
             if (freezing < 1) {
-                freezing = Biome.getBiome(level.getBiomeId((int) this.x, (int) this.z)).isFreezing() ? (byte) 2 : (byte) 1;
+                freezing = Biome.getBiome(level.getBiomeId(this)).isFreezing() ? (byte) 2 : (byte) 1;
             }
             if (freezing == 2) {
                 if (level.getBlockLightAt((int) this.x, (int) this.y, (int) this.z) < 10
@@ -102,7 +102,7 @@ public class BlockWater extends BlockLiquid {
     private boolean hasAdjacentNonWaterBlock() {
         for (BlockFace face : BlockFace.Plane.HORIZONTAL) {
             Block side = this.getSide(face);
-            if (!side.isWater() && !side.getLevelBlockAtLayer(1).isWater()) {
+            if (!side.isWater() && !side.getLevelBlock(BlockLayer.WATERLOGGED).isWater()) {
                 return true;
             }
         }

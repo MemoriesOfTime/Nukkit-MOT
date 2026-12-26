@@ -91,15 +91,15 @@ public class BlockCampfire extends BlockTransparentMeta implements Faceable, Blo
         }
 
         setDamage(player != null ? player.getDirection().getOpposite().getHorizontalIndex() : 0);
-        final Block layer1 = block.getLevelBlockAtLayer(1);
+        final Block layer1 = block.getLevelBlock(BlockLayer.WATERLOGGED);
         final boolean defaultLayerCheck = block instanceof BlockWater && block.getDamage() == 0 || block.getDamage() >= 8 || block instanceof BlockIceFrosted;
         final boolean layer1Check = layer1 instanceof BlockWater && layer1.getDamage() == 0 || layer1.getDamage() >= 8 || layer1 instanceof BlockIceFrosted;
         if (defaultLayerCheck || layer1Check) {
             setExtinguished(true);
             level.addSound(this, Sound.RANDOM_FIZZ, 0.5f, 2.2f);
-            level.setBlock(this, 1, defaultLayerCheck ? block : layer1, false, false);
+            level.setBlock(this, BlockLayer.WATERLOGGED, defaultLayerCheck ? block : layer1, false, false);
         } else {
-            level.setBlock(this, 1, Block.get(Block.AIR), false, false);
+            level.setBlock(this, BlockLayer.WATERLOGGED, Block.get(Block.AIR), false, false);
         }
 
         level.setBlock(block, this, true, false);
@@ -146,7 +146,7 @@ public class BlockCampfire extends BlockTransparentMeta implements Faceable, Blo
     public int onUpdate(final int type) {
         if (type == Level.BLOCK_UPDATE_NORMAL) {
             if (!isExtinguished()) {
-                final Block layer1 = getLevelBlockAtLayer(1);
+                final Block layer1 = getLevelBlock(BlockLayer.WATERLOGGED);
                 if (layer1 instanceof BlockWater || layer1 instanceof BlockIceFrosted) {
                     setExtinguished(true);
                     level.setBlock(this, this, true, true);

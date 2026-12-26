@@ -3,15 +3,10 @@ package cn.nukkit.inventory.request;
 import cn.nukkit.Player;
 import cn.nukkit.event.inventory.GrindItemEvent;
 import cn.nukkit.inventory.GrindstoneInventory;
-import cn.nukkit.inventory.PlayerUIComponent;
 import cn.nukkit.item.Item;
 import cn.nukkit.level.Position;
-import cn.nukkit.network.protocol.types.inventory.ContainerSlotType;
-import cn.nukkit.network.protocol.types.inventory.FullContainerName;
 import cn.nukkit.network.protocol.types.inventory.itemstack.request.action.CraftGrindstoneAction;
 import cn.nukkit.network.protocol.types.inventory.itemstack.request.action.ItemStackRequestActionType;
-import cn.nukkit.network.protocol.types.inventory.itemstack.response.ItemStackResponseContainer;
-import cn.nukkit.network.protocol.types.inventory.itemstack.response.ItemStackResponseSlot;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -33,7 +28,8 @@ public class CraftGrindstoneActionProcessor implements ItemStackRequestActionPro
 
     @Override
     public ActionResponse handle(CraftGrindstoneAction action, Player player, ItemStackRequestContext context) {
-        if (!(player.getTopWindow().orElse(null) instanceof GrindstoneInventory grindstone)) {
+        if (!(player.getTopWindow().orElse(null) instanceof GrindstoneInventory grindstone)
+                || !CraftRecipeActionProcessor.reserveRecipe(context, action)) {
             return context.error();
         }
 
@@ -78,21 +74,7 @@ public class CraftGrindstoneActionProcessor implements ItemStackRequestActionPro
             });
         }
 
-        Item resultClone = result.clone().autoAssignStackNetworkId();
-        player.getUIInventory().setItem(PlayerUIComponent.CREATED_ITEM_OUTPUT_UI_SLOT, resultClone, false);
         context.put(GRINDSTONE_EXP_KEY, experienceDropped);
-
-        ItemStackResponseSlot responseSlot = new ItemStackResponseSlot(
-                PlayerUIComponent.CREATED_ITEM_OUTPUT_UI_SLOT,
-                PlayerUIComponent.CREATED_ITEM_OUTPUT_UI_SLOT,
-                resultClone.getCount(), resultClone.getStackNetId(),
-                resultClone.hasCustomName() ? resultClone.getCustomName() : "",
-                ItemStackRequestActionProcessor.durabilityCorrection(resultClone), ""
-        );
-        return context.success(List.of(new ItemStackResponseContainer(
-                ContainerSlotType.CREATED_OUTPUT,
-                List.of(responseSlot),
-                new FullContainerName(ContainerSlotType.CREATED_OUTPUT, null)
-        )));
+        return CraftRecipeActionProcessor.stageOutput(player, result, context);
     }
 }

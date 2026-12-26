@@ -8,7 +8,7 @@ public class ShipwreckTreasureChest extends RandomizableContainer {
     private static final ShipwreckTreasureChest INSTANCE = new ShipwreckTreasureChest();
 
     private ShipwreckTreasureChest() {
-        super(Maps.newHashMap(), InventoryType.CHEST.getDefaultSize());
+        super(Maps.newLinkedHashMap(), InventoryType.CHEST.getDefaultSize());
 
         final PoolBuilder pool1 = new PoolBuilder()
             .register(new ItemEntry(Item.IRON_INGOT, 0, 5, 90))

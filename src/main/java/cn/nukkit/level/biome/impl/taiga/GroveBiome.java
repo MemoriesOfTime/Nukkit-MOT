@@ -25,6 +25,11 @@ public class GroveBiome extends TaigaHillsBiome {
     }
 
     @Override
+    public int getSurfaceId(int x, int y, int z) {
+        return SNOW_BLOCK << Block.DATA_BITS;
+    }
+
+    @Override
     public int getCoverId(int x, int z) {
         return SNOW_LAYER << Block.DATA_BITS;
     }

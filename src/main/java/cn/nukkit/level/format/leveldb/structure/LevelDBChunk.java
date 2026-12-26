@@ -5,7 +5,6 @@ import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.level.DimensionData;
 import cn.nukkit.level.Level;
-import cn.nukkit.level.biome.Biome;
 import cn.nukkit.level.format.ChunkSection;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseChunk;
@@ -16,9 +15,7 @@ import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.ByteTag;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.ListTag;
-import cn.nukkit.utils.BinaryStream;
-import cn.nukkit.utils.BlockUpdateEntry;
-import cn.nukkit.utils.Zlib;
+import cn.nukkit.utils.*;
 import org.jetbrains.annotations.NotNull;
 
 import javax.annotation.Nullable;
@@ -40,6 +37,7 @@ public class LevelDBChunk extends BaseChunk {
     protected boolean heightmapOrBiomesDirty;
     private LevelProvider storageSaveProvider;
     private int storageSaveX, storageSaveZ;
+    private boolean preserveTerrainBlending;
 
     private final Lock writeLock = new ReentrantLock();
 
@@ -60,11 +58,10 @@ public class LevelDBChunk extends BaseChunk {
         this.storageSaveX = chunkX;
         this.storageSaveZ = chunkZ;
 
-        Level levelTemp = provider == null ? null : provider.getLevel();
-        this.dimensionData = levelTemp == null ? DimensionData.LEGACY_DIMENSION : levelTemp.getDimensionData();
+        this.dimensionData = super.getChunkDimensionData();
         int minSectionY = this.dimensionData.getMinSectionY();
         int maxSectionY = this.dimensionData.getMaxSectionY();
-        this.sections = new ChunkSection[this.dimensionData.getHeight() >> 4];
+        this.sections = new ChunkSection[maxSectionY - minSectionY + 1];
         for (int i = minSectionY; i <= maxSectionY; i++) {
             int sectionsY = i + this.dimensionData.getSectionOffset();
             if (sectionsY >= sections.length || sections[sectionsY] == null) {
@@ -94,7 +91,7 @@ public class LevelDBChunk extends BaseChunk {
         } else {
             this.biomes = new byte[SUB_CHUNK_2D_SIZE];
         }
-        this.biomes3d = biomes3d;
+        this.biomes3d = completeBiomeSections(biomes3d);
 
         this.NBTentities = entities;
         this.NBTtiles = blockEntities;
@@ -151,6 +148,11 @@ public class LevelDBChunk extends BaseChunk {
         public byte[] getRawNbt() {
             return this.rawNbt;
         }
+    }
+
+    @Override
+    public DimensionData getChunkDimensionData() {
+        return this.dimensionData;
     }
 
     @Override
@@ -230,6 +232,48 @@ public class LevelDBChunk extends BaseChunk {
     }
 
     @Override
+    public CompoundTag saveStructureState() {
+        // Bedrock 的子区块记录不含方块光，重载 FINISHED 区块也不会再次补光。
+        // Bedrock subchunks omit block light, and FINISHED chunks skip the initial light pass on load.
+        CompoundTag state = super.saveStructureState();
+        if (!isLightPopulated()) return state;
+        CompoundTag lights = new CompoundTag();
+        for (ChunkSection section : sections) {
+            if (!(section instanceof LevelDBChunkSection)) continue;
+            byte[] data = section.getLightArray();
+            if (data != EmptyChunkSection.EMPTY_LIGHT_ARR && !Utils.isByteArrayEmpty(data)) {
+                lights.putByteArray(Integer.toString(section.getY()), data.clone());
+            }
+        }
+        if (!lights.isEmpty()) state.putCompound("BlockLight", lights);
+        return state;
+    }
+
+    @Override
+    public void loadStructureState(CompoundTag state) {
+        super.loadStructureState(state);
+        CompoundTag lights = state.getCompound("BlockLight");
+        if (lights.isEmpty()) return;
+        for (int i = 0; i < sections.length; i++) {
+            int y = i - getSectionOffset();
+            String key = Integer.toString(y);
+            if (!lights.contains(key)) continue;
+            byte[] data = lights.getByteArray(key);
+            if (data.length != EmptyChunkSection.EMPTY_LIGHT_ARR.length) {
+                throw new ChunkException("Invalid block light length for section " + y);
+            }
+            if (sections[i] instanceof EmptyChunkSection) {
+                LevelDBChunkSection air = new LevelDBChunkSection(this, y);
+                air.hasSkyLight = dimensionData.getDimensionId() == Level.DIMENSION_OVERWORLD;
+                sections[i] = air;
+            }
+            LevelDBChunkSection section = (LevelDBChunkSection) sections[i];
+            section.blockLight = data;
+            section.hasBlockLight = true;
+        }
+    }
+
+    @Override
     public boolean isLightPopulated() {
         return this.state == ChunkState.FINISHED;
     }
@@ -255,7 +299,17 @@ public class LevelDBChunk extends BaseChunk {
             this.convertBiomesTo3d(biomeIdArray);
         }
         this.setHeightmapOrBiomesDirty();
-        this.setChanged();
+    }
+
+    @Override
+    public void initializeBiomeColumns(byte[] columns) {
+        if (getClass() != LevelDBChunk.class) {
+            super.initializeBiomeColumns(columns);
+            return;
+        }
+        super.setBiomeIdArray(columns);
+        this.convertBiomesTo3d(columns);
+        this.setHeightmapOrBiomesDirty();
     }
 
     @Override
@@ -269,27 +323,14 @@ public class LevelDBChunk extends BaseChunk {
             throw new IllegalStateException("Chunk does not have 3D biomes");
         }
 
-        int index = y + this.getSectionOffset();
-        if (index >= this.biomes3d.length) {
-            index = 0;
-        }
-        if (this.biomes3d[index] == null) {
-            for (int i = index; i >= 0; i--) {
-                if (this.biomes3d[i] != null) {
-                    this.biomes3d[index] = this.biomes3d[i].copy();
-                    break;
-                }
-            }
-            if (this.biomes3d[index] == null) {
-                this.biomes3d[index] = PalettedBlockStorage.createWithDefaultState(BitArrayVersion.V0, 0);
-            }
-        }
+        int index = Math.max(0, Math.min(y + this.getSectionOffset(), this.biomes3d.length - 1));
         return this.biomes3d[index];
     }
 
     @Override
     public int getBiomeId(int x, int y, int z) {
         if (this.has3dBiomes()) {
+            y = Math.max(this.dimensionData.getMinHeight(), Math.min(y, this.dimensionData.getMaxHeight()));
             return this.getBiomeStorage(y >> 4).getBlock(x, y & 0xf, z);
         }
         return super.getBiomeId(x, z);
@@ -297,11 +338,19 @@ public class LevelDBChunk extends BaseChunk {
 
     @Override
     public int getBiomeId(int x, int z) {
-        return this.getBiomeId(x, 0, z);
+        if (!this.has3dBiomes()) return super.getBiomeId(x, z);
+        int height = this.heightMap[(z << 4) | x] & 0xffff;
+        // 未生成高度图时，最高层仍是地表群系，Y=0 则可能位于洞穴。
+        // Before the heightmap exists, the top layer retains the surface biome even above caves.
+        int y = height == 0 ? this.dimensionData.getMaxHeight() : this.dimensionData.getMinHeight() + height - 1;
+        return this.getBiomeId(x, y, z);
     }
 
     @Override
     public void setBiomeId(int x, int y, int z, int biomeId) {
+        if (y < this.dimensionData.getMinHeight() || y > this.dimensionData.getMaxHeight()) {
+            return;
+        }
         if (!this.has3dBiomes()) {
             this.convertBiomesTo3d(this.biomes);
         }
@@ -312,10 +361,22 @@ public class LevelDBChunk extends BaseChunk {
 
     @Override
     public void setBiomeId(int x, int z, int biomeId)  {
-        for (int sectionIndex = 0; sectionIndex < this.sections.length; sectionIndex++) {
-            int sectionStartY = (sectionIndex - this.getSectionOffset()) << 4;
+        // 旧插件可能只覆写单格写入。/ Legacy plugins may override only the single-cell setter.
+        if (getClass() != LevelDBChunk.class) {
+            for (int y = dimensionData.getMinHeight(); y <= dimensionData.getMaxHeight(); y++) {
+                this.setBiomeId(x, y, z, biomeId);
+            }
+            return;
+        }
+        if (!this.has3dBiomes()) {
+            this.convertBiomesTo3d(this.biomes);
+        }
+        super.setBiomeId(x, z, biomeId);
+        this.setHeightmapOrBiomesDirty();
+        for (int i = 0; i < this.biomes3d.length; i++) {
+            PalettedBlockStorage storage = this.getBiomeStorage(i - this.getSectionOffset());
             for (int y = 0; y < 16; y++) {
-                this.setBiomeId(x, sectionStartY + y, z, biomeId);
+                storage.setBlock(x, y, z, biomeId);
             }
         }
     }
@@ -341,44 +402,47 @@ public class LevelDBChunk extends BaseChunk {
     }
 
     protected void convertBiomesTo3d(byte[] biomes) {
-        PalettedBlockStorage palettedBlockStorage = PalettedBlockStorage.createWithDefaultState(BitArrayVersion.V0, Biome.getBiomeIdOrCorrect(biomes[0] & 0xFF));
-        for (int x = 0; x < 16; x++) {
-            for (int z = 0; z < 16; z++) {
-                int biome = biomes[x << 4 | z] & 0xFF;
-                for (int y = 0; y < 16; y++) {
-                    palettedBlockStorage.setBlock(x, y, z, biome);
-                }
+        this.biomes3d = completeBiomeSections(new PalettedBlockStorage[]{PalettedBlockStorage.fromBiomeColumns(biomes)});
+    }
+
+    // 插件可以省略或复用调色板。首次写入前就要隔离各段，避免读取顺序影响结果。
+    // Resolve omitted or reused plugin palettes before the first edit so reads cannot depend on edit order.
+    private PalettedBlockStorage[] completeBiomeSections(PalettedBlockStorage[] source) {
+        if (source == null || source.length == 0) return source;
+        PalettedBlockStorage[] result = Arrays.copyOf(source, this.sections.length);
+        for (int i = 0; i < result.length; i++) {
+            if (result[i] == null) {
+                result[i] = i == 0 ? PalettedBlockStorage.createWithDefaultState(BitArrayVersion.V0, 0)
+                        : result[i - 1].copy();
+                continue;
+            }
+            for (int previous = 0; previous < i; previous++) {
+                if (result[i] != result[previous]) continue;
+                result[i] = result[i].copy();
+                break;
             }
         }
-
-        int sectionCount = this.provider == null ? this.sections.length : this.provider.getLevel().getDimensionData().getHeight() >> 4;
-        PalettedBlockStorage[] storages = new PalettedBlockStorage[sectionCount];
-        for (int i = 0; i < sectionCount; i++) {
-            storages[i] = palettedBlockStorage.copy();
-        }
-
-        this.biomes3d = storages;
+        return result;
     }
 
     public void setBiomes3d(PalettedBlockStorage[] biomes3d) {
-        this.biomes3d = biomes3d;
+        if ((biomes3d == null || biomes3d.length == 0) && has3dBiomes()) {
+            this.biomes = getBiomeIdArray();
+        }
+        this.biomes3d = completeBiomeSections(biomes3d);
         this.setHeightmapOrBiomesDirty();
         this.setChanged();
     }
 
     public void setBiomes3d(int y, PalettedBlockStorage biomes3d) {
+        int index = y + this.getSectionOffset();
+        if (index < 0 || index >= this.sections.length) return;
         if (!this.has3dBiomes()) {
             this.convertBiomesTo3d(this.biomes);
         }
 
-        int index = y + this.getSectionOffset();
-        if (index >= this.biomes3d.length) {
-            index = 0;
-        }
-
         this.biomes3d[index] = biomes3d;
-        this.setHeightmapOrBiomesDirty();
-        this.setChanged();
+        setBiomes3d(this.biomes3d);
     }
 
     @Override
@@ -506,10 +570,19 @@ public class LevelDBChunk extends BaseChunk {
         if (this.storageSaveProvider != this.provider || this.storageSaveX != this.getX() || this.storageSaveZ != this.getZ()) {
             this.setAllSubChunksDirty();
             this.setHeightmapOrBiomesDirty();
+            this.preserveTerrainBlending = false;
             this.storageSaveProvider = this.provider;
             this.storageSaveX = this.getX();
             this.storageSaveZ = this.getZ();
         }
+    }
+
+    public void preserveTerrainBlending() {
+        this.preserveTerrainBlending = true;
+    }
+
+    public boolean shouldPreserveTerrainBlending() {
+        return this.preserveTerrainBlending;
     }
 
     public boolean isSubChunksDirty() {
@@ -683,9 +756,9 @@ public class LevelDBChunk extends BaseChunk {
         if (this.has3dBiomes()) {
             PalettedBlockStorage[] biomes = new PalettedBlockStorage[this.biomes3d.length];
             for (int i = 0; i < this.biomes3d.length; i++) {
-                biomes[i] = this.biomes3d[i].copy();
+                biomes[i] = this.biomes3d[i] == null ? null : this.biomes3d[i].copy();
             }
-            chunk.setBiomes3d(biomes);
+            chunk.biomes3d = biomes;
         }
 
         return chunk;
@@ -694,9 +767,6 @@ public class LevelDBChunk extends BaseChunk {
     @Override
     public LevelDBChunk cloneForChunkSending() {
         LevelDBChunk chunk = (LevelDBChunk) super.cloneForChunkSending();
-        if (this.biomes != null) {
-            chunk.biomes = this.biomes.clone();
-        }
 
         for (int i = 0; i < chunk.sections.length; i++) {
             ChunkSection section = chunk.sections[i];
@@ -716,7 +786,7 @@ public class LevelDBChunk extends BaseChunk {
                     biomes[i] = storage.copy();
                 }
             }
-            chunk.setBiomes3d(biomes);
+            chunk.biomes3d = biomes;
         }
 
         return chunk;

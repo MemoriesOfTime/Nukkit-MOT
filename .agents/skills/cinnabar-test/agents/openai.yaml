@@ -1,0 +1,4 @@
+interface:
+  display_name: "Cinnabar Integration Tests"
+  short_description: "Test Nukkit-MOT login, chunks and interactions with Cinnabar"
+  default_prompt: "Use $cinnabar-test to verify login, spawn and chat echo on the current Nukkit-MOT build and report the evidence."

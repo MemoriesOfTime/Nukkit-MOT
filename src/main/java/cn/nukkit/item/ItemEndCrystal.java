@@ -39,7 +39,7 @@ public class ItemEndCrystal extends Item {
     @Override
     public boolean onActivate(Level level, Player player, Block block, Block target, BlockFace face, double fx, double fy, double fz) {
         if (!(target instanceof BlockBedrock) && !(target instanceof BlockObsidian)) return false;
-        FullChunk chunk = level.getChunk((int) block.getX() >> 4, (int) block.getZ() >> 4);
+        FullChunk chunk = level.getChunk(target.getFloorX() >> 4, target.getFloorZ() >> 4);
         if (chunk == null) {
             return false;
         }
@@ -49,7 +49,7 @@ public class ItemEndCrystal extends Item {
             return false;
         }
 
-        Entity[] entities = level.getCollidingEntities(new SimpleAxisAlignedBB(target.x, target.y, target.z, target.x + 1, target.y + 2, target.z + 1));
+        Entity[] entities = level.getCollidingEntities(new SimpleAxisAlignedBB(target.x, up.y, target.z, target.x + 1, up.y + 2, target.z + 1));
         if (entities.length != 0) {
             return false;
         }
@@ -79,6 +79,9 @@ public class ItemEndCrystal extends Item {
             }
 
             entity.spawnToAll();
+            if (level.getEnderDragonFight() != null) {
+                level.getEnderDragonFight().tryRespawn();
+            }
             return true;
         }
         return false;

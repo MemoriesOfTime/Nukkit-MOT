@@ -66,6 +66,9 @@ public abstract class BlockEntity extends Position {
     public static final String POTENT_SULFUR = "PotentSulfur";
     public static final String CHISELED_BOOKSHELF = "ChiseledBookshelf";
     public static final String CRAFTER = "Crafter";
+    public static final String JIGSAW = "JigsawBlock";
+    public static final String TRIAL_SPAWNER = "TrialSpawner";
+    public static final String VAULT = "Vault";
     public static final String SHELF = "Shelf";
     public static final String STRUCTURE_BLOCK = "StructureBlock";
     public static final String CREAKING_HEART = "CreakingHeart";
@@ -73,6 +76,7 @@ public abstract class BlockEntity extends Position {
     public static final String SCULK_SENSOR = "SculkSensor";
     public static final String CALIBRATED_SCULK_SENSOR = "CalibratedSculkSensor";
     public static final String SCULK_SHRIEKER = "SculkShrieker";
+    public static final String LODESTONE = "Lodestone";
 
     // Not a vanilla block entity
     public static final String PERSISTENT_CONTAINER = "PersistentContainer";

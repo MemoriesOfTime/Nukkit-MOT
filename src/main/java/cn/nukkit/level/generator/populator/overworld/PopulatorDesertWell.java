@@ -17,10 +17,6 @@ public class PopulatorDesertWell extends Populator {
             final int z = (chunkZ << 4) + random.nextBoundedInt(16);
             final int y = getHighestWorkableBlock(level, x, z, chunk);
 
-            if (y > 128) {
-                return;
-            }
-
             if (level.getBlockIdAt(x, y, z) != BlockID.SAND) {
                 return;
             }

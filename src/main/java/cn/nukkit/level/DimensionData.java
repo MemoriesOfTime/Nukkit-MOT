@@ -28,6 +28,15 @@ public class DimensionData {
         return this.minHeight >> 4;
     }
 
+    /**
+     * Anvil 存档从 0 开始，网络列仍包含主世界的负高度空层。
+     * <p>
+     * Anvil storage starts at zero, but network columns include the Overworld's negative air sections.
+     */
+    public static int networkMinSectionY(DimensionData dimension) {
+        return (dimension == LEGACY_DIMENSION ? DimensionEnum.OVERWORLD.getDimensionData() : dimension).getMinSectionY();
+    }
+
     public int getMaxSectionY() {
         return this.maxHeight >> 4;
     }

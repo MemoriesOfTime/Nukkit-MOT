@@ -31,10 +31,13 @@ public class ObjectEndGateway extends BasicGenerator {
 
                     if (flagX && flagY && flagZ) {
                         level.setBlockAt(x, y, z, Block.END_GATEWAY);
+                        BlockEntity entity = BlockEntity.createBlockEntity(BlockEntity.END_GATEWAY, level.getChunk(x >> 4, z >> 4),
+                                BlockEntity.getDefaultCompound(new Position(x, y, z), BlockEntity.END_GATEWAY));
+                        if (!(entity instanceof BlockEntityEndGateway gateway)) {
+                            return false;
+                        }
                         if (exitPortal != null) {
-                            BlockEntity endGateway = BlockEntity.createBlockEntity("EndGateway", level.getChunk(x >> 4, z >> 4), BlockEntity.getDefaultCompound(new Position(x, y, z), "EndGateway"));
-                            ((BlockEntityEndGateway) endGateway).setExitPortal(exitPortal);
-                            level.getChunk(x >> 4, z >> 4).addBlockEntity(endGateway);
+                            gateway.setExitPortal(exitPortal);
                         }
                     } else if (flagY) {
                         level.setBlockAt(x, y, z, Block.AIR);

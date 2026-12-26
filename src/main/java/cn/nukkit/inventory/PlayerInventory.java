@@ -14,7 +14,10 @@ import cn.nukkit.event.player.PlayerOffhandInventoryChangeEvent;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemBlock;
 import cn.nukkit.item.ItemCrossbow;
+import cn.nukkit.item.ItemDurable;
 import cn.nukkit.item.ItemMap;
+import cn.nukkit.item.ItemSpear;
+import cn.nukkit.network.process.UsingItemReceive;
 import cn.nukkit.network.protocol.*;
 import cn.nukkit.network.protocol.types.ContainerIds;
 import cn.nukkit.network.protocol.types.inventory.ContainerSlotType;
@@ -35,7 +38,9 @@ import java.util.Objects;
 public class PlayerInventory extends BaseInventory {
 
     protected int itemInHandIndex = 0;
-    private long heldItemRevision;
+    private volatile long heldItemRevision;
+    private int pendingUseSlot = -1;
+    private int pendingUseTick;
     private boolean crossbowChangeInProgress;
 
     public PlayerInventory(EntityHumanType player) {
@@ -88,7 +93,7 @@ public class PlayerInventory extends BaseInventory {
             }
         }
 
-        this.setHeldItemIndex(slot, false);
+        this.setHeldItemIndex(slot, false, true);
         return true;
     }
 
@@ -112,8 +117,12 @@ public class PlayerInventory extends BaseInventory {
     }
 
     public void setHeldItemIndex(int index, boolean send) {
+        this.setHeldItemIndex(index, send, false);
+    }
+
+    private void setHeldItemIndex(int index, boolean send, boolean fromClient) {
         if (index >= 0 && index < this.getHotbarSize()) {
-            this.updateHeldItemIndex(index);
+            this.updateHeldItemIndex(index, fromClient);
 
             if (this.getHolder() instanceof Player && send) {
                 this.sendHeldItem((Player) this.getHolder());
@@ -123,14 +132,39 @@ public class PlayerInventory extends BaseInventory {
         }
     }
 
-    private void updateHeldItemIndex(int index) {
-        if (this.itemInHandIndex != index) {
+    private void updateHeldItemIndex(int index, boolean fromClient) {
+        synchronized (this.slots) {
+            if (this.itemInHandIndex == index) {
+                return;
+            }
+            if (this.getHolder() instanceof Player player && (!fromClient || !this.keepUseUntilTickEnd(player, index))) {
+                this.pendingUseSlot = -1;
+                player.setUsingItem(false);
+            }
             this.itemInHandIndex = index;
             this.heldItemRevision++;
-            if (this.getHolder() instanceof Player player) {
-                player.resetCrossbowInputState();
-            }
         }
+    }
+
+    private boolean keepUseUntilTickEnd(Player player, int index) {
+        if (player.getStartActionTick() < 0 || player.isJavaClient()) {
+            return false;
+        }
+        int tick = player.getServer().getTick();
+        if (player.isUsingItem()) {
+            Item held = this.getItemInHandFast();
+            if (!UsingItemReceive.isHoldToUseItem(held) || held instanceof ItemSpear || held instanceof ItemCrossbow) {
+                return false;
+            }
+            this.pendingUseSlot = this.itemInHandIndex;
+            this.pendingUseTick = tick;
+        } else if (this.pendingUseSlot < 0 || this.pendingUseTick != tick) {
+            return false;
+        }
+        if (index == this.pendingUseSlot) {
+            this.pendingUseSlot = -1;
+        }
+        return true;
     }
 
     public Item getItemInHand() {
@@ -270,6 +304,18 @@ public class PlayerInventory extends BaseInventory {
         return this.setItem(this.itemInHandIndex, item);
     }
 
+    /**
+     * 仅在事件回调未更换手持物时提交更新。
+     * <p>
+     * Commits an update only if event listeners left the held item in place.
+     */
+    @ApiStatus.Internal
+    public boolean setItemInHandIfUnchanged(Item item, long revision) {
+        synchronized (this.slots) {
+            return this.heldItemRevision == revision && this.setItem(this.itemInHandIndex, item, true, revision);
+        }
+    }
+
     public int getHeldItemSlot() {
         return this.itemInHandIndex;
     }
@@ -279,7 +325,7 @@ public class PlayerInventory extends BaseInventory {
             return;
         }
 
-        this.updateHeldItemIndex(slot);
+        this.updateHeldItemIndex(slot, false);
 
         if (this.getHolder() instanceof Player) {
             this.sendHeldItem((Player) this.getHolder());
@@ -325,10 +371,24 @@ public class PlayerInventory extends BaseInventory {
     @Override
     public void onSlotChange(int index, Item before, boolean send) {
         EntityHuman holder = this.getHolder();
+        if (index == this.pendingUseSlot && holder instanceof Player player) {
+            this.pendingUseSlot = -1;
+            if (player.getStartActionTick() >= 0 && !player.isUsingItem()) {
+                player.setUsingItem(false);
+            }
+        }
         if (index == this.itemInHandIndex) {
             this.heldItemRevision++;
             if (holder instanceof Player player) {
                 player.resetCrossbowInputState();
+                if (player.getStartActionTick() >= 0 && UsingItemReceive.isHoldToUseItem(before)) {
+                    // A durability write is still the same hold. A replacement cannot inherit it.
+                    Item after = this.getItemInHand();
+                    if (!UsingItemReceive.isHoldToUseItem(after)
+                            || !before.equals(after, !(before instanceof ItemDurable), false)) {
+                        player.setUsingItem(false);
+                    }
+                }
             }
         }
         if (holder instanceof Player && !((Player) holder).spawned) {
@@ -418,88 +478,102 @@ public class PlayerInventory extends BaseInventory {
     @Override
     public boolean setItem(int index, Item item, boolean send) {
         synchronized (this.slots) {
-            if (index < 0 || index >= this.size) {
-                return false;
-            } else if (item.getId() == 0 || item.getCount() <= 0) {
-                return this.clear(index, send);
-            }
-
-            if (index >= this.getSize()) { // Armor change
-                EntityArmorChangeEvent ev = new EntityArmorChangeEvent(this.getHolder(), this.getItem(index), item, index);
-                Server.getInstance().getPluginManager().callEvent(ev);
-                if (ev.isCancelled() && this.getHolder() != null) {
-                    this.sendArmorSlot(index, this.getViewers());
-                    return false;
-                }
-                item = ev.getNewItem();
-            } else {
-                EntityInventoryChangeEvent ev = new EntityInventoryChangeEvent(this.getHolder(), this.getItem(index), item, index);
-                Server.getInstance().getPluginManager().callEvent(ev);
-                if (ev.isCancelled()) {
-                    this.sendSlot(index, this.getViewers());
-                    return false;
-                }
-                item = ev.getNewItem();
-            }
-
-            if (item instanceof cn.nukkit.item.ItemBundle bundle) {
-                ensureUniqueBundleId(index, bundle);
-            }
-
-            Item[] parts = splitOverstack(item);
-            item = parts[0];
-
-            Item old = this.getItem(index);
-            this.slots.put(index, item.clone());
-            this.onSlotChange(index, old, send);
-            this.routeOverflow(parts[1]);
-            return true;
+            return this.setItem(index, item, send, -1);
         }
+    }
+
+    private boolean setItem(int index, Item item, boolean send, long expectedHeldRevision) {
+        if (index < 0 || index >= this.size) {
+            return false;
+        } else if (item.getId() == 0 || item.getCount() <= 0) {
+            return expectedHeldRevision < 0 ? this.clear(index, send) : this.clear(index, send, expectedHeldRevision);
+        }
+
+        if (index >= this.getSize()) { // Armor change
+            EntityArmorChangeEvent ev = new EntityArmorChangeEvent(this.getHolder(), this.getItem(index), item, index);
+            Server.getInstance().getPluginManager().callEvent(ev);
+            if (ev.isCancelled() && this.getHolder() != null) {
+                this.sendArmorSlot(index, this.getViewers());
+                return false;
+            }
+            item = ev.getNewItem();
+        } else {
+            EntityInventoryChangeEvent ev = new EntityInventoryChangeEvent(this.getHolder(), this.getItem(index), item, index);
+            Server.getInstance().getPluginManager().callEvent(ev);
+            if (ev.isCancelled()) {
+                this.sendSlot(index, this.getViewers());
+                return false;
+            }
+            item = ev.getNewItem();
+        }
+
+        if (expectedHeldRevision >= 0 && this.heldItemRevision != expectedHeldRevision) {
+            return false;
+        }
+        if (item instanceof cn.nukkit.item.ItemBundle bundle) {
+            ensureUniqueBundleId(index, bundle);
+        }
+
+        Item[] parts = splitOverstack(item);
+        item = parts[0];
+
+        Item old = this.getItem(index);
+        this.slots.put(index, item.clone());
+        this.onSlotChange(index, old, send);
+        this.routeOverflow(parts[1]);
+        return true;
     }
 
     @Override
     public boolean clear(int index, boolean send) {
         synchronized (this.slots) {
-            Item old = this.slots.get(index);
-            if (old != null) {
-                Item item = new ItemBlock(Block.get(BlockID.AIR), null, 0);
-                if (index >= this.getSize() && index < this.size) {
-                    EntityArmorChangeEvent ev = new EntityArmorChangeEvent(this.getHolder(), old, item, index);
-                    Server.getInstance().getPluginManager().callEvent(ev);
-                    if (ev.isCancelled()) {
-                        if (index >= this.size) {
-                            this.sendArmorSlot(index, this.getViewers());
-                        } else {
-                            this.sendSlot(index, this.getViewers());
-                        }
-                        return false;
-                    }
-                    item = ev.getNewItem();
-                } else {
-                    EntityInventoryChangeEvent ev = new EntityInventoryChangeEvent(this.getHolder(), old, item, index);
-                    Server.getInstance().getPluginManager().callEvent(ev);
-                    if (ev.isCancelled()) {
-                        if (index >= this.size) {
-                            this.sendArmorSlot(index, this.getViewers());
-                        } else {
-                            this.sendSlot(index, this.getViewers());
-                        }
-                        return false;
-                    }
-                    item = ev.getNewItem();
-                }
+            return this.clear(index, send, -1);
+        }
+    }
 
-                if (item.getId() != Item.AIR) {
-                    this.slots.put(index, item.clone());
-                } else {
-                    this.slots.remove(index);
+    private boolean clear(int index, boolean send, long expectedHeldRevision) {
+        Item old = this.slots.get(index);
+        if (old != null) {
+            Item item = new ItemBlock(Block.get(BlockID.AIR), null, 0);
+            if (index >= this.getSize() && index < this.size) {
+                EntityArmorChangeEvent ev = new EntityArmorChangeEvent(this.getHolder(), old, item, index);
+                Server.getInstance().getPluginManager().callEvent(ev);
+                if (ev.isCancelled()) {
+                    if (index >= this.size) {
+                        this.sendArmorSlot(index, this.getViewers());
+                    } else {
+                        this.sendSlot(index, this.getViewers());
+                    }
+                    return false;
                 }
-
-                this.onSlotChange(index, old, send);
+                item = ev.getNewItem();
+            } else {
+                EntityInventoryChangeEvent ev = new EntityInventoryChangeEvent(this.getHolder(), old, item, index);
+                Server.getInstance().getPluginManager().callEvent(ev);
+                if (ev.isCancelled()) {
+                    if (index >= this.size) {
+                        this.sendArmorSlot(index, this.getViewers());
+                    } else {
+                        this.sendSlot(index, this.getViewers());
+                    }
+                    return false;
+                }
+                item = ev.getNewItem();
             }
 
-            return true;
+            if (expectedHeldRevision >= 0 && this.heldItemRevision != expectedHeldRevision) {
+                return false;
+            }
+            if (item.getId() != Item.AIR) {
+                this.slots.put(index, item.clone());
+            } else {
+                this.slots.remove(index);
+            }
+
+            this.onSlotChange(index, old, send);
         }
+
+        return true;
     }
 
     public Item[] getArmorContents() {

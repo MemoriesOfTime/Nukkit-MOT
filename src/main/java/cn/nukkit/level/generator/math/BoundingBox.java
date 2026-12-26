@@ -46,6 +46,25 @@ public class BoundingBox {
         return x1 >= boundingBox.x0 && x0 <= boundingBox.x1 && z1 >= boundingBox.z0 && z0 <= boundingBox.z1 && y1 >= boundingBox.y0 && y0 <= boundingBox.y1;
     }
 
+    /**
+     * 是否完整包含另一个盒（闭区间）。
+     * <p>
+     * Whether this box fully contains another box (closed intervals).
+     */
+    public boolean contains(final BoundingBox boundingBox) {
+        return x0 <= boundingBox.x0 && y0 <= boundingBox.y0 && z0 <= boundingBox.z0
+                && x1 >= boundingBox.x1 && y1 >= boundingBox.y1 && z1 >= boundingBox.z1;
+    }
+
+    /**
+     * 某个整数坐标是否在盒内（闭区间）。
+     * <p>
+     * Whether an integer position lies inside this box (closed intervals).
+     */
+    public boolean contains(final int x, final int y, final int z) {
+        return x >= x0 && x <= x1 && y >= y0 && y <= y1 && z >= z0 && z <= z1;
+    }
+
     public void expand(final BoundingBox boundingBox) {
         x0 = Math.min(x0, boundingBox.x0);
         y0 = Math.min(y0, boundingBox.y0);

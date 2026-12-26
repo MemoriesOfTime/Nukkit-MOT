@@ -9,6 +9,7 @@ import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.MockedStatic;
@@ -65,12 +66,25 @@ class EntityMobEffectImmunityTest {
         assertEquals(0, target.getEffect(effect).getAmplifier());
     }
 
+    @Test
+    void undeadRejectFreezingEffect() throws Exception {
+        Entity zombie = target(EntityZombie.class);
+
+        assertFalse(zombie.canBeAffected(Effect.FREEZING));
+        zombie.addEffect(Effect.getEffect(Effect.FREEZING).setDuration(3_600), null);
+        assertFalse(zombie.hasEffect(Effect.FREEZING));
+    }
+
     private static Entity target(int mob) throws Exception {
+        return target(mob == 37 ? EntitySlime.class : EntitySilverfish.class);
+    }
+
+    private static Entity target(Class<? extends Entity> type) throws Exception {
         var settings = withSettings().defaultAnswer(call -> switch (call.getMethod().getName()) {
             case "canBeAffected", "addEffect", "getEffect", "hasEffect" -> call.callRealMethod();
             default -> RETURNS_DEFAULTS.answer(call);
         });
-        Entity target = mob == 37 ? mock(EntitySlime.class, settings) : mock(EntitySilverfish.class, settings);
+        Entity target = mock(type, settings);
         Field effects = Entity.class.getDeclaredField("effects");
         effects.setAccessible(true);
         effects.set(target, new Int2ObjectOpenHashMap<Effect>());

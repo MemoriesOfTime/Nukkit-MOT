@@ -36,6 +36,8 @@ class SkinPacketBufferPresizeTest {
     void estimatedSkinSizeCoversEncodedSkinAcrossProtocolWindow() {
         Skin richSkin = createRich256Skin();
         GameVersion[] versions = {
+                GameVersion.V1_2_0,
+                GameVersion.V1_2_10,
                 GameVersion.V1_12_0,
                 GameVersion.V1_16_100,
                 GameVersion.V1_20_0,
@@ -76,6 +78,8 @@ class SkinPacketBufferPresizeTest {
         }
 
         GameVersion[] versions = {
+                GameVersion.V1_2_0,
+                GameVersion.V1_2_10,
                 GameVersion.V1_12_0,
                 GameVersion.V1_20_0,
                 GameVersion.V1_21_50_NETEASE,

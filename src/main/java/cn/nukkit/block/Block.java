@@ -1,6 +1,7 @@
 package cn.nukkit.block;
 
 import cn.nukkit.AdventureSettings;
+import cn.nukkit.GameVersion;
 import cn.nukkit.Player;
 import cn.nukkit.Server;
 import cn.nukkit.block.custom.CustomBlockManager;
@@ -31,6 +32,8 @@ import lombok.extern.log4j.Log4j2;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.lang.reflect.Constructor;
 import java.util.List;
 import java.util.Objects;
@@ -73,6 +76,13 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
     @SuppressWarnings("unchecked")
     private static Int2ObjectOpenHashMap<Block>[] statePrototypes = null;
     private static Object[] statePrototypeLocks = null;
+    private static Block[][] fastStatePrototypes = null;
+    // Legacy data values stay below 505 outside the cobblestone wall family, so 512 covers every
+    // directly indexable state without reserving a DATA_SIZE-entry row per id.
+    private static final int FAST_META_LIMIT = 512;
+    private static final VarHandle STATE_PROTOTYPE_ROWS = MethodHandles.arrayElementVarHandle(Block[][].class);
+    private static final VarHandle STATE_PROTOTYPE_ELEMENTS = MethodHandles.arrayElementVarHandle(Block[].class);
+    private static final Block UNSUPPORTED_STATE_PROTOTYPE = new BlockUnknown(-1);
 
     // ID-level jump semantics, built lazily after init(). Two two-bit fields per id:
     // solidity and passability, each YES / NO / UNKNOWN; plus one FLOWABLE bit.
@@ -83,8 +93,26 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
     private static final int JUMP_FLOWABLE = 16;
     private static volatile byte[] jumpSemantics;
 
+    public static final BlockLayer LAYER_NORMAL = BlockLayer.NORMAL;
+    public static final BlockLayer LAYER_WATERLOGGED = BlockLayer.WATERLOGGED;
+
     public AxisAlignedBB boundingBox = null;
     public int layer = 0;
+
+    /**
+     * 自定义存储层可能没有对应的枚举值，透传层号时请使用 {@link #layer}。
+     * <p>
+     * Custom storage layers may have no enum value. Use {@link #layer} to forward the raw index.
+     *
+     * @throws IllegalArgumentException if the layer is not represented by {@link BlockLayer}
+     */
+    public BlockLayer getLayer() {
+        return BlockLayer.fromOrdinal(this.layer);
+    }
+
+    public void setLayer(BlockLayer layer) {
+        this.layer = layer.ordinal();
+    }
 
     /**
      * A commonly used block face pattern
@@ -107,6 +135,7 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
             metaConstructors = new Constructor[MAX_BLOCK_ID];
             statePrototypes = new Int2ObjectOpenHashMap[MAX_BLOCK_ID];
             statePrototypeLocks = new Object[MAX_BLOCK_ID];
+            fastStatePrototypes = new Block[MAX_BLOCK_ID][];
 
             Blocks.init();
 
@@ -350,6 +379,39 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
             return defaultBlock;
         }
 
+        if (meta >= 0 && meta < FAST_META_LIMIT) {
+            Block[] fastPrototypes = (Block[]) STATE_PROTOTYPE_ROWS.getAcquire(fastStatePrototypes, id);
+            if (fastPrototypes != null) {
+                Block cached = (Block) STATE_PROTOTYPE_ELEMENTS.getAcquire(fastPrototypes, meta);
+                if (cached != null) {
+                    return cached == UNSUPPORTED_STATE_PROTOTYPE ? null : cached;
+                }
+            }
+
+            synchronized (statePrototypeLocks[id]) {
+                fastPrototypes = (Block[]) STATE_PROTOTYPE_ROWS.getAcquire(fastStatePrototypes, id);
+                if (fastPrototypes == null) {
+                    fastPrototypes = new Block[FAST_META_LIMIT];
+                    STATE_PROTOTYPE_ROWS.setRelease(fastStatePrototypes, id, fastPrototypes);
+                }
+                Block cached = (Block) STATE_PROTOTYPE_ELEMENTS.getAcquire(fastPrototypes, meta);
+                if (cached == null) {
+                    cached = prototypes.get(meta);
+                    if (cached == null) {
+                        cached = instantiatePrototype(id, meta);
+                        if (cached != null) {
+                            prototypes.put(meta, cached);
+                        } else {
+                            cached = UNSUPPORTED_STATE_PROTOTYPE;
+                        }
+                    }
+                    // Each entry publishes the fully detached prototype independently of its row.
+                    STATE_PROTOTYPE_ELEMENTS.setRelease(fastPrototypes, meta, cached);
+                }
+                return cached == UNSUPPORTED_STATE_PROTOTYPE ? null : cached;
+            }
+        }
+
         synchronized (statePrototypeLocks[id]) {
             Block cached = prototypes.get(meta);
             if (cached != null) {
@@ -465,6 +527,11 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
     }
 
     @NotNull
+    public static Block get(int id, Integer meta, Position pos, BlockLayer layer) {
+        return get(id, meta, pos, layer.ordinal());
+    }
+
+    @NotNull
     public static Block get(int id, Integer meta, Position pos, int layer) {
         if (id < 0) {
             id = 255 - id;
@@ -487,8 +554,8 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
             block.y = pos.y;
             block.z = pos.z;
             block.level = pos.level;
-            block.layer = layer;
         }
+        block.layer = layer;
         return block;
     }
 
@@ -517,6 +584,11 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
     }
 
     @NotNull
+    public static Block get(int fullId, Level level, int x, int y, int z, BlockLayer layer) {
+        return get(fullId, level, x, y, z, layer.ordinal());
+    }
+
+    @NotNull
     public static Block get(int fullId, Level level, int x, int y, int z, int layer) {
         int id = fullId >> DATA_BITS;
 
@@ -537,6 +609,11 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
     @NotNull
     public static Block get(int id, int meta, Level level, int x, int y, int z) {
         return get(id, meta, level, x, y, z, 0);
+    }
+
+    @NotNull
+    public static Block get(int id, int meta, Level level, int x, int y, int z, BlockLayer layer) {
+        return get(id, meta, level, x, y, z, layer.ordinal());
     }
 
     @NotNull
@@ -565,6 +642,14 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
             return CustomBlockManager.get().getCachedLight(blockId);
         }
         return light[blockId];
+    }
+
+    public static int getBlockLight(int blockId, int meta) {
+        if (meta == 0 || blockId >= CustomBlockManager.LOWEST_CUSTOM_BLOCK_ID) {
+            return getBlockLight(blockId);
+        }
+        Block state = getOrCreatePrototype(blockId, meta);
+        return state == null ? getBlockLight(blockId) : state.getLightLevel();
     }
 
     public static int getBlockLightFilter(int blockId) {
@@ -1164,11 +1249,27 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
         return this.getSideAtLayer(layer, face, step);
     }
 
+    public Block getSide(BlockLayer layer, BlockFace face) {
+        return this.getSideAtLayer(layer.ordinal(), face);
+    }
+
+    public Block getSide(BlockLayer layer, BlockFace face, int step) {
+        return this.getSideAtLayer(layer.ordinal(), face, step);
+    }
+
+    public Block getSideAtLayer(BlockLayer layer, BlockFace face) {
+        return this.getSideAtLayer(layer.ordinal(), face);
+    }
+
+    public Block getSideAtLayer(BlockLayer layer, BlockFace face, int step) {
+        return this.getSideAtLayer(layer.ordinal(), face, step);
+    }
+
     public Block getSideAtLayer(int layer, BlockFace face) {
         if (this.isValid()) {
             return this.getLevel().getBlock((int) x + face.getXOffset(), (int) y + face.getYOffset(), (int) z + face.getZOffset(), layer);
         }
-        return this.getSide(face, 1);
+        return this.getSideAtLayer(layer, face, 1);
     }
 
     public Block getSideAtLayer(int layer, BlockFace face, int step) {
@@ -1224,6 +1325,10 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
         return getSide(BlockFace.UP, step);
     }
 
+    public Block up(int step, BlockLayer layer) {
+        return this.up(step, layer.ordinal());
+    }
+
     public Block up(int step, int layer) {
         return this.getSideAtLayer(layer, BlockFace.UP, step);
     }
@@ -1236,6 +1341,10 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
     @Override
     public Block down(int step) {
         return getSide(BlockFace.DOWN, step);
+    }
+
+    public Block down(int step, BlockLayer layer) {
+        return this.down(step, layer.ordinal());
     }
 
     public Block down(int step, int layer) {
@@ -1252,6 +1361,10 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
         return getSide(BlockFace.NORTH, step);
     }
 
+    public Block north(int step, BlockLayer layer) {
+        return this.north(step, layer.ordinal());
+    }
+
     public Block north(int step, int layer) {
         return this.getSideAtLayer(layer, BlockFace.NORTH, step);
     }
@@ -1264,6 +1377,10 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
     @Override
     public Block south(int step) {
         return getSide(BlockFace.SOUTH, step);
+    }
+
+    public Block south(int step, BlockLayer layer) {
+        return this.south(step, layer.ordinal());
     }
 
     public Block south(int step, int layer) {
@@ -1280,6 +1397,10 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
         return getSide(BlockFace.EAST, step);
     }
 
+    public Block east(int step, BlockLayer layer) {
+        return this.east(step, layer.ordinal());
+    }
+
     public Block east(int step, int layer) {
         return this.getSideAtLayer(layer, BlockFace.EAST, step);
     }
@@ -1292,6 +1413,10 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
     @Override
     public Block west(int step) {
         return getSide(BlockFace.WEST, step);
+    }
+
+    public Block west(int step, BlockLayer layer) {
+        return this.west(step, layer.ordinal());
     }
 
     public Block west(int step, int layer) {
@@ -1597,6 +1722,10 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
 
     public Item toItem() {
         return new ItemBlock(this, this.getDamage(), 1);
+    }
+
+    public boolean isStateSupportedOn(GameVersion version) {
+        return true;
     }
 
     public Optional<Block> firstInLayers(Predicate<Block> condition) {

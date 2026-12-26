@@ -7,13 +7,15 @@ import cn.nukkit.Server;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.format.generic.serializer.NetworkChunkSerializer.NetworkChunkSerializerCallbackData;
+import cn.nukkit.network.protocol.LevelChunkPacket;
 import it.unimi.dsi.fastutil.longs.LongSet;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -23,9 +25,9 @@ import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.AdditionalMatchers.aryEq;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
-import static org.mockito.AdditionalMatchers.aryEq;
 
 class ChunkLegacyOwnerCallbackCompatibilityTest {
     private static final GameVersion VERSION = GameVersion.V1_20_0;
@@ -41,6 +43,76 @@ class ChunkLegacyOwnerCallbackCompatibilityTest {
         f.drain();
         assertFalse(f.tasks().contains(INDEX));
         verify(f.player).sendChunk(eq(3), eq(5), eq(1), aryEq(new byte[]{11}), eq(0));
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void borderOverloadStillInvokesTheLegacyOwnerVirtualHook(boolean async) throws Exception {
+        Fixture f = new Fixture();
+        when(f.player.isSubChunkPullMode()).thenReturn(true);
+
+        f.completeWithBorder(async, 1, f.owner, new byte[]{11}, new byte[]{3}, new byte[]{1, 0x35});
+        f.drain();
+
+        int expectedHooks = async ? 2 : 1;
+        assertEquals(expectedHooks, f.level.ownerHooks, "the border overload must dispatch through the old owner hook");
+        assertEquals(expectedHooks, f.level.hooks, "the old owner hook must retain numeric-hook dispatch");
+        ArgumentCaptor<LevelChunkPacket> packet = ArgumentCaptor.forClass(LevelChunkPacket.class);
+        verify(f.player).sendChunk(eq(3), eq(5), packet.capture());
+        assertArrayEquals(new byte[]{3, 1, 0x35}, packet.getValue().data, "biomes followed by the border list");
+    }
+
+    @ParameterizedTest @CsvSource({"false,false", "false,true", "true,false", "true,true"})
+    void nestedLegacyCallbackDoesNotInheritOuterBorder(boolean outerAsync, boolean nestedAsync) throws Exception {
+        Fixture outer = new Fixture();
+        Fixture nested = new Fixture();
+        when(outer.player.isSubChunkPullMode()).thenReturn(true);
+        when(nested.player.isSubChunkPullMode()).thenReturn(true);
+        outer.level.beforeSuper = () -> {
+            outer.level.beforeSuper = null;
+            nested.completeLegacyWithBiomes(nestedAsync, 1, nested.owner, new byte[]{31}, new byte[]{9});
+        };
+
+        outer.completeWithBorder(outerAsync, 1, outer.owner, new byte[]{11}, new byte[]{3}, new byte[]{1, 0x35});
+        outer.drain();
+        nested.drain();
+
+        ArgumentCaptor<LevelChunkPacket> nestedPacket = ArgumentCaptor.forClass(LevelChunkPacket.class);
+        verify(nested.player).sendChunk(eq(3), eq(5), nestedPacket.capture());
+        assertArrayEquals(new byte[]{9, 0}, nestedPacket.getValue().data,
+                "a distinct nested legacy callback must use an empty border list");
+        ArgumentCaptor<LevelChunkPacket> outerPacket = ArgumentCaptor.forClass(LevelChunkPacket.class);
+        verify(outer.player).sendChunk(eq(3), eq(5), outerPacket.capture());
+        assertArrayEquals(new byte[]{3, 1, 0x35}, outerPacket.getValue().data,
+                "isolating the nested callback must not clear the outer border list");
+    }
+
+    @ParameterizedTest @CsvSource({"false,false", "false,true", "true,false", "true,true"})
+    void replacementOwnerDoesNotInheritOuterBorder(boolean outerAsync, boolean nestedAsync) throws Exception {
+        Fixture f = new Fixture();
+        when(f.player.isSubChunkPullMode()).thenReturn(true);
+        Level.ChunkRequestOwner outerOwner = f.owner;
+        f.level.beforeSuper = () -> {
+            f.level.beforeSuper = null;
+            try {
+                f.player.usedChunks.clear();
+                f.level.requestChunk(3, 5, f.player);
+                f.process();
+                f.player.usedChunks.put(INDEX, false);
+                f.level.requestChunk(3, 5, f.player);
+                f.process();
+                f.owner = f.capture();
+                assertNotSame(outerOwner, f.owner);
+                f.completeLegacyWithBiomes(nestedAsync, 0, f.owner, new byte[]{31}, new byte[]{9});
+            } catch (Exception e) { throw new AssertionError(e); }
+        };
+
+        f.completeWithBorder(outerAsync, 0, outerOwner, new byte[]{11}, new byte[]{3}, new byte[]{1, 0x35});
+        f.drain();
+
+        ArgumentCaptor<LevelChunkPacket> packet = ArgumentCaptor.forClass(LevelChunkPacket.class);
+        verify(f.player).sendChunk(eq(3), eq(5), packet.capture());
+        assertArrayEquals(new byte[]{9, 0}, packet.getValue().data,
+                "a replacement owner must not inherit the superseded callback's border list");
     }
 
     @ParameterizedTest @CsvSource({"false,false", "false,true", "true,false", "true,true"})
@@ -77,9 +149,22 @@ class ChunkLegacyOwnerCallbackCompatibilityTest {
 
     static class LegacyLevel extends Level {
         int hooks;
+        int ownerHooks;
         Runnable beforeSuper;
         LegacyLevel() { super(null, null, null, null); }
 
+        @Override public void chunkRequestCallback(GameVersion version, long timestamp, int x, int z,
+                int count, byte[] payload, List<byte[]> blobs, byte[] biomes, byte[] entities, long sequence,
+                ChunkRequestOwner owner) {
+            ownerHooks++;
+            super.chunkRequestCallback(version, timestamp, x, z, count, payload, blobs, biomes, entities, sequence, owner);
+        }
+        @Override public void asyncChunkRequestCallback(GameVersion version, long timestamp, int x, int z,
+                int count, byte[] payload, List<byte[]> blobs, byte[] biomes, byte[] entities, long sequence,
+                ChunkRequestOwner owner) {
+            ownerHooks++;
+            super.asyncChunkRequestCallback(version, timestamp, x, z, count, payload, blobs, biomes, entities, sequence, owner);
+        }
         @Override public void chunkRequestCallback(GameVersion version, long timestamp, int x, int z,
                 int count, byte[] payload, List<byte[]> blobs, byte[] biomes, byte[] entities, long sequence) {
             hooks++;
@@ -132,6 +217,16 @@ class ChunkLegacyOwnerCallbackCompatibilityTest {
             if (async) level.asyncChunkRequestCallback(VERSION, 7, 3, 5, 1, payload, null, null, null, sequence, owner);
             else level.chunkRequestCallback(VERSION, 7, 3, 5, 1, payload, null, null, null, sequence, owner);
         }
+        void completeLegacyWithBiomes(boolean async, long sequence, Level.ChunkRequestOwner owner,
+                                      byte[] payload, byte[] biomes) {
+            if (async) level.asyncChunkRequestCallback(VERSION, 7, 3, 5, 1, payload, null, biomes, null, sequence, owner);
+            else level.chunkRequestCallback(VERSION, 7, 3, 5, 1, payload, null, biomes, null, sequence, owner);
+        }
+        void completeWithBorder(boolean async, long sequence, Level.ChunkRequestOwner owner, byte[] payload,
+                                byte[] biomes, byte[] border) {
+            if (async) level.asyncChunkRequestCallback(VERSION, 7, 3, 5, 1, payload, null, biomes, null, border, sequence, owner);
+            else level.chunkRequestCallback(VERSION, 7, 3, 5, 1, payload, null, biomes, null, border, sequence, owner);
+        }
         void drain() throws Exception {
             Field f = Level.class.getDeclaredField("asyncChunkRequestCallbackQueue"); f.setAccessible(true);
             @SuppressWarnings("unchecked")
@@ -142,7 +237,7 @@ class ChunkLegacyOwnerCallbackCompatibilityTest {
                 if (level.isSupersededChunkCallback(data)) continue;
                 level.chunkRequestCallback(data.getGameVersion(), data.getTimestamp(), data.getX(), data.getZ(),
                         data.getSubChunkCount(), data.getPayload(), data.getSubChunkBlobs(), data.getBiomes(),
-                        data.getBlockEntities(), data.getSequence(), data.getRequestOwner());
+                        data.getBlockEntities(), data.getBorderBlocks(), data.getSequence(), data.getRequestOwner());
             }
         }
     }

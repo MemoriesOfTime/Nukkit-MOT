@@ -1,6 +1,7 @@
 package cn.nukkit.level.generator.object;
 
 import cn.nukkit.block.Block;
+import cn.nukkit.block.BlockLayer;
 import cn.nukkit.level.ChunkManager;
 import cn.nukkit.math.NukkitRandom;
 import cn.nukkit.math.Vector3;
@@ -72,7 +73,7 @@ public class ObjectTallGrass {
                         // TODO: coral & tall seagrass
                         //} else {
                         level.setBlockAt(x, y, z, Block.SEAGRASS, 0);
-                        level.setBlockAtLayer(x, y, z, 1, Block.WATER, 0);
+                        level.setBlockAtLayer(x, y, z, BlockLayer.WATERLOGGED, Block.WATER, 0);
                         //}
                     }
 

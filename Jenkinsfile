@@ -6,6 +6,7 @@ pipeline {
     }
     options {
         buildDiscarder(logRotator(artifactNumToKeepStr: '5'))
+        timeout(time: 60, unit: 'MINUTES')
     }
     triggers {
         GenericTrigger (
@@ -33,10 +34,7 @@ pipeline {
                 branch "master"
             }
             steps {
-                sh 'mvn javadoc:javadoc javadoc:jar source:jar deploy -DskipTests'
-                step([$class: 'JavadocArchiver',
-                        javadocDir: 'target/site/apidocs',
-                        keepAll: false])
+                sh 'mvn -U -B deploy -Pdeploy-thin -DskipTests'
             }
         } */
     }

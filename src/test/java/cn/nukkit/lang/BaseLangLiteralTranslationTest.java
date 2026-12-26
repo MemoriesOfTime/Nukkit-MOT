@@ -69,6 +69,29 @@ class BaseLangLiteralTranslationTest {
     }
 
     @Test
+    void parameterKeysAreResolvedWithoutMutatingTheCallerArray() {
+        Fixture lang = new Fixture();
+        String[] params = {"%k", "plain 50%off", "%missing", null, "%k"};
+        String[] source = params.clone();
+        assertArrayEquals(new String[]{"K", "plain 50%off", "%missing", null, "K"}, lang.translateParamKeys(params));
+        assertArrayEquals(source, params);
+    }
+
+    @Test
+    void parameterArrayIsReusedWhenNothingChanges() {
+        Fixture lang = new Fixture();
+        String[] params = {"plain", null};
+        assertSame(params, lang.translateParamKeys(params));
+        assertTrue(lang.lookups.isEmpty(), "Plain parameters must not consult the dictionary");
+    }
+
+    @Test
+    void packagedLanguageResolvesGamemodeParameter() {
+        BaseLang lang = new BaseLang(BaseLang.FALLBACK_LANGUAGE);
+        assertArrayEquals(new String[]{"Creative"}, lang.translateParamKeys(new String[]{"%gameMode.creative"}));
+    }
+
+    @Test
     void replacementTextIsNotParsedAgainAndDictionariesRemainLive() {
         Fixture lang = new Fixture();
         lang.lang.put("k", "%next");

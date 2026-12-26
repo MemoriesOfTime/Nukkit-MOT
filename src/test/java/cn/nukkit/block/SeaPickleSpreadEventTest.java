@@ -265,6 +265,8 @@ class SeaPickleSpreadEventTest {
             when(level.setBlock(any(Vector3.class), anyInt(), any(Block.class), anyBoolean(), anyBoolean()))
                     .thenAnswer(c -> write(Cell.at(c.getArgument(0), c.getArgument(1)), c.getArgument(2),
                             c.getArgument(3), c.getArgument(4)));
+            when(level.setBlock(any(Vector3.class), any(BlockLayer.class), any(Block.class), anyBoolean(), anyBoolean()))
+                    .thenCallRealMethod();
             Server server = mock(Server.class);
             PluginManager plugins = mock(PluginManager.class);
             when(level.getServer()).thenReturn(server);

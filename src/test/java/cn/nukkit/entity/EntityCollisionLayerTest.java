@@ -1,6 +1,7 @@
 package cn.nukkit.entity;
 
 import cn.nukkit.block.Block;
+import cn.nukkit.block.BlockLayer;
 import cn.nukkit.level.Level;
 import cn.nukkit.utils.CollisionHelper;
 import org.junit.jupiter.api.Test;
@@ -16,7 +17,7 @@ class EntityCollisionLayerTest {
         fixture.entity.checkBlockCollision();
 
         verify(fixture.base).onEntityCollide(fixture.entity);
-        verify(fixture.base, never()).getLevelBlockAtLayer(1);
+        verify(fixture.base, never()).getLevelBlock(BlockLayer.WATERLOGGED);
         verify(fixture.secondLayer, never()).onEntityCollide(fixture.entity);
     }
 
@@ -27,7 +28,7 @@ class EntityCollisionLayerTest {
         fixture.entity.checkBlockCollision();
 
         verify(fixture.base).onEntityCollide(fixture.entity);
-        verify(fixture.base).getLevelBlockAtLayer(1);
+        verify(fixture.base).getLevelBlock(BlockLayer.WATERLOGGED);
         verify(fixture.secondLayer).onEntityCollide(fixture.entity);
     }
 
@@ -46,7 +47,8 @@ class EntityCollisionLayerTest {
             when(base.getFloorX()).thenReturn(1);
             when(base.getFloorY()).thenReturn(64);
             when(base.getFloorZ()).thenReturn(2);
-            when(base.getLevelBlockAtLayer(1)).thenReturn(secondLayer);
+            when(base.getLevelBlock(BlockLayer.WATERLOGGED)).thenReturn(secondLayer);
+            when(level.getBlockIdAt(1, 64, 2, BlockLayer.WATERLOGGED)).thenCallRealMethod();
             when(level.getBlockIdAt(1, 64, 2, 1)).thenReturn(secondLayerId);
         }
     }

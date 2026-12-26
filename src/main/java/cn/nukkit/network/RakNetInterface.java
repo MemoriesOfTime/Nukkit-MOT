@@ -25,7 +25,10 @@ import io.netty.util.internal.PlatformDependent;
 import lombok.extern.log4j.Log4j2;
 import org.cloudburstmc.netty.channel.raknet.RakChannelFactory;
 import org.cloudburstmc.netty.channel.raknet.RakChildChannel;
+import org.cloudburstmc.netty.channel.raknet.RakConstants;
 import org.cloudburstmc.netty.channel.raknet.config.RakChannelOption;
+import org.cloudburstmc.netty.channel.raknet.packet.RakDatagramPacket;
+import org.cloudburstmc.netty.handler.codec.raknet.common.RakSessionCodec;
 import org.cloudburstmc.netty.handler.codec.raknet.server.RakServerRateLimiter;
 
 import java.lang.reflect.Constructor;
@@ -116,7 +119,11 @@ public class RakNetInterface implements AdvancedSourceInterface {
                 .childHandler(new ChannelInitializer<>() {
                     @Override
                     protected void initChannel(Channel channel) {
-                        RakNetPlayerSession nukkitSession = new RakNetPlayerSession(RakNetInterface.this, (RakChildChannel) channel);
+                        RakChildChannel child = (RakChildChannel) channel;
+                        ChannelPipeline pipeline = child.rakPipeline();
+                        pipeline.addBefore(RakSessionCodec.NAME, "mot-retransmission-timeout",
+                                new RetransmissionTimeout(pipeline.get(RakSessionCodec.class)));
+                        RakNetPlayerSession nukkitSession = new RakNetPlayerSession(RakNetInterface.this, child);
                         RakNetInterface.this.pendingSessions.add(nukkitSession);
                         channel.pipeline().addLast("nukkit-handler", nukkitSession);
                     }
@@ -151,6 +158,30 @@ public class RakNetInterface implements AdvancedSourceInterface {
         }
         this.channel = v4Channel;
         this.ipv6Channel = v6Channel;
+    }
+
+    /**
+     * 重发会改序号，过早重发会让每次确认都失效。独立的 ping 能在可靠队列停滞时更新往返时间。
+     * <p>
+     * Resends change the sequence number and invalidate late ACKs. Ping still advances when the reliable queue stalls.
+     */
+    static final class RetransmissionTimeout extends ChannelOutboundHandlerAdapter {
+        private final RakSessionCodec session;
+
+        RetransmissionTimeout(RakSessionCodec session) {
+            this.session = session;
+        }
+
+        @Override
+        public void write(ChannelHandlerContext ctx, Object message, ChannelPromise promise) {
+            if (message instanceof RakDatagramPacket datagram && datagram.getNextSend() > 0) {
+                long ping = Math.min(session.getPing(), RakConstants.CC_MAXIMUM_THRESHOLD);
+                long timeout = Math.min(2 * ping + RakConstants.CC_ADDITIONAL_VARIANCE, RakConstants.CC_MAXIMUM_THRESHOLD);
+                long deadline = datagram.getSendTime() + timeout;
+                if (deadline > datagram.getNextSend()) datagram.setNextSend(deadline);
+            }
+            ctx.write(message, promise);
+        }
     }
 
     private static void closeQuietly(Channel channel) {

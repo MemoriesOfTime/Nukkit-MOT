@@ -76,7 +76,7 @@ public class BlockSponge extends BlockSolidMeta {
         } else if (this.getDamage() == DRY
                 && (block instanceof BlockWater
                         || block.getLevelBlockAround().stream().anyMatch(b -> b instanceof BlockWater)
-                        || block.getLevelBlockAround(1).stream().anyMatch(b -> b instanceof BlockWater))
+                        || block.getLevelBlockAround(BlockLayer.WATERLOGGED).stream().anyMatch(b -> b instanceof BlockWater))
                 && performWaterAbsorb(block)) {
             level.setBlock(block, Block.get(BlockID.SPONGE, WET), true, true);
 
@@ -99,8 +99,8 @@ public class BlockSponge extends BlockSolidMeta {
         int waterRemoved = 0;
         while (waterRemoved < 64 && (entry = entries.poll()) != null) {
             for (BlockFace face : BlockFace.values()) {
-                Block faceBlock = entry.block.getSideAtLayer(0, face);
-                Block faceBlockLayer1 = faceBlock.getLevelBlockAtLayer(1);
+                Block faceBlock = entry.block.getSideAtLayer(BlockLayer.NORMAL, face);
+                Block faceBlockLayer1 = faceBlock.getLevelBlock(BlockLayer.WATERLOGGED);
 
                 if (faceBlock instanceof BlockWater) {
                     this.getLevel().setBlock(faceBlock, Block.get(BlockID.AIR));
@@ -112,7 +112,7 @@ public class BlockSponge extends BlockSolidMeta {
                     if (faceBlock.getId() == BlockID.BLOCK_KELP || faceBlock.getId() == BlockID.SEAGRASS || faceBlock.getId() == BlockID.SEA_PICKLE || faceBlock instanceof BlockCoralFan) {
                         faceBlock.getLevel().useBreakOn(faceBlock);
                     }
-                    this.getLevel().setBlock(faceBlockLayer1, 1, Block.get(BlockID.AIR));
+                    this.getLevel().setBlock(faceBlockLayer1, BlockLayer.WATERLOGGED, Block.get(BlockID.AIR));
                     waterRemoved++;
                     if (entry.distance < 6) {
                         entries.add(new Entry(faceBlockLayer1, entry.distance + 1));

@@ -25,16 +25,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.DatagramSocket;
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
-import java.net.ServerSocket;
+import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -482,7 +476,7 @@ class NetherNetInterfaceTest {
         Server server = MockServer.get();
         int v4Port = freeTcpPort();
         int v6Port = freeTcpPort();
-        int internal = freeUdpPort();
+        int internal = freeUdpPortOtherThan(v4Port, v6Port);
         lenient().when(server.getPort()).thenReturn(v4Port);
         lenient().when(server.isIpv6Enabled()).thenReturn(true);
         lenient().when(server.getIpv6Port()).thenReturn(v6Port);
@@ -557,7 +551,7 @@ class NetherNetInterfaceTest {
         // 信令绑定 TCP，媒体中继挂在 RakNet 的 UDP 监听上：两者用同一个探测到的空闲端口号
         // Signaling binds TCP and the relay hooks RakNet's UDP listener: both use one probed free port number
         int port = freeTcpPort();
-        int internal = freeUdpPort();
+        int internal = freeUdpPortOtherThan(port);
         lenient().when(server.getPort()).thenReturn(port);
         lenient().when(server.getPropertyString(eq("server-udp-ports"), anyString())).thenReturn(port + ":" + internal);
 
@@ -589,11 +583,11 @@ class NetherNetInterfaceTest {
     @Timeout(30)
     void plainServerPortSharesItWithASystemAssignedInternalPort() throws Exception {
         Server server = MockServer.get();
-        int port = freeTcpPort();
+        int port = freeTcpUdpPort();
         lenient().when(server.getPort()).thenReturn(port);
         lenient().when(server.getPropertyString(eq("server-udp-ports"), anyString())).thenReturn(String.valueOf(port));
 
-        try (RakNetStandIn rakNet = new RakNetStandIn()) {
+        try (RakNetStandIn rakNet = new RakNetStandIn(port)) {
             NetherNetInterface shared = new NetherNetInterface(server, new NetherNetSettings(), rakNet.rakNet);
             try {
                 assertNotNull(rakNet.listener.pipeline().get(NetherNetMediaRelay.HANDLER_NAME), "server-port alone switches the relay on");
@@ -648,9 +642,10 @@ class NetherNetInterfaceTest {
     void pinnedInternalPortAlreadyInUseAbortsConstruction() throws Exception {
         Server server = MockServer.get();
         int port = freeTcpPort();
+        int internal = freeUdpPortOtherThan(port);
         lenient().when(server.getPort()).thenReturn(port);
-        try (DatagramSocket taken = bindUdp(0); RakNetStandIn rakNet = new RakNetStandIn()) {
-            lenient().when(server.getPropertyString(eq("server-udp-ports"), anyString())).thenReturn(port + ":" + taken.getLocalPort());
+        try (DatagramSocket taken = bindUdp(internal); RakNetStandIn rakNet = new RakNetStandIn()) {
+            lenient().when(server.getPropertyString(eq("server-udp-ports"), anyString())).thenReturn(port + ":" + internal);
             IllegalStateException e = assertThrows(IllegalStateException.class,
                     () -> new NetherNetInterface(server, new NetherNetSettings(), rakNet.rakNet));
             assertTrue(e.getMessage().contains("already in use"),
@@ -665,10 +660,48 @@ class NetherNetInterfaceTest {
         }
     }
 
+    private static int freeTcpUdpPort() throws IOException {
+        for (int attempt = 0; attempt < 100; attempt++) {
+            try (ServerSocket probe = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+                int port = probe.getLocalPort();
+                try (DatagramSocket ignored = bindUdp(port)) {
+                    return port;
+                } catch (BindException inUse) {
+                    // TCP/UDP 命名空间独立，必须找到两侧同时空闲的端口。
+                    // TCP and UDP namespaces are independent; find a port that is free in both.
+                }
+            }
+        }
+        throw new IOException("No free loopback TCP/UDP port pair");
+    }
+
     private static int freeUdpPort() throws IOException {
         try (DatagramSocket probe = bindUdp(0)) {
             return probe.getLocalPort();
         }
+    }
+
+    /**
+     * 探测一个与给定端口都不同的空闲 UDP 端口。ext:internal 两侧同号会退化成“共用该端口、
+     * 内部端口系统分配”（offset 0 解析为 pinsOnly 形态），Linux 上 TCP/UDP 临时端口探测可能撞号，
+     * 须避开才能测到钉住的内部端口。
+     * Probes a free UDP port distinct from the given ones. An ext:internal entry with both sides
+     * equal degenerates to "share that port, OS-assigned internal" (offset 0 parses as the pinsOnly
+     * shape), and Linux can hand the TCP and UDP probes the same ephemeral number, so the collision
+     * must be avoided to keep testing the pinned internal port.
+     */
+    private static int freeUdpPortOtherThan(int... avoid) throws IOException {
+        for (int attempt = 0; attempt < 100; attempt++) {
+            int port = freeUdpPort();
+            boolean distinct = true;
+            for (int other : avoid) {
+                distinct &= other != port;
+            }
+            if (distinct) {
+                return port;
+            }
+        }
+        throw new IOException("No free UDP port distinct from " + Arrays.toString(avoid));
     }
 
     private static DatagramSocket bindUdp(int port) throws IOException {
@@ -689,9 +722,13 @@ class NetherNetInterfaceTest {
         final RakNetInterface rakNet = mock(RakNetInterface.class);
 
         RakNetStandIn() {
+            this(0);
+        }
+
+        RakNetStandIn(int port) {
             this.listener = new Bootstrap().group(this.group).channel(NioDatagramChannel.class)
                     .handler(new ChannelInboundHandlerAdapter())
-                    .bind(new InetSocketAddress(LOOPBACK, 0)).syncUninterruptibly().channel();
+                    .bind(new InetSocketAddress(LOOPBACK, port)).syncUninterruptibly().channel();
             when(this.rakNet.getDatagramChannels()).thenReturn(List.of(this.listener));
         }
 

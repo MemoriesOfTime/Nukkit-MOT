@@ -263,37 +263,7 @@ public class BlockEntityCommandBlock extends BlockEntitySpawnable
         boolean runCommand = activated && (!this.conditionalMode || this.conditionMet);
 
         if (runCommand) {
-            String cmd = this.getCommand();
-            if (cmd != null && !cmd.trim().isEmpty()) {
-                if ("Searge".equalsIgnoreCase(cmd)) {
-                    // JE easter egg (BaseCommandBlock.performCommand)
-                    this.lastOutput = "#itzlipofutzli";
-                    this.successCount = 1;
-                } else {
-                    this.lastOutput = "";
-                    CommandBlockExecuteEvent event = new CommandBlockExecuteEvent(levelBlock, cmd);
-                    this.server.getPluginManager().callEvent(event);
-                    if (event.isCancelled()) {
-                        this.successCount = 0;
-                        return false;
-                    }
-                    try {
-                        // Reset before dispatch: sendCommandOutput (called inside
-                        // dispatchCommand for ParamTree commands) may capture the
-                        // precise number of affected targets.
-                        this.receivedOutputSuccessCount = false;
-                        boolean result = this.server.dispatchCommandAndWait(this, event.getCommand(), 10_000);
-                        if (!this.receivedOutputSuccessCount) {
-                            // Legacy command or one that didn't report output:
-                            // fall back to the boolean dispatch result (0/1).
-                            this.successCount = result ? 1 : 0;
-                        }
-                    } catch (Exception e) {
-                        this.successCount = 0;
-                        this.server.getLogger().warning("Command block error at " + this.getLocation(), e);
-                    }
-                }
-            }
+            if (!executeCommand(levelBlock)) return false;
         } else if (activated && this.conditionalMode && !this.conditionMet) {
             // Wiki: a conditional block whose predecessor didn't succeed sets its
             // success count to 0 and still triggers the next chain block, but runs
@@ -313,6 +283,40 @@ public class BlockEntityCommandBlock extends BlockEntitySpawnable
         // to avoid re-triggering this command block's own redstone onUpdate (JE uses
         // updateNeighbourForOutputSignal).
         this.level.updateComparatorOutputLevel(this);
+        return true;
+    }
+
+    private boolean executeCommand(Block levelBlock) {
+        String cmd = this.getCommand();
+        if (cmd == null || cmd.trim().isEmpty()) return true;
+        if ("Searge".equalsIgnoreCase(cmd)) {
+            // JE easter egg
+            this.lastOutput = "#itzlipofutzli";
+            this.successCount = 1;
+            return true;
+        }
+
+        this.lastOutput = "";
+        CommandBlockExecuteEvent event = new CommandBlockExecuteEvent(levelBlock, cmd);
+        this.server.getPluginManager().callEvent(event);
+        if (event.isCancelled()) {
+            this.successCount = 0;
+            return false;
+        }
+        try {
+            String commandLine = event.getCommand().stripLeading();
+            if (commandLine.startsWith("/")) {
+                commandLine = commandLine.substring(1).stripLeading();
+            }
+            this.receivedOutputSuccessCount = false;
+            boolean result = this.server.dispatchCommandAndWait(this, commandLine, 10_000);
+            if (!this.receivedOutputSuccessCount) {
+                this.successCount = result ? 1 : 0;
+            }
+        } catch (Exception e) {
+            this.successCount = 0;
+            this.server.getLogger().warning("Command block error at " + this.getLocation(), e);
+        }
         return true;
     }
 

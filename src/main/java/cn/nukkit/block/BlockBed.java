@@ -198,6 +198,9 @@ public class BlockBed extends BlockTransparentMeta implements Faceable, BlockEnt
             Block downNext = next.down();
 
             if (next.canBeReplaced() && (!downNext.isTransparent() || downNext instanceof BlockSlab)) {
+                if (this.getLevel().isDenyProtected(next, player)) {
+                    return false;
+                }
                 int meta = player.getDirection().getHorizontalIndex();
 
                 this.getLevel().setBlock(block, Block.get(BED_BLOCK, meta), true, true);

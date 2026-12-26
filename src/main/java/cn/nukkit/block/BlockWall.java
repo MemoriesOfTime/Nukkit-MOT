@@ -1,5 +1,6 @@
 package cn.nukkit.block;
 
+import cn.nukkit.GameVersion;
 import cn.nukkit.Player;
 import cn.nukkit.block.custom.properties.BlockProperties;
 import cn.nukkit.block.custom.properties.BlockProperty;
@@ -16,6 +17,7 @@ import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
 import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.math.Vector3;
+import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.utils.BlockColor;
 import cn.nukkit.utils.Faceable;
 import lombok.Getter;
@@ -75,6 +77,11 @@ public class BlockWall extends BlockTransparentMeta implements BlockPropertiesHe
     @Override
     public int getId() {
         return STONE_WALL;
+    }
+
+    @Override
+    public boolean isStateSupportedOn(GameVersion version) {
+        return version.getProtocol() >= ProtocolInfo.v1_2_0 || (this.getDamage() & 0x0f) <= MOSSY_WALL;
     }
 
     @Override

@@ -1,9 +1,9 @@
 package cn.nukkit.network.protocol;
 
 import cn.nukkit.command.data.*;
+import cn.nukkit.command.data.v113.LegacyCommandDataSerializer;
 import cn.nukkit.network.protocol.types.CommandParam;
 import cn.nukkit.utils.BinaryStream;
-import com.google.gson.Gson;
 import lombok.ToString;
 import org.cloudburstmc.protocol.common.util.SequencedHashSet;
 import org.cloudburstmc.protocol.common.util.TypeMap;
@@ -275,7 +275,7 @@ public class AvailableCommandsPacket extends DataPacket {
         this.reset();
 
         if (this.protocol < ProtocolInfo.v1_2_0) {
-            this.putString(new Gson().toJson(this.commands));
+            this.putString(this.commands == null ? "{}" : LegacyCommandDataSerializer.toJson(this.commands));
             this.putString("");
             return;
         }

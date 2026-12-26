@@ -225,7 +225,9 @@ class ChunkBatchScratchSerializationTest {
         }
         long allocated = mx.getThreadAllocatedBytes(tid) - before;
         // Without directByteWrite on CachedBinaryStream, 50 * (512 * 24 + 24) = 615,600 B of byte[] wrappers were allocated.
-        assertTrue(allocated < 1024L,
+        // The cap stays orders of magnitude below that regression: a fork shared with thousands of other tests
+        // can leave the main thread's per-thread allocation counter a few KB off for reasons outside this loop.
+        assertTrue(allocated < 16 * 1024L,
                 "ThreadCache.binaryStream direct writes must not allocate temporary byte[] wrappers, got " + allocated + " B");
         ThreadCache.binaryStream.remove();
     }

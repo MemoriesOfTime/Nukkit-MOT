@@ -108,11 +108,20 @@ public class ItemPotion extends Item {
         if (meta < 0) {
             return false;
         }
-        if (meta <= Potion.SLOWNESS_IV) {
+        if (protocolId.getProtocol() < ProtocolInfo.v1_2_0) {
+            return meta <= Potion.WITHER_II;
+        }
+        if (meta <= Potion.SLOW_FALLING_LONG) {
             return true;
+        }
+        if (meta == Potion.SLOWNESS_IV) {
+            return protocolId.getProtocol() >= ProtocolInfo.v1_16_0;
         }
         if (meta <= Potion.INFESTED) {
             return protocolId.getProtocol() >= ProtocolInfo.v1_21_0;
+        }
+        if (meta <= Potion.FREEZING_LONG) {
+            return protocolId.getProtocol() >= ProtocolInfo.v1_26_70;
         }
         return false;
     }

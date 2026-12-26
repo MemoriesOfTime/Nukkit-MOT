@@ -118,14 +118,17 @@ class StructuralCollectionCountTest {
             wire.putUnsignedVarInt(nested);
             for (int i = 0; i < nested; i++) {
                 wire.put(new byte[8]);
+                if (version.getProtocol() >= ProtocolInfo.v1_26_60) wire.putBoolean(true);
                 wire.putString("linear");
             }
             wire.putUnsignedVarInt(nested);
             for (int i = 0; i < nested; i++) {
                 wire.put(new byte[16]);
+                if (version.getProtocol() >= ProtocolInfo.v1_26_60) wire.putBoolean(true);
                 wire.putString("linear");
             }
-            if (version.getProtocol() >= ProtocolInfo.v1_26_10) {
+            if (version.getProtocol() >= ProtocolInfo.v1_26_10
+                    && version.getProtocol() < ProtocolInfo.v1_26_60) {
                 wire.putString("");
                 wire.putBoolean(false);
             }

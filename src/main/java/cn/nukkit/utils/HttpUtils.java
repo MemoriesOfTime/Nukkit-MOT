@@ -9,6 +9,8 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 /** Shared HTTP helpers built on {@link java.net.http.HttpClient}. */
 public final class HttpUtils {
@@ -42,6 +44,24 @@ public final class HttpUtils {
             throw new IOException("HTTP " + response.statusCode() + " for " + url);
         }
         return response.body();
+    }
+
+    /**
+     * Asynchronous variant of {@link #fetchString(String)}; non-200 responses complete the
+     * returned future exceptionally with an {@link IOException}.
+     *
+     * @param url absolute URL to fetch
+     * @return a future yielding the response body
+     */
+    public static CompletableFuture<String> fetchStringAsync(String url) {
+        HttpRequest request = baseRequest(url).GET().build();
+        return CLIENT.sendAsync(request, HttpResponse.BodyHandlers.ofString())
+                .thenApply(response -> {
+                    if (response.statusCode() != 200) {
+                        throw new CompletionException(new IOException("HTTP " + response.statusCode() + " for " + url));
+                    }
+                    return response.body();
+                });
     }
 
     /**

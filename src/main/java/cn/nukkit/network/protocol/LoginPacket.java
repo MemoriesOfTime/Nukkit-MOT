@@ -303,6 +303,13 @@ public class LoginPacket extends DataPacket {
                 }
             }
         }
+
+        if (protocol_ < ProtocolInfo.v1_2_0) {
+            String skinId = skin.getSkinId();
+            if ("Standard_CustomSlim".equals(skinId) || "Standard_Alex".equals(skinId)) {
+                skin.setGeometryName("geometry.humanoid.customSlim");
+            }
+        }
     }
 
     private static SkinAnimation getAnimation(int protocol, JsonObject element) {

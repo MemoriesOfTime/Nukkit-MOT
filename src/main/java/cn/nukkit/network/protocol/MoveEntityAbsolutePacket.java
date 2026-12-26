@@ -43,7 +43,7 @@ public class MoveEntityAbsolutePacket extends DataPacket {
     @Override
     public void decode() {
         if (protocol < ProtocolInfo.v1_2_0) {
-            this.eid = this.getEntityUniqueId();
+            this.eid = this.getEntityRuntimeId();
             Vector3f v = this.getVector3f();
             this.x = v.x;
             this.y = v.y;
@@ -82,7 +82,7 @@ public class MoveEntityAbsolutePacket extends DataPacket {
     public void encode() {
         this.reset();
         if (protocol < ProtocolInfo.v1_2_0) {
-            this.putEntityUniqueId(this.eid);
+            this.putEntityRuntimeId(this.eid);
             this.putVector3f((float) this.x, (float) this.y, (float) this.z);
             this.putRotationByte(this.pitch);
             this.putRotationByte(this.yaw);

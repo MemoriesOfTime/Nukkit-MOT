@@ -177,7 +177,7 @@ public class BlockSculkSensor extends BlockTransparentMeta implements BlockEntit
 
     /** Whether this sensor currently has water in its secondary layer (waterlogged). */
     protected boolean isWaterlogged() {
-        return this.getLevelBlockAtLayer(1) instanceof BlockWater;
+        return this.getLevelBlock(BlockLayer.WATERLOGGED) instanceof BlockWater;
     }
 
     @Override

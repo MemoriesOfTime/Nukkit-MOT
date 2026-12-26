@@ -23,7 +23,7 @@ import java.util.Map;
 public class EffectCommand extends VanillaCommand {
     // Bounds taken from vanilla /effect: 1,000,000s duration cap (introduced in BE 1.16.200), amplifier 0-255.
     // Out-of-range values are rejected like Java Edition does; vanilla Bedrock clamps duration to the cap instead.
-    // Both stay overflow-safe: 1000000s * 20 ticks < Integer.MAX_VALUE, (255+1) << 2 absorption hearts render fine.
+    // Duration stays overflow-safe: 1000000s * 20 ticks < Integer.MAX_VALUE.
     public static final int MAX_DURATION_SECONDS = 1_000_000;
     public static final int MAX_AMPLIFIER = 255;
 

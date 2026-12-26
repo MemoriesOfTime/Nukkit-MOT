@@ -6,9 +6,10 @@ import cn.nukkit.event.HandlerList;
 import cn.nukkit.item.ItemSpear;
 
 /**
- * A spear's Lunge impulse, after charged damage and before motion, sound and exhaustion.
- * Cancelling this event leaves both the charged attack and the ordinary jab intact.
- * The dedicated handler list does not deliver a second generic motion notification.
+ * 长矛 Lunge 附魔的冲量：戳刺结算之后、位移/音效/消耗之前触发；取消只会吞掉冲量。
+ * <p>
+ * A spear's Lunge impulse, after the jab and before motion, sound and exhaustion.
+ * Cancelling this event keeps the jab and its damage intact; a charge attack never lunges.
  */
 public final class PlayerSpearLungeEvent extends PlayerEvent implements Cancellable {
     private static final HandlerList handlers = new HandlerList();

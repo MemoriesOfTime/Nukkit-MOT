@@ -98,6 +98,11 @@ public class ItemBucket extends Item {
     }
 
     @Override
+    public boolean placesBlockOnActivate() {
+        return true;
+    }
+
+    @Override
     public boolean onActivate(Level level, Player player, Block block, Block target, BlockFace face, double fx, double fy, double fz) {
         if (player.isAdventure()) {
             return false;
@@ -120,13 +125,13 @@ public class ItemBucket extends Item {
             }
         } else if ((targetBlock = Block.get(getBlockByDamage(this.meta))) instanceof BlockAir) {
             if (!(target instanceof BlockLiquid) || target.getDamage() != 0) {
-                target = target.getLevelBlockAtLayer(1);
+                target = target.getLevelBlock(BlockLayer.WATERLOGGED);
             }
             if (!(target instanceof BlockLiquid) || target.getDamage() != 0) {
                 target = block;
             }
             if (!(target instanceof BlockLiquid) || target.getDamage() != 0) {
-                target = block.getLevelBlockAtLayer(1);
+                target = block.getLevelBlock(BlockLayer.WATERLOGGED);
             }
             if (target instanceof BlockLiquid && target.getDamage() == 0) {
                 Item result = Item.get(BUCKET, getDamageByTarget(target.getId()), 1);
@@ -138,7 +143,7 @@ public class ItemBucket extends Item {
                     // When water is removed ensure any adjacent still water is
                     // replaced with water that can flow.
                     for (BlockFace side : Plane.HORIZONTAL) {
-                        Block b = target.getSideAtLayer(0, side);
+                        Block b = target.getSideAtLayer(BlockLayer.NORMAL, side);
                         if (b.getId() == STILL_WATER) {
                             level.setBlock(b, Block.get(BlockID.WATER));
                         }
@@ -165,9 +170,9 @@ public class ItemBucket extends Item {
                 if (block.getId() == BlockID.BAMBOO) {
                     placementBlock = block;
                 } else if (target.getWaterloggingType() != Block.WaterloggingType.NO_WATERLOGGING) {
-                    placementBlock = target.getLevelBlockAtLayer(1);
+                    placementBlock = target.getLevelBlock(BlockLayer.WATERLOGGED);
                 } else if (block.getWaterloggingType() != Block.WaterloggingType.NO_WATERLOGGING) {
-                    placementBlock = block.getLevelBlockAtLayer(1);
+                    placementBlock = block.getLevelBlock(BlockLayer.WATERLOGGED);
                 } else {
                     placementBlock = block;
                 }
@@ -261,7 +266,7 @@ public class ItemBucket extends Item {
             player.getServer().getPluginManager().callEvent(ev);
 
             if (!ev.isCancelled()) {
-                player.getLevel().setBlock(block, 0, targetBlock, true, true);
+                player.getLevel().setBlock(block, BlockLayer.NORMAL, targetBlock, true, true);
                 useBucket(player, ev.getItem());
                 level.addLevelSoundEvent(block, LevelSoundEventPacket.SOUND_BUCKET_EMPTY_POWDER_SNOW);
                 return true;
@@ -323,7 +328,7 @@ public class ItemBucket extends Item {
             player.getLevel().addSound(new FizzSound(target, 2.6F + (ThreadLocalRandom.current().nextFloat() - ThreadLocalRandom.current().nextFloat()) * 0.8F));
             player.getLevel().addParticle(new ExplodeParticle(target.add(0.5, 1, 0.5)));
         } else {
-            player.getLevel().sendBlocks(new Player[]{player}, new Block[]{block.getLevelBlockAtLayer(1)}, UpdateBlockPacket.FLAG_ALL_PRIORITY, 1); //TODO: maybe not here
+            player.getLevel().sendBlocks(new Player[]{player}, new Block[]{block.getLevelBlock(BlockLayer.WATERLOGGED)}, UpdateBlockPacket.FLAG_ALL_PRIORITY, BlockLayer.WATERLOGGED); //TODO: maybe not here
             player.setNeedSendInventory(true);
         }
     }
@@ -346,6 +351,10 @@ public class ItemBucket extends Item {
     @Override
     public boolean isSupportedOn(GameVersion protocolId) {
         int damage = this.getDamage();
+        if (protocolId.getProtocol() < ProtocolInfo.v1_2_0) {
+            return damage == EMPTY_BUCKET || damage == MILK_BUCKET
+                    || damage == WATER_BUCKET || damage == LAVA_BUCKET;
+        }
         if (damage <= 10) {
             return true;
         }

@@ -630,9 +630,19 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
                     stream.putByte((byte) 9);
                     stream.putByte((byte) storage.size());
                     stream.putByte((byte) this.y);
-                } else {
+                } else if (gameVersion.getProtocol() >= ProtocolInfo.v1_4_0) {
                     stream.putByte((byte) STREAM_STORAGE_VERSION);
                     stream.putByte((byte) storage.size());
+                } else {
+                    // 1.2.13 introduced the single paletted subchunk (format 1);
+                    // multi-layer format 8 only arrived in 1.4.0.
+                    stream.putByte((byte) 1);
+                    BlockStorage blockStorage = storage.isEmpty() ? null : storage.get(0);
+                    if (blockStorage == null) {
+                        blockStorage = new BlockStorage();
+                    }
+                    blockStorage.writeTo(gameVersion, stream, antiXray);
+                    return;
                 }
                 for (BlockStorage blockStorage : storage) {
                     if (blockStorage == null) {

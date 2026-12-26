@@ -57,6 +57,7 @@ public abstract class DataDrivenScreen extends ObjectProperty<Object> {
     private final Set<Player> viewers = new CopyOnWriteArraySet<>();
 
     private final Map<Player, Integer> playerFormIds = new ConcurrentHashMap<>();
+    private final Map<String, Integer> variableUpdateCounts = new ConcurrentHashMap<>();
 
     protected final LayoutElement layout;
 
@@ -108,15 +109,19 @@ public abstract class DataDrivenScreen extends ObjectProperty<Object> {
         // Allocate a new unique formId for this screen on this player
         int formId = DDUI_FORM_ID_COUNTER.updateAndGet(v -> (v == Integer.MAX_VALUE) ? 0 : v + 1);
 
-        String dataStore = getIdentifier().split(":")[0];
-        DataStoreChange change = new DataStoreChange();
-        change.setDataStoreName(dataStore);
-        change.setProperty(getClientProperty(player.protocol, formId));
-        change.setUpdateCount(1);
-        change.setNewValue(toChangeValue());
+        if (player.protocol >= ProtocolInfo.v1_26_70) {
+            sendVariableDefinitions(player, formId);
+        } else {
+            DataStoreChange change = new DataStoreChange();
+            change.setDataStoreName(getIdentifier().split(":")[0]);
+            change.setProperty(getClientProperty(player.protocol, formId));
+            change.setUpdateCount(1);
+            change.setNewValue(toChangeValue());
 
-        ClientboundDataStorePacket data = new ClientboundDataStorePacket();
-        data.setUpdates(List.of(change));
+            ClientboundDataStorePacket data = new ClientboundDataStorePacket();
+            data.setUpdates(List.of(change));
+            player.dataPacket(data);
+        }
 
         ClientboundDataDrivenUIShowScreenPacket show = new ClientboundDataDrivenUIShowScreenPacket();
         show.screenId = getIdentifier();
@@ -126,7 +131,6 @@ public abstract class DataDrivenScreen extends ObjectProperty<Object> {
         }
 
         // Send new screen packets
-        player.dataPacket(data);
         player.dataPacket(show);
 
         // Update server-side tracking
@@ -135,6 +139,67 @@ public abstract class DataDrivenScreen extends ObjectProperty<Object> {
         PLAYER_DDUI_SCREENS
                 .computeIfAbsent(player, k -> new ConcurrentHashMap<>())
                 .put(formId, this);
+    }
+
+    /**
+     * v2259 起按变量逐个下发叶子定义。
+     * <p>
+     * Sends leaf variables individually starting from v2259.
+     */
+    private void sendVariableDefinitions(Player player, int formId) {
+        List<DataStoreChange> variables = variableDefinitions(player.protocol, formId);
+        for (int i = 0; i < variables.size(); i += 500) {
+            List<DataStoreChange> batch = variables.subList(i, Math.min(i + 500, variables.size()));
+            ClientboundDataStorePacket data = new ClientboundDataStorePacket();
+            data.setUpdates(new ArrayList<>(batch));
+            player.dataPacket(data);
+        }
+    }
+
+    List<DataStoreChange> variableDefinitions(int protocol, int formId) {
+        String prefix = getIdentifier().split(":")[0] + "." + getClientProperty(protocol, formId);
+        List<DataStoreChange> changes = new ArrayList<>();
+        collectVariables(this, prefix, changes);
+        return changes;
+    }
+
+    private void collectVariables(ObjectProperty<?> container, String prefix, List<DataStoreChange> out) {
+        for (DataDrivenProperty<?, ?> child : container.getValue().values()) {
+            if (child instanceof ObjectProperty<?> obj) {
+                collectVariables(obj, prefix, out);
+            } else {
+                out.add(variableChange(prefix + "." + child.getPath(), child.getValue()));
+            }
+        }
+    }
+
+    private DataStoreChange variableChange(String variableName, Object value) {
+        DataStoreChange change = new DataStoreChange();
+        change.setVariableName(variableName);
+        change.setUpdateCount(nextUpdateCount(variableName));
+        change.setNewValue(value);
+        return change;
+    }
+
+    String variableName(Player player, String path) {
+        Integer formId = playerFormIds.get(player);
+        return formId == null ? null
+                : getIdentifier().split(":")[0] + "." + getClientProperty(player.protocol, formId) + "." + path;
+    }
+
+    int nextUpdateCount(String variableName) {
+        return variableUpdateCounts.merge(variableName, 1, Integer::sum);
+    }
+
+    /**
+     * 记录客户端写入的变量计数。
+     * <p>
+     * Records the client's variable update count.
+     */
+    public void recordClientUpdateCount(String variableName, int updateCount) {
+        if (variableName != null) {
+            variableUpdateCounts.merge(variableName, updateCount, Math::max);
+        }
     }
 
     public void close(Player player) {

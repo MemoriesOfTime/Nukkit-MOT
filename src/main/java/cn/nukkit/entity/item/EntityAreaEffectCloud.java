@@ -11,9 +11,11 @@ import cn.nukkit.event.entity.EntityDamageByEntityEvent;
 import cn.nukkit.event.entity.EntityDamageEvent;
 import cn.nukkit.event.entity.EntityPotionEffectEvent;
 import cn.nukkit.event.entity.EntityRegainHealthEvent;
+import cn.nukkit.level.Position;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.particle.Particle;
 import cn.nukkit.math.BlockFace;
+import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.ListTag;
 import cn.nukkit.network.protocol.LevelEventPacket;
@@ -38,6 +40,7 @@ public class EntityAreaEffectCloud extends Entity {
     protected long ownerId;
 
     protected boolean affectOwner = true;
+    private boolean dragonBreath;
     @Nullable
     protected Entity owner;
     protected final Long2LongMap victims = new Long2LongOpenHashMap();
@@ -49,6 +52,37 @@ public class EntityAreaEffectCloud extends Entity {
 
     public EntityAreaEffectCloud(FullChunk chunk, CompoundTag nbt) {
         super(chunk, nbt);
+    }
+
+    @Nullable
+    public static EntityAreaEffectCloud spawnDragonBreath(Position position, Entity owner, boolean fireball) {
+        FullChunk chunk = position.getChunk();
+        if (chunk == null || !chunk.isGenerated()) {
+            return null;
+        }
+        int duration = fireball ? 600 : 200;
+        float radius = fireball ? 3 : 5;
+        Effect effect = Effect.getEffect(Effect.INSTANT_DAMAGE).setAmplifier(fireball ? 1 : 0).setDuration(1);
+        CompoundTag nbt = Entity.getDefaultNBT(position)
+                .putBoolean("DragonBreath", true)
+                .putInt("Duration", duration).putInt("DurationOnUse", 0)
+                .putInt("WaitTime", 20).putInt("ReapplicationDelay", 20)
+                .putFloat("InitialRadius", radius).putFloat("RadiusOnUse", 0)
+                .putFloat("RadiusPerTick", fireball ? (7 - radius) / duration : 0)
+                .putInt("ParticleId", Particle.TYPE_DRAGONS_BREATH)
+                .putList(new ListTag<CompoundTag>("mobEffects").add(effect.save()));
+        EntityAreaEffectCloud cloud = new EntityAreaEffectCloud(chunk, nbt);
+        if (cloud.isClosed()) {
+            return null;
+        }
+        cloud.setOwner(owner);
+        cloud.setAffectOwner(false);
+        cloud.spawnToAll();
+        return cloud;
+    }
+
+    public boolean isDragonBreath() {
+        return this.dragonBreath;
     }
 
     public int getWaitTime() {
@@ -219,6 +253,7 @@ public class EntityAreaEffectCloud extends Entity {
     protected void initEntity() {
         super.initEntity();
         this.invulnerable = true;
+        this.dragonBreath = this.namedTag.getBoolean("DragonBreath");
 
         this.setDataFlag(DATA_FLAGS, DATA_FLAG_FIRE_IMMUNE, true);
         this.setDataFlag(DATA_FLAGS, DATA_FLAG_IMMOBILE, true);
@@ -392,7 +427,10 @@ public class EntityAreaEffectCloud extends Entity {
         long nextTick = tickCount + reapplicationDelay;
         float radiusSquare = newRadius * newRadius;
 
-        Entity[] entities = level.getNearbyEntities(getBoundingBox().grow(newRadius, newRadius * 0.5, newRadius), this);
+        var area = this.dragonBreath
+                ? new SimpleAxisAlignedBB(x - newRadius, y, z - newRadius, x + newRadius, y + 1, z + newRadius)
+                : getBoundingBox().grow(newRadius, newRadius * 0.5, newRadius);
+        Entity[] entities = level.getNearbyEntities(area, this);
         for (Entity entity : entities) {
             if (!(entity instanceof EntityLiving)) {
                 continue;
@@ -411,7 +449,9 @@ public class EntityAreaEffectCloud extends Entity {
                 continue;
             }
 
-            if (radiusSquare >= distanceSquared(entity)) {
+            double dx = entity.x - this.x;
+            double dz = entity.z - this.z;
+            if (dx * dx + dz * dz > radiusSquare) {
                 continue;
             }
 
@@ -475,6 +515,7 @@ public class EntityAreaEffectCloud extends Entity {
                 }
 
                 this.setRadius(newRadius, false);
+                radiusSquare = newRadius * newRadius;
             }
 
             if (durationOnUse != 0) {

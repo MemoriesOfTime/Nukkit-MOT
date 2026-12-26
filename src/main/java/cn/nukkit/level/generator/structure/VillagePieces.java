@@ -266,39 +266,37 @@ public final class VillagePieces {
             return null;
         }
 
+        // 取足迹内最高地面作为落位高度，坡地上建筑不再半埋进山体；下限沿用原 63+yOffset。
+        // Use the highest ground in the footprint so buildings stay out of hillsides; keep the 63+yOffset floor.
         //\\ VillagePiece::getAverageGroundHeight(BlockSource *,BoundingBox const &)
-        protected int getAverageGroundHeight(final ChunkManager level, final BoundingBox boundingBox) {
-            int sum = 0;
-            int count = 0;
-            final BlockVector3 vec = new BlockVector3();
-
-            for (int x = this.boundingBox.x0; x <= this.boundingBox.x1; ++x) {
-                for (int z = this.boundingBox.z0; z <= this.boundingBox.z1; ++z) {
-                    vec.setComponents(x, 64 + yOffset, z);
-
-                    if (boundingBox.isInside(vec)) {
-                        final BaseFullChunk chunk = level.getChunk(x >> 4, z >> 4);
-                        if (chunk == null) {
-                            sum += 63 + 1 - 1 + yOffset;
-                        } else {
-                            final int cx = x & 0xf;
-                            final int cz = z & 0xf;
-                            int y = chunk.getHighestBlockAt(cx, cz);
-                            int id = chunk.getBlockId(cx, y, cz);
-                            while (Block.isBlockTransparentById(id) && y > 63 + 1 - 1 + yOffset) {
-                                id = chunk.getBlockId(cx, --y, cz);
-                            }
-                            sum += Math.max(y, 63 + 1 - 1 + yOffset);
-                        }
-                        ++count;
+        protected int getGroundHeight(final ChunkManager level) {
+            for (int chunkX = this.boundingBox.x0 >> 4; chunkX <= this.boundingBox.x1 >> 4; ++chunkX) {
+                for (int chunkZ = this.boundingBox.z0 >> 4; chunkZ <= this.boundingBox.z1 >> 4; ++chunkZ) {
+                    final BaseFullChunk chunk = level.getChunk(chunkX, chunkZ);
+                    if (chunk == null || !chunk.isGenerated()) {
+                        return -1;
                     }
                 }
             }
 
-            if (count == 0) {
-                return -1;
+            final int minHeight = 63 + 1 - 1 + yOffset;
+            int maxHeight = minHeight;
+
+            for (int x = this.boundingBox.x0; x <= this.boundingBox.x1; ++x) {
+                for (int z = this.boundingBox.z0; z <= this.boundingBox.z1; ++z) {
+                    final BaseFullChunk chunk = level.getChunk(x >> 4, z >> 4);
+                    final int cx = x & 0xf;
+                    final int cz = z & 0xf;
+                    int y = chunk.getHighestBlockAt(cx, cz);
+                    int id = chunk.getBlockId(cx, y, cz);
+                    while ((Block.isBlockTransparentById(id) || id == BlockID.LOG || id == BlockID.LOG2) && y > minHeight) {
+                        id = chunk.getBlockId(cx, --y, cz);
+                    }
+                    maxHeight = Math.max(maxHeight, y);
+                }
             }
-            return sum / count;
+
+            return maxHeight;
         }
 
         //\\ VillagePiece::spawnVillagers(BlockSource *,BoundingBox const &,int,int,int,int)
@@ -450,28 +448,31 @@ public final class VillagePieces {
         public PieceWeight previousPiece;
 
         //\\ VillageStart::VillageStart(BiomeSource *,Random &,int,int,int)
-        public StartPiece(final ChunkManager level, final int genDepth, final NukkitRandom random, final int x, final int z, final List<PieceWeight> availablePieces, final int size) {
+        // biome 由入口闸门的取样点传入，避免 StartPiece 另取 (2,2) 在群系边界上得到不同结果。
+        // biome comes from the entry gate's sample point; sampling (2,2) here again could disagree on biome borders.
+        public StartPiece(final ChunkManager level, final int genDepth, final NukkitRandom random, final int x, final int z, final int biome, final List<PieceWeight> availablePieces, final int size) {
             super(null, 0, random, x, z);
             world = level;
             this.availablePieces = availablePieces;
             this.size = size;
 
-            final BaseFullChunk chunk = level.getChunk(x >> 4, z >> 4);
-            if (chunk != null) {
-                final int biome = chunk.getBiomeId(x & 0xf, z & 0xf);
-
-                if (biome == EnumBiome.DESERT.id) {
-                    setType(PopulatorVillage.Type.DESERT);
-                } else if (biome == EnumBiome.SAVANNA.id) {
-                    setType(PopulatorVillage.Type.SAVANNA);
-                } else if (biome == EnumBiome.TAIGA.id) {
-                    setType(PopulatorVillage.Type.TAIGA);
-                }
+            if (biome == EnumBiome.DESERT.id) {
+                setType(PopulatorVillage.Type.DESERT);
+            } else if (biome == EnumBiome.SAVANNA.id) {
+                setType(PopulatorVillage.Type.SAVANNA);
+            } else if (biome == EnumBiome.TAIGA.id) {
+                setType(PopulatorVillage.Type.TAIGA);
+            } else if (biome == EnumBiome.ICE_PLAINS.id || biome == EnumBiome.COLD_TAIGA.id) {
+                setType(PopulatorVillage.Type.COLD);
             }
 
             isZombieVillage = random.nextBoundedInt(50) == 0;
 
             yOffset = 2;
+        }
+
+        public PopulatorVillage.Type getVillageType() {
+            return type;
         }
 
         @Override
@@ -503,7 +504,7 @@ public final class VillagePieces {
         @Override
         public boolean postProcess(final ChunkManager level, final NukkitRandom random, final BoundingBox boundingBox, final int chunkX, final int chunkZ) {
             if (horizPos < 0) {
-                horizPos = getAverageGroundHeight(level, boundingBox);
+                horizPos = getGroundHeight(level);
 
                 if (horizPos < 0) {
                     return true;
@@ -567,7 +568,7 @@ public final class VillagePieces {
         @Override
         public boolean postProcess(final ChunkManager level, final NukkitRandom random, final BoundingBox boundingBox, final int chunkX, final int chunkZ) {
             if (horizPos < 0) {
-                horizPos = getAverageGroundHeight(level, boundingBox);
+                horizPos = getGroundHeight(level);
 
                 if (horizPos < 0) {
                     return true;
@@ -682,7 +683,7 @@ public final class VillagePieces {
         @Override
         public boolean postProcess(final ChunkManager level, final NukkitRandom random, final BoundingBox boundingBox, final int chunkX, final int chunkZ) {
             if (horizPos < 0) {
-                horizPos = getAverageGroundHeight(level, boundingBox);
+                horizPos = getGroundHeight(level);
 
                 if (horizPos < 0) {
                     return true;
@@ -796,7 +797,7 @@ public final class VillagePieces {
         @Override
         public boolean postProcess(final ChunkManager level, final NukkitRandom random, final BoundingBox boundingBox, final int chunkX, final int chunkZ) {
             if (horizPos < 0) {
-                horizPos = getAverageGroundHeight(level, boundingBox);
+                horizPos = getGroundHeight(level);
 
                 if (horizPos < 0) {
                     return true;
@@ -925,7 +926,7 @@ public final class VillagePieces {
         @Override
         public boolean postProcess(final ChunkManager level, final NukkitRandom random, final BoundingBox boundingBox, final int chunkX, final int chunkZ) {
             if (horizPos < 0) {
-                horizPos = getAverageGroundHeight(level, boundingBox);
+                horizPos = getGroundHeight(level);
 
                 if (horizPos < 0) {
                     return true;
@@ -1020,7 +1021,7 @@ public final class VillagePieces {
 		@Override
 		public boolean postProcess(final ChunkManager level, final NukkitRandom random, final BoundingBox boundingBox, final int chunkX, final int chunkZ) {
 			if (horizPos < 0) {
-				horizPos = getAverageGroundHeight(level, boundingBox);
+				horizPos = getGroundHeight(level);
 
 				if (horizPos < 0) {
 					return true;
@@ -1150,7 +1151,7 @@ public final class VillagePieces {
 		@Override
 		public boolean postProcess(final ChunkManager level, final NukkitRandom random, final BoundingBox boundingBox, final int chunkX, final int chunkZ) {
 			if (horizPos < 0) {
-				horizPos = getAverageGroundHeight(level, boundingBox);
+				horizPos = getGroundHeight(level);
 
 				if (horizPos < 0) {
 					return true;
@@ -1241,7 +1242,7 @@ public final class VillagePieces {
 		@Override
 		public boolean postProcess(final ChunkManager level, final NukkitRandom random, final BoundingBox boundingBox, final int chunkX, final int chunkZ) {
 			if (horizPos < 0) {
-				horizPos = getAverageGroundHeight(level, boundingBox);
+				horizPos = getGroundHeight(level);
 
 				if (horizPos < 0) {
 					return true;
@@ -1307,7 +1308,7 @@ public final class VillagePieces {
 		@Override
 		public boolean postProcess(final ChunkManager level, final NukkitRandom random, final BoundingBox boundingBox, final int chunkX, final int chunkZ) {
 			if (horizPos < 0) {
-				horizPos = getAverageGroundHeight(level, boundingBox);
+				horizPos = getGroundHeight(level);
 
 				if (horizPos < 0) {
 					return true;
@@ -1446,7 +1447,7 @@ public final class VillagePieces {
 		@Override
 		public boolean postProcess(final ChunkManager level, final NukkitRandom random, final BoundingBox boundingBox, final int chunkX, final int chunkZ) {
 			if (horizPos < 0) {
-				horizPos = getAverageGroundHeight(level, boundingBox);
+				horizPos = getGroundHeight(level);
 
 				if (horizPos < 0) {
 					return true;
@@ -1611,9 +1612,17 @@ public final class VillagePieces {
 		}
 
 		@Override
+		boolean intersectsChunk(final BoundingBox chunk) {
+			// 临街火把伸到道路上方，不能把道路算进灯柱的碰撞范围。
+			// The torch overhangs the road, which must stay outside the post's collision box.
+			return super.intersectsChunk(chunk) || (!isZombieVillage
+					&& chunk.contains(getWorldX(1, -1), getWorldY(3), getWorldZ(1, -1)));
+		}
+
+		@Override
 		public boolean postProcess(final ChunkManager level, final NukkitRandom random, final BoundingBox boundingBox, final int chunkX, final int chunkZ) {
 			if (horizPos < 0) {
-				horizPos = getAverageGroundHeight(level, boundingBox);
+				horizPos = getGroundHeight(level);
 
 				if (horizPos < 0) {
 					return true;

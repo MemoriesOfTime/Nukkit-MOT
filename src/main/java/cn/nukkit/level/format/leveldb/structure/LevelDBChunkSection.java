@@ -171,6 +171,22 @@ public class LevelDBChunkSection implements ChunkSection {
         return storage == null ? BlockID.AIR : storage.getBlockState(x, y, z).getLegacyId();
     }
 
+    /** Layer zero only. Null asks the caller to use the normal per-block level reads. */
+    @Nullable
+    public Boolean tryHasNonAirInColumn(int x, int z, int low, int high) {
+        if (getClass() != LevelDBChunkSection.class || (x | z | low | high) >>> 4 != 0 || low > high) {
+            return null;
+        }
+        StateBlockStorage storage = this.storageForLayer(0);
+        Boolean result = storage == null ? Boolean.FALSE : storage.tryHasNonAirInColumn(x, z, low, high);
+        return this.storageForLayer(0) == storage ? result : null;
+    }
+
+    public boolean mayContainBlockId(int legacyId) {
+        StateBlockStorage storage = this.storageForLayer(0);
+        return storage != null && storage.paletteMayContain(legacyId);
+    }
+
     @Override
     public void setBlockId(int x, int y, int z, int id) {
         this.setBlockId(x, y, z, 0, id);
@@ -809,9 +825,18 @@ public class LevelDBChunkSection implements ChunkSection {
                 stream.putByte((byte) 9);
                 stream.putByte((byte) layers);
                 stream.putByte((byte) this.y);
-            } else {
+            } else if (gameVersion.getProtocol() >= ProtocolInfo.v1_4_0) {
                 stream.putByte((byte) 8);
                 stream.putByte((byte) layers);
+            } else {
+                // 1.2.13 uses the single-layer paletted subchunk (format 1).
+                stream.putByte((byte) 1);
+                StateBlockStorage storage = this.storageForLayer(0);
+                if (storage == null) {
+                    storage = new StateBlockStorage();
+                }
+                storage.writeTo(gameVersion, stream, antiXray);
+                return;
             }
 
             for (int i = 0; i < layers; i++) {

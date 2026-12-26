@@ -5,19 +5,23 @@ import cn.nukkit.MockServer;
 import cn.nukkit.Player;
 import cn.nukkit.Server;
 import cn.nukkit.block.Block;
+import cn.nukkit.block.BlockLayer;
 import cn.nukkit.entity.Entity;
+import cn.nukkit.event.block.BlockUpdateEvent;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.network.protocol.DataPacket;
+import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.network.protocol.UpdateBlockPacket;
+import cn.nukkit.network.protocol.v113.ProtocolInfo_v113;
+import cn.nukkit.plugin.PluginManager;
 import cn.nukkit.scheduler.BlockUpdateScheduler;
 import cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2IntMap;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -27,31 +31,14 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.security.MessageDigest;
-import java.util.ArrayList;
-import java.util.HexFormat;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
-import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.Mockito.CALLS_REAL_METHODS;
-import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.doReturn;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
 
 /** Executes the native tick paths; an unexpected loading provider accessor fails immediately. */
 class TickColdChunkReadTest {
@@ -233,6 +220,55 @@ class TickColdChunkReadTest {
     }
 
     @Test
+    void legacyLayerUpdatesDoNotInterruptTheNextBatch() throws Exception {
+        Fixture f = new Fixture();
+        PluginManager plugins = mock(PluginManager.class);
+        when(f.server.getPluginManager()).thenReturn(plugins);
+        when(f.provider.getMaxBlockY()).thenReturn(255);
+        BaseFullChunk chunk = ChunkLifecycleFixture.chunk();
+        chunk.setPosition(CHUNK_X, CHUNK_Z);
+        f.loaded.put(HASH, chunk);
+        List<Integer> layers = new ArrayList<>();
+        doAnswer(call -> {
+            layers.add(call.<BlockUpdateEvent>getArgument(0).getBlock().layer);
+            return null;
+        }).when(plugins).callEvent(any(BlockUpdateEvent.class));
+
+        f.level.updateAround(FIRST, 2);
+        f.level.updateAround(SECOND, BlockLayer.NORMAL);
+        f.tick();
+
+        assertEquals(List.of(2, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0), layers);
+        assertEquals(0, f.level.getNormalBlockUpdateBacklog());
+    }
+
+    @Test
+    void queuedFenceConnectionsDoNotProtectGeneratedTerrain() throws Exception {
+        Fixture f = new Fixture();
+        doReturn(MockServer.get().getPluginManager()).when(f.server).getPluginManager();
+        doReturn(MockServer.get().getLogger()).when(f.server).getLogger();
+        when(f.provider.getMaxBlockY()).thenReturn(255);
+        BaseFullChunk chunk = ChunkLifecycleFixture.chunk();
+        chunk.setPosition(CHUNK_X, CHUNK_Z);
+        f.loaded.put(HASH, chunk);
+        BaseFullChunk.runNaturalUpdate(() -> {
+            chunk.setBlock(3, 65, 2, Block.FENCE);
+            chunk.setBlock(4, 65, 2, Block.FENCE);
+        });
+        doAnswer(call -> {
+            Block block = call.getArgument(1);
+            return chunk.setBlock(4, 65, 2, block.getId(), block.getDamage());
+        }).when(f.level).setBlock(any(Vector3.class), any(Block.class), anyBoolean());
+
+        f.level.updateAround(FIRST, 0);
+        f.tick();
+        assertTrue(chunk.getBlockData(4, 65, 2) != 0);
+        assertFalse(chunk.isStructureProtected());
+        chunk.setBlock(4, 65, 2, Block.DIAMOND_BLOCK);
+        assertTrue(chunk.isStructureProtected());
+    }
+
+    @Test
     void staleLoaderWithLoadedNeighborsDoesNotReadColdCenter() throws Throwable {
         Fixture fixture = new Fixture();
         fixture.addLoaderAndNeighbors();
@@ -298,6 +334,41 @@ class TickColdChunkReadTest {
         assertTrue(fixture.packets.isEmpty(), "cold chunks must not be encoded as air");
         verify(fixture.player, never()).onChunkChanged(any());
         verify(chunk, never()).replayDeferredBlockUpdates();
+    }
+
+    @Test
+    void directLayerPacketsMatchLegacyEncodingAcrossVersions() throws Exception {
+        MockServer.installLegacyPacketPool(UpdateBlockPacket.class, ProtocolInfo_v113.UPDATE_BLOCK_PACKET);
+        Fixture f = new Fixture();
+        Player[] targets = {f.player};
+        Block[] base = {Block.get(Block.FENCE, 0, f.level, 35, 65, 50)};
+        Block[] water = {Block.get(Block.WATER, 3, f.level, 35, 65, 50, BlockLayer.WATERLOGGED)};
+        int flags = UpdateBlockPacket.FLAG_ALL_PRIORITY;
+        for (GameVersion version : GameVersion.values()) {
+            when(f.player.getGameVersion()).thenReturn(version);
+            f.packets.clear();
+            f.level.sendBlocks(targets, base, flags, 0);
+            f.level.sendBlocks(targets, water, flags, 1);
+            f.level.sendBlocks(targets, base, flags, BlockLayer.NORMAL);
+            f.level.sendBlocks(targets, water, flags, BlockLayer.WATERLOGGED);
+
+            int layers = version.getProtocol() < ProtocolInfo.v1_4_0 ? 1 : 2;
+            assertEquals(2 * layers, f.packets.size(), version.name());
+            for (int layer = 0; layer < layers; layer++) {
+                UpdateBlockPacket legacy = f.packets.get(layer);
+                UpdateBlockPacket typed = f.packets.get(layer + layers);
+                assertEquals(layer, typed.dataLayer, version.name());
+                assertEquals(flags, typed.flags, version.name());
+                assertArrayEquals(encoded(legacy, version), encoded(typed, version), version.name());
+            }
+        }
+    }
+
+    private static byte[] encoded(UpdateBlockPacket packet, GameVersion version) {
+        packet.protocol = version.getProtocol();
+        packet.gameVersion = version;
+        packet.encode();
+        return packet.getBuffer();
     }
 
     @Test

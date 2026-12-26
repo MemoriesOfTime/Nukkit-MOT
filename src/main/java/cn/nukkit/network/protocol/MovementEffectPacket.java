@@ -39,8 +39,13 @@ public class MovementEffectPacket extends DataPacket {
     public void encode() {
         this.reset();
         this.putUnsignedVarLong(this.targetRuntimeID);
-        this.putUnsignedVarInt(this.effectType.getId());
-        this.putUnsignedVarInt(this.effectDuration);
+        if (this.protocol >= ProtocolInfo.v1_21_130) {
+            this.putVarInt(this.effectType.getId());
+            this.putVarInt(this.effectDuration);
+        } else {
+            this.putUnsignedVarInt(this.effectType.getId());
+            this.putUnsignedVarInt(this.effectDuration);
+        }
         this.putUnsignedVarLong(this.tick);
     }
 

@@ -9,7 +9,7 @@ public class DesertPyramidChest extends RandomizableContainer {
     private static final DesertPyramidChest INSTANCE = new DesertPyramidChest();
 
     private DesertPyramidChest() {
-        super(Maps.newHashMap(), InventoryType.CHEST.getDefaultSize());
+        super(Maps.newLinkedHashMap(), InventoryType.CHEST.getDefaultSize());
 
         final PoolBuilder pool1 = new PoolBuilder()
             .register(new ItemEntry(Item.DIAMOND, 0, 3, 1, 5))

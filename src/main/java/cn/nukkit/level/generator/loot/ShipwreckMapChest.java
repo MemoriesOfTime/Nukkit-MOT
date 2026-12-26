@@ -8,7 +8,7 @@ public class ShipwreckMapChest extends RandomizableContainer {
     private static final ShipwreckMapChest INSTANCE = new ShipwreckMapChest();
 
     private ShipwreckMapChest() {
-        super(Maps.newHashMap(), InventoryType.CHEST.getDefaultSize());
+        super(Maps.newLinkedHashMap(), InventoryType.CHEST.getDefaultSize());
 
         final PoolBuilder pool1 = new PoolBuilder()
             .register(new ItemEntry(Item.EMPTY_MAP, 1)); // 395 exploration_map

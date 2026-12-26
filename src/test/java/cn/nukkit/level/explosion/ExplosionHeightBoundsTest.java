@@ -3,13 +3,10 @@ package cn.nukkit.level.explosion;
 import cn.nukkit.MockServer;
 import cn.nukkit.Server;
 import cn.nukkit.block.Block;
+import cn.nukkit.block.BlockLayer;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.event.Event;
-import cn.nukkit.level.Explosion;
-import cn.nukkit.level.Level;
-import cn.nukkit.level.Position;
-import cn.nukkit.level.StrongExplosion;
-import cn.nukkit.level.WeakExplosion;
+import cn.nukkit.level.*;
 import cn.nukkit.level.util.ExplosionSource;
 import cn.nukkit.level.vibration.VibrationManager;
 import cn.nukkit.math.AxisAlignedBB;
@@ -88,7 +85,7 @@ class ExplosionHeightBoundsTest {
                 reads.incrementAndGet();
                 Block block = spy(Block.get(at.getFloorY() == targetY ? Block.DIRT : Block.AIR,
                         0, level, at.getFloorX(), at.getFloorY(), at.getFloorZ()));
-                doReturn(Block.get(Block.AIR)).when(block).getLevelBlockAtLayer(1);
+                doReturn(Block.get(Block.AIR)).when(block).getLevelBlock(BlockLayer.WATERLOGGED);
                 if (nonfiniteResistance && !block.isAir()) {
                     doReturn(Double.NaN).when(block).getResistance();
                 }

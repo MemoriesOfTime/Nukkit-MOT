@@ -9,7 +9,7 @@ public class StrongholdCorridorChest extends RandomizableContainer {
     private static final StrongholdCorridorChest INSTANCE = new StrongholdCorridorChest();
 
     private StrongholdCorridorChest() {
-        super(Maps.newHashMap(), InventoryType.CHEST.getDefaultSize());
+        super(Maps.newLinkedHashMap(), InventoryType.CHEST.getDefaultSize());
 
         final PoolBuilder pool1 = new PoolBuilder()
             .register(new ItemEntry(Item.ENDER_PEARL, 50))

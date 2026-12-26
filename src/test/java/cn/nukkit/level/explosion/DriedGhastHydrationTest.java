@@ -4,6 +4,7 @@ import cn.nukkit.MockServer;
 import cn.nukkit.Server;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockDriedGhast;
+import cn.nukkit.block.BlockLayer;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.passive.EntityHappyGhast;
 import cn.nukkit.event.entity.CreatureSpawnEvent;
@@ -257,7 +258,8 @@ class DriedGhastHydrationTest {
             when(level.isChunkLoaded(anyInt(),anyInt())).thenReturn(true);
             when(level.getChunkIfLoaded(anyInt(),anyInt())).thenReturn(chunk);
             when(level.getBlock(any(Vector3.class))).thenAnswer(i->cell.clone());
-            when(level.getBlock(any(Vector3.class),eq(1))).thenAnswer(i->water.clone());
+            when(level.getBlock(any(Vector3.class),eq(BlockLayer.NORMAL))).thenAnswer(i->cell.clone());
+            when(level.getBlock(any(Vector3.class),eq(BlockLayer.WATERLOGGED))).thenAnswer(i->water.clone());
             doAnswer(i->{delays.add(i.getArgument(1));return null;}).when(level).scheduleUpdate(any(Block.class),anyInt());
             when(level.setBlock(any(Vector3.class),any(Block.class),eq(true),eq(true))).thenAnswer(i->{
                 if(refusal.equals("reject_write"))return false;

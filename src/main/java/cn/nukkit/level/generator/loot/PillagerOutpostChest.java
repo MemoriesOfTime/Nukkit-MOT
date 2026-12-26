@@ -9,7 +9,7 @@ public class PillagerOutpostChest extends RandomizableContainer {
     private static final PillagerOutpostChest INSTANCE = new PillagerOutpostChest();
 
     private PillagerOutpostChest() {
-        super(Maps.newHashMap(), InventoryType.CHEST.getDefaultSize());
+        super(Maps.newLinkedHashMap(), InventoryType.CHEST.getDefaultSize());
 
         final PoolBuilder pool1 = new PoolBuilder()
             .register(new ItemEntry(Item.CROSSBOW, 1));

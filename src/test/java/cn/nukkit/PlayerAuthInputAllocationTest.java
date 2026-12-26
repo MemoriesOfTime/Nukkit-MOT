@@ -28,8 +28,9 @@ class PlayerAuthInputAllocationTest {
     }
 
     @Test
-    void startUsingKeepsSnapshotBeforeCallingCustomItemCode() {
+    void viaProxyStartUsingKeepsSnapshotBeforeCallingCustomItemCode() {
         TestPlayer player = player();
+        player.javaClient = true;
         MutableProbeItem original = new MutableProbeItem();
         when(player.testInventory.getItemInHand()).thenAnswer(call -> original.clone());
         player.handleDataPacket(input(true));
@@ -72,6 +73,7 @@ class PlayerAuthInputAllocationTest {
     }
 
     static final class TestPlayer extends Player {
+        boolean javaClient;
         Item startedWith;
         final PlayerInventory testInventory;
         TestPlayer(SourceInterface source) {
@@ -87,6 +89,7 @@ class PlayerAuthInputAllocationTest {
             this.adventureSettings = new AdventureSettings(this);
         }
         void clearInventory() { this.inventory = null; }
+        @Override public boolean isJavaClient() { return javaClient; }
         @Override boolean tryStartUsingHeldItem(Item item) { startedWith = item; return true; }
         @Override public boolean dataPacket(DataPacket packet) { return true; }
     }

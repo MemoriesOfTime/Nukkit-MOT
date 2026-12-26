@@ -116,4 +116,25 @@ class LevelBlobAssemblyPacketTest {
         assertArrayEquals(biomes, Arrays.copyOfRange(pk.data, 0, biomes.length));
         assertEquals(0, pk.data[biomes.length], "border byte trails the biomes");
     }
+
+    @Test
+    void borderColumnListReplacesTheEmptyBorderByteInEveryAssemblyMode() {
+        byte[] border = {2, 0x35, 0x77};
+        byte[] entities = {9, 8};
+        byte[] biomes = {3, 3};
+
+        LevelChunkPacket blob = this.level.buildBlobLevelChunkPacket(null, 0, 0, 1,
+                List.of(new byte[]{1}), biomes, entities, border);
+        assertArrayEquals(new byte[]{2, 0x35, 0x77, 9, 8}, blob.data, "blob data = border list + block entities");
+
+        LevelChunkPacket pullCache = this.level.buildPullLevelChunkPacket(null, 0, 0, 1, true, 7L, null, border);
+        assertArrayEquals(border, pullCache.data, "cache shell carries the border list only");
+
+        LevelChunkPacket pullRaw = this.level.buildPullLevelChunkPacket(null, 0, 0, 1, false, 0, biomes, border);
+        assertArrayEquals(new byte[]{3, 3, 2, 0x35, 0x77}, pullRaw.data, "raw shell = biomes + border list");
+
+        LevelChunkPacket legacy = this.level.buildBlobLevelChunkPacket(null, 0, 0, 1,
+                List.of(new byte[]{1}), biomes, entities);
+        assertArrayEquals(new byte[]{0, 9, 8}, legacy.data, "null border keeps the empty-list byte");
+    }
 }

@@ -62,7 +62,7 @@ public class BlockLantern extends BlockFlowable {
 
     @Override
     public boolean place(@NotNull Item item, @NotNull Block block, @NotNull Block target, @NotNull BlockFace face, double fx, double fy, double fz, Player player) {
-        if(this.getLevelBlock() instanceof BlockLiquid || this.getLevelBlockAtLayer(1) instanceof BlockLiquid) {
+        if(this.getLevelBlock() instanceof BlockLiquid || this.getLevelBlock(BlockLayer.WATERLOGGED) instanceof BlockLiquid) {
             return false;
         }
 

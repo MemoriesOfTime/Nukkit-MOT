@@ -595,11 +595,15 @@ public class ExecuteCommand extends VanillaCommand {
 
                 int targetScore = targetScoreboard.getLines().get(targetScorer).getScore();
                 String range = list.getResult(5);
-                if (range.contains("..")) {
+                if (range.equals(SCORE_SCOPE_SEPARATOR)) {
+                    log.addSyntaxErrors(5).output();
+                    return 0;
+                }
+                if (range.contains(SCORE_SCOPE_SEPARATOR)) {
                     //条件为一个区间
                     int min = Integer.MIN_VALUE;
                     int max = Integer.MAX_VALUE;
-                    var splittedScoreScope = Utils.fastSplit(SCORE_SCOPE_SEPARATOR, range);
+                    var splittedScoreScope = Utils.fastSplit(SCORE_SCOPE_SEPARATOR, range, 2);
                     String min_str = splittedScoreScope.get(0);
                     if (!min_str.isEmpty()) {
                         min = Integer.parseInt(min_str);

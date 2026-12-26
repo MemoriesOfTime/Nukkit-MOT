@@ -40,11 +40,17 @@ public class CallbackableScatteredGenerationTask extends AsyncTask {
                 try {
                     BaseFullChunk chunk = this.chunk;
                     if (chunk != null) {
-                        if (!chunk.isGenerated()) {
-                            manager.setChunk(chunk.getX(), chunk.getZ(), chunk);
-                            generator.generateChunk(chunk.getX(), chunk.getZ());
-                            chunk = manager.getChunk(chunk.getX(), chunk.getZ());
-                            chunk.setGenerated();
+                        // 同 CallbackableChunkGenerationTask：Level.getGenerator 按线程缓存，
+                        // manager 窗口线程私有；只有区块对象跨线程共享，按 GenerationTask 语义加区块锁。
+                        // Same as CallbackableChunkGenerationTask: Level.getGenerator is thread-cached,
+                        // so only the shared chunk object needs the GenerationTask-style lock.
+                        synchronized (chunk) {
+                            if (!chunk.isGenerated()) {
+                                manager.setChunk(chunk.getX(), chunk.getZ(), chunk);
+                                generator.generateChunk(chunk.getX(), chunk.getZ());
+                                chunk = manager.getChunk(chunk.getX(), chunk.getZ());
+                                chunk.setGenerated();
+                            }
                         }
                         this.chunk = chunk;
                         state = true;
@@ -56,7 +62,8 @@ public class CallbackableScatteredGenerationTask extends AsyncTask {
         }
 
         if (state && chunk != null) {
-            structure.generateChunkCallback(level, startChunkX, startChunkZ, piece, chunk.getX(), chunk.getZ());
+            BaseFullChunk.runNaturalUpdate(() ->
+                    structure.generateChunkCallback(level, startChunkX, startChunkZ, piece, chunk.getX(), chunk.getZ()));
         }
     }
 }

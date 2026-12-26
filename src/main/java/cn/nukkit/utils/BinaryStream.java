@@ -3,6 +3,7 @@ package cn.nukkit.utils;
 import cn.nukkit.GameVersion;
 import cn.nukkit.Server;
 import cn.nukkit.block.Block;
+import cn.nukkit.block.BlockID;
 import cn.nukkit.entity.Attribute;
 import cn.nukkit.entity.data.Skin;
 import cn.nukkit.item.*;
@@ -505,26 +506,38 @@ public class BinaryStream {
 
     public void putSkin(GameVersion gameVersion, Skin skin) {
         int protocol = gameVersion.getProtocol();
+        if (protocol < ProtocolInfo.v1_2_0) {
+            boolean useSteve = skin.isPersona();
+            if (!useSteve) {
+                int skinLen = skin.getSkinData().data.length;
+                useSteve = skinLen != Skin.SINGLE_SKIN_SIZE && skinLen != Skin.DOUBLE_SKIN_SIZE;
+            }
+            if (useSteve) {
+                this.putString("Standard_Steve");
+                this.putByteArray(steveSkinDecoded != null ? steveSkinDecoded : (steveSkinDecoded = Base64.getDecoder().decode(Skin.STEVE_SKIN)));
+            } else {
+                this.putString(skin.isSlim() ? "Standard_CustomSlim" : "Standard_Custom");
+                this.putByteArray(skin.getSkinData().data);
+            }
+            return;
+        }
+
         this.putString(skin.getSkinId());
 
         if (protocol < ProtocolInfo.v1_13_0) {
             boolean useSteve = skin.isPersona();
             if (!useSteve && protocol < ProtocolInfo.v1_2_13) {
-                useSteve = skin.getSkinData().data.length != Skin.SINGLE_SKIN_SIZE;
+                useSteve = skin.getSkinData().data.length != Skin.SINGLE_SKIN_SIZE && skin.getSkinData().data.length != Skin.DOUBLE_SKIN_SIZE;
             }
             if (useSteve) {
                 this.putByteArray(steveSkinDecoded != null ? steveSkinDecoded : (steveSkinDecoded = Base64.getDecoder().decode(Skin.STEVE_SKIN)));
-                if (protocol >= ProtocolInfo.v1_2_13) {
-                    this.putByteArray(skin.getCapeData().data);
-                }
+                this.putByteArray(skin.getCapeData().data);
                 this.putString("geometry.humanoid.custom");
                 this.putString(Skin.STEVE_GEOMETRY_OLD);
             } else {
                 this.putByteArray(skin.getSkinData().data);
-                if (protocol >= ProtocolInfo.v1_2_13) {
-                    this.putByteArray(skin.getCapeData().data);
-                }
-                this.putString(skin.isLegacySlim ? "geometry.humanoid.customSlim" : "geometry.humanoid.custom");
+                this.putByteArray(skin.getCapeData().data);
+                this.putString(skin.isSlim() ? "geometry.humanoid.customSlim" : "geometry.humanoid.custom");
                 this.putString(skin.getGeometryData());
             }
         } else {
@@ -556,7 +569,11 @@ public class BinaryStream {
             }
 
             this.putImage(skin.getCapeData());
-            this.putString(skin.getGeometryData());
+            String geometryData = skin.getGeometryData();
+            if (protocol >= ProtocolInfo.v1_26_30 && skin.isLegacyGeometry()) {
+                geometryData = Skin.STEVE_GEOMETRY;
+            }
+            this.putString(geometryData);
             if (protocol >= ProtocolInfo.v1_17_30) {
                 this.putString(skin.getGeometryDataEngineVersion());
             }
@@ -571,10 +588,10 @@ public class BinaryStream {
             if (protocol >= ProtocolInfo.v1_14_60) {
                 boolean v2168 = protocol >= ProtocolInfo.v1_26_40;
                 if (v2168) {
-                    this.putByte((byte) ("wide".equalsIgnoreCase(skin.getArmSize()) ? 1 : 0));
+                    this.putByte((byte) (skin.isSlim() ? 0 : 1));
                     this.putLInt(skinColorToInt(skin.getSkinColor()));
                 } else {
-                    this.putString(skin.getArmSize());
+                    this.putString(skin.isSlim() ? "slim" : "wide");
                     this.putString(skin.getSkinColor());
                 }
 
@@ -657,14 +674,12 @@ public class BinaryStream {
             SerializedImage skinImage = skin.getSkinData();
             int skinLen = skinImage != null && skinImage.data != null ? skinImage.data.length : 0;
             if (!useSteve && protocol < ProtocolInfo.v1_2_13) {
-                useSteve = skinLen != Skin.SINGLE_SKIN_SIZE;
+                useSteve = skinLen != Skin.SINGLE_SKIN_SIZE && skinLen != Skin.DOUBLE_SKIN_SIZE;
             }
             int steveLen = steveSkinDecoded != null ? steveSkinDecoded.length : Skin.DOUBLE_SKIN_SIZE;
             size += (useSteve ? steveLen : skinLen) + 5L;
-            if (protocol >= ProtocolInfo.v1_2_13) {
-                SerializedImage cape = skin.getCapeData();
-                size += (cape != null && cape.data != null ? cape.data.length : 0) + 5L;
-            }
+            SerializedImage cape = skin.getCapeData();
+            size += (cape != null && cape.data != null ? cape.data.length : 0) + 5L;
             size += 36L + (useSteve ? Skin.STEVE_GEOMETRY_OLD.length() + 5L : estimatedStringBytes(skin.getGeometryData()));
             return saturatedCapacity(size);
         }
@@ -899,10 +914,35 @@ public class BinaryStream {
         return skin;
     }
 
+    private static final int CAMPFIRE_BLOCK_ITEM = 255 - BlockID.CAMPFIRE_BLOCK;
+    private static final String MV_CAMPFIRE_BLOCK = "mv_campfire_block";
     private static final String MV_ORIGIN_NBT = "mv_origin_nbt";
     private static final String MV_ORIGIN_ID = "mv_origin_id";
     private static final String MV_ORIGIN_NAMESPACE = "mv_origin_namespace";
     private static final String MV_ORIGIN_META = "mv_origin_meta";
+
+    private static Item markCampfire(Item item) {
+        boolean block = item.getId() == CAMPFIRE_BLOCK_ITEM;
+        if (!block && item.getNamedTagEntry(MV_CAMPFIRE_BLOCK) == null) {
+            return item;
+        }
+
+        Item copy = item.clone();
+        CompoundTag tag = copy.getOrCreateNamedTag();
+        CompoundTag marker = new CompoundTag().putBoolean("block", block);
+        if (tag.contains(MV_CAMPFIRE_BLOCK)) {
+            marker.put("original", tag.removeAndGet(MV_CAMPFIRE_BLOCK));
+        }
+        return copy.setNamedTag(tag.putCompound(MV_CAMPFIRE_BLOCK, marker));
+    }
+
+    private static int restoreCampfireId(CompoundTag tag, CompoundTag marker) {
+        tag.remove(MV_CAMPFIRE_BLOCK);
+        if (marker.contains("original")) {
+            tag.put(MV_CAMPFIRE_BLOCK, marker.removeAndGet("original"));
+        }
+        return marker.getBoolean("block") ? CAMPFIRE_BLOCK_ITEM : Item.CAMPFIRE;
+    }
 
     @Deprecated
     public Item getSlot() {
@@ -932,10 +972,11 @@ public class BinaryStream {
             damage = -1;
         }
 
+        boolean campfireAlias = protocolId == ProtocolInfo.v1_10_0 && runtimeId == CAMPFIRE_BLOCK_ITEM;
         Integer id = null;
         String stringId = null;
         if (protocolId < ProtocolInfo.v1_16_100) {
-            id = runtimeId;
+            id = campfireAlias ? Item.CAMPFIRE : runtimeId;
         } else {
             RuntimeItemMapping mapping = RuntimeItems.getMapping(gameVersion);
             stringId = getRegisteredStringItemIdentifier(mapping, runtimeId);
@@ -1030,19 +1071,29 @@ public class BinaryStream {
         try {
             if (nbt.length > 0) { // Protocol always < v1_16_220
                 CompoundTag tag = Item.parseCompoundTag(nbt.clone());
-                if (tag.contains(MV_ORIGIN_ID) && tag.contains(MV_ORIGIN_META)) {
+                if (campfireAlias && tag.get(MV_CAMPFIRE_BLOCK) instanceof CompoundTag marker
+                        && marker.containsByte("block")) {
+                    id = restoreCampfireId(tag, marker);
+                    nbt = tag.isEmpty() ? new byte[0] : NBTIO.write(tag, ByteOrder.LITTLE_ENDIAN);
+                } else if (!campfireAlias && tag.contains(MV_ORIGIN_ID) && tag.contains(MV_ORIGIN_META)) {
                     int originID = tag.getInt(MV_ORIGIN_ID);
                     int originMeta = tag.getInt(MV_ORIGIN_META);
 
                     Item item;
-                    if (protocolId < ProtocolInfo.v1_16_100
+                    if (protocolId >= ProtocolInfo.v1_2_0 && protocolId < ProtocolInfo.v1_2_13
+                            && id == Item.INFO_UPDATE && originID < 0) {
+                        id = originID;
+                        damage = originMeta;
+                    } else if (protocolId < ProtocolInfo.v1_16_100
                             && id == Item.INFO_UPDATE
                             && originID == ItemID.STRING_IDENTIFIED_ITEM
                             && tag.contains(MV_ORIGIN_NAMESPACE)) {
                         stringId = tag.getString(MV_ORIGIN_NAMESPACE);
                         id = null;
                     } else if (id != null) { //数字id
-                        if ((id == Item.INFO_UPDATE && originID >= Item.SUSPICIOUS_STEW) ||
+                        if ((id == Item.INFO_UPDATE && (originID >= Item.SUSPICIOUS_STEW
+                                || (originID != Item.STRING_IDENTIFIED_ITEM
+                                && !Item.get(originID, originMeta, 1).isSupportedOn(gameVersion)))) ||
                                 (id == Item.DIAMOND_SWORD && originID == Item.NETHERITE_SWORD) ||
                                 (id == Item.DIAMOND_SHOVEL && originID == Item.NETHERITE_SHOVEL) ||
                                 (id == Item.DIAMOND_PICKAXE && originID == Item.NETHERITE_PICKAXE) ||
@@ -1104,7 +1155,7 @@ public class BinaryStream {
             item.setNamedTag(namedTag);
         }
 
-        if (item.getId() == ItemID.SHIELD && protocolId >= ProtocolInfo.v1_11_0) {
+        if (item.getId() == ItemID.SHIELD && protocolId >= ProtocolInfo.v1_10_0) {
             this.getVarLong();
         }
 
@@ -1398,7 +1449,7 @@ public class BinaryStream {
             return;
         }
 
-        if (item == null || item.getId() == Item.AIR) {
+        if (item == null || item.getId() == Item.AIR || (crafting && protocolId < ProtocolInfo.v1_2_13 && item.getId() < 0)) {
             this.putVarInt(0);
             return;
         }
@@ -1408,7 +1459,16 @@ public class BinaryStream {
 
         // Multiversion: Replace unsupported items
         boolean saveOriginalID = false;
-        if (!crafting) {
+        if (protocolId < ProtocolInfo.v1_2_13 && runtimeId < 0) {
+            item = degradeToInfoUpdate(gameVersion, item.clone(), false);
+            // 旧版 NBT 长度超出可读范围时，不能让数据溢出到下一格。
+            // An oversized legacy NBT length would desynchronize the next slot.
+            if (item.getCompoundTag().length >= Short.MAX_VALUE) {
+                this.putVarInt(0);
+                return;
+            }
+            runtimeId = Item.INFO_UPDATE;
+        } else if (!crafting) {
             if (runtimeId == Item.SPYGLASS || // Protocol always < v1_16_220
                     (protocolId < ProtocolInfo.v1_16_100 && (isStringItem || runtimeId >= 10000))) { //StringItem & CustomItem
                 saveOriginalID = true;
@@ -1462,6 +1522,21 @@ public class BinaryStream {
                     }
                 }
             }
+            // 旧协议直接以 legacy 数字 id 发包，不支持的物品必须降级为占位物，否则老客户端会崩。
+            // Legacy protocols send raw numeric ids; unsupported items must degrade or old clients crash.
+            if (protocolId < ProtocolInfo.v1_16_100 && !saveOriginalID && !item.isSupportedOn(gameVersion)) {
+                saveOriginalID = true;
+                runtimeId = Item.INFO_UPDATE;
+            }
+        }
+
+        if (protocolId == ProtocolInfo.v1_10_0 && (runtimeId == Item.CAMPFIRE || runtimeId == CAMPFIRE_BLOCK_ITEM)) {
+            // 客户端只认识 -209，区分服务端已有的方块物品和普通营火以便校验背包事务。
+            // Both stacks use -209 on the wire, but inventory transactions compare their original IDs.
+            runtimeId = CAMPFIRE_BLOCK_ITEM;
+            if (!crafting) {
+                item = markCampfire(item);
+            }
         }
 
         int damage = item.hasMeta() ? item.getDamage() : -1;
@@ -1510,7 +1585,7 @@ public class BinaryStream {
             this.putLShort(0);
             this.putVarInt(0);
             this.putVarInt(0);
-            if (item.getId() == ItemID.SHIELD && protocolId >= ProtocolInfo.v1_11_0) {
+            if (item.getId() == ItemID.SHIELD && protocolId >= ProtocolInfo.v1_10_0) {
                 this.putVarLong(0);
             }
             return;
@@ -1521,6 +1596,7 @@ public class BinaryStream {
                 || item.hasCompoundTag()) {
             if (protocolId < ProtocolInfo.v1_12_0) {
                 if (saveOriginalID) {
+                    item = item.clone();
                     try {
                         CompoundTag compoundTag = item.getNamedTag();
                         if (compoundTag != null) {
@@ -1556,6 +1632,7 @@ public class BinaryStream {
                     }
 
                     if (saveOriginalID) {
+                        item = item.clone();
                         try {
                             item.setNamedTag(new CompoundTag().putCompound(MV_ORIGIN_NBT, tag));
                             item.setCustomName(item.getName());
@@ -1590,13 +1667,13 @@ public class BinaryStream {
             this.putString(block);
         }
 
-        if (item.getId() == ItemID.SHIELD && protocolId >= ProtocolInfo.v1_11_0) {
+        if (item.getId() == ItemID.SHIELD && protocolId >= ProtocolInfo.v1_10_0) {
             this.putVarLong(0); //"blocking tick" (ffs mojang)
         }
     }
 
     private void putSlotV113(Item item) {
-        if (item == null || item.getId() == Item.AIR || !item.isSupportedOn(GameVersion.V1_1_0)) {
+        if (item == null || item.getId() <= Item.AIR || !item.isSupportedOn(GameVersion.V1_1_0)) {
             this.putVarInt(0);
             return;
         }
@@ -1605,6 +1682,16 @@ public class BinaryStream {
         int auxValue = (((item.hasMeta() ? item.getDamage() : -1) & 0x7fff) << 8) | item.getCount();
         this.putVarInt(auxValue);
         byte[] nbt = item.getCompoundTag();
+        if (item instanceof ItemMap map) {
+            CompoundTag converted = ItemMap.withStringMapUuid(map.getNamedTag());
+            if (converted != null) {
+                try {
+                    nbt = NBTIO.write(converted, ByteOrder.LITTLE_ENDIAN);
+                } catch (IOException e) {
+                    throw new RuntimeException(e);
+                }
+            }
+        }
         this.putLShort(nbt.length);
         this.put(nbt);
         this.putVarInt(0); //CanPlaceOn entry count
@@ -2990,7 +3077,14 @@ public class BinaryStream {
                 case 1: // DEFAULT
                     String idName = getString();
                     int auxValue = getVarInt();
-                    int itemId = cn.nukkit.item.Item.fromString(idName).getId();
+                    int itemId;
+                    try {
+                        cn.nukkit.item.Item descriptorItem = cn.nukkit.item.Item.fromString(idName);
+                        itemId = descriptorItem == null ? cn.nukkit.item.Item.AIR : descriptorItem.getId();
+                    } catch (NumberFormatException e) {
+                        // Invalid numeric metadata must not abort the entire request batch.
+                        itemId = cn.nukkit.item.Item.AIR;
+                    }
                     descriptor = new DefaultDescriptor(itemId, auxValue);
                     break;
                 case 2: // MOLANG

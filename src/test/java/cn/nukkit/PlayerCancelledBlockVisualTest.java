@@ -2,6 +2,7 @@ package cn.nukkit;
 
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockDoor;
+import cn.nukkit.block.BlockLayer;
 import cn.nukkit.blockentity.BlockEntitySpawnable;
 import cn.nukkit.inventory.PlayerInventory;
 import cn.nukkit.inventory.transaction.data.UseItemData;
@@ -97,8 +98,8 @@ class PlayerCancelledBlockVisualTest {
         BaseFullChunk loaded = mock(BaseFullChunk.class);
         when(level.isYInRange(anyInt())).thenReturn(true);
         when(level.getChunkIfLoaded(0, 0)).thenReturn(loaded);
-        when(level.getBlock(same(loaded), eq(0), anyInt(), eq(0), anyInt(), eq(false))).thenAnswer(call -> {
-            if ((int) call.getArgument(4) == 1) return liquid;
+        when(level.getBlock(same(loaded), eq(0), anyInt(), eq(0), any(BlockLayer.class), eq(false))).thenAnswer(call -> {
+            if (call.getArgument(4) == BlockLayer.WATERLOGGED) return liquid;
             return switch ((int) call.getArgument(2)) {
                 case 63 -> bottom;
                 case 65 -> adjacent;
@@ -117,14 +118,14 @@ class PlayerCancelledBlockVisualTest {
         verify(level).useItemOn(any(Vector3.class), any(Item.class), eq(BlockFace.UP),
                 anyFloat(), anyFloat(), anyFloat(), same(player));
         verify(level).sendBlocks(any(Player[].class), eq(new Block[]{target}),
-                eq(UpdateBlockPacket.FLAG_ALL_PRIORITY), eq(0));
+                eq(UpdateBlockPacket.FLAG_ALL_PRIORITY), eq(BlockLayer.NORMAL));
         verify(level).sendBlocks(any(Player[].class), eq(new Block[]{adjacent}),
-                eq(UpdateBlockPacket.FLAG_ALL_PRIORITY), eq(0));
+                eq(UpdateBlockPacket.FLAG_ALL_PRIORITY), eq(BlockLayer.NORMAL));
         verify(level, times(upperDoor ? 3 : 2)).sendBlocks(any(Player[].class), eq(new Block[]{liquid}),
-                eq(UpdateBlockPacket.FLAG_ALL_PRIORITY), eq(1));
+                eq(UpdateBlockPacket.FLAG_ALL_PRIORITY), eq(BlockLayer.WATERLOGGED));
         if (upperDoor) {
             verify(level).sendBlocks(any(Player[].class), eq(new Block[]{bottom}),
-                    eq(UpdateBlockPacket.FLAG_ALL_PRIORITY), eq(0));
+                    eq(UpdateBlockPacket.FLAG_ALL_PRIORITY), eq(BlockLayer.NORMAL));
         }
         verify(level, never()).sendBlocks(any(Player[].class), any(Vector3[].class), eq(UpdateBlockPacket.FLAG_NOGRAPHIC));
     }
@@ -148,8 +149,8 @@ class PlayerCancelledBlockVisualTest {
         BaseFullChunk loaded = mock(BaseFullChunk.class);
         when(level.isYInRange(anyInt())).thenReturn(true);
         when(level.getChunkIfLoaded(0, 0)).thenReturn(loaded);
-        when(level.getBlock(same(loaded), eq(3), anyInt(), eq(5), anyInt(), eq(false))).thenAnswer(call ->
-                (int) call.getArgument(4) == 1 ? liquid : ((int) call.getArgument(2) == 65 ? adjacent : target));
+        when(level.getBlock(same(loaded), eq(3), anyInt(), eq(5), any(BlockLayer.class), eq(false))).thenAnswer(call ->
+                call.getArgument(4) == BlockLayer.WATERLOGGED ? liquid : ((int) call.getArgument(2) == 65 ? adjacent : target));
         when(target.getSide(BlockFace.UP)).thenReturn(adjacent);
         when(level.getBlock(any(Vector3.class))).thenReturn(target);
         BlockEntitySpawnable targetTile = mock(BlockEntitySpawnable.class);
@@ -167,7 +168,7 @@ class PlayerCancelledBlockVisualTest {
         player.handleInventoryTransactionPacket(click(protocol, new BlockVector3(3, 64, 5)));
         InOrder order = inOrder(level, targetTile, adjacentTile);
         order.verify(level).sendBlocks(any(Player[].class), any(Block[].class),
-                eq(UpdateBlockPacket.FLAG_ALL_PRIORITY), eq(0));
+                eq(UpdateBlockPacket.FLAG_ALL_PRIORITY), eq(BlockLayer.NORMAL));
         order.verify(targetTile).spawnTo(player);
         order.verify(adjacentTile).spawnTo(player);
         verify(level, never()).getBlockEntity(any(Vector3.class));
@@ -183,6 +184,7 @@ class PlayerCancelledBlockVisualTest {
         player.handleInventoryTransactionPacket(click(protocol));
         verify(level, never()).sendBlocks(any(Player[].class), any(Vector3[].class), anyInt());
         verify(level, never()).sendBlocks(any(Player[].class), any(Vector3[].class), anyInt(), anyInt());
+        verify(level, never()).sendBlocks(any(Player[].class), any(Vector3[].class), anyInt(), any(BlockLayer.class));
     }
 
     private static java.util.stream.Stream<Integer> supportedProtocols() {

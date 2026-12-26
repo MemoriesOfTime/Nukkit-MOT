@@ -8,15 +8,13 @@ import cn.nukkit.network.protocol.types.AuthInputAction;
 /**
  * Shared receive-side rules for {@code Player.setUsingItem}.
  * <p>
- * Official Bedrock / Java-via-ViaBedrock start hold-to-use from AuthInput
- * {@link AuthInputAction#START_USING_ITEM} (and, on older client-authoritative
- * movement, PlayerAction {@link PlayerActionPacket#ACTION_START_USING_ITEM}).
+ * Bedrock holds start on a matching main-hand click. ViaProxy clients may
+ * only send {@link AuthInputAction#START_USING_ITEM} or
+ * {@link PlayerActionPacket#ACTION_START_USING_ITEM}.
  * PlayerAction {@link PlayerActionPacket#ACTION_START_ITEM_USE_ON} /
  * {@link PlayerActionPacket#ACTION_STOP_ITEM_USE_ON} are block item-use-on
  * (client-auth mobile food+block interact) and must not start the hold; they
  * only skip the default {@code setUsingItem(false)} fallthrough.
- * MOT previously parsed those start bits and then ignored them, so eating/drawing
- * never set {@code DATA_FLAG_ACTION} and other players never saw the animation.
  * <p>
  * Public only so {@code Player} (a different package) can call it; not plugin API.
  * Unit-tested without a live session so the many cancel paths (equalsFast,
@@ -57,10 +55,10 @@ public final class UsingItemReceive {
     }
 
     /**
-     * A second CLICK_AIR while already using is treated as {@code onUse(ticksUsed)} and
-     * always {@code setUsingItem(false)}. Keep that as the duration-ready finish, but
-     * ignore an immediate duplicate start so Java USE_ITEM + USE_ITEM_ON cannot abort
-     * auto-complete after 0 ticks.
+     * Ignore duplicate starts during the first two ticks of a hold. For example,
+     * Java USE_ITEM and USE_ITEM_ON may describe the same press.
+     * A later click can complete an item that supports a second click.
+     * Releasing first allows an immediate new press.
      */
     public static boolean shouldIgnoreDuplicateClickAirStart(boolean alreadyUsing, boolean holdToUse,
                                                              int ticksUsed) {
@@ -84,9 +82,9 @@ public final class UsingItemReceive {
     }
 
     /**
-     * AuthInput START_USING_ITEM is the official start bit. MOT used to parse and ignore
-     * it. Start from the <em>server</em> held stack, not the optional attached item TX,
-     * because NetEase 860 Java clients do not attach AuthInput item interaction for food/bow.
+     * ViaProxy clients may send only {@code START_USING_ITEM} for a hold.
+     * The caller checks the client type and the server's held stack.
+     * Native Bedrock starts require a matching click.
      */
     public static boolean shouldStartUsingFromAuthInput(boolean spawnedAlive, boolean spectatorBlocked,
                                                         boolean alreadyUsing, boolean holdToUse,
@@ -128,13 +126,11 @@ public final class UsingItemReceive {
     }
 
     /**
-     * MobEquipment always cleared using, including the same-slot confirmation Java sends
-     * before CLICK_AIR. Only a real hotbar switch is an interrupt for ViaProxy Java.
-     * Native Bedrock retains the old unconditional clear behavior.
+     * A confirmed change of held slot interrupts use on both editions.
      */
     public static boolean shouldClearUsingOnMobEquipment(boolean javaClient, boolean alreadyUsing,
                                                          int currentHeldIndex, int packetHotbarSlot) {
-        return alreadyUsing && (!javaClient || currentHeldIndex != packetHotbarSlot);
+        return alreadyUsing && currentHeldIndex != packetHotbarSlot;
     }
 
     /**

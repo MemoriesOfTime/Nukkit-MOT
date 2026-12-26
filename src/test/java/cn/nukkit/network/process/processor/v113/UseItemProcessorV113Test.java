@@ -5,17 +5,25 @@ import cn.nukkit.inventory.PlayerInventory;
 import cn.nukkit.inventory.PlayerOffhandInventory;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemID;
+import cn.nukkit.item.ItemMap;
 import cn.nukkit.level.Level;
 import cn.nukkit.math.Vector3;
+import cn.nukkit.nbt.NBTIO;
+import cn.nukkit.nbt.tag.LongTag;
 import cn.nukkit.network.SourceInterface;
-import cn.nukkit.network.protocol.DataPacket;
-import cn.nukkit.network.protocol.ProtocolInfo;
+import cn.nukkit.network.process.processor.common.MapInfoRequestProcessor;
+import cn.nukkit.network.protocol.*;
+import cn.nukkit.network.protocol.v113.ContainerSetSlotPacket_v113;
 import cn.nukkit.network.protocol.v113.UseItemPacket_v113;
 import cn.nukkit.network.session.NetworkPlayerSession;
+import cn.nukkit.utils.BinaryStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.awt.image.BufferedImage;
 import java.net.InetSocketAddress;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -57,6 +65,7 @@ class UseItemProcessorV113Test {
         UseItemProcessor_v113.INSTANCE.handle(new PlayerHandle(player), airUse());
 
         assertEquals(ItemID.IRON_HELMET, player.getInventory().getHelmetFast().getId());
+        assertFalse(player.isUsingItem());
     }
 
     @Test
@@ -73,6 +82,69 @@ class UseItemProcessorV113Test {
         assertTrue(player.getInventory().getItemInHandFast().isNull(), "the empty map is consumed");
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {Player.SURVIVAL, Player.CREATIVE})
+    void filledMapKeepsItsIdAfterSlotUpdate(int gamemode) {
+        player.gamemode = gamemode;
+        PlayerHandle handle = new PlayerHandle(player);
+        player.getInventory().setItem(0, Item.get(ItemID.EMPTY_MAP));
+        UseItemProcessor_v113.INSTANCE.handle(handle, airUse());
+        ItemMap map = assertInstanceOf(ItemMap.class, player.getInventory().getItem(1));
+        long id = map.getMapId();
+        BinaryStream slot = new BinaryStream();
+        slot.putSlot(GameVersion.V1_1_0, map);
+        assertInstanceOf(LongTag.class, map.getNamedTag().get("map_uuid"));
+        assertEquals(id, map.getMapId());
+        assertEquals(Item.MAP, slot.getVarInt());
+        slot.getVarInt();
+        var tag = Item.parseCompoundTag(slot.get(slot.getLShort()));
+        assertTrue(tag.containsString("map_uuid"));
+        assertEquals(Long.toString(id), tag.getString("map_uuid"));
+
+        slot.setOffset(0);
+        ContainerSetSlotPacket_v113 update = new ContainerSetSlotPacket_v113();
+        update.protocol = ProtocolInfo.v1_1_0;
+        update.gameVersion = GameVersion.V1_1_0;
+        update.slot = 1;
+        update.item = slot.getSlot(update.gameVersion);
+        assertEquals(slot.getCount(), slot.getOffset());
+        assertEquals(id, Item.parseCompoundTag(update.item.getCompoundTag()).getLong("map_uuid"));
+        ContainerSetSlotProcessor_v113.INSTANCE.handle(handle, update);
+
+        ItemMap updated = assertInstanceOf(ItemMap.class, player.getInventory().getItem(1));
+        assertEquals(id, updated.getMapId());
+        assertInstanceOf(LongTag.class, updated.getNamedTag().get("map_uuid"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {0, 4294967297L, Long.MIN_VALUE})
+    void mapInfoRequestMatchesSavedStringMapId(long id) {
+        ItemMap map = new ItemMap();
+        map.setImage(new BufferedImage(128, 128, BufferedImage.TYPE_INT_ARGB));
+        var saved = NBTIO.putItemHelper(map);
+        saved.getCompound("tag").putString("map_uuid", Long.toString(id));
+        player.getInventory().setItem(0, NBTIO.getItemHelper(saved));
+        MapInfoRequestPacket request = new MapInfoRequestPacket();
+        request.protocol = ProtocolInfo.v1_1_0;
+        request.gameVersion = GameVersion.V1_1_0;
+        request.mapId = id;
+
+        MapInfoRequestProcessor.INSTANCE.handle(new PlayerHandle(player), request);
+
+        assertNotNull(player.mapData);
+        assertEquals(request.mapId, player.mapData.mapId);
+    }
+
+    @Test
+    void invalidStringMapIdGetsAFreshId() {
+        ItemMap map = new ItemMap();
+        long nextId = ItemMap.mapCount;
+        map.setNamedTag(map.getNamedTag().putString("map_uuid", "invalid"));
+
+        assertEquals(nextId, map.getMapId());
+        assertEquals(nextId, Item.parseCompoundTag(map.getCompoundTag()).getLong("map_uuid"));
+    }
+
     @Test
     void airUseCommitsTheConsumedStack() {
         player.getInventory().setItem(0, new ConsumableItem());
@@ -80,6 +152,19 @@ class UseItemProcessorV113Test {
         UseItemProcessor_v113.INSTANCE.handle(new PlayerHandle(player), airUse());
 
         assertTrue(player.getInventory().getItemInHandFast().isNull(), "the decremented stack must reach the inventory");
+        assertFalse(player.isUsingItem());
+    }
+
+    @Test
+    void releaseWithoutAnArrowCannotLeaveTheBowInUse() {
+        player.getInventory().setItem(0, Item.get(Item.BOW));
+        UseItemProcessor_v113.INSTANCE.handle(new PlayerHandle(player), airUse());
+        assertTrue(player.isUsingItem());
+        PlayerActionPacket release = new PlayerActionPacket();
+        release.action = 5;
+        PlayerActionProcessor_v113.INSTANCE.handle(new PlayerHandle(player), release);
+        assertFalse(player.isUsingItem());
+        assertEquals(-1, player.getStartActionTick());
     }
 
     @Test
@@ -134,6 +219,8 @@ class UseItemProcessorV113Test {
 
     private static final class TestPlayer extends Player {
 
+        private ClientboundMapItemDataPacket mapData;
+
         private TestPlayer(Server server) {
             super(source(), 1L, new InetSocketAddress("127.0.0.1", 19132));
             this.server = server;
@@ -150,6 +237,9 @@ class UseItemProcessorV113Test {
 
         @Override
         public boolean dataPacket(DataPacket packet) {
+            if (packet instanceof ClientboundMapItemDataPacket data) {
+                mapData = data;
+            }
             return true;
         }
     }

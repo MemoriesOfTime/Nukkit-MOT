@@ -50,6 +50,7 @@ public class BiomeDefinitionListPacket extends DataPacket {
     private static volatile BatchPacket CACHED_PACKET_800;
     private static volatile BatchPacket CACHED_PACKET_827;
     private static volatile BatchPacket CACHED_PACKET;
+    private static volatile BatchPacket CACHED_PACKET_2259;
     private static volatile BatchPacket CACHED_PACKET_819_NETEASE;
     private static volatile BatchPacket CACHED_PACKET_860_NETEASE;
 
@@ -196,6 +197,19 @@ public class BiomeDefinitionListPacket extends DataPacket {
         } catch (Exception e) {
             throw new AssertionError("Error whilst loading biome definitions 844", e);
         }
+        try {
+            BiomeDefinitionListPacket pk = new BiomeDefinitionListPacket();
+            pk.biomeDefinitions = GSON.fromJson(
+                    Utils.loadJsonResource("biome/stripped_biome_definitions_2259.json"),
+                    new TypeToken<LinkedHashMap<String, BiomeDefinitionData>>() {}.getType()
+            );
+            pk.protocol = ProtocolInfo.v1_26_70;
+            pk.gameVersion = GameVersion.V1_26_70;
+            pk.tryEncode();
+            CACHED_PACKET_2259 = pk.compress(Deflater.BEST_COMPRESSION);
+        } catch (Exception e) {
+            throw new AssertionError("Error whilst loading biome definitions 2259", e);
+        }
     }
 
     @Deprecated
@@ -217,7 +231,9 @@ public class BiomeDefinitionListPacket extends DataPacket {
             }
         }
 
-        if (protocol >= ProtocolInfo.v1_21_110_26) {
+        if (protocol >= ProtocolInfo.v1_26_70) {
+            return CACHED_PACKET_2259;
+        } else if (protocol >= ProtocolInfo.v1_21_110_26) {
             return CACHED_PACKET;
         } else if (protocol >= ProtocolInfo.v1_21_100) {
             return CACHED_PACKET_827;

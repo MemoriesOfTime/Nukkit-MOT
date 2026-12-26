@@ -198,7 +198,6 @@ public class ConfigMigration {
         migrated |= migrateBoolean("explosion-break-blocks", serverConfig.gameFeatureSettings()::explosionBreakBlocks);
         migrated |= migrateBoolean("drop-spawners", serverConfig.gameFeatureSettings()::dropSpawners);
         migrated |= migrateBoolean("anvils-enabled", serverConfig.gameFeatureSettings()::anvilsEnabled);
-        migrated |= migrateBoolean("vanilla-bossbars", serverConfig.gameFeatureSettings()::vanillaBossbars);
         migrated |= migrateBoolean("use-client-spectator", serverConfig.gameFeatureSettings()::useClientSpectator);
         migrated |= migrateBoolean("enable-experiment-mode", serverConfig.gameFeatureSettings()::enableExperimentMode);
         migrated |= migrateInt("multiversion-min-protocol", serverConfig.gameFeatureSettings()::multiversionMinProtocol);

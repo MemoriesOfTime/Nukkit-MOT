@@ -8,7 +8,7 @@ public class RuinBigChest extends RandomizableContainer {
     private static final RuinBigChest INSTANCE = new RuinBigChest();
 
     private RuinBigChest() {
-        super(Maps.newHashMap(), InventoryType.CHEST.getDefaultSize());
+        super(Maps.newLinkedHashMap(), InventoryType.CHEST.getDefaultSize());
 
         final PoolBuilder pool1 = new PoolBuilder()
             .register(new ItemEntry(Item.COAL, 0, 4, 10))

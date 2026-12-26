@@ -13,6 +13,7 @@ import org.cloudburstmc.math.vector.Vector3i;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.*;
 import java.util.stream.Stream;
@@ -193,7 +194,9 @@ public class SimplePacketRegressionTest extends AbstractPacketRegressionTest {
                 org.cloudburstmc.protocol.bedrock.packet.ClientboundUpdateSoundDataPacket.class);
 
         assertEquals(0x0102030405060708L, cbPacket.getServerSoundHandle());
-        assertEquals("music", cbPacket.getType());
+        // CB 不再暴露 v1001 的 type 字符串，deserialize 一律映射为 stop 事件
+        // CB no longer exposes the v1001 type string; deserialize always maps to a stop event
+        assertTrue(cbPacket.getEvent() instanceof org.cloudburstmc.protocol.bedrock.data.sound.StopSoundData);
     }
 
     static Stream<Arguments> versionsFrom2168() {
@@ -1990,38 +1993,63 @@ public class SimplePacketRegressionTest extends AbstractPacketRegressionTest {
 
         assertEquals(5, cbPacket.getUpdates().size());
 
+        boolean v2259 = protocolVersion >= ProtocolInfo.v1_26_70;
         var cbUpdate = (org.cloudburstmc.protocol.bedrock.data.datastore.DataStoreUpdate) cbPacket.getUpdates().get(0);
-        assertEquals("ui_state", cbUpdate.getDataStoreName());
-        assertEquals("volume", cbUpdate.getProperty());
-        assertEquals("audio.master", cbUpdate.getPath());
-        assertEquals(12.5d, (Double) cbUpdate.getData(), 0.0001d);
-        assertEquals(7, cbUpdate.getUpdateCount());
-        if (protocolVersion >= ProtocolInfo.v1_26_0) {
-            assertEquals(9, cbUpdate.getPathUpdateCount());
-        } else {
+        if (v2259) {
+            // v2259 单变量名 wire / single variable-name wire since v2259
+            assertEquals("ui_state:volume/audio.master", cbUpdate.getDataStoreName());
+            assertNull(cbUpdate.getProperty());
+            assertNull(cbUpdate.getPath());
+            assertEquals(12.5d, (Double) cbUpdate.getData(), 0.0001d);
+            assertEquals(9, cbUpdate.getUpdateCount());
             assertEquals(0, cbUpdate.getPathUpdateCount());
+        } else {
+            assertEquals("ui_state", cbUpdate.getDataStoreName());
+            assertEquals("volume", cbUpdate.getProperty());
+            assertEquals("audio.master", cbUpdate.getPath());
+            assertEquals(12.5d, (Double) cbUpdate.getData(), 0.0001d);
+            assertEquals(7, cbUpdate.getUpdateCount());
+            if (protocolVersion >= ProtocolInfo.v1_26_0) {
+                assertEquals(9, cbUpdate.getPathUpdateCount());
+            } else {
+                assertEquals(0, cbUpdate.getPathUpdateCount());
+            }
         }
 
         var cbChange = (org.cloudburstmc.protocol.bedrock.data.datastore.DataStoreChange) cbPacket.getUpdates().get(1);
-        assertEquals("ui_state", cbChange.getDataStoreName());
-        assertEquals("metadata", cbChange.getProperty());
         assertEquals(3, cbChange.getUpdateCount());
-        assertInstanceOf(Map.class, cbChange.getNewValue());
-        Map<?, ?> changeValue = (Map<?, ?>) cbChange.getNewValue();
-        assertEquals(true, changeValue.get("enabled"));
-        assertEquals("main", changeValue.get("title"));
-        assertTrue(changeValue.containsKey("optional"));
-        assertNull(changeValue.get("optional"));
+        if (v2259) {
+            assertEquals("ui_state:metadata", cbChange.getDataStoreName());
+            Map<?, ?> changeValue = new com.google.gson.Gson().fromJson((String) cbChange.getNewValue(), Map.class);
+            assertEquals(true, changeValue.get("enabled"));
+            assertEquals("main", changeValue.get("title"));
+            assertFalse(changeValue.containsKey("optional"));
+        } else {
+            assertEquals("ui_state", cbChange.getDataStoreName());
+            assertEquals("metadata", cbChange.getProperty());
+            assertInstanceOf(Map.class, cbChange.getNewValue());
+            Map<?, ?> changeValue = (Map<?, ?>) cbChange.getNewValue();
+            assertEquals(true, changeValue.get("enabled"));
+            assertEquals("main", changeValue.get("title"));
+            assertTrue(changeValue.containsKey("optional"));
+            assertNull(changeValue.get("optional"));
+        }
 
         var cbDoubleChange = (org.cloudburstmc.protocol.bedrock.data.datastore.DataStoreChange) cbPacket.getUpdates().get(2);
-        assertEquals("telemetry", cbDoubleChange.getDataStoreName());
+        assertEquals(v2259 ? "telemetry:ratio" : "telemetry", cbDoubleChange.getDataStoreName());
         assertEquals(5, cbDoubleChange.getUpdateCount());
         assertEquals(0.25d, (Double) cbDoubleChange.getNewValue(), 0.0001d);
 
         var cbListChange = (org.cloudburstmc.protocol.bedrock.data.datastore.DataStoreChange) cbPacket.getUpdates().get(3);
-        assertEquals("history", cbListChange.getProperty());
-        assertInstanceOf(List.class, cbListChange.getNewValue());
-        List<?> listValue = (List<?>) cbListChange.getNewValue();
+        List<?> listValue;
+        if (v2259) {
+            assertEquals("telemetry:history", cbListChange.getDataStoreName());
+            listValue = new com.google.gson.Gson().fromJson((String) cbListChange.getNewValue(), List.class);
+        } else {
+            assertEquals("history", cbListChange.getProperty());
+            assertInstanceOf(List.class, cbListChange.getNewValue());
+            listValue = (List<?>) cbListChange.getNewValue();
+        }
         assertEquals(3, listValue.size());
         assertEquals(1.5d, (Double) listValue.get(0), 0.0001d);
         assertEquals("ready", listValue.get(1));
@@ -2029,6 +2057,51 @@ public class SimplePacketRegressionTest extends AbstractPacketRegressionTest {
 
         var cbRemoval = (org.cloudburstmc.protocol.bedrock.data.datastore.DataStoreRemoval) cbPacket.getUpdates().get(4);
         assertEquals("legacy_state", cbRemoval.getDataStoreName());
+    }
+
+    @ParameterizedTest(name = "ClientboundDataStorePacket clear value followed by another change v{0}")
+    @ValueSource(ints = {ProtocolInfo.v1_26_60, ProtocolInfo.v1_26_70})
+    void testClientboundDataStorePacketClearsNullValue(int protocolVersion) {
+        var clear = new cn.nukkit.network.protocol.types.datastore.DataStoreChange();
+        clear.setDataStoreName("ui_state");
+        clear.setProperty("optional");
+        clear.setUpdateCount(3);
+        clear.setNewValue(null);
+
+        var change = new cn.nukkit.network.protocol.types.datastore.DataStoreChange();
+        change.setDataStoreName("ui_state");
+        change.setProperty("enabled");
+        change.setUpdateCount(4);
+        change.setNewValue(true);
+
+        var nukkitPacket = new cn.nukkit.network.protocol.ClientboundDataStorePacket();
+        nukkitPacket.protocol = protocolVersion;
+        nukkitPacket.gameVersion = cn.nukkit.GameVersion.byProtocol(protocolVersion, false);
+        nukkitPacket.setUpdates(List.of(clear, change));
+        nukkitPacket.tryEncode();
+
+        var cbPacket = crossDecode(nukkitPacket,
+                org.cloudburstmc.protocol.bedrock.packet.ClientboundDataStorePacket.class);
+
+        assertEquals(2, cbPacket.getUpdates().size());
+        boolean usesVariableNames = protocolVersion >= ProtocolInfo.v1_26_70;
+        if (usesVariableNames) {
+            var removal = assertInstanceOf(org.cloudburstmc.protocol.bedrock.data.datastore.DataStoreRemoval.class,
+                    cbPacket.getUpdates().get(0));
+            assertEquals("ui_state:optional", removal.getDataStoreName());
+        } else {
+            var nullChange = assertInstanceOf(org.cloudburstmc.protocol.bedrock.data.datastore.DataStoreChange.class,
+                    cbPacket.getUpdates().get(0));
+            assertEquals("ui_state", nullChange.getDataStoreName());
+            assertEquals("optional", nullChange.getProperty());
+            assertEquals(3, nullChange.getUpdateCount());
+            assertNull(nullChange.getNewValue());
+        }
+        var nextChange = assertInstanceOf(org.cloudburstmc.protocol.bedrock.data.datastore.DataStoreChange.class,
+                cbPacket.getUpdates().get(1));
+        assertEquals(usesVariableNames ? "ui_state:enabled" : "ui_state", nextChange.getDataStoreName());
+        assertEquals(4, nextChange.getUpdateCount());
+        assertEquals(true, nextChange.getNewValue());
     }
 
     // ==================== ClientboundDataDrivenUIShowScreenPacket ====================

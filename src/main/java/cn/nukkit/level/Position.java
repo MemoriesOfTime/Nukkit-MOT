@@ -1,6 +1,7 @@
 package cn.nukkit.level;
 
 import cn.nukkit.block.Block;
+import cn.nukkit.block.BlockLayer;
 import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.math.BlockFace;
@@ -110,6 +111,10 @@ public class Position extends Vector3 {
         return this.getValidLevel().getBlock(this);
     }
 
+    public Block getLevelBlock(BlockLayer layer) {
+        return this.getLevelBlockAtLayer(layer.ordinal());
+    }
+
     public Block getLevelBlockAtLayer(int layer) {
         return this.getValidLevel().getBlock(this, layer);
     }
@@ -120,6 +125,10 @@ public class Position extends Vector3 {
 
     public Set<Block> getLevelBlockAround(int layer) {
         return this.getValidLevel().getBlockAround(this, layer);
+    }
+
+    public Set<Block> getLevelBlockAround(BlockLayer layer) {
+        return this.getLevelBlockAround(layer.ordinal());
     }
 
     @NotNull

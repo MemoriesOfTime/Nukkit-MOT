@@ -4,26 +4,23 @@ import cn.nukkit.MockServer;
 import cn.nukkit.Player;
 import cn.nukkit.Server;
 import cn.nukkit.block.Block;
-import cn.nukkit.level.format.generic.BaseFullChunk;
+import cn.nukkit.block.BlockLayer;
 import cn.nukkit.level.format.LevelProvider;
-import cn.nukkit.math.Vector3;
+import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.network.protocol.UpdateBlockPacket;
 import cn.nukkit.utils.MainLogger;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.parallel.Isolated;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BiConsumer;
-import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.parallel.Isolated;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -112,6 +109,21 @@ public final class NativeBlockSetCallbackFaultIsolationTest {
         assertEquals(0, order.get(2).calls);
         verify(logger, never()).error(anyString(), any(Throwable.class));
         verify(f.level, never()).sendBlocks(any(Player[].class), any(Block[].class), anyInt(), anyInt());
+        verify(f.level, never()).sendBlocks(any(Player[].class), any(Block[].class), anyInt(), any(BlockLayer.class));
+    }
+
+    @Test
+    void directWriteRetainsProviderLayerOutsideTheEnum() throws Exception {
+        Fixture f = new Fixture();
+        when(f.provider.getMaximumLayer()).thenReturn(2);
+        when(f.chunk.getAndSetBlock(1, 64, 14, 2, f.after)).thenReturn(f.before);
+
+        assertTrue(f.level.setBlock(17, 64, -2, 2, f.after, true, false));
+
+        assertEquals(2, f.before.layer);
+        assertEquals(2, f.after.layer);
+        verify(f.level).sendBlocks(any(Player[].class), eq(new Block[]{f.after}),
+                eq(UpdateBlockPacket.FLAG_ALL_PRIORITY), eq(2));
     }
 
     @Test

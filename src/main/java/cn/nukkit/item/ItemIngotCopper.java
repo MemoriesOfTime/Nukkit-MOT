@@ -10,7 +10,7 @@ import cn.nukkit.network.protocol.ProtocolInfo;
 public class ItemIngotCopper extends StringItemBase {
 
     public ItemIngotCopper() {
-        super("minecraft:copper_ingot", "Copper Ingot");
+        super(COPPER_INGOT, "Copper Ingot");
     }
 
     @Override

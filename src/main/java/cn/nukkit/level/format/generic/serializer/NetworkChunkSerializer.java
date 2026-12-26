@@ -124,7 +124,7 @@ public class NetworkChunkSerializer {
                 }
 
                 for (int i = offset; i < subChunkCount + offset; i++) {
-                    if (protocolId < ProtocolInfo.v1_13_0) {
+                    if (protocolId < ProtocolInfo.v1_2_13) {
                         stream.putByte((byte) 0);
                         stream.put(sections[i].getBytes(gameVersion));
                     } else {
@@ -143,17 +143,20 @@ public class NetworkChunkSerializer {
                     }
                     stream.put(PAD_256);
                 }
-                stream.put(chunk.getBiomeIdArray());
+                write2DBiomes(stream, chunk, gameVersion);
             }
-            // Border blocks
-            stream.putByte((byte) 0);
+            int borderStart = stream.getCount();
+            chunk.writeBorderBlocks(stream);
+            byte[] borderBlocks = subChunkBlobs != null
+                    ? Arrays.copyOfRange(stream.getBufferUnsafe(), borderStart, stream.getCount())
+                    : null;
             if (protocolId < ProtocolInfo.v1_16_100) {
                 // There is no extra data anymore but idk when it was removed
                 stream.putVarInt(0);
             }
             stream.put(blockEntities);
 
-            callback.accept(new NetworkChunkSerializerCallback(gameVersion, stream, networkChunkData.getChunkSections(), subChunkBlobs, biomes, blockEntities));
+            callback.accept(new NetworkChunkSerializerCallback(gameVersion, stream, networkChunkData.getChunkSections(), subChunkBlobs, biomes, blockEntities, borderBlocks));
         }
     }
 
@@ -185,11 +188,10 @@ public class NetworkChunkSerializer {
         }
 
         int biomeStart = stream.getCount();
-        write3DBiomes(stream, chunk, chunkData.getGameVersion(), maxDimensionSections);
+        new BiomePayload(chunkData.getGameVersion(), dimensionData, maxDimensionSections).writeTo(stream, chunk);
         byte[] biomePalettes = blobSink != null
                 ? Arrays.copyOfRange(stream.getBufferUnsafe(), biomeStart, stream.getCount())
                 : null;
-        stream.putByte((byte) 0); // Border blocks
 
         chunkData.setChunkSections(writtenSections);
         return biomePalettes;
@@ -222,26 +224,71 @@ public class NetworkChunkSerializer {
         }
 
         int biomeStart = stream.getCount();
-        write3DBiomes(stream, chunk, chunkData.getGameVersion(), 25);
+        new BiomePayload(chunkData.getGameVersion(), dimensionData, 25).writeTo(stream, chunk);
         byte[] biomePalettes = blobSink != null
                 ? Arrays.copyOfRange(stream.getBufferUnsafe(), biomeStart, stream.getCount())
                 : null;
-        stream.putByte((byte) 0); // Border blocks
 
         chunkData.setChunkSections(writtenSections);
         return biomePalettes;
     }
 
-    private static void write3DBiomes(BinaryStream stream, BaseFullChunk chunk, GameVersion protocolId, int maxDimensionSections) {
-        if (chunk.has3dBiomes()) {
-            for (int y = 0; y < maxDimensionSections; y++) {
-                PalettedBlockStorage storage = chunk.getBiomeStorage(y);
-                storage.writeTo(stream, id -> Biome.getBiomeIdOrCorrect(protocolId, id));
+    public static byte[] serializePullPayload(BaseChunk chunk, GameVersion version, int sections) {
+        BinaryStream stream = new BinaryStream();
+        new BiomePayload(version, chunk.getChunkDimensionData(), sections).writeTo(stream, chunk);
+        chunk.writeBorderBlocks(stream);
+        return stream.getBuffer();
+    }
+
+    private static void write2DBiomes(BinaryStream stream, BaseFullChunk chunk, GameVersion protocolId) {
+        // 旧协议按 Z 行、X 列写入地表群系。
+        // Legacy columns use X as the fast axis and only carry the surface.
+        for (int z = 0; z < 16; z++) {
+            for (int x = 0; x < 16; x++) {
+                stream.putByte((byte) Biome.getBiomeIdOrCorrect(protocolId, chunk.getBiomeId(x, z)));
             }
-        } else {
-            // In 1.18 3D biome palettes were introduced. However, current world format
-            // used internally doesn't support them, so we need to convert from legacy 2D
-            writeConverted2DBiomesTo3D(stream, protocolId, chunk, maxDimensionSections);
+        }
+    }
+
+    private record BiomePayload(GameVersion version, DimensionData dimension, int sections) {
+        void writeTo(BinaryStream stream, BaseChunk chunk) {
+            if (!chunk.has3dBiomes()) {
+                writeColumns(stream, chunk);
+                return;
+            }
+            int first = DimensionData.networkMinSectionY(dimension);
+            int min = -chunk.getSectionOffset();
+            int max = Math.min(min + chunk.getSections().length - 1, dimension.getMaxSectionY());
+            // 旧存档下方的空层和旧客户端额外请求的顶层复用最近的有效调色板。
+            // Pad below legacy storage and above the dimension with the nearest valid palette.
+            for (int i = 0; i < sections; i++) {
+                int y = Math.max(min, Math.min(first + i, max));
+                chunk.getBiomeStorage(y).writeTo(stream, id -> Biome.getBiomeIdOrCorrect(version, id));
+            }
+        }
+
+        private void writeColumns(BinaryStream stream, BaseChunk chunk) {
+            if (sections <= 0) return;
+            // 插件可能按坐标计算群系，底层数组未必包含这些值。
+            // Plugins may compute biomes in the accessor without populating the backing array.
+            byte[] columns = new byte[256];
+            for (int i = 0; i < columns.length; i++) {
+                columns[i] = (byte) Biome.getBiomeIdOrCorrect(version, chunk.getBiomeId(i >> 4, i & 15));
+            }
+            PalettedBlockStorage palette = PalettedBlockStorage.fromBiomeColumns(columns);
+            int firstStart = stream.getCount();
+            palette.writeTo(stream);
+            int sectionBytes = stream.getCount() - firstStart;
+            if (sections > 1 && sectionBytes > 0) {
+                stream.reserve(Math.multiplyExact(sectionBytes, sections - 1));
+                byte[] buffer = stream.getBufferUnsafe();
+                int pos = stream.getCount();
+                for (int i = 1; i < sections; i++) {
+                    System.arraycopy(buffer, firstStart, buffer, pos, sectionBytes);
+                    pos += sectionBytes;
+                }
+                stream.setCount(pos);
+            }
         }
     }
 
@@ -288,39 +335,6 @@ public class NetworkChunkSerializer {
         }
     }
 
-    private static void writeConverted2DBiomesTo3D(BinaryStream stream, GameVersion protocolId, BaseFullChunk chunk, int sections) {
-        if (sections <= 0) {
-            return;
-        }
-        int defaultBiome = chunk.getBiomeId(0, 0);
-        PalettedBlockStorage palette = PalettedBlockStorage.createWithDefaultState(Biome.getBiomeIdOrCorrect(protocolId, defaultBiome));
-        for (int x = 0; x < 16; x++) {
-            for (int z = 0; z < 16; z++) {
-                int biome = chunk.getBiomeId(x, z);
-                if (biome != defaultBiome) {
-                    int corrected = Biome.getBiomeIdOrCorrect(protocolId, biome);
-                    for (int y = 0; y < 16; y++) {
-                        palette.setBlock(x, y, z, corrected);
-                    }
-                }
-            }
-        }
-
-        int firstStart = stream.getCount();
-        palette.writeTo(stream, id -> Biome.getBiomeIdOrCorrect(protocolId, id));
-        int sectionBytes = stream.getCount() - firstStart;
-        if (sections > 1 && sectionBytes > 0) {
-            stream.reserve(Math.multiplyExact(sectionBytes, sections - 1));
-            byte[] buffer = stream.getBufferUnsafe();
-            int pos = stream.getCount();
-            for (int i = 1; i < sections; i++) {
-                System.arraycopy(buffer, firstStart, buffer, pos, sectionBytes);
-                pos += sectionBytes;
-            }
-            stream.setCount(pos);
-        }
-    }
-
     @AllArgsConstructor
     @Data
     public static class NetworkChunkSerializerCallback {
@@ -343,9 +357,20 @@ public class NetworkChunkSerializer {
          * (possibly empty; null when not captured).
          */
         private byte[] blockEntities;
+        /**
+         * ≥v1_18_0 捕获开启时的 border 列表字节；否则 null。
+         * <p>
+         * Border-list bytes when capture is on for ≥v1_18_0; null otherwise.
+         */
+        private byte[] borderBlocks;
 
         public NetworkChunkSerializerCallback(GameVersion gameVersion, BinaryStream stream, Integer subchunks) {
-            this(gameVersion, stream, subchunks, null, null, null);
+            this(gameVersion, stream, subchunks, null, null, null, null);
+        }
+
+        public NetworkChunkSerializerCallback(GameVersion gameVersion, BinaryStream stream, Integer subchunks,
+                                              List<byte[]> subChunkBlobs, byte[] biomes, byte[] blockEntities) {
+            this(gameVersion, stream, subchunks, subChunkBlobs, biomes, blockEntities, null);
         }
     }
 
@@ -360,6 +385,12 @@ public class NetworkChunkSerializer {
         private List<byte[]> subChunkBlobs;
         private byte[] biomes;
         private byte[] blockEntities;
+        /**
+         * 序列化时捕获的 LevelChunk 尾部 border 列表字节；未捕获时为 null。
+         * <p>
+         * LevelChunk-tail border list bytes captured during serialization; null when not captured.
+         */
+        private byte[] borderBlocks;
         /**
          * 提交代次：主线程据此丢弃被超时重试取代的旧结果；0 表示未携带，不参与校验。
          * <p>
@@ -386,6 +417,13 @@ public class NetworkChunkSerializer {
         public NetworkChunkSerializerCallbackData(GameVersion gameVersion, long timestamp, int x, int z, int subChunkCount, byte[] payload,
                                                   List<byte[]> subChunkBlobs, byte[] biomes, byte[] blockEntities, long sequence,
                                                   cn.nukkit.level.Level.ChunkRequestOwner requestOwner) {
+            this(gameVersion, timestamp, x, z, subChunkCount, payload, subChunkBlobs, biomes, blockEntities, null,
+                    sequence, requestOwner);
+        }
+
+        public NetworkChunkSerializerCallbackData(GameVersion gameVersion, long timestamp, int x, int z, int subChunkCount, byte[] payload,
+                                                  List<byte[]> subChunkBlobs, byte[] biomes, byte[] blockEntities, byte[] borderBlocks,
+                                                  long sequence, cn.nukkit.level.Level.ChunkRequestOwner requestOwner) {
             this.requestOwner = requestOwner;
             this.gameVersion = gameVersion;
             this.timestamp = timestamp;
@@ -396,6 +434,7 @@ public class NetworkChunkSerializer {
             this.subChunkBlobs = subChunkBlobs;
             this.biomes = biomes;
             this.blockEntities = blockEntities;
+            this.borderBlocks = borderBlocks;
             this.sequence = sequence;
         }
     }

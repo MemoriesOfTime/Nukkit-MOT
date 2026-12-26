@@ -2,9 +2,8 @@ package cn.nukkit.level.format.leveldb;
 
 import cn.nukkit.GameVersion;
 import cn.nukkit.MockServer;
-import cn.nukkit.utils.BinaryStream;
-import cn.nukkit.block.Block;
 import cn.nukkit.Server;
+import cn.nukkit.block.Block;
 import cn.nukkit.level.DimensionEnum;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.Chunk;
@@ -13,6 +12,7 @@ import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunkSection;
 import cn.nukkit.level.format.leveldb.structure.StateBlockStorage;
 import cn.nukkit.level.generator.Flat;
+import cn.nukkit.utils.BinaryStream;
 import org.iq80.leveldb.DB;
 import org.iq80.leveldb.DBException;
 import org.iq80.leveldb.WriteBatch;
@@ -24,8 +24,8 @@ import org.mockito.AdditionalAnswers;
 
 import java.lang.reflect.Field;
 import java.nio.file.Path;
-import java.util.List;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -107,6 +107,32 @@ class LevelDBSectionSaveAckTest {
     LevelDBChunkSection section(LevelDBChunk chunk) { return (LevelDBChunkSection) chunk.getSection(4); }
     void save(LevelDBChunk chunk) throws Exception { provider.saveChunkFuture(chunk.getX(), chunk.getZ(), chunk).get(5, TimeUnit.SECONDS); }
     void await(CountDownLatch latch) throws Exception { assertTrue(latch.await(5, TimeUnit.SECONDS)); }
+
+    @Test void writesNewTerrainBlendingMetadataAndPreservesExistingMetadata() throws Exception {
+        LevelDBChunk chunk = dirty(1, 2);
+        byte[] versionKey = LevelDBKey.VERSION.getKey(1, 2, 0);
+        byte[] blendingKey = LevelDBKey.BLENDING_DATA.getKey(1, 2, 0);
+        byte[] generatedKey = LevelDBKey.GENERATED_PRE_CAVES_AND_CLIFFS_BLENDING.getKey(1, 2, 0);
+        save(chunk);
+        assertArrayEquals(new byte[]{42}, raw.get(versionKey));
+        assertArrayEquals(new byte[]{0, 12}, raw.get(blendingKey));
+        assertArrayEquals(new byte[]{0}, raw.get(generatedKey));
+
+        raw.put(blendingKey, new byte[]{0, 10});
+        raw.put(generatedKey, new byte[]{1});
+        LevelDBChunk loaded = provider.readChunk(1, 2);
+        assertNotNull(loaded);
+        loaded.setBlock(0, 64, 0, Block.DIRT);
+        save(loaded);
+        assertArrayEquals(new byte[]{0, 10}, raw.get(blendingKey));
+        assertArrayEquals(new byte[]{1}, raw.get(generatedKey));
+
+        loaded.setX(3);
+        loaded.setZ(4);
+        save(loaded);
+        assertArrayEquals(new byte[]{0, 12}, raw.get(LevelDBKey.BLENDING_DATA.getKey(3, 4, 0)));
+        assertArrayEquals(new byte[]{0}, raw.get(LevelDBKey.GENERATED_PRE_CAVES_AND_CLIFFS_BLENDING.getKey(3, 4, 0)));
+    }
 
     @Test void acknowledgedSectionIsOmittedFromFollowingEntityOnlySaves() throws Exception {
         LevelDBChunk chunk = dirty(1, 2);
