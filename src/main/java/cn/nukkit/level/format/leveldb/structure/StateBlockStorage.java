@@ -19,6 +19,9 @@ import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.utils.BinaryStream;
 import cn.nukkit.utils.Hash;
 import cn.nukkit.utils.ThreadCache;
+import cn.nukkit.utils.nativeaccel.NativeWorldMirror;
+import cn.nukkit.utils.nativeaccel.NukkitNative;
+import cn.nukkit.utils.nativeaccel.NukkitNativeBackend;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import io.netty.buffer.ByteBuf;
@@ -76,7 +79,15 @@ public class StateBlockStorage {
         int[] networkIds = new int[32];
         int[] networkIndex = new int[32];
         int[] networkPalette = new int[32];
+        byte[] xrayFlags = new byte[32];
         Int2IntOpenHashMap paletteLookup;
+
+        byte[] ensureXrayFlags(int size) {
+            if (xrayFlags.length < size) {
+                xrayFlags = new byte[Math.max(size, xrayFlags.length << 1)];
+            }
+            return xrayFlags;
+        }
 
         int[] ensureIds(int size) {
             if (networkIds.length < size) {
@@ -163,6 +174,277 @@ public class StateBlockStorage {
         this.blockData = null;
     }
 
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public static StateBlockStorage createFilled(BlockStateSnapshot singleState) {
+        StateBlockStorage s = new StateBlockStorage(BitArrayVersion.V0);
+        s.palette.clear();
+        s.palette.add(singleState);
+        s.bitArray.set(0, 0);
+        return s;
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public static StateBlockStorage createGeneratedOwned(
+            BitArray ownedArray,
+            BlockStateSnapshot s0,
+            BlockStateSnapshot s1,
+            BlockStateSnapshot s2OrNull) {
+        StateBlockStorage s = new StateBlockStorage(BitArrayVersion.V0);
+        s.bitArray = ownedArray;
+        s.palette.clear();
+        s.palette.add(s0);
+        s.palette.add(s1);
+        if (s2OrNull != null) {
+            s.palette.add(s2OrNull);
+        }
+        return s;
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public static StateBlockStorage createGeneratedOwnedFromIds(
+            int bitsPerEntry,
+            int[] srcWords, int wordsOff, int wordsLen,
+            int[] blockIds, int palOff, int palLen,
+            BlockStateMapping mapping) {
+        if (bitsPerEntry == 0 || palLen <= 1) {
+            int singleId = palLen > 0 ? blockIds[palOff] : BlockID.AIR;
+            return singleId == BlockID.AIR
+                    ? new StateBlockStorage()
+                    : createFilled(mapping.getState(singleId, 0));
+        }
+        BitArrayVersion ver = BitArrayVersion.get(bitsPerEntry, true);
+        BitArray arr = ver.createPalette(SECTION_SIZE);
+        System.arraycopy(srcWords, wordsOff, arr.getWords(), 0, wordsLen);
+        ObjectArrayList<BlockStateSnapshot> pal = new ObjectArrayList<>(Math.max(4, palLen));
+        for (int i = 0; i < palLen; i++) {
+            pal.add(mapping.getState(blockIds[palOff + i], 0));
+        }
+        StateBlockStorage storage = new StateBlockStorage(arr, pal, null, null);
+        storage.networkCacheable = true;
+        return storage;
+    }
+
+    private static final ThreadLocal<int[]> TL_SAFE_NATIVE_WORDS_2048 =
+            ThreadLocal.withInitial(() -> new int[2048]);
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public boolean tryUnpackCanonicalBlastResistances(
+            double[] outRes4096, double[] palScratch256, double airSentinel) {
+        long stamp = this.cellsLock.tryOptimisticRead();
+        if (stamp != 0L) {
+            try {
+                boolean ok = this.unpackCanonicalBlastResistancesBody(
+                        outRes4096, palScratch256, airSentinel, true, stamp);
+                if (this.cellsLock.validate(stamp)) {
+                    return ok;
+                }
+            } catch (IndexOutOfBoundsException | NullPointerException | java.util.ConcurrentModificationException ignored) {
+                // Retry under shared read lock below.
+            }
+        }
+        long rStamp = this.cellsLock.readLock();
+        try {
+            return this.unpackCanonicalBlastResistancesBody(
+                    outRes4096, palScratch256, airSentinel, false, rStamp);
+        } finally {
+            this.cellsLock.unlockRead(rStamp);
+        }
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public boolean exportFullBlockIdsYxz(int[] dstYxz, int dstOffset, int[] palScratch) {
+        long stamp = this.cellsLock.tryOptimisticRead();
+        if (stamp != 0L) {
+            try {
+                boolean ok = this.exportFullBlockIdsYxzBody(dstYxz, dstOffset, palScratch);
+                if (this.cellsLock.validate(stamp)) {
+                    return ok;
+                }
+            } catch (IndexOutOfBoundsException | NullPointerException | java.util.ConcurrentModificationException ignored) {
+                // Retry under shared read lock below.
+            }
+        }
+        long rStamp = this.cellsLock.readLock();
+        try {
+            return this.exportFullBlockIdsYxzBody(dstYxz, dstOffset, palScratch);
+        } finally {
+            this.cellsLock.unlockRead(rStamp);
+        }
+    }
+
+    private boolean exportFullBlockIdsYxzBody(int[] dstYxz, int dstOffset, int[] palScratch) {
+        List<BlockStateSnapshot> pal = this.palette;
+        if (pal == null || pal.isEmpty()) {
+            Arrays.fill(dstYxz, dstOffset, dstOffset + SECTION_SIZE, 0);
+            return true;
+        }
+        int palSize = pal.size();
+        if (palSize == 1) {
+            BlockStateSnapshot s0 = pal.get(0);
+            if (s0 == null) {
+                return false;
+            }
+            int full0 = ((s0.getLegacyId() << Block.DATA_BITS) | s0.getLegacyData()) & 0x00FF_FFFF;
+            Arrays.fill(dstYxz, dstOffset, dstOffset + SECTION_SIZE, full0);
+            return true;
+        }
+        if (palSize > palScratch.length) {
+            return false;
+        }
+        for (int i = 0; i < palSize; i++) {
+            BlockStateSnapshot s = pal.get(i);
+            if (s == null) {
+                return false;
+            }
+            palScratch[i] = ((s.getLegacyId() << Block.DATA_BITS) | s.getLegacyData()) & 0x00FF_FFFF;
+        }
+        BitArray ba = this.bitArray;
+        if (ba == null) {
+            return false;
+        }
+        BitArrayVersion ver = ba.getVersion();
+        int[] words = ba.getWords();
+        if (ver == BitArrayVersion.V0 || words == null || words.length == 0) {
+            Arrays.fill(dstYxz, dstOffset, dstOffset + SECTION_SIZE, palScratch[0]);
+            return true;
+        }
+        if (ver == BitArrayVersion.V1 && words.length >= 128) {
+            for (int col = 0; col < 256; col++) {
+                int w = (words[col >> 1] >>> ((col & 1) << 4)) & 0xFFFF;
+                int outCol = dstOffset + col;
+                for (int ly = 0; ly < 16; ly++) {
+                    dstYxz[outCol + (ly << 8)] = palScratch[(w >>> ly) & 1];
+                }
+            }
+            return true;
+        }
+        if (ver == BitArrayVersion.V2 && words.length >= 256) {
+            for (int col = 0; col < 256; col++) {
+                int w = words[col];
+                int outCol = dstOffset + col;
+                for (int ly = 0; ly < 16; ly++) {
+                    int slot = (w >>> (ly << 1)) & 3;
+                    if (slot >= palSize) return false;
+                    dstYxz[outCol + (ly << 8)] = palScratch[slot];
+                }
+            }
+            return true;
+        }
+        if (ver == BitArrayVersion.V4 && words.length >= 512) {
+            for (int col = 0; col < 256; col++) {
+                int w0 = words[col << 1];
+                int w1 = words[(col << 1) | 1];
+                int outCol = dstOffset + col;
+                for (int ly = 0; ly < 8; ly++) {
+                    int s0 = (w0 >>> (ly << 2)) & 15;
+                    int s1 = (w1 >>> (ly << 2)) & 15;
+                    if (s0 >= palSize || s1 >= palSize) return false;
+                    dstYxz[outCol + (ly << 8)] = palScratch[s0];
+                    dstYxz[outCol + ((ly + 8) << 8)] = palScratch[s1];
+                }
+            }
+            return true;
+        }
+        for (int col = 0; col < 256; col++) {
+            int cellBase = col << 4;
+            int outCol = dstOffset + col;
+            for (int ly = 0; ly < 16; ly++) {
+                int slot = ba.get(cellBase | ly);
+                if (slot < 0 || slot >= palSize) return false;
+                dstYxz[outCol + (ly << 8)] = palScratch[slot];
+            }
+        }
+        return true;
+    }
+
+    private boolean unpackCanonicalBlastResistancesBody(
+            double[] outRes4096, double[] palScratch256, double airSentinel,
+            boolean snapshotWordsForNative, long stamp) {
+        List<BlockStateSnapshot> pal = this.palette;
+        BitArray cells = this.bitArray;
+        if (pal == null || cells == null || cells.size() != SECTION_SIZE) {
+            return false;
+        }
+        int palSize = pal.size();
+        if (palSize <= 0 || palSize > palScratch256.length) {
+            return false;
+        }
+        for (int i = 0; i < palSize; i++) {
+            BlockStateSnapshot snap = pal.get(i);
+            if (snap == null || snap.isCustom()) {
+                return false;
+            }
+            int id = snap.getLegacyId();
+            if (id == BlockID.AIR) {
+                palScratch256[i] = airSentinel;
+            } else {
+                double r = Block.canonicalBlastResistance(id, snap.getLegacyData());
+                if (Double.isNaN(r) || !Double.isFinite(r) || r < 0d) {
+                    return false;
+                }
+                palScratch256[i] = r;
+            }
+        }
+        BitArrayVersion ver = cells.getVersion();
+        if (ver == BitArrayVersion.V0 || cells.getClass() == SingletonBitArray.class) {
+            int idx0 = cells.get(0);
+            if (idx0 < 0 || idx0 >= palSize) {
+                return false;
+            }
+            Arrays.fill(outRes4096, 0, SECTION_SIZE, palScratch256[idx0]);
+            return true;
+        }
+        Class<?> baCls = cells.getClass();
+        if (baCls != Pow2BitArray.class && baCls != PaddedBitArray.class) {
+            return false;
+        }
+        int[] words = cells.getWords();
+        if (ver == BitArrayVersion.V1 && palSize >= 2 && words.length >= 128) {
+            boolean allOnes = true;
+            for (int w = 0; w < 128; w++) {
+                if (words[w] != -1) {
+                    allOnes = false;
+                    break;
+                }
+            }
+            if (allOnes) {
+                Arrays.fill(outRes4096, 0, SECTION_SIZE, palScratch256[1]);
+                return true;
+            }
+        }
+        NukkitNativeBackend backend = NukkitNative.backend();
+        if (backend != null && (NukkitNative.isChunkEnabled() || NukkitNative.isExplosionEnabled())) {
+            int wLen = words.length;
+            int[] nativeWords = words;
+            if (snapshotWordsForNative) {
+                if (wLen > 2048) {
+                    return false;
+                }
+                nativeWords = TL_SAFE_NATIVE_WORDS_2048.get();
+                System.arraycopy(words, 0, nativeWords, 0, wLen);
+                if (!this.cellsLock.validate(stamp)) {
+                    return false;
+                }
+            }
+            int rc = backend.chunkUnpackBlastResistances(
+                    nativeWords, wLen, ver.getId(), palScratch256, palSize, outRes4096);
+            if (rc == 0) {
+                return true;
+            }
+            if (rc == -2) {
+                return false;
+            }
+        }
+        for (int i = 0; i < SECTION_SIZE; i++) {
+            int slot = cells.get(i);
+            if (slot < 0 || slot >= palSize) {
+                return false;
+            }
+            outRes4096[i] = palScratch256[slot];
+        }
+        return true;
+    }
+
     protected StateBlockStorage(BitArray bitArray, List<BlockStateSnapshot> palette, byte[] blockIds, NibbleArray blockData) {
         // Protected callers retain access to these arrays/lists; their edits have no version callback.
         this.networkCacheable = false;
@@ -179,7 +461,48 @@ public class StateBlockStorage {
     public void writeToStorage(ByteBuf byteBuf) {
         int paletteSize = this.palette.size();
         BitArrayVersion version = paletteSize <= 1 ? BitArrayVersion.V0 : bitArray.getVersion();
-        byteBuf.writeByte(getPaletteHeader(version, false));
+        int header = getPaletteHeader(version, false);
+        if (NukkitNative.isChunkEnabled() && byteBuf != null && paletteSize > 0) {
+            NukkitNativeBackend backend = NukkitNative.backend();
+            if (backend != null) {
+                boolean writePalHdr = version != BitArrayVersion.V0;
+                int[] words = writePalHdr ? bitArray.getWords() : null;
+                int wordsLen = writePalHdr ? words.length : 0;
+                int palBytes = 0;
+                boolean canFastWrite = true;
+                for (int i = 0; i < paletteSize; i++) {
+                    byte[] enc = this.palette.get(i).getEncodedVanillaStateLE();
+                    if (enc == null) {
+                        canFastWrite = false;
+                        break;
+                    }
+                    palBytes += enc.length;
+                }
+                if (canFastWrite) {
+                    int prefixBytes = 1 + (wordsLen << 2) + (writePalHdr ? 4 : 0);
+                    byteBuf.ensureWritable(prefixBytes + palBytes);
+                    int wIdx = byteBuf.writerIndex();
+                    int written = -1;
+                    if (byteBuf.hasMemoryAddress() && byteBuf.nioBufferCount() == 1) {
+                        written = backend.chunkWriteStorageWordsToAddress(
+                                header, words, wordsLen, writePalHdr, paletteSize,
+                                null, 0, byteBuf.memoryAddress() + wIdx, prefixBytes);
+                    } else if (byteBuf.hasArray()) {
+                        written = backend.chunkWriteStorageWordsToArray(
+                                header, words, wordsLen, writePalHdr, paletteSize,
+                                null, 0, byteBuf.array(), byteBuf.arrayOffset() + wIdx, prefixBytes);
+                    }
+                    if (written == prefixBytes) {
+                        byteBuf.writerIndex(wIdx + prefixBytes);
+                        for (int i = 0; i < paletteSize; i++) {
+                            byteBuf.writeBytes(this.palette.get(i).getEncodedVanillaStateLE());
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+        byteBuf.writeByte(header);
 
         if (version != BitArrayVersion.V0) {
             for (int word : bitArray.getWords()) {
@@ -191,10 +514,17 @@ public class StateBlockStorage {
 
         NBTOutputStream outputStream = null;
         try {
-            outputStream = NbtUtils.createWriterLE(new ByteBufOutputStream(byteBuf));
-
-            for (BlockStateSnapshot state : this.palette) {
-                outputStream.writeTag(state.getVanillaState());
+            for (int i = 0; i < paletteSize; i++) {
+                BlockStateSnapshot state = this.palette.get(i);
+                byte[] cached = state.getEncodedVanillaStateLE();
+                if (cached != null) {
+                    byteBuf.writeBytes(cached);
+                } else {
+                    if (outputStream == null) {
+                        outputStream = NbtUtils.createWriterLE(new ByteBufOutputStream(byteBuf));
+                    }
+                    outputStream.writeTag(state.getVanillaState());
+                }
             }
         } catch (Exception e) {
             throw new RuntimeException(e);
@@ -237,10 +567,7 @@ public class StateBlockStorage {
             this.bitArray = version.createPalette(SUB_CHUNK_SIZE, null);
         } else {
             int expectedWordSize = version.getWordsForSize(SUB_CHUNK_SIZE);
-            int[] words = new int[expectedWordSize];
-            for (int i = 0; i < expectedWordSize; ++i) {
-                words[i] = buffer.readIntLE();
-            }
+            int[] words = readWordsLE(buffer, expectedWordSize);
             paletteSize = buffer.readIntLE();
             this.bitArray = version.createPalette(SUB_CHUNK_SIZE, words);
         }
@@ -494,7 +821,8 @@ public class StateBlockStorage {
         // No upper protocol bound: from v1_16_100 on the layer bytes depend on the protocol only through the
         // block palette, the hash-ID mode and the network ids, and all three are part of the cache key below.
         // A future protocol that changes the layer encoding itself must add its own key component.
-        if (!this.networkCacheable || getClass() != StateBlockStorage.class || protocol.getProtocol() < ProtocolInfo.v1_20_0_23) {
+        if (!this.networkCacheable || getClass() != StateBlockStorage.class || protocol.getProtocol() < ProtocolInfo.v1_20_0_23
+                || (antiXray && NukkitNative.isChunkEnabled() && NukkitNative.isAntiXray3dEnabled())) {
             this.writeToUncached(protocol, stream, antiXray);
             return;
         }
@@ -696,6 +1024,15 @@ public class StateBlockStorage {
         return useHash ? blockPalette.getHashId(id, meta) : blockPalette.getRuntimeId(id, meta);
     }
 
+    private static final byte[] ZERO_V2_WORD_BYTES = new byte[256 * Integer.BYTES];
+    private static final byte[] SOLID_V2_WORD_BYTES;
+
+    static {
+        byte[] solid = new byte[256 * Integer.BYTES];
+        Arrays.fill(solid, (byte) 0x55);
+        SOLID_V2_WORD_BYTES = solid;
+    }
+
     /**
      * Discover the emitted palette using thread-local scratch arrays and pack 32-bit cell words directly
      * into the output stream without intermediate BitArray/int[]/IntArrayList/Int2IntOpenHashMap allocations.
@@ -716,12 +1053,9 @@ public class StateBlockStorage {
             int id = networkIds != null && local < networkIdCount ? networkIds[local]
                     : networkId(blockPalette, useHash, antiXray,
                     snapshot.getLegacyId() << Block.DATA_BITS | snapshot.getLegacyData());
+            stream.reserve(1 + 256 * Integer.BYTES + 3 * MAX_VAR_INT_BYTES);
             stream.putByte((byte) getPaletteHeader(BitArrayVersion.V2, true));
-            stream.reserve(256 * Integer.BYTES + 3 * MAX_VAR_INT_BYTES);
-            int fillWord = id == air ? 0 : 0x55555555;
-            for (int w = 0; w < 256; w++) {
-                stream.putLInt(fillWord);
-            }
+            stream.put(id == air ? ZERO_V2_WORD_BYTES : SOLID_V2_WORD_BYTES);
             if (id == air) {
                 stream.putVarInt(1);
                 stream.putVarInt(air);
@@ -744,6 +1078,79 @@ public class StateBlockStorage {
                 && this.bitArray.size() == SECTION_SIZE;
         int[] srcWords = directWords ? this.bitArray.getWords() : null;
         int srcBits = directWords ? this.bitArray.getVersion().getId() : 0;
+
+        if (directWords && paletteSize > 0 && NukkitNative.isChunkEnabled()
+                && stream.getClass() == BinaryStream.class) {
+            NukkitNativeBackend nativeBackend = NukkitNative.backend();
+            if (nativeBackend != null) {
+                boolean useXray3d = antiXray && NukkitNative.isAntiXray3dEnabled();
+                int[] resolvedIds;
+                byte[] xrayFlags = null;
+                boolean idsOk = true;
+                if (!useXray3d && networkIds != null && networkIdCount >= paletteSize) {
+                    resolvedIds = networkIds;
+                } else {
+                    resolvedIds = scratch.ensureIds(paletteSize);
+                    xrayFlags = useXray3d ? scratch.ensureXrayFlags(paletteSize) : null;
+                    for (int p = 0; p < paletteSize; p++) {
+                        BlockStateSnapshot snap = this.palette.get(p);
+                        if (snap == null) {
+                            idsOk = false;
+                            break;
+                        }
+                        if (useXray3d) {
+                            resolvedIds[p] = networkId(blockPalette, useHash, false, snap);
+                            int lid = snap.getLegacyId();
+                            byte fl = 0;
+                            if (lid >= 0 && lid < Block.MAX_BLOCK_ID) {
+                                if (!Block.isBlockTransparentById(lid)) {
+                                    fl |= NukkitNativeBackend.XRAY_PAL_OPAQUE;
+                                }
+                                if (Level.xrayableBlocks[lid]) {
+                                    fl |= NukkitNativeBackend.XRAY_PAL_ORE;
+                                }
+                            }
+                            xrayFlags[p] = fl;
+                        } else {
+                            resolvedIds[p] = networkId(blockPalette, useHash, antiXray, snap);
+                        }
+                    }
+                }
+                if (idsOk) {
+                    int maxNetPalette = paletteSize + (useXray3d ? 2 : 1);
+                    int maxOutWords = maxNetPalette <= 4 ? 256
+                            : maxNetPalette <= 8 ? 410
+                            : maxNetPalette <= 16 ? 512
+                            : maxNetPalette <= 32 ? 683
+                            : maxNetPalette <= 64 ? 820
+                            : maxNetPalette <= 256 ? 1024 : 2048;
+                    int reserveBytes = 1 + (maxOutWords << 2) + (maxNetPalette + 1) * MAX_VAR_INT_BYTES;
+                    stream.reserve(reserveBytes);
+                    int startCount = stream.getCount();
+                    byte[] outBuf = stream.getBufferUnsafe();
+                    int written;
+                    if (useXray3d) {
+                        int stoneNetId = networkId(blockPalette, useHash, false, Block.STONE << Block.DATA_BITS);
+                        // Without adjacent subchunk boundary planes, treat section-face cells as potentially exposed
+                        // (borderOpaqueDefault = false) so ores resting on section boundaries are never falsely hidden.
+                        written = nativeBackend.chunkWriteNetworkSectionXray64(
+                                srcWords, srcWords.length, srcBits,
+                                resolvedIds, xrayFlags, paletteSize,
+                                air, stoneNetId, null, false,
+                                outBuf, startCount, outBuf.length - startCount);
+                    } else {
+                        written = nativeBackend.chunkWriteNetworkSection(
+                                srcWords, srcWords.length, srcBits,
+                                resolvedIds, paletteSize, air,
+                                outBuf, startCount, outBuf.length - startCount);
+                    }
+                    if (written >= 0) {
+                        stream.setCount(startCount + written);
+                        return;
+                    }
+                }
+            }
+        }
         int srcEntries = directWords ? 32 / srcBits : 0;
         int srcMask = directWords ? this.bitArray.getVersion().getMaxEntryValue() : 0;
 
@@ -906,6 +1313,24 @@ public class StateBlockStorage {
             this.bitArray = BitArrayVersion.V2.createPalette(SECTION_SIZE);
             return;
         }
+        BitArray old = this.bitArray;
+        if (old != null && old.size() == SECTION_SIZE && version != BitArrayVersion.V0 && NukkitNative.isChunkEnabled()) {
+            Class<?> cls = old.getClass();
+            if (cls == Pow2BitArray.class || cls == PaddedBitArray.class) {
+                NukkitNativeBackend backend = NukkitNative.backend();
+                if (backend != null) {
+                    int[] srcWords = old.getWords();
+                    int dstWordsLen = version.getWordsForSize(SECTION_SIZE);
+                    int[] dstWords = new int[dstWordsLen];
+                    if (backend.chunkRepackWords(
+                            srcWords, srcWords.length, old.getVersion().getId(),
+                            dstWords, dstWordsLen, version.getId()) == 0) {
+                        this.bitArray = version.createPalette(SECTION_SIZE, dstWords);
+                        return;
+                    }
+                }
+            }
+        }
         BitArray newBitArray = version.createPalette(SECTION_SIZE);
         for (int i = 0; i < SECTION_SIZE; i++) {
             newBitArray.set(i, this.bitArray.get(i));
@@ -1038,6 +1463,10 @@ public class StateBlockStorage {
             this.bitArray = BitArrayVersion.V1.createPalette(SECTION_SIZE);
             this.shared = false;
             this.version++;
+            return true;
+        }
+
+        if (count <= SECTION_SIZE && NukkitNative.isChunkEnabled() && this.tryCompressNativeLocked(count)) {
             return true;
         }
 
@@ -1263,5 +1692,749 @@ public class StateBlockStorage {
             throw new IllegalArgumentException("Invalid index: " + x + ", " + y + ", " + z);
         }
         return index;
+    }
+
+    private static final class CompactScratch {
+        boolean inUse;
+        final int[] equiv = new int[SECTION_SIZE];
+        final int[] dstWords = new int[SECTION_SIZE / 2];
+        final int[] dstOrder = new int[SECTION_SIZE];
+    }
+
+    private static final ThreadLocal<CompactScratch> COMPACT_SCRATCH =
+            ThreadLocal.withInitial(CompactScratch::new);
+
+    private static BitArrayVersion selectCompactBitVersion(int palLen) {
+        BitArrayVersion version = BitArrayVersion.V2;
+        while (palLen - 1 > version.getMaxEntryValue()) {
+            version = version.next();
+        }
+        return version;
+    }
+
+    private static int[] readWordsLE(ByteBuf buffer, int expectedWordSize) {
+        int[] words = new int[expectedWordSize];
+        int byteCount = expectedWordSize << 2;
+        int start = buffer.readerIndex();
+        if (buffer.readableBytes() >= byteCount) {
+            if (expectedWordSize >= 64 && NukkitNative.isChunkEnabled()) {
+                NukkitNativeBackend nativeBackend = NukkitNative.backend();
+                if (nativeBackend != null) {
+                    int rc = -1;
+                    if (buffer.hasMemoryAddress()) {
+                        rc = nativeBackend.chunkReadWordsLeFromAddress(buffer.memoryAddress() + start, words, expectedWordSize);
+                    } else if (buffer.hasArray()) {
+                        rc = nativeBackend.chunkReadWordsLeFromArray(buffer.array(), buffer.arrayOffset() + start, words, expectedWordSize);
+                    }
+                    if (rc == 0) {
+                        buffer.readerIndex(start + byteCount);
+                        return words;
+                    }
+                }
+            }
+            for (int i = 0; i < expectedWordSize; ++i) {
+                words[i] = buffer.getIntLE(start + (i << 2));
+            }
+            buffer.readerIndex(start + byteCount);
+        } else {
+            for (int i = 0; i < expectedWordSize; ++i) {
+                words[i] = buffer.readIntLE();
+            }
+        }
+        return words;
+    }
+
+    private boolean tryCompressNativeLocked(int count) {
+        BitArray oldCells = this.bitArray;
+        if (oldCells == null || oldCells.size() != SECTION_SIZE) {
+            return false;
+        }
+        Class<?> cls = oldCells.getClass();
+        if (cls != Pow2BitArray.class && cls != PaddedBitArray.class) {
+            return false;
+        }
+        List<BlockStateSnapshot> pal = this.palette;
+        for (int i = 0; i < count; i++) {
+            BlockStateSnapshot snap = pal.get(i);
+            if (snap == null || snap.getClass() != BlockStateSnapshot.class) {
+                return false;
+            }
+        }
+        NukkitNativeBackend backend = NukkitNative.backend();
+        if (backend == null) {
+            return false;
+        }
+        CompactScratch tl = COMPACT_SCRATCH.get();
+        boolean borrowed = !tl.inUse;
+        CompactScratch scratch = borrowed ? tl : new CompactScratch();
+        if (borrowed) {
+            scratch.inUse = true;
+        }
+        try {
+            int[] equiv = scratch.equiv;
+            if (count <= 32) {
+                for (int p = 0; p < count; p++) {
+                    BlockStateSnapshot sp = pal.get(p);
+                    int canon = p;
+                    for (int q = 0; q < p; q++) {
+                        if (pal.get(q).equals(sp)) {
+                            canon = q;
+                            break;
+                        }
+                    }
+                    equiv[p] = canon;
+                }
+            } else {
+                Object2IntOpenHashMap<BlockStateSnapshot> seen = new Object2IntOpenHashMap<>(count);
+                seen.defaultReturnValue(-1);
+                for (int p = 0; p < count; p++) {
+                    BlockStateSnapshot sp = pal.get(p);
+                    int existing = seen.getInt(sp);
+                    if (existing == -1) {
+                        seen.put(sp, p);
+                        equiv[p] = p;
+                    } else {
+                        equiv[p] = existing;
+                    }
+                }
+            }
+            int[] srcWords = oldCells.getWords();
+            int newPalLen = backend.chunkCompactSection(
+                    srcWords, srcWords.length, oldCells.getVersion().getId(),
+                    equiv, count,
+                    scratch.dstWords, scratch.dstWords.length,
+                    scratch.dstOrder, scratch.dstOrder.length);
+            if (newPalLen < 1) {
+                return false;
+            }
+            BitArrayVersion targetVersion = selectCompactBitVersion(newPalLen);
+            int outWordsLen = targetVersion.getWordsForSize(SECTION_SIZE);
+            BitArray newArray = targetVersion.createPalette(
+                    SECTION_SIZE, Arrays.copyOf(scratch.dstWords, outWordsLen));
+            ObjectArrayList<BlockStateSnapshot> newPalette = new ObjectArrayList<>(newPalLen);
+            int[] order = scratch.dstOrder;
+            for (int k = 0; k < newPalLen; k++) {
+                newPalette.add(pal.get(order[k]));
+            }
+            newPalette.trim();
+            this.bitArray = newArray;
+            this.palette = newPalette;
+            this.shared = false;
+            this.version++;
+            return true;
+        } finally {
+            if (borrowed) {
+                scratch.inUse = false;
+            }
+        }
+    }
+
+    /**
+     * Synchronizes this layer's packed block indices and classified palette directly into a Rust
+     * {@code WorldMirror}. Palette classification runs outside the non-reentrant {@link StampedLock},
+     * while the native {@code int[]} borrow runs under a shared read lock after verifying the version.
+     * Returns the validated storage version on success, or {@link Integer#MIN_VALUE} on fallback.
+     */
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public int syncToNativeWorld(NukkitNativeBackend backend, long worldHandle,
+                                 int cx, int cz, int sy,
+                                 byte[] palScratch, NativeWorldMirror.BlockCellClassifier classifier) {
+        StampedLock readLock = this.cellsLock;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            int ver;
+            int palSize;
+            boolean singleton;
+            BlockStateSnapshot singleSnap = null;
+            BlockStateSnapshot[] snaps = null;
+            long rStamp = readLock.readLock();
+            try {
+                List<BlockStateSnapshot> pal = this.palette;
+                BitArray cells = this.bitArray;
+                ver = this.version;
+                if (pal == null || cells == null || (palSize = pal.size()) <= 0) {
+                    return Integer.MIN_VALUE;
+                }
+                if (cells.getClass() == SingletonBitArray.class) {
+                    int idx = cells.get(0);
+                    if (idx < 0 || idx >= palSize) {
+                        return Integer.MIN_VALUE;
+                    }
+                    singleton = true;
+                    singleSnap = pal.get(idx);
+                } else {
+                    Class<?> cls = cells.getClass();
+                    if ((cls != Pow2BitArray.class && cls != PaddedBitArray.class) || cells.size() != SECTION_SIZE) {
+                        return Integer.MIN_VALUE;
+                    }
+                    singleton = false;
+                    snaps = new BlockStateSnapshot[palSize];
+                    for (int i = 0; i < palSize; i++) {
+                        snaps[i] = pal.get(i);
+                    }
+                }
+            } finally {
+                readLock.unlockRead(rStamp);
+            }
+
+            if (singleton) {
+                byte clsByte = classifier.classify(singleSnap);
+                rStamp = readLock.readLock();
+                try {
+                    if (this.version != ver) {
+                        continue;
+                    }
+                    return backend.simWorldSyncSingleton(worldHandle, cx, cz, sy, ver, clsByte) == 0 ? ver : Integer.MIN_VALUE;
+                } finally {
+                    readLock.unlockRead(rStamp);
+                }
+            }
+
+            byte[] classes = palScratch != null && palScratch.length >= palSize ? palScratch : new byte[palSize];
+            for (int i = 0; i < palSize; i++) {
+                classes[i] = classifier.classify(snaps[i]);
+            }
+            rStamp = readLock.readLock();
+            try {
+                if (this.version != ver) {
+                    continue;
+                }
+                BitArray cells = this.bitArray;
+                if (cells == null || cells.size() != SECTION_SIZE) {
+                    return Integer.MIN_VALUE;
+                }
+                Class<?> cls = cells.getClass();
+                boolean isPow2 = cls == Pow2BitArray.class;
+                if (!isPow2 && cls != PaddedBitArray.class) {
+                    return Integer.MIN_VALUE;
+                }
+                int[] words = cells.getWords();
+                int bits = cells.getVersion().getId();
+                return backend.simWorldSyncPacked(worldHandle, cx, cz, sy, ver, words, words.length, bits, isPow2, classes, palSize) == 0
+                        ? ver : Integer.MIN_VALUE;
+            } finally {
+                readLock.unlockRead(rStamp);
+            }
+        }
+        return Integer.MIN_VALUE;
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public int stageForNativeChunkBatch(NativeWorldMirror.BatchSyncScratch scratch,
+                                        int sy,
+                                        NativeWorldMirror.BlockCellClassifier classifier) {
+        StampedLock lock = this.cellsLock;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            int ver;
+            int palSize;
+            int mode;
+            int bits = 0;
+            int neededWords = 0;
+            int wOff = scratch.wordsPos;
+            BlockStateSnapshot singleSnap = null;
+            BlockStateSnapshot[] snaps = null;
+
+            if (attempt == 0) {
+                long optStamp = lock.tryOptimisticRead();
+                if (optStamp == 0L) {
+                    continue;
+                }
+                try {
+                    List<BlockStateSnapshot> pal = this.palette;
+                    BitArray cells = this.bitArray;
+                    ver = this.version;
+                    if (pal == null || cells == null || (palSize = pal.size()) <= 0) {
+                        if (lock.validate(optStamp)) {
+                            return Integer.MIN_VALUE;
+                        }
+                        continue;
+                    }
+                    Class<?> cls = cells.getClass();
+                    if (cls == SingletonBitArray.class) {
+                        int idx = cells.get(0);
+                        if (idx < 0 || idx >= palSize) {
+                            if (lock.validate(optStamp)) {
+                                return Integer.MIN_VALUE;
+                            }
+                            continue;
+                        }
+                        mode = 0;
+                        singleSnap = pal.get(idx);
+                    } else if ((cls == Pow2BitArray.class || cls == PaddedBitArray.class) && cells.size() == SECTION_SIZE) {
+                        mode = cls == Pow2BitArray.class ? 1 : 2;
+                        bits = cells.getVersion().getId();
+                        if (bits <= 0 || bits > 16) {
+                            return Integer.MIN_VALUE;
+                        }
+                        int epw = 32 / bits;
+                        neededWords = (SECTION_SIZE + epw - 1) / epw;
+                        int[] words = cells.getWords();
+                        if (words == null || words.length < neededWords) {
+                            if (lock.validate(optStamp)) {
+                                return Integer.MIN_VALUE;
+                            }
+                            continue;
+                        }
+                        scratch.ensureWordsCapacity(wOff + neededWords);
+                        System.arraycopy(words, 0, scratch.allWords, wOff, neededWords);
+                        snaps = scratch.ensureSnapScratch(palSize);
+                        for (int i = 0; i < palSize; i++) {
+                            snaps[i] = pal.get(i);
+                        }
+                    } else {
+                        if (lock.validate(optStamp)) {
+                            return Integer.MIN_VALUE;
+                        }
+                        continue;
+                    }
+                } catch (RuntimeException ignored) {
+                    continue;
+                }
+                if (!lock.validate(optStamp)) {
+                    continue;
+                }
+            } else {
+                long rStamp = lock.readLock();
+                try {
+                    List<BlockStateSnapshot> pal = this.palette;
+                    BitArray cells = this.bitArray;
+                    ver = this.version;
+                    if (pal == null || cells == null || (palSize = pal.size()) <= 0) {
+                        return Integer.MIN_VALUE;
+                    }
+                    Class<?> cls = cells.getClass();
+                    if (cls == SingletonBitArray.class) {
+                        int idx = cells.get(0);
+                        if (idx < 0 || idx >= palSize) {
+                            return Integer.MIN_VALUE;
+                        }
+                        mode = 0;
+                        singleSnap = pal.get(idx);
+                    } else if ((cls == Pow2BitArray.class || cls == PaddedBitArray.class) && cells.size() == SECTION_SIZE) {
+                        mode = cls == Pow2BitArray.class ? 1 : 2;
+                        bits = cells.getVersion().getId();
+                        if (bits <= 0 || bits > 16) {
+                            return Integer.MIN_VALUE;
+                        }
+                        int epw = 32 / bits;
+                        neededWords = (SECTION_SIZE + epw - 1) / epw;
+                        int[] words = cells.getWords();
+                        if (words == null || words.length < neededWords) {
+                            return Integer.MIN_VALUE;
+                        }
+                        scratch.ensureWordsCapacity(wOff + neededWords);
+                        System.arraycopy(words, 0, scratch.allWords, wOff, neededWords);
+                        snaps = scratch.ensureSnapScratch(palSize);
+                        for (int i = 0; i < palSize; i++) {
+                            snaps[i] = pal.get(i);
+                        }
+                    } else {
+                        return Integer.MIN_VALUE;
+                    }
+                } finally {
+                    lock.unlockRead(rStamp);
+                }
+            }
+
+            if (mode == 0) {
+                byte clsByte = classifier.classify(singleSnap);
+                scratch.appendSingleton(sy, clsByte);
+                return ver;
+            }
+            int pOff = scratch.palPos;
+            scratch.ensurePalCapacity(pOff + palSize);
+            byte[] palOut = scratch.allPal;
+            for (int i = 0; i < palSize; i++) {
+                palOut[pOff + i] = classifier.classify(snaps[i]);
+            }
+            scratch.commitPacked(sy, mode, wOff, neededWords, bits, pOff, palSize);
+            return ver;
+        }
+        return Integer.MIN_VALUE;
+    }
+
+    int scanHeightMapSectionNative(NukkitNativeBackend backend,
+                                   int secBaseY, int loY, int hiY,
+                                   byte[] palScratch, long[] unresolvedIo4, int[] heightsOut256) {
+        if (this.getClass() != StateBlockStorage.class || !this.networkCacheable) {
+            return -1;
+        }
+        long stamp = this.cellsLock.readLock();
+        try {
+            List<BlockStateSnapshot> pal = this.palette;
+            BitArray cells = this.bitArray;
+            if (pal == null || cells == null || cells.size() != SECTION_SIZE) {
+                return -1;
+            }
+            int palSize = pal.size();
+            if (palSize <= 0 || palSize > SECTION_SIZE) {
+                return -1;
+            }
+            Class<?> cls = cells.getClass();
+            int srcBits;
+            int singletonIdx = -1;
+            int[] words = null;
+            int wordsLen = 0;
+            if (cls == SingletonBitArray.class) {
+                srcBits = 0;
+                singletonIdx = cells.get(0);
+            } else if (cls == Pow2BitArray.class || cls == PaddedBitArray.class) {
+                srcBits = cells.getVersion().getId();
+                words = cells.getWords();
+                wordsLen = words.length;
+            } else {
+                return -1;
+            }
+            byte[] nonAir = palScratch.length >= palSize ? palScratch : new byte[palSize];
+            boolean anyNonAir = false;
+            for (int i = 0; i < palSize; i++) {
+                BlockStateSnapshot snap = pal.get(i);
+                if (snap == null) {
+                    return -1;
+                }
+                boolean na = snap.getLegacyId() != BlockID.AIR;
+                nonAir[i] = na ? (byte) 1 : (byte) 0;
+                anyNonAir |= na;
+            }
+            if (!anyNonAir) {
+                return Long.bitCount(unresolvedIo4[0]) + Long.bitCount(unresolvedIo4[1])
+                        + Long.bitCount(unresolvedIo4[2]) + Long.bitCount(unresolvedIo4[3]);
+            }
+            return backend.chunkScanHeightMapSection(
+                    words, wordsLen, srcBits, singletonIdx,
+                    nonAir, palSize, secBaseY, loY, hiY,
+                    unresolvedIo4, heightsOut256);
+        } finally {
+            this.cellsLock.unlockRead(stamp);
+        }
+    }
+
+    int tryPopulateSkyLightNative(NukkitNativeBackend backend,
+                                  boolean skipAboveTop,
+                                  byte[] palScratch, int[] top256,
+                                  int secBottom, int localLo, int localHi,
+                                  int[] nextLight256, int[] nextDecrease256, int[] zeroTop256,
+                                  byte[] skyIo2048) {
+        if (this.getClass() != StateBlockStorage.class || !this.networkCacheable) {
+            return -1;
+        }
+        long stamp = this.cellsLock.readLock();
+        try {
+            List<BlockStateSnapshot> pal = this.palette;
+            BitArray cells = this.bitArray;
+            if (pal == null || cells == null || cells.size() != SECTION_SIZE) {
+                return -1;
+            }
+            int palSize = pal.size();
+            if (palSize <= 0 || palSize > SECTION_SIZE) {
+                return -1;
+            }
+            Class<?> cls = cells.getClass();
+            int srcBits;
+            int singletonIdx = -1;
+            int[] words = null;
+            int wordsLen = 0;
+            if (cls == SingletonBitArray.class) {
+                srcBits = 0;
+                singletonIdx = cells.get(0);
+            } else if (cls == Pow2BitArray.class || cls == PaddedBitArray.class) {
+                srcBits = cells.getVersion().getId();
+                words = cells.getWords();
+                wordsLen = words.length;
+            } else {
+                return -1;
+            }
+            byte[] atten = palScratch.length >= palSize ? palScratch : new byte[palSize];
+            for (int i = 0; i < palSize; i++) {
+                BlockStateSnapshot snap = pal.get(i);
+                if (snap == null) {
+                    return -1;
+                }
+                int id = snap.getLegacyId();
+                if (!Block.isBlockTransparentById(id)) {
+                    atten[i] = (byte) 255;
+                } else if (Block.getBlockDiffusesSkyLight(id)) {
+                    atten[i] = 1;
+                } else {
+                    int f = Block.getBlockLightFilter(id);
+                    if (f < 0 || f > 15) {
+                        return -1;
+                    }
+                    atten[i] = (byte) f;
+                }
+            }
+            return backend.chunkPopulateSkyLight(
+                    words, wordsLen, srcBits, singletonIdx,
+                    skipAboveTop, false,
+                    atten, palSize,
+                    top256, secBottom, localLo, localHi,
+                    nextLight256, nextDecrease256, zeroTop256,
+                    skyIo2048);
+        } finally {
+            this.cellsLock.unlockRead(stamp);
+        }
+    }
+
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public int computeHiddenOresMask64Native(long[] outMask64) {
+        if (outMask64 == null || outMask64.length < 64 || !NukkitNative.isChunkEnabled()) {
+            return -1;
+        }
+        NukkitNativeBackend backend = NukkitNative.backend();
+        if (backend == null) {
+            return -1;
+        }
+        long stamp = this.cellsLock.readLock();
+        try {
+            BitArray cells = this.bitArray;
+            List<BlockStateSnapshot> pal = this.palette;
+            if (cells == null || pal == null || cells.size() != SECTION_SIZE) {
+                return -1;
+            }
+            Class<?> cls = cells.getClass();
+            if (cls != Pow2BitArray.class && cls != PaddedBitArray.class) {
+                return -1;
+            }
+            int palSize = pal.size();
+            byte[] flags = new byte[palSize];
+            for (int p = 0; p < palSize; p++) {
+                BlockStateSnapshot snap = pal.get(p);
+                if (snap == null) return -1;
+                int lid = snap.getLegacyId();
+                byte fl = 0;
+                if (lid >= 0 && lid < Block.MAX_BLOCK_ID) {
+                    if (!Block.isBlockTransparentById(lid)) fl |= NukkitNativeBackend.XRAY_PAL_OPAQUE;
+                    if (Level.xrayableBlocks[lid]) fl |= NukkitNativeBackend.XRAY_PAL_ORE;
+                }
+                flags[p] = fl;
+            }
+            int[] words = cells.getWords();
+            return backend.chunkComputeHiddenOresMask64(words, words.length, cells.getVersion().getId(), flags, palSize, null, false, outMask64);
+        } finally {
+            this.cellsLock.unlockRead(stamp);
+        }
+    }
+
+    boolean stageRuntimeLightFilterForNative(int slot, int flagsBase, int[] secMeta,
+                                             int[][] wordsHolder, int[] wordsCursor,
+                                             byte[][] palHolder, int[] palCursor) {
+        if (this.getClass() != StateBlockStorage.class || !this.networkCacheable) {
+            return false;
+        }
+        int savedWordsCursor = wordsCursor[0];
+        int savedPalCursor = palCursor[0];
+        long stamp = this.cellsLock.tryOptimisticRead();
+        if (stamp != 0L) {
+            try {
+                boolean ok = this.stageRuntimeLightFilterBody(
+                        slot, flagsBase, secMeta, wordsHolder, wordsCursor, palHolder, palCursor);
+                if (this.cellsLock.validate(stamp)) {
+                    return ok;
+                }
+            } catch (IndexOutOfBoundsException | NullPointerException | java.util.ConcurrentModificationException ignored) {
+                // Restore cursors and retry under shared read lock below.
+            }
+            wordsCursor[0] = savedWordsCursor;
+            palCursor[0] = savedPalCursor;
+        }
+        long rStamp = this.cellsLock.readLock();
+        try {
+            return this.stageRuntimeLightFilterBody(
+                    slot, flagsBase, secMeta, wordsHolder, wordsCursor, palHolder, palCursor);
+        } finally {
+            this.cellsLock.unlockRead(rStamp);
+        }
+    }
+
+    private boolean stageRuntimeLightFilterBody(int slot, int flagsBase, int[] secMeta,
+                                                int[][] wordsHolder, int[] wordsCursor,
+                                                byte[][] palHolder, int[] palCursor) {
+        List<BlockStateSnapshot> pal = this.palette;
+        BitArray cells = this.bitArray;
+        if (pal == null || cells == null || cells.size() != SECTION_SIZE) {
+            return false;
+        }
+        int palSize = pal.size();
+        if (palSize <= 0 || palSize > SECTION_SIZE) {
+            return false;
+        }
+        Class<?> cls = cells.getClass();
+        int srcBits;
+        int singletonIdx = -1;
+        int wOff = 0;
+        int wLen = 0;
+        if (cls == SingletonBitArray.class) {
+            srcBits = 0;
+            singletonIdx = cells.get(0);
+            if (singletonIdx < 0 || singletonIdx >= palSize) {
+                return false;
+            }
+        } else if (cls == Pow2BitArray.class || cls == PaddedBitArray.class) {
+            srcBits = cells.getVersion().getId();
+            int[] srcWords = cells.getWords();
+            wLen = srcWords.length;
+            wOff = wordsCursor[0];
+            int[] dstWords = wordsHolder[0];
+            if (wOff + wLen > dstWords.length) {
+                int nextCap = Math.max(dstWords.length << 1, wOff + wLen);
+                dstWords = Arrays.copyOf(dstWords, nextCap);
+                wordsHolder[0] = dstWords;
+            }
+            System.arraycopy(srcWords, 0, dstWords, wOff, wLen);
+            wordsCursor[0] = wOff + wLen;
+        } else {
+            return false;
+        }
+
+        int pOff = palCursor[0];
+        byte[] dstPal = palHolder[0];
+        if (pOff + palSize > dstPal.length) {
+            int nextCap = Math.max(dstPal.length << 1, pOff + palSize);
+            dstPal = Arrays.copyOf(dstPal, nextCap);
+            palHolder[0] = dstPal;
+        }
+        int[] lightFilterTable = Block.lightFilter;
+        for (int i = 0; i < palSize; i++) {
+            BlockStateSnapshot snap = pal.get(i);
+            if (snap == null || snap.isCustom()) {
+                return false;
+            }
+            int id = snap.getLegacyId();
+            if (id < 0) {
+                return false;
+            }
+            int filter = (lightFilterTable == null || id >= Block.MAX_BLOCK_ID || id >= lightFilterTable.length)
+                    ? 15
+                    : lightFilterTable[id];
+            if (filter < 0 || filter > 15) {
+                return false;
+            }
+            dstPal[pOff + i] = (byte) (filter & 0x0F);
+        }
+        palCursor[0] = pOff + palSize;
+
+        int base = slot * 7;
+        secMeta[base] = flagsBase;
+        secMeta[base + 1] = wOff;
+        secMeta[base + 2] = wLen;
+        secMeta[base + 3] = srcBits;
+        secMeta[base + 4] = singletonIdx;
+        secMeta[base + 5] = pOff;
+        secMeta[base + 6] = palSize;
+        return true;
+    }
+
+    private static boolean isBeaconMineralBlockId(int id) {
+        return id == Block.IRON_BLOCK
+                || id == Block.GOLD_BLOCK
+                || id == Block.EMERALD_BLOCK
+                || id == Block.DIAMOND_BLOCK
+                || id == Block.NETHERITE_BLOCK;
+    }
+
+    private record BeaconPaletteMemo(int version, List<BlockStateSnapshot> paletteRef,
+                                     long mineralMask, long transparentMask) {}
+
+    private volatile BeaconPaletteMemo beaconPaletteMemo;
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public int checkPaletteMaskBoxOptimistic(NukkitNativeBackend backend, boolean transparentMode,
+                                             int x0, int y0, int z0, int x1, int y1, int z1) {
+        if (this.getClass() != StateBlockStorage.class || !this.networkCacheable) {
+            return -1;
+        }
+        long stamp = this.cellsLock.tryOptimisticRead();
+        if (stamp != 0L) {
+            try {
+                int res = this.checkPaletteMaskBoxBody(
+                        backend, transparentMode, x0, y0, z0, x1, y1, z1, true, stamp);
+                if (res >= 0 && this.cellsLock.validate(stamp)) {
+                    return res;
+                }
+            } catch (IndexOutOfBoundsException | NullPointerException | java.util.ConcurrentModificationException ignored) {
+                // Concurrent writer mutated palette/cells; retry under shared readLock below.
+            }
+        }
+        long rStamp = this.cellsLock.readLock();
+        try {
+            return this.checkPaletteMaskBoxBody(
+                    backend, transparentMode, x0, y0, z0, x1, y1, z1, false, rStamp);
+        } finally {
+            this.cellsLock.unlockRead(rStamp);
+        }
+    }
+
+    private int checkPaletteMaskBoxBody(NukkitNativeBackend backend, boolean transparentMode,
+                                        int x0, int y0, int z0, int x1, int y1, int z1,
+                                        boolean snapshotWordsForNative, long stamp) {
+        List<BlockStateSnapshot> pal = this.palette;
+        BitArray cells = this.bitArray;
+        int ver = this.version;
+        if (pal == null || cells == null || cells.size() != SECTION_SIZE) {
+            return -1;
+        }
+        int palSize = pal.size();
+        if (palSize <= 0 || palSize > 64) {
+            return -1;
+        }
+        BeaconPaletteMemo memo = this.beaconPaletteMemo;
+        long mask64;
+        if (memo != null && memo.version == ver && memo.paletteRef == pal) {
+            mask64 = transparentMode ? memo.transparentMask : memo.mineralMask;
+        } else {
+            long mineralMask = 0L;
+            long transparentMask = 0L;
+            for (int i = 0; i < palSize; i++) {
+                BlockStateSnapshot snap = pal.get(i);
+                if (snap == null || snap.isCustom()) {
+                    return -1;
+                }
+                int id = snap.getLegacyId();
+                if (id < 0) {
+                    return -1;
+                }
+                long bit = 1L << i;
+                if (isBeaconMineralBlockId(id)) {
+                    mineralMask |= bit;
+                }
+                if (Block.isBlockTransparentById(id)) {
+                    transparentMask |= bit;
+                }
+            }
+            this.beaconPaletteMemo = new BeaconPaletteMemo(ver, pal, mineralMask, transparentMask);
+            mask64 = transparentMode ? transparentMask : mineralMask;
+        }
+        Class<?> cls = cells.getClass();
+        if (cls == SingletonBitArray.class) {
+            int sIdx = cells.get(0);
+            if (sIdx < 0 || sIdx >= palSize) {
+                return -1;
+            }
+            return ((mask64 >>> sIdx) & 1L) != 0L ? 1 : 0;
+        }
+        if (mask64 == 0L) {
+            return 0;
+        }
+        boolean isPow2 = cls == Pow2BitArray.class;
+        if (!isPow2 && cls != PaddedBitArray.class) {
+            return -1;
+        }
+        int[] words = cells.getWords();
+        int wLen = words.length;
+        int[] nativeWords = words;
+        if (snapshotWordsForNative) {
+            if (wLen > 2048) {
+                return -1;
+            }
+            nativeWords = TL_SAFE_NATIVE_WORDS_2048.get();
+            System.arraycopy(words, 0, nativeWords, 0, wLen);
+            if (!this.cellsLock.validate(stamp)) {
+                return -1;
+            }
+        }
+        int rc = backend.chunkCheckPaletteMaskBox(
+                nativeWords, wLen, cells.getVersion().getId(), isPow2, mask64,
+                x0, y0, z0, x1, y1, z1);
+        return rc >= 0 ? rc : -1;
     }
 }

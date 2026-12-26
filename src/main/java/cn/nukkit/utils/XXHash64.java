@@ -1,5 +1,8 @@
 package cn.nukkit.utils;
 
+import cn.nukkit.utils.nativeaccel.NukkitNative;
+import cn.nukkit.utils.nativeaccel.NukkitNativeBackend;
+
 /**
  * xxHash64 非流式实现，用于客户端区块缓存 blob 的内容寻址哈希（协议约定的算法）。
  * <p>
@@ -27,9 +30,17 @@ public final class XXHash64 {
         return hash(seed, data, 0, data.length);
     }
 
+    private static final int NATIVE_XXH64_MIN_BYTES = 256;
+
     public static long hash(long seed, byte[] data, int off, int len) {
         if (data == null || off < 0 || len < 0 || off + len > data.length) {
             throw new IndexOutOfBoundsException("off=" + off + " len=" + len + " array=" + (data == null ? -1 : data.length));
+        }
+        if (len >= NATIVE_XXH64_MIN_BYTES && NukkitNative.isChunkEnabled()) {
+            NukkitNativeBackend backend = NukkitNative.backend();
+            if (backend != null) {
+                return backend.hashXxh64(seed, data, off, len);
+            }
         }
         long h;
         int end = off + len;

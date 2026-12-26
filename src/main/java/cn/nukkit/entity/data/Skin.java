@@ -182,6 +182,20 @@ public class Skin {
         if (data.length < PIXEL_SIZE || data.length % PIXEL_SIZE != 0) {
             return false;
         }
+        if (cn.nukkit.utils.nativeaccel.NukkitNative.isCryptoEnabled()
+                || cn.nukkit.utils.nativeaccel.NukkitNative.isZlibEnabled()) {
+            cn.nukkit.utils.nativeaccel.NukkitNativeBackend backend =
+                    cn.nukkit.utils.nativeaccel.NukkitNative.backend();
+            if (backend != null) {
+                int rc = backend.rgbaIsFullyTransparent(data, 0, data.length);
+                if (rc == 1) {
+                    return true;
+                }
+                if (rc == 0) {
+                    return false;
+                }
+            }
+        }
         for (int alpha = PIXEL_SIZE - 1; alpha < data.length; alpha += PIXEL_SIZE) {
             if (data[alpha] != 0) {
                 return false;
@@ -565,10 +579,40 @@ public class Skin {
      * 契约：{@link SerializedImage#data} 按引用共享（与协议层一致），指纹假设字节在计入摘要后
      * 不被原地改写——需要换内容请走 setter 使缓存失效。
      */
+    private static final ThreadLocal<byte[]> NATIVE_FINGERPRINT_HASH32 =
+            ThreadLocal.withInitial(() -> new byte[32]);
+
     public String getContentFingerprint() {
         String cached = this.cachedFingerprint;
         if (cached != null) {
             return cached;
+        }
+        if (cn.nukkit.utils.nativeaccel.NukkitNative.isCryptoEnabled()) {
+            cn.nukkit.utils.nativeaccel.NukkitNativeBackend backend =
+                    cn.nukkit.utils.nativeaccel.NukkitNative.backend();
+            if (backend != null) {
+                byte[] sidBytes = Objects.requireNonNullElse(this.getSkinId(), "").getBytes(StandardCharsets.UTF_8);
+                byte[] geomBytes = Objects.requireNonNullElse(this.getGeometryData(), "").getBytes(StandardCharsets.UTF_8);
+                byte[] patchBytes = Objects.requireNonNullElse(this.getSkinResourcePatch(), "").getBytes(StandardCharsets.UTF_8);
+                byte[] cidBytes = Objects.requireNonNullElse(this.getCapeId(), "").getBytes(StandardCharsets.UTF_8);
+                SerializedImage sImg = this.getSkinData();
+                byte[] sData = sImg.data != null ? sImg.data : new byte[0];
+                SerializedImage cImg = this.getCapeData();
+                byte[] cData = cImg.data != null ? cImg.data : new byte[0];
+                byte[] out32 = NATIVE_FINGERPRINT_HASH32.get();
+                if (backend.cryptoSkinFingerprintSha256(
+                        sidBytes, sidBytes.length,
+                        geomBytes, geomBytes.length,
+                        patchBytes, patchBytes.length,
+                        cidBytes, cidBytes.length,
+                        sImg.width, sImg.height, sData, sData.length,
+                        cImg.width, cImg.height, cData, cData.length,
+                        out32) == 0) {
+                    cached = HexFormat.of().formatHex(out32);
+                    this.cachedFingerprint = cached;
+                    return cached;
+                }
+            }
         }
         MessageDigest digest;
         try {

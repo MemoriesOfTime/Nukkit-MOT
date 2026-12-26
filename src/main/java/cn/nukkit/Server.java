@@ -1696,6 +1696,7 @@ public class Server {
         this.tickCounter = 0;
 
         log.info(this.baseLang.translateString("nukkit.server.startFinished", String.valueOf((double) (System.currentTimeMillis() - Nukkit.START_TIME) / 1000)));
+        cn.nukkit.utils.nativeaccel.NukkitNative.logStartupBanner(this.getLogger());
 
         // 控制台线程推迟到服务器就绪后启动：此前读到的命令依赖尚未创建的对象会被静默丢弃
         // （如引导下载期间管道送达的 stop），留在 stdin 等就绪后读取

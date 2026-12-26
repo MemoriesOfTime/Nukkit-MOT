@@ -1018,9 +1018,41 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
      * range → TOO_HIGH, all below → TOO_LOW, otherwise HAS_DATA with relative values
      * (column Y − sub-chunk world Y); out-of-range columns are marked 16 / -1.
      */
+    private static final ThreadLocal<byte[]> NATIVE_HM_SCRATCH =
+            ThreadLocal.withInitial(() -> new byte[256]);
+
     public static void computeHeightMap(SubChunkPacket.SubChunkData entry, short[] heights, int subIndex, int minSectionY) {
         int minBlockY = minSectionY << 4;
         int subWorldY = (minSectionY + subIndex) << 4;
+        if (heights != null && heights.length >= 256
+                && cn.nukkit.utils.nativeaccel.NukkitNative.isChunkEnabled()) {
+            cn.nukkit.utils.nativeaccel.NukkitNativeBackend backend =
+                    cn.nukkit.utils.nativeaccel.NukkitNative.backend();
+            if (backend != null) {
+                byte[] scratch = NATIVE_HM_SCRATCH.get();
+                int kind = backend.chunkProjectSubchunkHeightmap(heights, minBlockY, subWorldY, scratch);
+                if (kind == 2) {
+                    entry.heightMapType = SubChunkPacket.HeightMapDataType.TOO_HIGH;
+                    entry.renderHeightMapType = SubChunkPacket.HeightMapDataType.TOO_HIGH;
+                    entry.renderHeightMapData = entry.heightMapData;
+                    return;
+                }
+                if (kind == 3) {
+                    entry.heightMapType = SubChunkPacket.HeightMapDataType.TOO_LOW;
+                    entry.renderHeightMapType = SubChunkPacket.HeightMapDataType.TOO_LOW;
+                    entry.renderHeightMapData = entry.heightMapData;
+                    return;
+                }
+                if (kind == 1) {
+                    byte[] map = Arrays.copyOf(scratch, 256);
+                    entry.heightMapType = SubChunkPacket.HeightMapDataType.HAS_DATA;
+                    entry.heightMapData = map;
+                    entry.renderHeightMapType = SubChunkPacket.HeightMapDataType.HAS_DATA;
+                    entry.renderHeightMapData = map;
+                    return;
+                }
+            }
+        }
         byte[] map = new byte[256];
         boolean higher = true;
         boolean lower = true;

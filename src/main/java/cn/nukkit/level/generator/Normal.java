@@ -147,8 +147,10 @@ public class Normal extends Generator {
         this.structurePopulators.removeIf(PopulatorOceanMonument.class::isInstance);
         this.structurePopulators.add(new PopulatorOceanMonument(this.selector));
 
-        this.terrain = new OverworldTerrain(random, usesDefaultBiomePicker()
-                ? selector::sampleTerrain : (x, z) -> new BiomeSelector.Terrain(pickBiome(x, z)));
+        boolean defaultPicker = usesDefaultBiomePicker();
+        this.terrain = new OverworldTerrain(random, defaultPicker
+                ? selector::sampleTerrain : (x, z) -> new BiomeSelector.Terrain(pickBiome(x, z)),
+                defaultPicker ? selector : null);
         this.scaleNoise = new NoiseGeneratorOctavesF(random, 10);
         this.depthNoise = new NoiseGeneratorOctavesF(random, 16);
     }

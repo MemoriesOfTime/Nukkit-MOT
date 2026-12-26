@@ -67,4 +67,17 @@ public class BlockEntitySerializer {
         }
         db.put(key, value);
     }
+
+    /**
+     * Reads stored LevelDB little-endian tile NBT bytes for {@code (chunkX, chunkZ)} directly into
+     * Bedrock network VarInt/ZigZag NBT format without allocating intermediate {@link CompoundTag} trees.
+     */
+    public static byte[] loadBlockEntitiesNetworkBytes(DB db, int chunkX, int chunkZ, int dimensionId) throws IOException {
+        byte[] key = LevelDBKey.BLOCK_ENTITIES.getKey(chunkX, chunkZ, dimensionId);
+        byte[] value = db.get(key);
+        if (value == null || value.length == 0) {
+            return new byte[0];
+        }
+        return NBTIO.transcodeLeToNetwork(value, true);
+    }
 }

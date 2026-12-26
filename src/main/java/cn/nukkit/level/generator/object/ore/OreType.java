@@ -5,6 +5,8 @@ import cn.nukkit.level.ChunkManager;
 import cn.nukkit.math.MathHelper;
 import cn.nukkit.math.NukkitMath;
 import cn.nukkit.math.NukkitRandom;
+import cn.nukkit.utils.nativeaccel.NukkitNative;
+import cn.nukkit.utils.nativeaccel.NukkitNativeBackend;
 
 import static cn.nukkit.block.BlockID.STONE;
 
@@ -35,7 +37,44 @@ public class OreType {
         this.replaceBlockId = replaceBlockId;
     }
 
+    private static final class OreNativeScratch {
+        final int[] outXyz = new int[4096 * 3];
+        final long[] outSeed1 = new long[1];
+    }
+
+    private static final ThreadLocal<OreNativeScratch> NATIVE_SCRATCH =
+            ThreadLocal.withInitial(OreNativeScratch::new);
+
     public boolean spawn(final ChunkManager level, final NukkitRandom rand, final int replaceId, final int x, final int y, final int z) {
+        if (this.clusterSize > 1 && this.clusterSize <= 128
+                && this.getClass() == OreType.class
+                && rand.getClass() == NukkitRandom.class
+                && NukkitNative.isTerrainEnabled()) {
+            NukkitNativeBackend backend = NukkitNative.backend();
+            if (backend != null) {
+                OreNativeScratch sc = NATIVE_SCRATCH.get();
+                int count = backend.worldgenOreVeinCoords(
+                        rand.getSeed(), this.clusterSize,
+                        x, y, z, level.getMinBlockY(), level.getMaxBlockY(),
+                        MathHelper.rawSinTable(), sc.outXyz, 4096, sc.outSeed1);
+                if (count >= 0) {
+                    rand.restoreState(sc.outSeed1[0]);
+                    int[] xyz = sc.outXyz;
+                    int repId = this.replaceBlockId;
+                    int bId = this.blockId;
+                    int bData = this.blockData;
+                    for (int i = 0, end = count * 3; i < end; i += 3) {
+                        int bx = xyz[i];
+                        int by = xyz[i + 1];
+                        int bz = xyz[i + 2];
+                        if (level.getBlockIdAt(bx, by, bz) == repId) {
+                            level.setBlockAt(bx, by, bz, bId, bData);
+                        }
+                    }
+                    return true;
+                }
+            }
+        }
         final float piScaled = rand.nextFloat() * (float) Math.PI;
         final double scaleMaxX = (float) (x + 8) + MathHelper.sin(piScaled) * (float) clusterSize / 8.0F;
         final double scaleMinX = (float) (x + 8) - MathHelper.sin(piScaled) * (float) clusterSize / 8.0F;

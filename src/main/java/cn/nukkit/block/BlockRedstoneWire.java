@@ -26,6 +26,34 @@ public class BlockRedstoneWire extends BlockFlowable {
     private static final ThreadLocal<Integer> UPDATE_DEPTH = ThreadLocal.withInitial(() -> 0);
     private static final int MAX_UPDATE_DEPTH = 16;
     private static final BlockFace[] ALL_FACES = BlockFace.values();
+    private static final BlockFace[] HORIZONTAL_FACES = {
+            BlockFace.NORTH, BlockFace.EAST, BlockFace.SOUTH, BlockFace.WEST
+    };
+    private static final BlockFace[] VERTICAL_FACES = {
+            BlockFace.UP, BlockFace.DOWN
+    };
+    /**
+     * 16-state horizontal output mask LUT indexed by connected horizontal neighbor bitmask
+     * (bits 0..3 = {@link BlockFace#getHorizontalIndex()}: SOUTH=0, WEST=1, NORTH=2, EAST=3).
+     */
+    private static final byte[] POWER_OUTPUT_MASK = {
+            0b1111, // 0000: dot
+            0b0101, // 0001: SOUTH -> SOUTH | NORTH
+            0b1010, // 0010: WEST  -> WEST  | EAST
+            0b0011, // 0011: SOUTH | WEST
+            0b0101, // 0100: NORTH -> NORTH | SOUTH
+            0b0101, // 0101: NORTH | SOUTH
+            0b0110, // 0110: NORTH | WEST
+            0b0111, // 0111: NORTH | WEST | SOUTH
+            0b1010, // 1000: EAST  -> EAST  | WEST
+            0b1001, // 1001: EAST  | SOUTH
+            0b1010, // 1010: EAST  | WEST
+            0b1011, // 1011: EAST  | WEST  | SOUTH
+            0b1100, // 1100: EAST  | NORTH
+            0b1101, // 1101: EAST  | NORTH | SOUTH
+            0b1110, // 1110: EAST  | NORTH | WEST
+            0b1111  // 1111: all 4
+    };
 
     public BlockRedstoneWire() {
         this(0);
@@ -55,15 +83,15 @@ public class BlockRedstoneWire extends BlockFlowable {
         this.calculateCurrentChanges(true, true);
         Vector3 pos = getLocation();
 
-        for (BlockFace blockFace : Plane.VERTICAL) {
+        for (BlockFace blockFace : VERTICAL_FACES) {
             this.level.updateAroundRedstone(pos.getSide(blockFace), blockFace.getOpposite());
         }
 
-        for (BlockFace blockFace : Plane.VERTICAL) {
+        for (BlockFace blockFace : VERTICAL_FACES) {
             this.updateAround(pos.getSide(blockFace), blockFace.getOpposite());
         }
 
-        for (BlockFace blockFace : Plane.HORIZONTAL) {
+        for (BlockFace blockFace : HORIZONTAL_FACES) {
             Vector3 v = pos.getSide(blockFace);
 
             if (this.level.getBlock(v).isNormalBlock()) {
@@ -110,7 +138,7 @@ public class BlockRedstoneWire extends BlockFlowable {
 
             int strength = 0;
 
-            for (BlockFace face : Plane.HORIZONTAL) {
+            for (BlockFace face : HORIZONTAL_FACES) {
                 Vector3 v = pos.getSide(face);
 
                 if (v.getX() == this.getX() && v.getZ() == this.getZ()) {
@@ -191,11 +219,11 @@ public class BlockRedstoneWire extends BlockFlowable {
 
         this.calculateCurrentChanges(false, false);
 
-        for (BlockFace blockFace : BlockFace.values()) {
+        for (BlockFace blockFace : ALL_FACES) {
             this.level.updateAroundRedstone(pos.getSide(blockFace), null);
         }
 
-        for (BlockFace blockFace : Plane.HORIZONTAL) {
+        for (BlockFace blockFace : HORIZONTAL_FACES) {
             Vector3 v = pos.getSide(blockFace);
 
             if (this.level.getBlock(v).isNormalBlock()) {
@@ -265,35 +293,25 @@ public class BlockRedstoneWire extends BlockFlowable {
     public int getWeakPower(BlockFace side) {
         if (!this.canProvidePower) {
             return 0;
-        } else {
-            int power = this.getDamage();
-
-            if (power == 0) {
-                return 0;
-            } else if (side == BlockFace.UP) {
-                return power;
-            } else {
-                EnumSet<BlockFace> enumset = EnumSet.noneOf(BlockFace.class);
-
-                for (BlockFace face : Plane.HORIZONTAL) {
-                    if (this.isPowerSourceAt(face)) {
-                        enumset.add(face);
-                    }
-                }
-
-                BlockFace outputSide = side.getAxis().isHorizontal() ? side.getOpposite() : side;
-                if (outputSide.getAxis().isHorizontal() && enumset.isEmpty()) {
-                    return power;
-                } else if (enumset.size() == 1) {
-                    BlockFace connectedSide = enumset.iterator().next();
-                    return outputSide == connectedSide || outputSide == connectedSide.getOpposite() ? power : 0;
-                } else if (enumset.contains(outputSide)) {
-                    return power;
-                } else {
-                    return 0;
-                }
+        }
+        int power = this.getDamage();
+        if (power == 0) {
+            return 0;
+        }
+        if (side == BlockFace.UP) {
+            return power;
+        }
+        int connectedMask = 0;
+        for (BlockFace face : HORIZONTAL_FACES) {
+            if (this.isPowerSourceAt(face)) {
+                connectedMask |= (1 << face.getHorizontalIndex());
             }
         }
+        if (!side.getAxis().isHorizontal()) {
+            return 0;
+        }
+        int outputBit = 1 << (side.getHorizontalIndex() ^ 2);
+        return (POWER_OUTPUT_MASK[connectedMask] & outputBit) != 0 ? power : 0;
     }
 
     private boolean isPowerSourceAt(BlockFace side) {

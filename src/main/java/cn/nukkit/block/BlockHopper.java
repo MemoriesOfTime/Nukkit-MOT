@@ -350,8 +350,17 @@ public class BlockHopper extends BlockTransparentMeta implements Faceable, Block
                 Inventory inv = ((InventoryHolder) blockEntity).getInventory();
                 int start = blockEntity instanceof BlockEntityBrewingStand ? 1 : 0;
                 int end = blockEntity instanceof BlockEntityBrewingStand ? 4 : inv.getSize();
+                boolean hasMoveListeners = InventoryMoveItemEvent.getHandlers().getRegisteredListeners().length != 0;
+                long candidateMask = hasMoveListeners ? -1L
+                        : cn.nukkit.inventory.BaseInventory.candidateMoveSlotsMask(inv, start, end, inventory);
+                if (candidateMask == 0L) {
+                    return false;
+                }
 
                 for (int i = start; i < end; i++) {
+                    if (i < 64 && (candidateMask & (1L << i)) == 0L) {
+                        continue;
+                    }
                     Item item = inv.getItem(i);
 
                     if (!item.isNull()) {

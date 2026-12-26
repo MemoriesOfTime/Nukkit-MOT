@@ -18,12 +18,27 @@ import cn.nukkit.level.generator.populator.nether.PopulatorNetherFortress;
 import cn.nukkit.level.generator.populator.type.Populator;
 import cn.nukkit.math.NukkitRandom;
 import cn.nukkit.math.Vector3;
+import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
 import cn.nukkit.utils.Utils;
+import cn.nukkit.utils.nativeaccel.NukkitNative;
+import cn.nukkit.utils.nativeaccel.NukkitNativeBackend;
 import com.google.common.collect.ImmutableList;
 
 import java.util.*;
 
 public class Nether extends Generator {
+    private static final class NetherNoiseScratch {
+        final int[] simplexPerms1536 = new int[3 * 512];
+        final float[] simplexParams18 = new float[18];
+        final int[] outSecDesc40 = new int[40];
+        final int[] outWords4096 = new int[4096];
+        final int[] outPal128 = new int[128];
+        final byte[] outLight6144 = new byte[6144];
+        final long[] outSeed1 = new long[1];
+    }
+
+    private static final ThreadLocal<NetherNoiseScratch> NOISE_SCRATCH =
+            ThreadLocal.withInitial(NetherNoiseScratch::new);
     private final int lavaHeight = 32;
     private final List<Populator> generationPopulators = ImmutableList.of(
         new PopulatorBedrock()
@@ -107,6 +122,17 @@ public class Nether extends Generator {
         nukkitRandom.setSeed(chunkX * localSeed1 ^ chunkZ * localSeed2 ^ level.getSeed());
 
         final BaseFullChunk chunk = level.getChunk(chunkX, chunkZ);
+        if (this.getClass() == Nether.class
+                && this.nukkitRandom.getClass() == NukkitRandom.class
+                && chunk.getClass() == LevelDBChunk.class
+                && NukkitNative.isTerrainEnabled()
+                && ((LevelDBChunk) chunk).canInstallGeneratedNetherSections()
+                && tryGenerateNative(chunkX, chunkZ, (LevelDBChunk) chunk)) {
+            for (final Populator populator : generationPopulators) {
+                populator.populate(level, chunkX, chunkZ, nukkitRandom, chunk);
+            }
+            return;
+        }
         byte[] columns = new byte[256];
         for (int column = 0; column < columns.length; column++) {
             int x = column >> 4, z = column & 15;
@@ -140,6 +166,51 @@ public class Nether extends Generator {
         for (final Populator populator : generationPopulators) {
             populator.populate(level, chunkX, chunkZ, nukkitRandom, chunk);
         }
+    }
+
+    private boolean tryGenerateNative(final int chunkX, final int chunkZ, final LevelDBChunk ldb) {
+        NukkitNativeBackend backend = NukkitNative.backend();
+        if (backend == null || this.temperature == null || this.humidity == null) {
+            return false;
+        }
+        SimplexF g0 = this.noiseGen[0];
+        SimplexF g1 = this.noiseGen[1];
+        SimplexF g2 = this.noiseGen[2];
+        if (g0 == null || g1 == null || g2 == null
+                || g0.getClass() != SimplexF.class
+                || g1.getClass() != SimplexF.class
+                || g2.getClass() != SimplexF.class) {
+            return false;
+        }
+        int[] p0 = g0.rawPerm();
+        int[] p1 = g1.rawPerm();
+        int[] p2 = g2.rawPerm();
+        if (p0 == null || p1 == null || p2 == null
+                || p0.length < 512 || p1.length < 512 || p2.length < 512) {
+            return false;
+        }
+        NetherNoiseScratch sc = NOISE_SCRATCH.get();
+        System.arraycopy(p0, 0, sc.simplexPerms1536, 0, 512);
+        System.arraycopy(p1, 0, sc.simplexPerms1536, 512, 512);
+        System.arraycopy(p2, 0, sc.simplexPerms1536, 1024, 512);
+        g0.fillNativeParams6(sc.simplexParams18, 0);
+        g1.fillNativeParams6(sc.simplexParams18, 6);
+        g2.fillNativeParams6(sc.simplexParams18, 12);
+
+        byte[] columns = new byte[256];
+        int lightMask = backend.worldgenNetherChunk(
+                chunkX, chunkZ, this.lavaHeight, this.nukkitRandom.getSeed(),
+                this.temperature.ensurePackedPerms(), this.temperature.ensurePackedParams(), this.temperature.activeOctaves(),
+                this.humidity.ensurePackedPerms(), this.humidity.ensurePackedParams(), this.humidity.activeOctaves(),
+                sc.simplexPerms1536, sc.simplexParams18,
+                columns, sc.outSecDesc40, sc.outWords4096, sc.outPal128, sc.outLight6144, sc.outSeed1);
+        if (lightMask < 0) {
+            return false;
+        }
+        this.nukkitRandom.restoreState(sc.outSeed1[0]);
+        ldb.installGeneratedNetherSections(
+                columns, sc.outSecDesc40, sc.outWords4096, sc.outPal128, sc.outLight6144, lightMask);
+        return true;
     }
 
     @Override

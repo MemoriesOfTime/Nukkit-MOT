@@ -350,6 +350,24 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
     }
 
     /**
+     * Returns the canonical blast resistance for a vanilla {@code (id, meta)} state using the
+     * shared immutable state prototype without allocating a new {@link Block} instance, or
+     * {@link Double#NaN} for custom/unmapped states so callers fall back to {@link #getResistance()}.
+     */
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public static double canonicalBlastResistance(int id, int meta) {
+        if (id == AIR) {
+            return 0.0d;
+        }
+        if (defaultStateList == null || id < 0 || id >= CustomBlockManager.LOWEST_CUSTOM_BLOCK_ID
+                || meta < 0 || meta > DATA_MASK) {
+            return Double.NaN;
+        }
+        Block proto = getOrCreatePrototype(id, meta);
+        return proto != null ? proto.getResistance() : Double.NaN;
+    }
+
+    /**
      * Returns the canonical default prototype registered for the given block id.
      */
     @Nullable

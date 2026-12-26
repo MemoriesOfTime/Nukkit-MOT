@@ -16,6 +16,8 @@ import cn.nukkit.nbt.tag.ByteTag;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.ListTag;
 import cn.nukkit.utils.*;
+import cn.nukkit.utils.nativeaccel.NukkitNative;
+import cn.nukkit.utils.nativeaccel.NukkitNativeBackend;
 import org.jetbrains.annotations.NotNull;
 
 import javax.annotation.Nullable;
@@ -850,5 +852,440 @@ public class LevelDBChunk extends BaseChunk {
 
     public Lock writeLock() {
         return this.writeLock;
+    }
+
+    private static final class LightNativeScratch {
+        boolean inUse;
+        final byte[] palLut = new byte[4096];
+        final byte[] lightIo = new byte[2048];
+        final int[] top256 = new int[256];
+        final int[] nextLight256 = new int[256];
+        final int[] nextDecrease256 = new int[256];
+        final int[] zeroTop256 = new int[256];
+        final long[] unresolved4 = new long[4];
+        final int[] heights256 = new int[256];
+    }
+
+    private static final ThreadLocal<LightNativeScratch> LIGHT_NATIVE_SCRATCH =
+            ThreadLocal.withInitial(LightNativeScratch::new);
+
+    @Override
+    public void recalculateHeightMap() {
+        if (!NukkitNative.isChunkEnabled() || getClass() != LevelDBChunk.class) {
+            super.recalculateHeightMap();
+            return;
+        }
+        NukkitNativeBackend backend = NukkitNative.backend();
+        if (backend == null) {
+            super.recalculateHeightMap();
+            return;
+        }
+        int minY = 0;
+        int maxY = 255;
+        LevelProvider providerTemp = this.provider;
+        if (providerTemp != null) {
+            Level levelTemp = providerTemp.getLevel();
+            if (levelTemp != null) {
+                minY = levelTemp.getMinBlockY();
+                maxY = levelTemp.getMaxBlockY();
+            }
+        }
+        int heightMapOffset = providerTemp == null ? 0 : providerTemp.getMinBlockY();
+        int minSecY = minY >> 4;
+        int maxSecY = maxY >> 4;
+        LightNativeScratch tl = LIGHT_NATIVE_SCRATCH.get();
+        boolean borrowed = !tl.inUse;
+        LightNativeScratch sc = borrowed ? tl : new LightNativeScratch();
+        if (borrowed) {
+            sc.inUse = true;
+        }
+        try {
+            Arrays.fill(sc.unresolved4, -1L);
+            Arrays.fill(sc.heights256, minY);
+            int remaining = 256;
+            for (int secY = maxSecY; secY >= minSecY && remaining > 0; secY--) {
+                ChunkSection sec = this.getSection(secY);
+                if (sec == null || sec instanceof EmptyChunkSection) {
+                    continue;
+                }
+                if (sec.getClass() != LevelDBChunkSection.class) {
+                    super.recalculateHeightMap();
+                    return;
+                }
+                int secBaseY = secY << 4;
+                int loY = Math.max(0, minY - secBaseY);
+                int hiY = Math.min(15, maxY - secBaseY);
+                int nextRem = ((LevelDBChunkSection) sec).scanHeightMapSectionNative(
+                        backend, secBaseY, loY, hiY, sc.palLut, sc.unresolved4, sc.heights256);
+                if (nextRem < 0) {
+                    super.recalculateHeightMap();
+                    return;
+                }
+                remaining = nextRem;
+            }
+            for (int col = 0; col < 256; col++) {
+                this.heightMap[col] = (short) (sc.heights256[col] - heightMapOffset);
+            }
+            this.setChanged();
+        } finally {
+            if (borrowed) {
+                sc.inUse = false;
+            }
+        }
+    }
+
+    @Override
+    public void populateSkyLight() {
+        if (!NukkitNative.isChunkEnabled() || getClass() != LevelDBChunk.class) {
+            super.populateSkyLight();
+            return;
+        }
+        NukkitNativeBackend backend = NukkitNative.backend();
+        if (backend == null) {
+            super.populateSkyLight();
+            return;
+        }
+        LevelProvider providerTemp = this.getProvider();
+        int minY = providerTemp == null ? 0 : providerTemp.getMinBlockY();
+        int maxY = providerTemp == null ? 255 : providerTemp.getMaxBlockY();
+        if (minY > maxY) {
+            return;
+        }
+        int minSecY = minY >> 4;
+        int maxSecY = maxY >> 4;
+        int secCount = maxSecY - minSecY + 1;
+        if (secCount <= 0 || secCount > 63) {
+            super.populateSkyLight();
+            return;
+        }
+        for (int secY = maxSecY; secY >= minSecY; secY--) {
+            ChunkSection sec = this.getSection(secY);
+            if (sec == null || sec.getClass() == EmptyChunkSection.class) {
+                continue;
+            }
+            if (sec.getClass() != LevelDBChunkSection.class
+                    || !((LevelDBChunkSection) sec).canPopulateSkyLightSectionNative()) {
+                super.populateSkyLight();
+                return;
+            }
+        }
+        LightNativeScratch tl = LIGHT_NATIVE_SCRATCH.get();
+        boolean borrowed = !tl.inUse;
+        LightNativeScratch sc = borrowed ? tl : new LightNativeScratch();
+        if (borrowed) {
+            sc.inUse = true;
+        }
+        try {
+            int[] top = sc.top256;
+            for (int z = 0; z < 16; z++) {
+                int row = z << 4;
+                for (int x = 0; x < 16; x++) {
+                    top[row | x] = this.getHeightMap(x, z) - 1;
+                }
+            }
+            Arrays.fill(sc.nextLight256, 15);
+            Arrays.fill(sc.nextDecrease256, 0);
+            Arrays.fill(sc.zeroTop256, Integer.MIN_VALUE);
+            byte[][] staged = new byte[secCount][];
+            for (int secY = maxSecY; secY >= minSecY; secY--) {
+                int secBottom = secY << 4;
+                int localLo = Math.max(0, minY - secBottom);
+                int localHi = Math.min(15, maxY - secBottom);
+                if (localLo > localHi) {
+                    continue;
+                }
+                ChunkSection sec = this.getSection(secY);
+                int status;
+                if (sec == null || sec.getClass() == EmptyChunkSection.class) {
+                    sc.palLut[0] = LevelDBChunkSection.airSkyLightAttenuation();
+                    Arrays.fill(sc.lightIo, (byte) 0xFF);
+                    status = backend.chunkPopulateSkyLight(
+                            null, 0, 0, 0,
+                            true, true,
+                            sc.palLut, 1,
+                            top, secBottom, localLo, localHi,
+                            sc.nextLight256, sc.nextDecrease256, sc.zeroTop256,
+                            sc.lightIo);
+                    if (status < 0 || (status & 1) != 0) {
+                        super.populateSkyLight();
+                        return;
+                    }
+                } else {
+                    status = ((LevelDBChunkSection) sec).stageSkyLightSectionNative(
+                            backend, sc.palLut, top,
+                            secBottom, localLo, localHi,
+                            sc.nextLight256, sc.nextDecrease256, sc.zeroTop256, sc.lightIo);
+                    if (status < 0) {
+                        super.populateSkyLight();
+                        return;
+                    }
+                    if ((status & 2) != 0) {
+                        staged[secY - minSecY] = sc.lightIo.clone();
+                    }
+                }
+            }
+            boolean modified = false;
+            for (int secY = maxSecY; secY >= minSecY; secY--) {
+                byte[] data = staged[secY - minSecY];
+                if (data != null) {
+                    ((LevelDBChunkSection) this.getSection(secY)).commitNativeSkyLight(data);
+                    modified = true;
+                }
+            }
+            int zeroColumns = 0;
+            int maxZeroTopY = Integer.MIN_VALUE;
+            int minZeroTopY = Integer.MAX_VALUE;
+            int[] zt = sc.zeroTop256;
+            for (int col = 0; col < 256; col++) {
+                int y = zt[col];
+                if (y != Integer.MIN_VALUE) {
+                    zeroColumns++;
+                    if (y > maxZeroTopY) maxZeroTopY = y;
+                    if (y < minZeroTopY) minZeroTopY = y;
+                }
+            }
+            if (zeroColumns > 0) {
+                int topZeroSecY = maxZeroTopY >> 4;
+                for (int secY = topZeroSecY; secY >= minSecY; --secY) {
+                    int secBottom = secY << 4;
+                    int localLow = Math.max(0, minY - secBottom);
+                    int secTop = secBottom + 15;
+                    ChunkSection sec = this.getSection(secY);
+                    if (zeroColumns == 256 && minZeroTopY >= secTop && localLow == 0) {
+                        if (sec != null && sec.getClass() == LevelDBChunkSection.class) {
+                            LevelDBChunkSection ldbSec = (LevelDBChunkSection) sec;
+                            if (ldbSec.isImplicitZeroSkyLight()) {
+                                continue;
+                            }
+                            ldbSec.fillSkyLightZero();
+                            modified = true;
+                        } else if (sec == null || sec instanceof EmptyChunkSection) {
+                            this.setBlockSkyLight(0, secBottom, 0, 0);
+                            sec = this.getSection(secY);
+                            if (sec != null && sec.getClass() == LevelDBChunkSection.class) {
+                                ((LevelDBChunkSection) sec).fillSkyLightZero();
+                            }
+                            modified = true;
+                        } else {
+                            for (int lz = 0; lz < 16; lz++) {
+                                for (int lx = 0; lx < 16; lx++) {
+                                    for (int ly = 0; ly < 16; ly++) {
+                                        sec.setBlockSkyLight(lx, ly, lz, 0);
+                                    }
+                                }
+                            }
+                            modified = true;
+                        }
+                    } else {
+                        if (sec != null && sec.getClass() == LevelDBChunkSection.class) {
+                            LevelDBChunkSection ldbSec = (LevelDBChunkSection) sec;
+                            if (ldbSec.isImplicitZeroSkyLight()) {
+                                continue;
+                            }
+                            ldbSec.fillSkyLightZeroColumns(zt, secBottom, localLow);
+                            modified = true;
+                        } else {
+                            for (int lz = 0; lz < 16; lz++) {
+                                int row = lz << 4;
+                                for (int lx = 0; lx < 16; lx++) {
+                                    int topZero = zt[row | lx];
+                                    if (topZero < secBottom + localLow) {
+                                        continue;
+                                    }
+                                    int localHigh = Math.min(15, topZero - secBottom);
+                                    for (int ly = localHigh; ly >= localLow; --ly) {
+                                        this.setBlockSkyLight(lx, secBottom + ly, lz, 0);
+                                    }
+                                    modified = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (modified) {
+                this.setChanged();
+            }
+            NATIVE_SKYLIGHT_RUNS.incrementAndGet();
+        } finally {
+            if (borrowed) {
+                sc.inUse = false;
+            }
+        }
+    }
+
+    private static final java.util.concurrent.atomic.AtomicLong NATIVE_SKYLIGHT_RUNS =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public static long nativeSkyLightRunsForTest() {
+        return NATIVE_SKYLIGHT_RUNS.get();
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public boolean canInstallGeneratedOverworldSections() {
+        if (this.getClass() != LevelDBChunk.class || this.isPopulated() || !this.getBlockEntities().isEmpty()) {
+            return false;
+        }
+        int offset = this.getSectionOffset();
+        if (offset < 0 || offset + 16 > this.sections.length) {
+            return false;
+        }
+        for (int secY = 0; secY < 16; secY++) {
+            if (!(this.sections[offset + secY] instanceof EmptyChunkSection)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public void installGeneratedOverworldSections(int[] words4096, int[] secKinds16) {
+        cn.nukkit.level.format.leveldb.BlockStateMapping mapping = cn.nukkit.level.format.leveldb.BlockStateMapping.get();
+        BlockStateSnapshot airSnap = mapping.getState(cn.nukkit.block.BlockID.AIR, 0);
+        BlockStateSnapshot stoneSnap = mapping.getState(cn.nukkit.block.BlockID.STONE, 0);
+        BlockStateSnapshot waterSnap = mapping.getState(cn.nukkit.block.BlockID.STILL_WATER, 0);
+        boolean hasSkyLight = this.getChunkDimensionData().getDimensionId() == Level.DIMENSION_OVERWORLD;
+        for (int secY = 0; secY < 16; secY++) {
+            int kind = secKinds16[secY];
+            StateBlockStorage storage;
+            switch (kind) {
+                case NukkitNativeBackend.SEC_KIND_EMPTY_AIR -> {
+                    continue;
+                }
+                case NukkitNativeBackend.SEC_KIND_UNIFORM_STONE ->
+                        storage = StateBlockStorage.createFilled(stoneSnap);
+                case NukkitNativeBackend.SEC_KIND_UNIFORM_WATER ->
+                        storage = StateBlockStorage.createFilled(waterSnap);
+                case NukkitNativeBackend.SEC_KIND_V1_AIR_STONE -> {
+                    cn.nukkit.level.util.BitArray arr = cn.nukkit.level.util.BitArrayVersion.V1.createPalette(4096);
+                    System.arraycopy(words4096, secY << 8, arr.getWords(), 0, 128);
+                    storage = StateBlockStorage.createGeneratedOwned(arr, airSnap, stoneSnap, null);
+                }
+                case NukkitNativeBackend.SEC_KIND_V2_AIR_STONE_WATER -> {
+                    cn.nukkit.level.util.BitArray arr = cn.nukkit.level.util.BitArrayVersion.V2.createPalette(4096);
+                    System.arraycopy(words4096, secY << 8, arr.getWords(), 0, 256);
+                    storage = StateBlockStorage.createGeneratedOwned(arr, airSnap, stoneSnap, waterSnap);
+                }
+                default -> {
+                    continue;
+                }
+            }
+            LevelDBChunkSection section = new LevelDBChunkSection(
+                    this, secY, new StateBlockStorage[]{ storage }, null, null, null, false, hasSkyLight);
+            section.setDirty();
+            this.setInternalSection(secY, section);
+        }
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public void installGeneratedOverworldBiomes3d(
+            byte[] surface256, int[] secDesc, int[] allWords, int[] allPal) {
+        super.setBiomeIdArray(surface256);
+        int sectionCount = this.sections.length;
+        cn.nukkit.level.util.PalettedBlockStorage[] storages = new cn.nukkit.level.util.PalettedBlockStorage[sectionCount];
+        for (int s = 0; s < sectionCount; s++) {
+            int bits = secDesc[s * 5];
+            if (bits < 0) {
+                storages[s] = null;
+            } else {
+                storages[s] = cn.nukkit.level.util.PalettedBlockStorage.createFromNativeWordsAndPalette(
+                        bits,
+                        allWords, secDesc[s * 5 + 1], secDesc[s * 5 + 2],
+                        allPal, secDesc[s * 5 + 3], secDesc[s * 5 + 4]);
+            }
+        }
+        if (sectionCount > 0 && storages[0] == null) {
+            storages[0] = cn.nukkit.level.util.PalettedBlockStorage.fromBiomeColumns(surface256);
+        }
+        this.biomes3d = completeBiomeSections(storages);
+        this.setHeightmapOrBiomesDirty();
+        this.setChanged();
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public boolean canInstallGeneratedNetherSections() {
+        if (this.getClass() != LevelDBChunk.class || this.isPopulated() || !this.getBlockEntities().isEmpty()) {
+            return false;
+        }
+        int offset = this.getSectionOffset();
+        if (offset < 0 || offset + 8 > this.sections.length) {
+            return false;
+        }
+        for (int secY = 0; secY < 8; secY++) {
+            if (!(this.sections[offset + secY] instanceof EmptyChunkSection)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public void installGeneratedNetherSections(
+            byte[] biomes256, int[] secDesc40, int[] allWords4096, int[] allPal128,
+            byte[] light6144, int lightSecMask) {
+        cn.nukkit.level.format.leveldb.BlockStateMapping mapping = cn.nukkit.level.format.leveldb.BlockStateMapping.get();
+        boolean hasSkyLight = this.getChunkDimensionData().getDimensionId() == Level.DIMENSION_OVERWORLD;
+        for (int secY = 0; secY < 8; secY++) {
+            int bits = secDesc40[secY * 5];
+            int wOff = secDesc40[secY * 5 + 1];
+            int wLen = secDesc40[secY * 5 + 2];
+            int pOff = secDesc40[secY * 5 + 3];
+            int pLen = secDesc40[secY * 5 + 4];
+            boolean hasLight = secY < 3 && (lightSecMask & (1 << secY)) != 0;
+            if ((bits == 0 || pLen <= 1) && (pLen <= 0 || allPal128[pOff] == cn.nukkit.block.BlockID.AIR) && !hasLight) {
+                continue;
+            }
+            StateBlockStorage storage = StateBlockStorage.createGeneratedOwnedFromIds(
+                    bits, allWords4096, wOff, wLen, allPal128, pOff, pLen, mapping);
+            byte[] bl = null;
+            if (hasLight) {
+                bl = new byte[2048];
+                System.arraycopy(light6144, secY * 2048, bl, 0, 2048);
+            }
+            LevelDBChunkSection section = new LevelDBChunkSection(
+                    this, secY, new StateBlockStorage[]{ storage }, bl, null, null, hasLight, hasSkyLight);
+            section.setDirty();
+            this.setInternalSection(secY, section);
+        }
+        this.initializeBiomeColumns(biomes256);
+    }
+
+    private static final byte[] ZERO_LIGHT_2048 = new byte[2048];
+
+    private static boolean isAllZero2048(byte[] buf, int off) {
+        return Arrays.mismatch(buf, off, off + 2048, ZERO_LIGHT_2048, 0, 2048) < 0;
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public boolean canCommitRuntimeBlockLightSlot(int secY, byte[] allBlIo, int off) {
+        ChunkSection sec = this.getSection(secY);
+        if (sec == null) {
+            return isAllZero2048(allBlIo, off);
+        }
+        return sec.getClass() == EmptyChunkSection.class || sec.getClass() == LevelDBChunkSection.class;
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public void commitRuntimeBlockLightSlot(int secY, byte[] allBlIo, int off) {
+        ChunkSection sec = this.getSection(secY);
+        if (sec == null || sec.getClass() == EmptyChunkSection.class) {
+            if (isAllZero2048(allBlIo, off)) {
+                return;
+            }
+            synchronized (this.sections) {
+                if (this.getSection(secY) instanceof EmptyChunkSection) {
+                    ChunkSection materialized = this.materializeSection(secY);
+                    if (materialized != null) {
+                        this.setInternalSection(secY, materialized);
+                    }
+                }
+            }
+            sec = this.getSection(secY);
+        }
+        if (sec != null && sec.getClass() == LevelDBChunkSection.class) {
+            ((LevelDBChunkSection) sec).commitStagedBlockLight(allBlIo, off);
+            this.subChunksDirty = true;
+        }
     }
 }

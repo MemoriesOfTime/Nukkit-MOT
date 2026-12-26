@@ -40,6 +40,16 @@ public class MoveEntityAbsolutePacket extends DataPacket {
         return NETWORK_ID;
     }
 
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public byte nativeMovementFlags() {
+        byte flags = 0;
+        if (this.onGround) flags |= FLAG_GROUND;
+        if (this.teleport) flags |= FLAG_TELEPORT;
+        if (this.forceMoveLocalEntity) flags |= FLAG_FORCE_MOVE_LOCAL_ENTITY;
+        if (this.protocol >= ProtocolInfo.v1_26_20_26 && this.forceCompletion) flags |= FLAG_FORCE_COMPLETION;
+        return flags;
+    }
+
     @Override
     public void decode() {
         if (protocol < ProtocolInfo.v1_2_0) {

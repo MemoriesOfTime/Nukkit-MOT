@@ -14,6 +14,11 @@ public class NoiseGeneratorImprovedD {
     public double yCoord;
     public double zCoord;
 
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public final int[] rawPermutations() {
+        return this.permutations;
+    }
+
     public NoiseGeneratorImprovedD() {
         this(new NukkitRandom(System.currentTimeMillis()));
     }

@@ -8,6 +8,7 @@ import cn.nukkit.level.generator.Normal;
 import cn.nukkit.level.generator.noise.nukkit.f.SimplexF;
 import cn.nukkit.math.NukkitRandom;
 import cn.nukkit.math.Vector3;
+import cn.nukkit.utils.nativeaccel.NukkitNative;
 
 /**
  * @author DaPorkchop_
@@ -89,6 +90,14 @@ public class BiomeSelector {
         return new Terrain(elevation / OverworldClimate.HEIGHT_SCALE, variation);
     }
 
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public boolean trySampleTerrainGrid81Native(int gridX, int gridZ, float[] outSamples162) {
+        if (usesLegacyBiomes() || this.getClass() != BiomeSelector.class || !NukkitNative.isTerrainEnabled()) {
+            return false;
+        }
+        return this.climate.trySampleTerrainGrid81Native(gridX, gridZ, outSamples162);
+    }
+
     /**
      * 预测指定方块的气候群系。已生成区块应通过 Level 查询，以包含实际地表裁剪和插件修改。
      * <p>
@@ -125,6 +134,10 @@ public class BiomeSelector {
     public void fillBiomes(FullChunk chunk, int minY) {
         int baseX = chunk.getX() << 4;
         int baseZ = chunk.getZ() << 4;
+        if (!usesLegacyBiomes() && this.getClass() == BiomeSelector.class && NukkitNative.isTerrainEnabled()
+                && this.climate.tryFillBiomesNative(chunk, baseX, baseZ, minY)) {
+            return;
+        }
         byte[] surface = new byte[256];
         Column[] columns = usesLegacyBiomes() ? null : new Column[256];
         for (int i = 0; i < surface.length; i++) {

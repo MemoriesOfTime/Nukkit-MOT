@@ -139,6 +139,24 @@ public class BlockEntityHopper extends BlockEntitySpawnableContainer implements 
 
     private boolean transferRetry;
 
+    private long skipPullBeId = -1L;
+    private long skipPullSrcInv1 = -1L;
+    private int skipPullSrcRev1;
+    private long skipPullSrcInv2 = -1L;
+    private int skipPullSrcRev2;
+    private int skipPullSelfRev;
+
+    private int skipPushBlockData = -1;
+    private long skipPushBeId = -1L;
+    private long skipPushDstInv1 = -1L;
+    private int skipPushDstRev1;
+    private long skipPushDstInv2 = -1L;
+    private int skipPushDstRev2;
+    private int skipPushSelfRev;
+
+    private static final ThreadLocal<long[]> REV_IDS_SCRATCH = ThreadLocal.withInitial(() -> new long[2]);
+    private static final ThreadLocal<int[]> REV_VALS_SCRATCH = ThreadLocal.withInitial(() -> new int[2]);
+
     @Override
     public void requestTransferRetry() {
         if (this.closed || this.level == null) return;
@@ -211,7 +229,7 @@ public class BlockEntityHopper extends BlockEntitySpawnableContainer implements 
             if (!searchCancelled && !cancelPull) {
                 if (!this.inventory.isFull()) {
                     if (hasContainerAbove) {
-                        changed = this.pullItems(blockEntityAbove, blockAbove);
+                        changed = this.pullItemsWithRevisionSkip(blockEntityAbove, blockAbove);
                     } else {
                         changed = this.pullItemsFromMinecart() || this.pickupItems(pickupArea);
                     }
@@ -288,6 +306,38 @@ public class BlockEntityHopper extends BlockEntitySpawnableContainer implements 
         if (wasPowered && !this.closed) {
             this.scheduleUpdate();
         }
+    }
+
+    private boolean pullItemsWithRevisionSkip(BlockEntity blockEntityAbove, Block blockAbove) {
+        if (cn.nukkit.utils.nativeaccel.NukkitNative.isSimEnabled()
+                && blockEntityAbove instanceof InventoryHolder holder
+                && this.inventory instanceof HopperInventory selfInv
+                && InventoryMoveItemEvent.getHandlers().getRegisteredListeners().length == 0) {
+            Inventory source = holder.getInventory();
+            long[] ids = REV_IDS_SCRATCH.get();
+            int[] revs = REV_VALS_SCRATCH.get();
+            if (cn.nukkit.inventory.BaseInventory.readRevisionSignature(source, ids, revs)) {
+                int selfRev = selfInv.getContentRevision();
+                if (blockEntityAbove.id == this.skipPullBeId
+                        && ids[0] == this.skipPullSrcInv1 && revs[0] == this.skipPullSrcRev1
+                        && ids[1] == this.skipPullSrcInv2 && revs[1] == this.skipPullSrcRev2
+                        && selfRev == this.skipPullSelfRev) {
+                    return false;
+                }
+                boolean moved = this.pullItems(blockEntityAbove, blockAbove);
+                if (!moved && !this.transferRetry
+                        && cn.nukkit.inventory.BaseInventory.readRevisionSignature(source, ids, revs)) {
+                    this.skipPullBeId = blockEntityAbove.id;
+                    this.skipPullSrcInv1 = ids[0];
+                    this.skipPullSrcRev1 = revs[0];
+                    this.skipPullSrcInv2 = ids[1];
+                    this.skipPullSrcRev2 = revs[1];
+                    this.skipPullSelfRev = selfInv.getContentRevision();
+                }
+                return moved;
+            }
+        }
+        return this.pullItems(blockEntityAbove, blockAbove);
     }
 
     public boolean pullItemsFromMinecart() {
@@ -493,8 +543,36 @@ public class BlockEntityHopper extends BlockEntitySpawnableContainer implements 
             return pushedItem;
         } else {
             Inventory target = ((InventoryHolder) be).getInventory();
+            long[] dstIds = null;
+            int[] dstRevs = null;
+            boolean canCachePushSkip = cn.nukkit.utils.nativeaccel.NukkitNative.isSimEnabled()
+                    && InventoryMoveItemEvent.getHandlers().getRegisteredListeners().length == 0;
+            if (canCachePushSkip) {
+                dstIds = REV_IDS_SCRATCH.get();
+                dstRevs = REV_VALS_SCRATCH.get();
+                if (cn.nukkit.inventory.BaseInventory.readRevisionSignature(target, dstIds, dstRevs)) {
+                    if (blockData == this.skipPushBlockData
+                            && be.id == this.skipPushBeId
+                            && dstIds[0] == this.skipPushDstInv1 && dstRevs[0] == this.skipPushDstRev1
+                            && dstIds[1] == this.skipPushDstInv2 && dstRevs[1] == this.skipPushDstRev2
+                            && inv.getContentRevision() == this.skipPushSelfRev) {
+                        return false;
+                    }
+                } else {
+                    canCachePushSkip = false;
+                }
+            }
 
             if (target.isFull()) {
+                if (canCachePushSkip) {
+                    this.skipPushBlockData = blockData;
+                    this.skipPushBeId = be.id;
+                    this.skipPushDstInv1 = dstIds[0];
+                    this.skipPushDstRev1 = dstRevs[0];
+                    this.skipPushDstInv2 = dstIds[1];
+                    this.skipPushDstRev2 = dstRevs[1];
+                    this.skipPushSelfRev = inv.getContentRevision();
+                }
                 return false;
             }
 
@@ -527,6 +605,16 @@ public class BlockEntityHopper extends BlockEntitySpawnableContainer implements 
                     inv.setItem(i, item);
                     return true;
                 }
+            }
+            if (canCachePushSkip && !this.transferRetry
+                    && cn.nukkit.inventory.BaseInventory.readRevisionSignature(target, dstIds, dstRevs)) {
+                this.skipPushBlockData = blockData;
+                this.skipPushBeId = be.id;
+                this.skipPushDstInv1 = dstIds[0];
+                this.skipPushDstRev1 = dstRevs[0];
+                this.skipPushDstInv2 = dstIds[1];
+                this.skipPushDstRev2 = dstRevs[1];
+                this.skipPushSelfRev = inv.getContentRevision();
             }
         }
 

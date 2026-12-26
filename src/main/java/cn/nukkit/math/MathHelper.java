@@ -14,6 +14,11 @@ public class MathHelper {
     private MathHelper() {
     }
 
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public static float[] rawSinTable() {
+        return a;
+    }
+
     public static float sqrt(float paramFloat) {
         return (float) Math.sqrt(paramFloat);
     }

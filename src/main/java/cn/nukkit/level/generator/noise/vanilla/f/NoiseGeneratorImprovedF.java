@@ -37,6 +37,11 @@ public class NoiseGeneratorImprovedF {
         }
     }
 
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public int[] rawPermutations() {
+        return this.permutations;
+    }
+
     public final float lerp(float p_76311_1_, float p_76311_3_, float p_76311_5_) {
         return p_76311_3_ + p_76311_1_ * (p_76311_5_ - p_76311_3_);
     }

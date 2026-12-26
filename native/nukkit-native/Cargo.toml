@@ -1,0 +1,26 @@
+[package]
+name = "nukkit-native"
+version = "0.1.0"
+edition = "2024"
+license = "LGPL-3.0-only"
+description = "High-performance Rust native acceleration kernels for Nukkit-MOT (JDK 22+ FFM)"
+
+[lib]
+name = "nukkit_native"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+libdeflater = "1.22"
+snap = "1.1"
+aes = "0.8"
+ctr = "0.9"
+cipher = "0.4"
+sha2 = "0.10"
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "ecdh", "arithmetic"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "none"

@@ -61,6 +61,34 @@ public class EncryptionUtils {
     private static final String NETEASE_PUBLIC_KEY_BASE64 =
             "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEEsmU+IF/XeAF3yiqJ7Ko36btx6JtdB26wV9Eyw4AYR/nmesznkfXxwQ4B0NkSnGIZccbb2f3nFUYughKSoAcNHx+lQm8F9h9RwhrNgeN907z06LUA2AqWcwqasxyaU0E";
     private static final KeyPairGenerator KEY_PAIR_GEN;
+    private static final byte[] P384_SPKI_PREFIX_24;
+    private static final java.math.BigInteger P384_ORDER;
+    private static final int MAX_RETAINED_JWS_SCRATCH_BYTES = 512 * 1024;
+    private static final int MAX_NATIVE_JWS_INPUT_BYTES = 8 * 1024 * 1024;
+
+    private static final class NativeP384Scratch {
+        byte[] msgBuf = new byte[8192];
+        final byte[] sigB64_128 = new byte[128];
+        final byte[] sig96 = new byte[96];
+        final byte[] priv48 = new byte[48];
+        final byte[] key32 = new byte[32];
+        boolean inUse;
+
+        byte[] ensureMsgCapacity(int needed) {
+            if (this.msgBuf.length >= needed) {
+                return this.msgBuf;
+            }
+            if (needed <= MAX_RETAINED_JWS_SCRATCH_BYTES) {
+                this.msgBuf = new byte[Math.min(MAX_RETAINED_JWS_SCRATCH_BYTES,
+                        Math.max(needed, this.msgBuf.length << 1))];
+                return this.msgBuf;
+            }
+            return new byte[needed];
+        }
+    }
+
+    private static final ThreadLocal<NativeP384Scratch> NATIVE_P384_SCRATCH =
+            ThreadLocal.withInitial(NativeP384Scratch::new);
 
     public static final String ALGORITHM_TYPE = AlgorithmIdentifiers.ECDSA_USING_P384_CURVE_AND_SHA384;
     private static final org.jose4j.jwa.AlgorithmConstraints ALGORITHM_CONSTRAINTS =
@@ -331,6 +359,8 @@ public class EncryptionUtils {
             MOJANG_PUBLIC_KEY = parseKey(MOJANG_PUBLIC_KEY_BASE64);
             OLD_MOJANG_PUBLIC_KEY = parseKey(OLD_MOJANG_PUBLIC_KEY_BASE64);
             NETEASE_PUBLIC_KEY = parseKey(NETEASE_PUBLIC_KEY_BASE64);
+            P384_SPKI_PREFIX_24 = Arrays.copyOf(MOJANG_PUBLIC_KEY.getEncoded(), 24);
+            P384_ORDER = MOJANG_PUBLIC_KEY.getParams().getOrder();
         } catch (NoSuchAlgorithmException | InvalidAlgorithmParameterException | InvalidKeySpecException e) {
             throw new AssertionError("Unable to initialize required encryption", e);
         }
@@ -409,7 +439,171 @@ public class EncryptionUtils {
         return verifyClientData(clientDataJwt, parseKey(identityPublicKey));
     }
 
+    private static byte[] extractP384Spki120(PublicKey key) {
+        if (!(key instanceof ECPublicKey)) {
+            return null;
+        }
+        byte[] encoded = key.getEncoded();
+        if (encoded == null || encoded.length != 120
+                || Arrays.mismatch(encoded, 0, 24, P384_SPKI_PREFIX_24, 0, 24) != -1) {
+            return null;
+        }
+        return encoded;
+    }
+
+    private static boolean extractP384PrivateScalar48(PrivateKey key, byte[] out48) {
+        if (!(key instanceof java.security.interfaces.ECPrivateKey ecPriv)) {
+            return false;
+        }
+        java.security.spec.ECParameterSpec params = ecPriv.getParams();
+        if (params == null || params.getCurve() == null
+                || params.getCurve().getField().getFieldSize() != 384
+                || !P384_ORDER.equals(params.getOrder())) {
+            return false;
+        }
+        java.math.BigInteger s = ecPriv.getS();
+        if (s == null || s.signum() <= 0 || s.compareTo(P384_ORDER) >= 0) {
+            return false;
+        }
+        byte[] raw = s.toByteArray();
+        Arrays.fill(out48, (byte) 0);
+        try {
+            if (raw.length == 49 && raw[0] == 0) {
+                System.arraycopy(raw, 1, out48, 0, 48);
+                return true;
+            }
+            if (raw.length <= 48) {
+                System.arraycopy(raw, 0, out48, 48 - raw.length, raw.length);
+                return true;
+            }
+            return false;
+        } finally {
+            Arrays.fill(raw, (byte) 0);
+        }
+    }
+
+    private static boolean copyAsciiRange(String s, int start, int len, byte[] dst) {
+        for (int i = 0; i < len; i++) {
+            char c = s.charAt(start + i);
+            if (c > 0x7F) {
+                return false;
+            }
+            dst[i] = (byte) c;
+        }
+        return true;
+    }
+
+    private static int trimmedBase64UrlLen(String jws, int start, int end) {
+        int len = end - start;
+        if (len < 0) {
+            return -1;
+        }
+        while (len > 0 && jws.charAt(start + len - 1) == '=') {
+            len--;
+        }
+        return (len & 3) == 1 ? -1 : len;
+    }
+
+    private static byte[] decodeBase64UrlBytesOrNull(byte[] asciiBuf, int start, int len) {
+        if (len < 0 || (len & 3) == 1) {
+            return null;
+        }
+        if (len == 0) {
+            return new byte[0];
+        }
+        try {
+            java.nio.ByteBuffer out = Base64.getUrlDecoder().decode(java.nio.ByteBuffer.wrap(asciiBuf, start, len));
+            if (out.hasArray() && out.arrayOffset() == 0 && out.position() == 0 && out.remaining() == out.array().length) {
+                return out.array();
+            }
+            byte[] arr = new byte[out.remaining()];
+            out.get(arr);
+            return arr;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private static byte[] decodeBase64UrlSliceOrNull(String jws, int start, int end) {
+        int len = trimmedBase64UrlLen(jws, start, end);
+        if (len < 0) {
+            return null;
+        }
+        byte[] ascii = new byte[len];
+        if (!copyAsciiRange(jws, start, len, ascii)) {
+            return null;
+        }
+        return decodeBase64UrlBytesOrNull(ascii, 0, len);
+    }
+
+    private static int verifyCompactEs384InScratch(String jws, int dot2, byte[] spki120,
+                                                   NativeP384Scratch sc, byte[] msgBuf,
+                                                   cn.nukkit.utils.nativeaccel.NukkitNativeBackend backend) {
+        int sigStart = dot2 + 1;
+        int sigChars = trimmedBase64UrlLen(jws, sigStart, jws.length());
+        if (sigChars != 128 || !copyAsciiRange(jws, sigStart, 128, sc.sigB64_128)) {
+            return -1;
+        }
+        try {
+            if (Base64.getUrlDecoder().decode(sc.sigB64_128, sc.sig96) != 96) {
+                return -1;
+            }
+        } catch (IllegalArgumentException e) {
+            return -1;
+        }
+        if (!copyAsciiRange(jws, 0, dot2, msgBuf)) {
+            return -1;
+        }
+        return backend.cryptoEs384Verify(msgBuf, 0, dot2, sc.sig96, 0, spki120, 23);
+    }
+
     public static byte[] verifyClientData(String clientDataJwt, PublicKey identityPublicKey) throws JoseException {
+        if (clientDataJwt != null && cn.nukkit.utils.nativeaccel.NukkitNative.isCryptoEnabled()) {
+            cn.nukkit.utils.nativeaccel.NukkitNativeBackend backend =
+                    cn.nukkit.utils.nativeaccel.NukkitNative.backend();
+            byte[] spki120 = backend != null ? extractP384Spki120(identityPublicKey) : null;
+            if (spki120 != null) {
+                int dot1 = clientDataJwt.indexOf('.');
+                int dot2 = dot1 > 0 ? clientDataJwt.indexOf('.', dot1 + 1) : -1;
+                if (dot1 > 0 && dot1 <= 1024 && dot2 > dot1 && dot2 <= MAX_NATIVE_JWS_INPUT_BYTES
+                        && clientDataJwt.indexOf('.', dot2 + 1) < 0) {
+                    int payloadB64Len = trimmedBase64UrlLen(clientDataJwt, dot1 + 1, dot2);
+                    byte[] headerBytes = payloadB64Len >= 0 ? decodeBase64UrlSliceOrNull(clientDataJwt, 0, dot1) : null;
+                    if (headerBytes != null) {
+                        Map<String, Object> headerMap = null;
+                        try {
+                            headerMap = JsonUtil.parseJson(new String(headerBytes, StandardCharsets.UTF_8));
+                        } catch (JoseException ignored) {
+                            // Fall through to jose4j for exact exception message.
+                        }
+                        if (headerMap != null
+                                && ALGORITHM_TYPE.equals(headerMap.get(HeaderParameterNames.ALGORITHM))
+                                && !headerMap.containsKey(HeaderParameterNames.CRITICAL)
+                                && !headerMap.containsKey("b64")) {
+                            NativeP384Scratch sc = NATIVE_P384_SCRATCH.get();
+                            if (!sc.inUse) {
+                                sc.inUse = true;
+                                try {
+                                    byte[] msgBuf = sc.ensureMsgCapacity(dot2);
+                                    int rc = verifyCompactEs384InScratch(clientDataJwt, dot2, spki120, sc, msgBuf, backend);
+                                    if (rc == 0) {
+                                        return null;
+                                    }
+                                    if (rc == 1) {
+                                        byte[] payloadBytes = decodeBase64UrlBytesOrNull(msgBuf, dot1 + 1, payloadB64Len);
+                                        if (payloadBytes != null) {
+                                            return payloadBytes;
+                                        }
+                                    }
+                                } finally {
+                                    sc.inUse = false;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         JsonWebSignature clientData = new JsonWebSignature();
         clientData.setCompactSerialization(clientDataJwt);
         clientData.setKey(identityPublicKey);
@@ -447,6 +641,16 @@ public class EncryptionUtils {
                 identity.setCompactSerialization(chain.get(0));
                 return new ChainValidationResult(false, identity.getUnverifiedPayload());
             case 3:
+                if (cn.nukkit.utils.nativeaccel.NukkitNative.isCryptoEnabled()) {
+                    cn.nukkit.utils.nativeaccel.NukkitNativeBackend backend =
+                            cn.nukkit.utils.nativeaccel.NukkitNative.backend();
+                    if (backend != null) {
+                        ChainValidationResult fastChain = tryValidateChain3Native(chain, backend);
+                        if (fastChain != null) {
+                            return fastChain;
+                        }
+                    }
+                }
                 boolean signed = true;
                 ECPublicKey currentKey = null;
                 Map<String, Object> parsedPayload = null;
@@ -510,7 +714,116 @@ public class EncryptionUtils {
      * @return secret key used to encrypt connection
      * @throws InvalidKeyException keys provided are not EC spec
      */
+    private static ChainValidationResult tryValidateChain3Native(
+            List<String> chain,
+            cn.nukkit.utils.nativeaccel.NukkitNativeBackend backend)
+            throws NoSuchAlgorithmException, InvalidKeySpecException, JoseException {
+        NativeP384Scratch sc = NATIVE_P384_SCRATCH.get();
+        if (sc.inUse) {
+            return null;
+        }
+        sc.inUse = true;
+        try {
+            String[] x5uHeaders = new String[3];
+            int[] dot1Arr = new int[3];
+            int[] dot2Arr = new int[3];
+            int[] plB64LenArr = new int[3];
+            for (int i = 0; i < 3; i++) {
+                String jws = chain.get(i);
+                if (jws == null) {
+                    return null;
+                }
+                int dot1 = jws.indexOf('.');
+                int dot2 = dot1 > 0 ? jws.indexOf('.', dot1 + 1) : -1;
+                if (dot1 <= 0 || dot1 > 1024 || dot2 <= dot1 || dot2 > MAX_NATIVE_JWS_INPUT_BYTES
+                        || jws.indexOf('.', dot2 + 1) >= 0) {
+                    return null;
+                }
+                int plLen = trimmedBase64UrlLen(jws, dot1 + 1, dot2);
+                byte[] hdrBytes = plLen >= 0 ? decodeBase64UrlSliceOrNull(jws, 0, dot1) : null;
+                if (hdrBytes == null) {
+                    return null;
+                }
+                Map<String, Object> hdrMap = JsonUtil.parseJson(new String(hdrBytes, StandardCharsets.UTF_8));
+                if (!ALGORITHM_TYPE.equals(hdrMap.get(HeaderParameterNames.ALGORITHM))
+                        || hdrMap.containsKey(HeaderParameterNames.CRITICAL)
+                        || hdrMap.containsKey("b64")) {
+                    return null;
+                }
+                Object x5uObj = hdrMap.get(HeaderParameterNames.X509_URL);
+                if (!(x5uObj instanceof String x5uStr)) {
+                    return null;
+                }
+                x5uHeaders[i] = x5uStr;
+                dot1Arr[i] = dot1;
+                dot2Arr[i] = dot2;
+                plB64LenArr[i] = plLen;
+            }
+
+            boolean signed = true;
+            ECPublicKey currentKey = null;
+            Map<String, Object> parsedPayload = null;
+            for (int i = 0; i < 3; i++) {
+                ECPublicKey expectedKey = parseKey(x5uHeaders[i]);
+                if (currentKey == null) {
+                    currentKey = expectedKey;
+                } else if (!currentKey.equals(expectedKey)) {
+                    signed = false;
+                }
+                byte[] spki120 = extractP384Spki120(currentKey);
+                if (spki120 == null) {
+                    return null;
+                }
+                byte[] msgBuf = sc.ensureMsgCapacity(dot2Arr[i]);
+                int rc = verifyCompactEs384InScratch(chain.get(i), dot2Arr[i], spki120, sc, msgBuf, backend);
+                if (rc < 0) {
+                    return null;
+                }
+                if (rc == 0) {
+                    signed = false;
+                }
+                byte[] plBytes = decodeBase64UrlBytesOrNull(msgBuf, dot1Arr[i] + 1, plB64LenArr[i]);
+                if (plBytes == null) {
+                    return null;
+                }
+                Server srv = Server.getInstance();
+                if (i == 1 && !currentKey.equals(MOJANG_PUBLIC_KEY)
+                        && (srv == null || !srv.netEaseMode || !currentKey.equals(NETEASE_PUBLIC_KEY))) {
+                    signed = false;
+                }
+                parsedPayload = JsonUtil.parseJson(new String(plBytes, StandardCharsets.UTF_8));
+                String identityPublicKey = JsonUtils.childAsType(parsedPayload, "identityPublicKey", String.class);
+                currentKey = parseKey(identityPublicKey);
+            }
+            return new ChainValidationResult(signed, parsedPayload);
+        } finally {
+            sc.inUse = false;
+        }
+    }
+
     public static SecretKey getSecretKey(PrivateKey localPrivateKey, PublicKey remotePublicKey, byte[] token) throws InvalidKeyException {
+        if (token != null && cn.nukkit.utils.nativeaccel.NukkitNative.isCryptoEnabled()) {
+            cn.nukkit.utils.nativeaccel.NukkitNativeBackend backend =
+                    cn.nukkit.utils.nativeaccel.NukkitNative.backend();
+            byte[] spki120 = backend != null ? extractP384Spki120(remotePublicKey) : null;
+            if (spki120 != null) {
+                NativeP384Scratch sc = NATIVE_P384_SCRATCH.get();
+                if (!sc.inUse) {
+                    sc.inUse = true;
+                    try {
+                        if (extractP384PrivateScalar48(localPrivateKey, sc.priv48)
+                                && backend.cryptoP384EcdhSha256(
+                                        sc.priv48, spki120, 23, token, 0, token.length, sc.key32) == 0) {
+                            return new SecretKeySpec(sc.key32, "AES");
+                        }
+                    } finally {
+                        Arrays.fill(sc.priv48, (byte) 0);
+                        Arrays.fill(sc.key32, (byte) 0);
+                        sc.inUse = false;
+                    }
+                }
+            }
+        }
         byte[] sharedSecret = getEcdhSecret(localPrivateKey, remotePublicKey);
 
         MessageDigest digest;
@@ -548,6 +861,39 @@ public class EncryptionUtils {
      * @throws JoseException invalid key pair provided
      */
     public static String createHandshakeJwt(KeyPair serverKeyPair, byte[] token) throws JoseException {
+        if (serverKeyPair != null && token != null && cn.nukkit.utils.nativeaccel.NukkitNative.isCryptoEnabled()) {
+            cn.nukkit.utils.nativeaccel.NukkitNativeBackend backend =
+                    cn.nukkit.utils.nativeaccel.NukkitNative.backend();
+            byte[] spki120 = backend != null ? extractP384Spki120(serverKeyPair.getPublic()) : null;
+            if (spki120 != null) {
+                NativeP384Scratch sc = NATIVE_P384_SCRATCH.get();
+                if (!sc.inUse) {
+                    sc.inUse = true;
+                    try {
+                        if (extractP384PrivateScalar48(serverKeyPair.getPrivate(), sc.priv48)) {
+                            String x5u = Base64.getEncoder().encodeToString(spki120);
+                            String salt = Base64.getEncoder().encodeToString(token);
+                            Base64.Encoder b64Url = Base64.getUrlEncoder().withoutPadding();
+                            String headerB64 = b64Url.encodeToString(
+                                    ("{\"alg\":\"" + ALGORITHM_TYPE + "\",\"" + HeaderParameterNames.X509_URL + "\":\"" + x5u + "\"}")
+                                            .getBytes(StandardCharsets.UTF_8));
+                            String payloadB64 = b64Url.encodeToString(
+                                    ("{\"salt\":\"" + salt + "\"}").getBytes(StandardCharsets.UTF_8));
+                            String signingInput = headerB64 + "." + payloadB64;
+                            int sigInLen = signingInput.length();
+                            byte[] msgBuf = sc.ensureMsgCapacity(sigInLen);
+                            if (copyAsciiRange(signingInput, 0, sigInLen, msgBuf)
+                                    && backend.cryptoEs384Sign(msgBuf, 0, sigInLen, sc.priv48, sc.sig96) == 0) {
+                                return signingInput + "." + b64Url.encodeToString(sc.sig96);
+                            }
+                        }
+                    } finally {
+                        Arrays.fill(sc.priv48, (byte) 0);
+                        sc.inUse = false;
+                    }
+                }
+            }
+        }
         JsonWebSignature signature = new JsonWebSignature();
         signature.setAlgorithmHeaderValue(ALGORITHM_TYPE);
         signature.setHeader(

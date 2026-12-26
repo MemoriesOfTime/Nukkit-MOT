@@ -58,6 +58,10 @@ public final class RewardPlayerDetector {
         if (length < RAY_STEP) {
             return true;
         }
+        if (cn.nukkit.utils.CollisionHelper.traceAmanatidesWooWallNative(
+                level, from.x, from.y, from.z, to.x, to.y, to.z, null) == 0) {
+            return true;
+        }
         int startX = from.getFloorX();
         int startY = from.getFloorY();
         int startZ = from.getFloorZ();

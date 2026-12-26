@@ -326,10 +326,62 @@ public class NetherNetPlayerSession extends SimpleChannelInboundHandler<ByteBuf>
         this.sendPackets(batched, false);
     }
 
+    private static final int NATIVE_DIRECT_COMPRESS_MAX_BOUND = 64 * 1024;
+    private static final int NATIVE_RAW_STORED_BLOCK_MAX = 32763;
+
     private void sendPackets(BinaryStream batched, boolean borrowed) {
         CompressionProvider provider = this.compressionOut;
         try {
             int level = Server.getInstance().networkCompressionLevel;
+            if (cn.nukkit.utils.nativeaccel.NukkitNative.isZlibEnabled()
+                    && (provider == CompressionProvider.ZLIB || provider == CompressionProvider.ZLIB_RAW)) {
+                cn.nukkit.utils.nativeaccel.NukkitNativeBackend backend =
+                        cn.nukkit.utils.nativeaccel.NukkitNative.backend();
+                int srcLen = batched.getCount();
+                if (backend != null && srcLen > 0 && srcLen <= 256 * 1024) {
+                    boolean ci = this.shouldUsePrefixedCompression();
+                    if (!ci || provider.supportsPrefix()) {
+                        int fmt = provider == CompressionProvider.ZLIB_RAW
+                                ? cn.nukkit.utils.nativeaccel.NukkitNativeBackend.ZLIB_FMT_RAW
+                                : cn.nukkit.utils.nativeaccel.NukkitNativeBackend.ZLIB_FMT_ZLIB;
+                        int effectiveLevel = (provider == CompressionProvider.ZLIB_RAW
+                                && srcLen < Server.getInstance().networkCompressionThreshold) ? 0 : level;
+                        if (effectiveLevel != 0
+                                || (fmt == cn.nukkit.utils.nativeaccel.NukkitNativeBackend.ZLIB_FMT_RAW
+                                && srcLen <= NATIVE_RAW_STORED_BLOCK_MAX)) {
+                            int bound = backend.zlibCompressBound(srcLen, fmt);
+                            if (bound > 0 && bound <= NATIVE_DIRECT_COMPRESS_MAX_BOUND) {
+                                int outCap = (ci ? 1 : 0) + bound;
+                                ByteBuf finalPayload = PooledByteBufAllocator.DEFAULT.directBuffer(outCap);
+                                boolean sent = false;
+                                try {
+                                    if (finalPayload.hasMemoryAddress() && finalPayload.nioBufferCount() == 1
+                                            && finalPayload.writableBytes() >= outCap) {
+                                        if (ci) {
+                                            finalPayload.writeByte(provider.getPrefix());
+                                        }
+                                        int wIdx = finalPayload.writerIndex();
+                                        int written = backend.zlibCompressToAddress(
+                                                batched.getBufferUnsafe(), 0, srcLen,
+                                                finalPayload.memoryAddress() + wIdx, bound,
+                                                effectiveLevel, fmt);
+                                        if (written > 0 && written <= bound) {
+                                            finalPayload.writerIndex(wIdx + written);
+                                            sent = true;
+                                            this.channel.writeAndFlush(finalPayload);
+                                            return;
+                                        }
+                                    }
+                                } finally {
+                                    if (!sent) {
+                                        finalPayload.release();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             this.sendPacket(borrowed ? PacketBatcher.compressBorrowed(provider, batched, level)
                     : provider.compress(batched, level));
         } catch (Exception e) {
@@ -673,7 +725,7 @@ public class NetherNetPlayerSession extends SimpleChannelInboundHandler<ByteBuf>
     }
 
     private static int packetBytes(DataPacket packet) {
-        return Math.max(packet.getCount(), 1);
+        return packet.inboundAccountingBytes();
     }
 
     /** Called only on the event loop. Never decrypt retained payloads a second time. */

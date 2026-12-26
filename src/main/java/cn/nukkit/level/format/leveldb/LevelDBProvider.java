@@ -74,6 +74,31 @@ public class LevelDBProvider implements LevelProvider {
     private static final byte[] CONN_FIX_PENDING = new byte[]{0};
 
     protected final Long2ObjectMap<BaseFullChunk> chunks = Long2ObjectMaps.synchronize(new Long2ObjectOpenHashMap<>());
+    private final AtomicInteger loadedChunkMutationEpoch = new AtomicInteger(1);
+    private final AtomicInteger mirroredChunkMutationEpoch = new AtomicInteger(1);
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public int getLoadedChunkMutationEpoch() {
+        return this.loadedChunkMutationEpoch.get();
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public int getMirroredChunkMutationEpoch() {
+        return this.mirroredChunkMutationEpoch.get();
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public long getLoadedChunkMapVersion() {
+        return Integer.toUnsignedLong(this.loadedChunkMutationEpoch.get());
+    }
+
+    private void bumpLoadedChunkEpoch() {
+        this.loadedChunkMutationEpoch.updateAndGet(v -> v == Integer.MAX_VALUE ? 1 : v + 1);
+    }
+
+    private void bumpMirroredChunkEpoch() {
+        this.mirroredChunkMutationEpoch.updateAndGet(v -> v == Integer.MAX_VALUE ? 1 : v + 1);
+    }
 
     protected final DB db;
 
@@ -924,7 +949,12 @@ public class LevelDBProvider implements LevelProvider {
         if (!chunk.unload(false, safe)) {
             return false;
         }
+        boolean wasMirrored = chunk.nativeMirrorNode != null;
         this.chunks.remove(index, chunk);
+        this.bumpLoadedChunkEpoch();
+        if (wasMirrored) {
+            this.bumpMirroredChunkEpoch();
+        }
         return true;
     }
 
@@ -1511,7 +1541,12 @@ public class LevelDBProvider implements LevelProvider {
             } else {
                 chunk.unload(level.isSaveOnUnloadEnabled(), false);
             }
+            boolean wasMirrored = chunk.nativeMirrorNode != null;
             iterator.remove();
+            this.bumpLoadedChunkEpoch();
+            if (wasMirrored) {
+                this.bumpMirroredChunkEpoch();
+            }
         }
         if (failedCaptures != 0) {
             log.error("Close could not capture {} dirty chunks for: {}; latest revisions were not saved",
@@ -1645,6 +1680,7 @@ public class LevelDBProvider implements LevelProvider {
         chunk.setProvider(this);
         chunk.setPosition(chunkX, chunkZ);
         this.chunks.put(index, chunk);
+        this.bumpLoadedChunkEpoch();
         return null;
     }
 
@@ -1700,10 +1736,15 @@ public class LevelDBProvider implements LevelProvider {
         long index = Level.chunkHash(chunkX, chunkZ);
 
         FullChunk oldChunk = this.chunks.get(index);
+        boolean oldWasMirrored = oldChunk instanceof BaseFullChunk oldBase && oldBase.nativeMirrorNode != null;
         if (oldChunk != null && !oldChunk.equals(chunk)) {
             this.unloadChunk(chunkX, chunkZ, false);
         }
         this.chunks.put(index, (LevelDBChunk) chunk);
+        this.bumpLoadedChunkEpoch();
+        if (oldWasMirrored && oldChunk != chunk) {
+            this.bumpMirroredChunkEpoch();
+        }
     }
 
     @SuppressWarnings("unused")
@@ -1753,6 +1794,7 @@ public class LevelDBProvider implements LevelProvider {
         }
 
         this.chunks.put(Level.chunkHash(chunkX, chunkZ), chunk);
+        this.bumpLoadedChunkEpoch();
         return chunk;
     }
 

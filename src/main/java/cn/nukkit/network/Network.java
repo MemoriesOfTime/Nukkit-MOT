@@ -326,6 +326,12 @@ public class Network {
             return BatchProcessResult.failed(data.length, 0, failure);
         }
 
+        BatchProcessResult fastNative = this.tryDecodeVaruintBatchNative(
+                data, packets, compression, raknetProtocol, player, warnOnFailure);
+        if (fastNative != null) {
+            return fastNative;
+        }
+
         BinaryStream stream = new BinaryStream(data);
         int count = 0;
         try {
@@ -430,6 +436,217 @@ public class Network {
     private static final int HEADER_SINGLE = 1;
     private static final int HEADER_THREE = 3;
     private static final int HEADER_VARINT = -1;
+    private static final int NATIVE_BATCH_MIN_BYTES = 160;
+    private static final int PLAYER_AUTH_INPUT_PID_10BIT = ProtocolInfo.PLAYER_AUTH_INPUT_PACKET & 0xFF;
+
+    private static final class NativeBatchScanState {
+        final int[] quads = new int[MAX_BATCH_PACKET_COUNT * 4];
+        final PlayerAuthInputPacket.NativeAuthBatchScratch auth = new PlayerAuthInputPacket.NativeAuthBatchScratch();
+    }
+
+    private static final ThreadLocal<NativeBatchScanState> NATIVE_BATCH_SCAN_STATE =
+            ThreadLocal.withInitial(NativeBatchScanState::new);
+
+    private static int refillNativeAuthWindow(
+            byte[] data, int dataEnd, int scannedCount, int startPacketIdx,
+            int protoFlags, int[] quads,
+            PlayerAuthInputPacket.NativeAuthBatchScratch authSc,
+            cn.nukkit.utils.nativeaccel.NukkitNativeBackend backend) {
+        int winCount = 0;
+        int[] ranges = authSc.bodyRanges2x;
+        for (int j = startPacketIdx; j < scannedCount && winCount < 64; j++) {
+            int qb = j << 2;
+            if (quads[qb + 3] == PLAYER_AUTH_INPUT_PID_10BIT) {
+                ranges[winCount << 1] = quads[qb + 1];
+                ranges[(winCount << 1) + 1] = quads[qb + 2];
+                winCount++;
+            }
+        }
+        if (winCount == 0) {
+            return 0;
+        }
+        int rc = PlayerAuthInputPacket.runNativeBatchDecode(data, dataEnd, winCount, protoFlags, authSc, backend);
+        return rc >= 0 ? winCount : 0;
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public BatchProcessResult decodeDecompressedBatchDirect(
+            byte[] data, int dataLength, Collection<DataPacket> packets, CompressionProvider compression,
+            int raknetProtocol, Player player, boolean warnOnFailure) {
+        int maxSize = 3145728;
+        if (player != null && player.getSkin() == null) {
+            maxSize = 6291456;
+        }
+        if (dataLength > maxSize) {
+            ProtocolException failure = new ProtocolException("Decompressed batch exceeds " + maxSize + " bytes");
+            if (warnOnFailure) {
+                log.warn("Rejected oversized decoded batch (compression={}, decompressed={} bytes)", compression, dataLength);
+            }
+            return BatchProcessResult.failed(dataLength, 0, failure);
+        }
+        byte[] view = dataLength == data.length ? data : Arrays.copyOf(data, dataLength);
+        return this.processBatchMeasured(view, packets, CompressionProvider.NONE, raknetProtocol, player, warnOnFailure);
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public BatchProcessResult decodePrescannedBatchDirect(
+            byte[] data, int dataLength, int[] prescannedQuads4x, int scannedCount,
+            Collection<DataPacket> packets, CompressionProvider compression,
+            int raknetProtocol, Player player, boolean warnOnFailure) {
+        int maxSize = 3145728;
+        if (player != null && player.getSkin() == null) {
+            maxSize = 6291456;
+        }
+        if (dataLength > maxSize) {
+            ProtocolException failure = new ProtocolException("Decompressed batch exceeds " + maxSize + " bytes");
+            if (warnOnFailure) {
+                log.warn("Rejected oversized decoded batch (compression={}, decompressed={} bytes)", compression, dataLength);
+            }
+            return BatchProcessResult.failed(dataLength, 0, failure);
+        }
+        if (scannedCount > 0
+                && prescannedQuads4x != null
+                && (long) prescannedQuads4x.length >= (long) scannedCount * 4L
+                && raknetProtocol >= 8
+                && !(raknetProtocol == 8 && (player == null || player.protocol == Integer.MAX_VALUE))
+                && cn.nukkit.utils.nativeaccel.NukkitNative.isInboundEnabled()) {
+            cn.nukkit.utils.nativeaccel.NukkitNativeBackend backend =
+                    cn.nukkit.utils.nativeaccel.NukkitNative.backend();
+            if (backend != null) {
+                GameVersion packetGameVersion = resolveBatchGameVersion(player, raknetProtocol);
+                if (postLoginHeaderStyle(packetGameVersion) == HEADER_VARINT) {
+                    return this.decodeScannedVaruintBatch(
+                            data, dataLength, prescannedQuads4x, scannedCount,
+                            packetGameVersion, backend, packets, compression, warnOnFailure);
+                }
+            }
+        }
+        return this.decodeDecompressedBatchDirect(data, dataLength, packets, compression, raknetProtocol, player, warnOnFailure);
+    }
+
+    private BatchProcessResult tryDecodeVaruintBatchNative(
+            byte[] data, Collection<DataPacket> packets, CompressionProvider compression,
+            int raknetProtocol, Player player, boolean warnOnFailure) {
+        int dataLength = data.length;
+        if (dataLength < NATIVE_BATCH_MIN_BYTES || raknetProtocol < 8
+                || (raknetProtocol == 8 && (player == null || player.protocol == Integer.MAX_VALUE))
+                || !cn.nukkit.utils.nativeaccel.NukkitNative.isInboundEnabled()) {
+            return null;
+        }
+        cn.nukkit.utils.nativeaccel.NukkitNativeBackend backend =
+                cn.nukkit.utils.nativeaccel.NukkitNative.backend();
+        if (backend == null) {
+            return null;
+        }
+        GameVersion packetGameVersion = resolveBatchGameVersion(player, raknetProtocol);
+        if (postLoginHeaderStyle(packetGameVersion) != HEADER_VARINT) {
+            return null;
+        }
+        NativeBatchScanState state = NATIVE_BATCH_SCAN_STATE.get();
+        int[] quads = state.quads;
+        int scannedCount = backend.netScanVaruintBatch(data, 0, dataLength, MAX_BATCH_PACKET_COUNT, quads);
+        if (scannedCount <= 0) {
+            return null;
+        }
+        return this.decodeScannedVaruintBatch(
+                data, dataLength, quads, scannedCount,
+                packetGameVersion, backend, packets, compression, warnOnFailure);
+    }
+
+    private BatchProcessResult decodeScannedVaruintBatch(
+            byte[] data, int dataLength, int[] quads, int scannedCount,
+            GameVersion packetGameVersion,
+            cn.nukkit.utils.nativeaccel.NukkitNativeBackend backend,
+            Collection<DataPacket> packets, CompressionProvider compression,
+            boolean warnOnFailure) {
+        int proto = packetGameVersion.getProtocol();
+        boolean canBatchAuth = scannedCount >= 2
+                && !packetGameVersion.isNetEase()
+                && proto >= ProtocolInfo.v1_16_100;
+        int totalAuth = 0;
+        if (canBatchAuth) {
+            for (int i = 0; i < scannedCount; i++) {
+                if (quads[(i << 2) + 3] == PLAYER_AUTH_INPUT_PID_10BIT && ++totalAuth >= 2) {
+                    break;
+                }
+            }
+        }
+        boolean useBatchAuth = totalAuth >= 2;
+        int authProtoFlags = useBatchAuth ? PlayerAuthInputPacket.nativeAuthProtoFlags(proto) : 0;
+        PlayerAuthInputPacket.NativeAuthBatchScratch authSc = useBatchAuth ? NATIVE_BATCH_SCAN_STATE.get().auth : null;
+        int authWinSlot = 0;
+        int authWinLen = 0;
+
+        int count = 0;
+        try {
+            for (int i = 0; i < scannedCount; i++) {
+                count = i + 1;
+                int base = i << 2;
+                int frameStart = quads[base];
+                int bodyStart = quads[base + 1];
+                int frameEnd = quads[base + 2];
+                int packetId = quads[base + 3];
+                DataPacket pk = this.getPacket(packetId, packetGameVersion);
+                if (pk != null) {
+                    pk.protocol = proto;
+                    pk.gameVersion = packetGameVersion;
+                    boolean fastApplied = false;
+                    if (useBatchAuth && packetId == PLAYER_AUTH_INPUT_PID_10BIT) {
+                        if (authWinSlot >= authWinLen) {
+                            authWinSlot = 0;
+                            authWinLen = refillNativeAuthWindow(
+                                    data, dataLength, scannedCount, i, authProtoFlags, quads, authSc, backend);
+                        }
+                        if (authWinSlot < authWinLen) {
+                            int slot = authWinSlot++;
+                            if (pk.getClass() == PlayerAuthInputPacket.class) {
+                                fastApplied = ((PlayerAuthInputPacket) pk)
+                                        .applyNativeBatchDecodedSlot(slot, proto, authSc);
+                                if (fastApplied) {
+                                    pk.markNativeDecodedFrameBytes(frameEnd - frameStart);
+                                }
+                            }
+                        }
+                    }
+                    if (!fastApplied) {
+                        byte[] buf = Arrays.copyOfRange(data, frameStart, frameEnd);
+                        pk.setBuffer(buf, bodyStart - frameStart);
+                        try {
+                            pk.decode();
+                        } catch (Exception e) {
+                            if (log.isTraceEnabled()) {
+                                log.trace("Dumping Packet\n{}", ByteBufUtil.prettyHexDump(Unpooled.wrappedBuffer(buf)));
+                            }
+                            throw new IllegalStateException("Unable to decode " + pk.getClass().getSimpleName(), e);
+                        }
+                    }
+                    packets.add(pk);
+                } else {
+                    if (useBatchAuth && packetId == PLAYER_AUTH_INPUT_PID_10BIT) {
+                        if (authWinSlot >= authWinLen) {
+                            authWinSlot = 0;
+                            authWinLen = refillNativeAuthWindow(
+                                    data, dataLength, scannedCount, i, authProtoFlags, quads, authSc, backend);
+                        }
+                        if (authWinSlot < authWinLen) {
+                            authWinSlot++;
+                        }
+                    }
+                    log.debug("Received unknown packet with ID: {}", Integer.toHexString(packetId));
+                }
+            }
+        } catch (Exception e) {
+            if (warnOnFailure) {
+                log.warn("Error whilst decoding batch packet (decoded {} packets, compression={}, decompressed={} bytes): {}",
+                        count, compression, dataLength, e.toString());
+            } else if (log.isDebugEnabled()) {
+                log.debug("Error whilst decoding batch packet (decoded {} packets, compression={}, decompressed={} bytes)",
+                        count, compression, dataLength, e);
+            }
+            return BatchProcessResult.failed(dataLength, Math.min(count, MAX_BATCH_PACKET_COUNT), e);
+        }
+        return BatchProcessResult.success(dataLength, scannedCount);
+    }
 
     private static int postLoginHeaderStyle(GameVersion gameVersion) {
         if (gameVersion.isNetEase() || gameVersion.getProtocol() > ProtocolInfo.v1_5_0) {

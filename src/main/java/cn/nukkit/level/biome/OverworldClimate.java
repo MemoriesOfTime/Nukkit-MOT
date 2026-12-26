@@ -1,8 +1,13 @@
 package cn.nukkit.level.biome;
 
+import cn.nukkit.block.BlockID;
+import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
 import cn.nukkit.level.generator.Normal;
 import cn.nukkit.level.generator.noise.ClimateNoise;
 import cn.nukkit.math.NukkitMath;
+import cn.nukkit.utils.nativeaccel.NukkitNative;
+import cn.nukkit.utils.nativeaccel.NukkitNativeBackend;
 
 import java.util.SplittableRandom;
 
@@ -63,6 +68,21 @@ final class OverworldClimate {
     private final ClimateNoise continentalnessNoise;
     private final ClimateNoise erosionNoise;
     private final ClimateNoise weirdnessNoise;
+    private volatile byte[] packedPerms;
+    private volatile double[] packedParams;
+
+    private static final EnumBiome[] ALL_ENUM_BIOMES = EnumBiome.values();
+
+    private static final class ClimateNativeScratch {
+        final float[] biomeMods768 = new float[256 * 3];
+        final int[] maxCaveY256 = new int[256];
+        final int[] secDesc = new int[32 * 5];
+        final int[] words = new int[32 * 1024];
+        final int[] pal = new int[32 * 256];
+    }
+
+    private static final ThreadLocal<ClimateNativeScratch> NATIVE_SCRATCH =
+            ThreadLocal.withInitial(ClimateNativeScratch::new);
 
     OverworldClimate(long seed) {
         SplittableRandom random = new SplittableRandom(seed);
@@ -72,6 +92,114 @@ final class OverworldClimate {
         continentalnessNoise = new ClimateNoise(random, -9, 1, 1, 2, 2, 2, 1, 1, 1, 1);
         erosionNoise = new ClimateNoise(random, -9, 1, 1, 0, 1, 1);
         weirdnessNoise = new ClimateNoise(random, -7, 1, 2, 1, 0, 0, 0);
+    }
+
+    private void ensurePackedClimate() {
+        if (this.packedPerms != null && this.packedParams != null) {
+            return;
+        }
+        synchronized (this) {
+            if (this.packedPerms != null && this.packedParams != null) {
+                return;
+            }
+            byte[] perms = new byte[23 * 1024];
+            double[] params = new double[23 * 8];
+            int off = 0;
+            off += this.shift.packNativeInto(perms, off, params, off);
+            off += this.temperatureNoise.packNativeInto(perms, off, params, off);
+            off += this.humidityNoise.packNativeInto(perms, off, params, off);
+            off += this.continentalnessNoise.packNativeInto(perms, off, params, off);
+            off += this.erosionNoise.packNativeInto(perms, off, params, off);
+            off += this.weirdnessNoise.packNativeInto(perms, off, params, off);
+            if (off != 23) {
+                throw new IllegalStateException("Unexpected OverworldClimate active octave count: " + off);
+            }
+            this.packedParams = params;
+            this.packedPerms = perms;
+        }
+    }
+
+    private static void fillBiomeMods(float[] mods) {
+        for (EnumBiome eb : ALL_ENUM_BIOMES) {
+            int b = eb.id * 3;
+            mods[b] = eb.biome.getBaseHeight() - eb.initialBaseHeight;
+            mods[b + 1] = eb.biome.getHeightVariation();
+            mods[b + 2] = eb.initialHeightVariation;
+        }
+    }
+
+    boolean trySampleTerrainGrid81Native(int gridX, int gridZ, float[] outSamples162) {
+        NukkitNativeBackend backend = NukkitNative.backend();
+        if (backend == null) {
+            return false;
+        }
+        this.ensurePackedClimate();
+        ClimateNativeScratch sc = NATIVE_SCRATCH.get();
+        fillBiomeMods(sc.biomeMods768);
+        return backend.worldgenOverworldClimateSamples(
+                gridX, gridZ, Normal.seaHeight,
+                this.packedPerms, this.packedParams,
+                sc.biomeMods768, outSamples162) == 0;
+    }
+
+    boolean tryFillBiomesNative(FullChunk chunk, int baseX, int baseZ, int minY) {
+        NukkitNativeBackend backend = NukkitNative.backend();
+        if (backend == null) {
+            return false;
+        }
+        if (chunk.getClass() != LevelDBChunk.class) {
+            if (chunk.has3dBiomes()) {
+                return false;
+            }
+            this.ensurePackedClimate();
+            ClimateNativeScratch sc = NATIVE_SCRATCH.get();
+            fillBiomeMods(sc.biomeMods768);
+            byte[] surface = new byte[256];
+            if (backend.worldgenOverworldBiomes3d(
+                    baseX, baseZ, Normal.seaHeight,
+                    minY, 0, 0,
+                    this.packedPerms, this.packedParams, sc.biomeMods768,
+                    null, surface, null, null, 0, null, 0) != 0) {
+                return false;
+            }
+            chunk.initializeBiomeColumns(surface);
+            return true;
+        }
+        LevelDBChunk ldb = (LevelDBChunk) chunk;
+        int secCount = ldb.getSections().length;
+        if (secCount <= 0 || secCount > 32) {
+            return false;
+        }
+        int secOffset = ldb.getSectionOffset();
+        this.ensurePackedClimate();
+        ClimateNativeScratch sc = NATIVE_SCRATCH.get();
+        fillBiomeMods(sc.biomeMods768);
+        int[] maxCaveY = sc.maxCaveY256;
+        for (int i = 0; i < 256; i++) {
+            int x = i >> 4;
+            int z = i & 15;
+            int top = ldb.getHighestBlockAt(x, z, false);
+            while (top > minY) {
+                int block = ldb.getBlockId(x, top, z);
+                if (block != BlockID.STILL_WATER && block != BlockID.WATER) {
+                    break;
+                }
+                top--;
+            }
+            maxCaveY[i] = top - 4;
+        }
+        byte[] surface = new byte[256];
+        if (backend.worldgenOverworldBiomes3d(
+                baseX, baseZ, Normal.seaHeight,
+                minY, secOffset, secCount,
+                this.packedPerms, this.packedParams, sc.biomeMods768,
+                maxCaveY, surface, sc.secDesc,
+                sc.words, sc.words.length,
+                sc.pal, sc.pal.length) != 0) {
+            return false;
+        }
+        ldb.installGeneratedOverworldBiomes3d(surface, sc.secDesc, sc.words, sc.pal);
+        return true;
     }
 
     Column sample(int x, int z) {

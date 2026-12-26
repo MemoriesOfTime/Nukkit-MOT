@@ -23,6 +23,7 @@ public abstract class DataPacket extends BinaryStream implements Cloneable {
 
     public volatile boolean isEncoded = false;
     private int channel = Network.CHANNEL_NONE;
+    private int inboundWireBytes = 0;
 
     public int packetId() {
         return ProtocolInfo.toNewProtocolID(this.pid());
@@ -46,8 +47,27 @@ public abstract class DataPacket extends BinaryStream implements Cloneable {
         }
     }
 
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public final void finishNativeOwnedBatchEncode(byte[] ownedBytes, int encodedCount) {
+        this.setBuffer(ownedBytes, 0);
+        this.setCount(encodedCount);
+        this.isEncoded = true;
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public final void markNativeDecodedFrameBytes(int frameBytes) {
+        this.inboundWireBytes = Math.max(frameBytes, 0);
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public final int inboundAccountingBytes() {
+        int c = this.getCount();
+        return c > 0 ? c : Math.max(this.inboundWireBytes, 1);
+    }
+
     @Override
     public DataPacket reset() {
+        this.inboundWireBytes = 0;
         super.reset();
 
         if (protocol <= 274) {

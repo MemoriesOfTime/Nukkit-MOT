@@ -892,6 +892,11 @@ public class Level implements ChunkManager, Metadatable {
         try {
             interrupted = this.drainAsyncChunkLoads();
             this.closeProvider();
+            cn.nukkit.utils.nativeaccel.NativeWorldMirror mirror = this.nativeWorldMirror;
+            if (mirror != null) {
+                this.nativeWorldMirror = null;
+                mirror.close();
+            }
             this.enderDragonFight = null;
             this.provider = null;
             PopulatorJigsawStructure.onLevelClosed(this);
@@ -1676,6 +1681,28 @@ public class Level implements ChunkManager, Metadatable {
     // Retain at most 128 KiB per level; unusually large snapshots keep their old allocation cost.
     private static final int MAX_RETAINED_ENTITY_TICK_KEYS = 16_384;
     private long[] entityTickKeys;
+    private transient volatile cn.nukkit.utils.nativeaccel.NativeWorldMirror nativeWorldMirror;
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public cn.nukkit.utils.nativeaccel.NativeWorldMirror getOrCreateNativeWorldMirror() {
+        cn.nukkit.utils.nativeaccel.NativeWorldMirror m = this.nativeWorldMirror;
+        if (m != null) {
+            return m;
+        }
+        if (this.getClass() != Level.class || !cn.nukkit.utils.nativeaccel.NukkitNative.isSimEnabled()) {
+            return null;
+        }
+        m = cn.nukkit.utils.nativeaccel.NativeWorldMirror.createIfAvailable();
+        if (m != null) {
+            this.nativeWorldMirror = m;
+        }
+        return m;
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public cn.nukkit.utils.nativeaccel.NativeWorldMirror peekNativeWorldMirror() {
+        return this.nativeWorldMirror;
+    }
 
     /** Materialize keys before callbacks, retaining fresh lookups and the old size-bound snapshot. */
     void tickEntities(int currentTick) {
@@ -2827,28 +2854,41 @@ public class Level implements ChunkManager, Metadatable {
         if (size == 0) {
             return;
         }
+        int[] nativeFallbackRoots = null;
+        int nativeFallbackRootCount = 0;
+        if (size <= 4 && cn.nukkit.utils.nativeaccel.NukkitNative.isChunkEnabled()) {
+            RuntimeLightNativeScratch rtHolder = RT_LIGHT_NATIVE_SCRATCH.get();
+            int[][] fallbackOut = rtHolder.inUse ? new int[1][] : rtHolder.fallbackOut1;
+            fallbackOut[0] = null;
+            int nativeStatus = this.tryUpdateBlockLightLocalNative(map, size, fallbackOut);
+            if (nativeStatus > 0) {
+                return;
+            }
+            if (nativeStatus < 0) {
+                nativeFallbackRoots = fallbackOut[0];
+                fallbackOut[0] = null;
+                nativeFallbackRootCount = -nativeStatus;
+            }
+        }
+
         // Allocate traversal scratch only if a queued root changes its emitted light.
         Queue<Long> lightPropagationQueue = null;
         Queue<Object[]> lightRemovalQueue = null;
         LongOpenHashSet visited = null;
         LongOpenHashSet removalVisited = null;
 
-        Iterator<Map.Entry<Long, Set<Integer>>> iter = map.entrySet().iterator();
-        while (iter.hasNext() && size-- > 0) {
-            Map.Entry<Long, Set<Integer>> entry = iter.next();
-            iter.remove();
-            long index = entry.getKey();
-            BaseFullChunk chunk = getChunk(getHashX(index), getHashZ(index), false);
-            Set<Integer> blocks = entry.getValue();
-
-            for (int blockHash : blocks) {
-                Vector3 pos = getBlockXYZ(index, blockHash, this.getDimensionData());
+        if (nativeFallbackRoots != null) {
+            for (int r = 0; r < nativeFallbackRootCount; r++) {
+                int base = r << 2;
+                int wx = nativeFallbackRoots[base];
+                int wy = nativeFallbackRoots[base + 1];
+                int wz = nativeFallbackRoots[base + 2];
+                int newLevel = nativeFallbackRoots[base + 3];
+                BaseFullChunk chunk = getChunk(wx >> 4, wz >> 4, false);
                 if (chunk != null) {
-                    int lcx = pos.getFloorX() & 0xF;
-                    int lcz = pos.getFloorZ() & 0xF;
-                    int oldLevel = chunk.getBlockLight(lcx, pos.getFloorY(), lcz);
-                    int y = pos.getFloorY();
-                    int newLevel = Block.getBlockLight(chunk.getBlockId(lcx, y, lcz), chunk.getBlockData(lcx, y, lcz));
+                    int lcx = wx & 0xF;
+                    int lcz = wz & 0xF;
+                    int oldLevel = chunk.getBlockLight(lcx, wy, lcz);
                     if (oldLevel != newLevel) {
                         if (lightPropagationQueue == null) {
                             lightPropagationQueue = new ConcurrentLinkedQueue<>();
@@ -2856,15 +2896,52 @@ public class Level implements ChunkManager, Metadatable {
                             visited = new LongOpenHashSet();
                             removalVisited = new LongOpenHashSet();
                         }
-                        chunk.setBlockLight(((int) pos.x) & 0x0f, (int) pos.y, ((int) pos.z) & 0x0f, newLevel & 0x0f);
-
-                        long hash = Hash.hashBlock(pos.getFloorX(), pos.getFloorY(), pos.getFloorZ());
+                        chunk.setBlockLight(lcx, wy, lcz, newLevel & 0x0f);
+                        long hash = Hash.hashBlock(wx, wy, wz);
                         if (newLevel < oldLevel) {
                             removalVisited.add(hash);
                             lightRemovalQueue.add(new Object[]{hash, oldLevel});
                         } else {
                             visited.add(hash);
                             lightPropagationQueue.add(hash);
+                        }
+                    }
+                }
+            }
+        } else {
+            Iterator<Map.Entry<Long, Set<Integer>>> iter = map.entrySet().iterator();
+            while (iter.hasNext() && size-- > 0) {
+                Map.Entry<Long, Set<Integer>> entry = iter.next();
+                iter.remove();
+                long index = entry.getKey();
+                BaseFullChunk chunk = getChunk(getHashX(index), getHashZ(index), false);
+                Set<Integer> blocks = entry.getValue();
+
+                for (int blockHash : blocks) {
+                    Vector3 pos = getBlockXYZ(index, blockHash, this.getDimensionData());
+                    if (chunk != null) {
+                        int lcx = pos.getFloorX() & 0xF;
+                        int lcz = pos.getFloorZ() & 0xF;
+                        int oldLevel = chunk.getBlockLight(lcx, pos.getFloorY(), lcz);
+                        int y = pos.getFloorY();
+                        int newLevel = Block.getBlockLight(chunk.getBlockId(lcx, y, lcz), chunk.getBlockData(lcx, y, lcz));
+                        if (oldLevel != newLevel) {
+                            if (lightPropagationQueue == null) {
+                                lightPropagationQueue = new ConcurrentLinkedQueue<>();
+                                lightRemovalQueue = new ConcurrentLinkedQueue<>();
+                                visited = new LongOpenHashSet();
+                                removalVisited = new LongOpenHashSet();
+                            }
+                            chunk.setBlockLight(((int) pos.x) & 0x0f, (int) pos.y, ((int) pos.z) & 0x0f, newLevel & 0x0f);
+
+                            long hash = Hash.hashBlock(pos.getFloorX(), pos.getFloorY(), pos.getFloorZ());
+                            if (newLevel < oldLevel) {
+                                removalVisited.add(hash);
+                                lightRemovalQueue.add(new Object[]{hash, oldLevel});
+                            } else {
+                                visited.add(hash);
+                                lightPropagationQueue.add(hash);
+                            }
                         }
                     }
                 }
@@ -2910,6 +2987,338 @@ public class Level implements ChunkManager, Metadatable {
                 this.computeSpreadBlockLight(x, y + 1, z, lightLevel, lightPropagationQueue, visited);
                 this.computeSpreadBlockLight(x, y, z - 1, lightLevel, lightPropagationQueue, visited);
                 this.computeSpreadBlockLight(x, y, z + 1, lightLevel, lightPropagationQueue, visited);
+            }
+        }
+    }
+
+    private static final class RuntimeLightNativeScratch {
+        final long[] pendingKeys4 = new long[4];
+        final LevelDBChunk[] gridChunks = new LevelDBChunk[9];
+        final ChunkSection[] stagedSecs = new ChunkSection[63];
+        final long[] stagedRevs = new long[63];
+        final int[][] fallbackOut1 = new int[1][];
+        final int[] secMeta = new int[63 * 7];
+        final int[][] wordsHolder = new int[][]{new int[4096]};
+        final int[] wordsCursor = new int[1];
+        final byte[][] palHolder = new byte[][]{new byte[512]};
+        final int[] palCursor = new int[1];
+        byte[] allBlIo = new byte[27 * 2048];
+        int[] rawRoots4x = new int[64 * 4];
+        int[] packedRoots = new int[64];
+        boolean inUse;
+
+        void ensureRootCap(int count) {
+            if (this.packedRoots.length < count) {
+                int next = Math.max(count, this.packedRoots.length << 1);
+                this.packedRoots = Arrays.copyOf(this.packedRoots, next);
+                this.rawRoots4x = Arrays.copyOf(this.rawRoots4x, next << 2);
+            }
+        }
+
+        byte[] ensureBlIo(int bytes) {
+            if (this.allBlIo.length < bytes) {
+                this.allBlIo = new byte[bytes];
+            }
+            return this.allBlIo;
+        }
+
+        void clearGridRefs() {
+            Arrays.fill(this.gridChunks, null);
+            Arrays.fill(this.stagedSecs, null);
+        }
+    }
+
+    private static final ThreadLocal<RuntimeLightNativeScratch> RT_LIGHT_NATIVE_SCRATCH =
+            ThreadLocal.withInitial(RuntimeLightNativeScratch::new);
+
+    private int tryUpdateBlockLightLocalNative(
+            Map<Long, Set<Integer>> map,
+            int maxEntries,
+            int[][] fallbackRootsOut
+    ) {
+        if (maxEntries <= 0 || maxEntries > 4) {
+            return 0;
+        }
+        cn.nukkit.utils.nativeaccel.NukkitNativeBackend backend =
+                cn.nukkit.utils.nativeaccel.NukkitNative.backend();
+        if (backend == null) {
+            return 0;
+        }
+        RuntimeLightNativeScratch tl = RT_LIGHT_NATIVE_SCRATCH.get();
+        boolean own = tl.inUse;
+        RuntimeLightNativeScratch sc = own ? new RuntimeLightNativeScratch() : tl;
+        if (!own) {
+            sc.inUse = true;
+        }
+        try {
+            int nPending = 0;
+            int minCx = Integer.MAX_VALUE;
+            int maxCx = Integer.MIN_VALUE;
+            int minCz = Integer.MAX_VALUE;
+            int maxCz = Integer.MIN_VALUE;
+            for (Long keyObj : map.keySet()) {
+                if (keyObj == null) {
+                    return 0;
+                }
+                if (nPending >= 4 || nPending >= maxEntries) {
+                    return 0;
+                }
+                long idx = keyObj.longValue();
+                sc.pendingKeys4[nPending++] = idx;
+                int cx = getHashX(idx);
+                int cz = getHashZ(idx);
+                if (cx < minCx) minCx = cx;
+                if (cx > maxCx) maxCx = cx;
+                if (cz < minCz) minCz = cz;
+                if (cz > maxCz) maxCz = cz;
+            }
+            if (nPending == 0 || maxCx - minCx > 1 || maxCz - minCz > 1) {
+                return 0;
+            }
+            int centerCx = (minCx + maxCx) >> 1;
+            int centerCz = (minCz + maxCz) >> 1;
+
+            for (int dz = -1; dz <= 1; dz++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    BaseFullChunk c = getChunk(centerCx + dx, centerCz + dz, false);
+                    if (c == null || c.getClass() != LevelDBChunk.class) {
+                        return 0;
+                    }
+                    sc.gridChunks[(dz + 1) * 3 + (dx + 1)] = (LevelDBChunk) c;
+                }
+            }
+
+            DimensionData dim = this.getDimensionData();
+            int minHeight = dim.getMinHeight();
+            int baseX = (centerCx - 1) << 4;
+            int baseZ = (centerCz - 1) << 4;
+            int rootCount = 0;
+            int minRootX = Integer.MAX_VALUE;
+            int maxRootX = Integer.MIN_VALUE;
+            int minRootY = Integer.MAX_VALUE;
+            int maxRootY = Integer.MIN_VALUE;
+            int minRootZ = Integer.MAX_VALUE;
+            int maxRootZ = Integer.MIN_VALUE;
+            boolean withinSafeMargin = true;
+
+            for (int i = 0; i < nPending; i++) {
+                long index = sc.pendingKeys4[i];
+                Set<Integer> blocks = map.remove(index);
+                if (blocks == null || blocks.isEmpty()) {
+                    continue;
+                }
+                int cx = getHashX(index);
+                int cz = getHashZ(index);
+                LevelDBChunk chunk = sc.gridChunks[(cz - centerCz + 1) * 3 + (cx - centerCx + 1)];
+                int chunkBaseX = cx << 4;
+                int chunkBaseZ = cz << 4;
+                for (int blockHash : blocks) {
+                    int hi = (byte) (blockHash >>> 16);
+                    int lo = (short) blockHash;
+                    int wy = capWorldY(lo + minHeight, dim);
+                    int lcx = hi & 0xF;
+                    int lcz = (hi >> 4) & 0xF;
+                    int oldLevel = chunk.getBlockLight(lcx, wy, lcz);
+                    int newLevel = Block.getBlockLight(chunk.getBlockId(lcx, wy, lcz), chunk.getBlockData(lcx, wy, lcz)) & 0x0F;
+                    int wx = chunkBaseX + lcx;
+                    int wz = chunkBaseZ + lcz;
+                    sc.ensureRootCap(rootCount + 1);
+                    int rb = rootCount << 2;
+                    sc.rawRoots4x[rb] = wx;
+                    sc.rawRoots4x[rb + 1] = wy;
+                    sc.rawRoots4x[rb + 2] = wz;
+                    sc.rawRoots4x[rb + 3] = newLevel;
+                    rootCount++;
+                    if (oldLevel != newLevel) {
+                        if (wx < minRootX) minRootX = wx;
+                        if (wx > maxRootX) maxRootX = wx;
+                        if (wy < minRootY) minRootY = wy;
+                        if (wy > maxRootY) maxRootY = wy;
+                        if (wz < minRootZ) minRootZ = wz;
+                        if (wz > maxRootZ) maxRootZ = wz;
+                        int gx = wx - baseX;
+                        int gz = wz - baseZ;
+                        if (gx < 15 || gx > 32 || gz < 15 || gz > 32) {
+                            withinSafeMargin = false;
+                        }
+                    }
+                }
+            }
+
+            if (rootCount == 0 || minRootY == Integer.MAX_VALUE) {
+                return 1;
+            }
+            int dimMinY = dim.getMinHeight();
+            int dimMaxY = dim.getMaxHeight();
+            int minSecY = Math.max(dim.getMinSectionY(), (minRootY - 16) >> 4);
+            int maxSecY = Math.min(dim.getMaxSectionY(), (maxRootY + 16) >> 4);
+            int secSpan = maxSecY - minSecY + 1;
+            if (!withinSafeMargin || secSpan <= 0 || secSpan > 7) {
+                fallbackRootsOut[0] = Arrays.copyOf(sc.rawRoots4x, rootCount << 2);
+                return -rootCount;
+            }
+
+            int boxMinY = minSecY << 4;
+            for (int r = 0; r < rootCount; r++) {
+                int rb = r << 2;
+                int gx = sc.rawRoots4x[rb] - baseX;
+                int gy = sc.rawRoots4x[rb + 1] - boxMinY;
+                int gz = sc.rawRoots4x[rb + 2] - baseZ;
+                int newLvl = sc.rawRoots4x[rb + 3] & 0x0F;
+                if (gx < 0 || gx >= 48 || gz < 0 || gz >= 48 || gy < 0 || gy >= (secSpan << 4)) {
+                    fallbackRootsOut[0] = Arrays.copyOf(sc.rawRoots4x, rootCount << 2);
+                    return -rootCount;
+                }
+                sc.packedRoots[r] = (gx & 0x3F) | ((gz & 0x3F) << 6) | ((gy & 0xFFF) << 12) | (newLvl << 24);
+            }
+
+            int slotCount = 9 * secSpan;
+            int neededBlBytes = slotCount << 11;
+            byte[] allBlIo = sc.ensureBlIo(neededBlBytes);
+            sc.wordsCursor[0] = 0;
+            sc.palCursor[0] = 0;
+            long stagedMask = 0L;
+
+            for (int cIdx = 0; cIdx < 9; cIdx++) {
+                int chunkMinX = (centerCx + (cIdx % 3) - 1) << 4;
+                int chunkMaxX = chunkMinX + 15;
+                int chunkMinZ = (centerCz + (cIdx / 3) - 1) << 4;
+                int chunkMaxZ = chunkMinZ + 15;
+                int distX = maxRootX < chunkMinX ? (chunkMinX - maxRootX) : (minRootX > chunkMaxX ? (minRootX - chunkMaxX) : 0);
+                int distZ = maxRootZ < chunkMinZ ? (chunkMinZ - maxRootZ) : (minRootZ > chunkMaxZ ? (minRootZ - chunkMaxZ) : 0);
+                int distXZ = distX + distZ;
+                LevelDBChunk c = sc.gridChunks[cIdx];
+                int slotBase = cIdx * secSpan;
+                for (int sRel = 0; sRel < secSpan; sRel++) {
+                    int secY = minSecY + sRel;
+                    int slot = slotBase + sRel;
+                    int secMinY = secY << 4;
+                    int secMaxY = secMinY + 15;
+                    int distY = maxRootY < secMinY ? (secMinY - maxRootY) : (minRootY > secMaxY ? (minRootY - secMaxY) : 0);
+                    if (distXZ + distY > 16) {
+                        sc.stagedSecs[slot] = null;
+                        sc.stagedRevs[slot] = 0;
+                        int mb = slot * 7;
+                        sc.secMeta[mb] = (15 << 12)
+                                | cn.nukkit.utils.nativeaccel.NukkitNativeBackend.BL_SEC_FLAG_EMPTY;
+                        sc.secMeta[mb + 1] = 0;
+                        sc.secMeta[mb + 2] = 0;
+                        sc.secMeta[mb + 3] = 0;
+                        sc.secMeta[mb + 4] = 0;
+                        sc.secMeta[mb + 5] = 0;
+                        sc.secMeta[mb + 6] = 0;
+                        continue;
+                    }
+                    stagedMask |= (1L << slot);
+                    ChunkSection sec = c.getSection(secY);
+                    sc.stagedSecs[slot] = sec;
+                    if (sec == null || sec.getClass() == EmptyChunkSection.class) {
+                        sc.stagedRevs[slot] = 0;
+                        int mb = slot * 7;
+                        sc.secMeta[mb] = (15 << 12)
+                                | cn.nukkit.utils.nativeaccel.NukkitNativeBackend.BL_SEC_FLAG_EMPTY;
+                        sc.secMeta[mb + 1] = 0;
+                        sc.secMeta[mb + 2] = 0;
+                        sc.secMeta[mb + 3] = 0;
+                        sc.secMeta[mb + 4] = 0;
+                        sc.secMeta[mb + 5] = 0;
+                        sc.secMeta[mb + 6] = 0;
+                    } else if (sec.getClass() == LevelDBChunkSection.class) {
+                        LevelDBChunkSection ldbSec = (LevelDBChunkSection) sec;
+                        sc.stagedRevs[slot] = ldbSec.getSaveRevision();
+                        if (!ldbSec.canStageRuntimeBlockLight()
+                                || !ldbSec.stageRuntimeBlockLightSection(
+                                        slot, sc.secMeta,
+                                        sc.wordsHolder, sc.wordsCursor,
+                                        sc.palHolder, sc.palCursor,
+                                        allBlIo)) {
+                            fallbackRootsOut[0] = Arrays.copyOf(sc.rawRoots4x, rootCount << 2);
+                            return -rootCount;
+                        }
+                    } else {
+                        fallbackRootsOut[0] = Arrays.copyOf(sc.rawRoots4x, rootCount << 2);
+                        return -rootCount;
+                    }
+                }
+            }
+
+            int airFilter = Block.lightFilter != null && BlockID.AIR < Block.lightFilter.length
+                    ? Block.lightFilter[BlockID.AIR]
+                    : 1;
+            long modifiedMask = backend.chunkUpdateBlockLightLocal(
+                    secSpan, boxMinY, dimMinY, dimMaxY,
+                    sc.secMeta,
+                    sc.wordsHolder[0], sc.wordsCursor[0],
+                    sc.palHolder[0], sc.palCursor[0],
+                    airFilter,
+                    sc.packedRoots, rootCount,
+                    allBlIo, neededBlBytes);
+            if (modifiedMask < 0L || (modifiedMask & ~stagedMask) != 0L) {
+                fallbackRootsOut[0] = Arrays.copyOf(sc.rawRoots4x, rootCount << 2);
+                return -rootCount;
+            }
+            if (modifiedMask != 0L) {
+                long secSpanMask = (1L << secSpan) - 1L;
+                for (int dz = -1; dz <= 1; dz++) {
+                    for (int dx = -1; dx <= 1; dx++) {
+                        int cIdx = (dz + 1) * 3 + (dx + 1);
+                        int slotBase = cIdx * secSpan;
+                        if (((stagedMask >>> slotBase) & secSpanMask) == 0L) {
+                            continue;
+                        }
+                        LevelDBChunk c = sc.gridChunks[cIdx];
+                        if (getChunk(centerCx + dx, centerCz + dz, false) != c) {
+                            fallbackRootsOut[0] = Arrays.copyOf(sc.rawRoots4x, rootCount << 2);
+                            return -rootCount;
+                        }
+                        for (int sRel = 0; sRel < secSpan; sRel++) {
+                            int slot = slotBase + sRel;
+                            if ((stagedMask & (1L << slot)) == 0L) {
+                                continue;
+                            }
+                            int secY = minSecY + sRel;
+                            ChunkSection liveSec = c.getSection(secY);
+                            if (liveSec != sc.stagedSecs[slot]) {
+                                fallbackRootsOut[0] = Arrays.copyOf(sc.rawRoots4x, rootCount << 2);
+                                return -rootCount;
+                            }
+                            if (liveSec != null && liveSec.getClass() == LevelDBChunkSection.class) {
+                                LevelDBChunkSection ldbSec = (LevelDBChunkSection) liveSec;
+                                if (ldbSec.getSaveRevision() != sc.stagedRevs[slot] || ldbSec.hasCompressedLight()) {
+                                    fallbackRootsOut[0] = Arrays.copyOf(sc.rawRoots4x, rootCount << 2);
+                                    return -rootCount;
+                                }
+                            }
+                            if ((modifiedMask & (1L << slot)) != 0L
+                                    && !c.canCommitRuntimeBlockLightSlot(secY, allBlIo, slot << 11)) {
+                                fallbackRootsOut[0] = Arrays.copyOf(sc.rawRoots4x, rootCount << 2);
+                                return -rootCount;
+                            }
+                        }
+                    }
+                }
+
+                int chunkModifiedBits = 0;
+                long m = modifiedMask;
+                while (m != 0L) {
+                    int slot = Long.numberOfTrailingZeros(m);
+                    int cIdx = slot / secSpan;
+                    int sRel = slot - cIdx * secSpan;
+                    sc.gridChunks[cIdx].commitRuntimeBlockLightSlot(minSecY + sRel, allBlIo, slot << 11);
+                    chunkModifiedBits |= (1 << cIdx);
+                    m &= m - 1L;
+                }
+                for (int cIdx = 0; cIdx < 9; cIdx++) {
+                    if ((chunkModifiedBits & (1 << cIdx)) != 0) {
+                        sc.gridChunks[cIdx].setChanged();
+                    }
+                }
+            }
+            return 1;
+        } finally {
+            sc.clearGridRefs();
+            if (!own) {
+                sc.inUse = false;
             }
         }
     }
@@ -3974,6 +4383,135 @@ public class Level implements ChunkManager, Metadatable {
             entityNearbyCacheDirty.invalidate(chunkHash);
             return entities;
         }
+    }
+
+    /**
+     * Batch query filtering {@code candidates} whose {@link Entity#boundingBox} intersects {@code queryBox}
+     * (using the native SIMD filter when {@code candidates.length >= 16} and native simulation is enabled).
+     */
+    public Entity[] filterEntitiesIntersecting(AxisAlignedBB queryBox, Entity[] candidates, Entity exclude) {
+        if (candidates == null || candidates.length == 0) {
+            return EMPTY_ENTITY_ARR;
+        }
+        if (candidates.length >= 16 && cn.nukkit.utils.nativeaccel.NukkitNative.isSimEnabled()) {
+            double[] boxes = new double[candidates.length * 6];
+            Entity[] dense = new Entity[candidates.length];
+            int count = 0;
+            for (Entity ent : candidates) {
+                if (ent == null || ent == exclude || ent.boundingBox == null) {
+                    continue;
+                }
+                int b = count * 6;
+                boxes[b] = ent.boundingBox.getMinX();
+                boxes[b + 1] = ent.boundingBox.getMinY();
+                boxes[b + 2] = ent.boundingBox.getMinZ();
+                boxes[b + 3] = ent.boundingBox.getMaxX();
+                boxes[b + 4] = ent.boundingBox.getMaxY();
+                boxes[b + 5] = ent.boundingBox.getMaxZ();
+                dense[count++] = ent;
+            }
+            if (count == 0) {
+                return EMPTY_ENTITY_ARR;
+            }
+            int[] outIdx = new int[count];
+            int hits = cn.nukkit.utils.CollisionHelper.filterCollidingBoxes(
+                    queryBox.getMinX(), queryBox.getMinY(), queryBox.getMinZ(),
+                    queryBox.getMaxX(), queryBox.getMaxY(), queryBox.getMaxZ(),
+                    boxes, count, 0.0, outIdx, count);
+            if (hits >= 0) {
+                if (hits == 0) {
+                    return EMPTY_ENTITY_ARR;
+                }
+                Entity[] out = new Entity[hits];
+                for (int i = 0; i < hits; i++) {
+                    out[i] = dense[outIdx[i]];
+                }
+                return out;
+            }
+        }
+        int hits = 0;
+        Entity[] tmp = new Entity[candidates.length];
+        for (Entity ent : candidates) {
+            if (ent != null && ent != exclude && ent.boundingBox != null && ent.boundingBox.intersectsWith(queryBox)) {
+                tmp[hits++] = ent;
+            }
+        }
+        return hits == 0 ? EMPTY_ENTITY_ARR : Arrays.copyOf(tmp, hits);
+    }
+
+    /**
+     * Finds all pairwise intersecting entity index pairs {@code (i, j)} with {@code i < j} among {@code entities}
+     * using Sweep-and-Prune ({@code O(N log N + K)}). Writes pairs as {@code [i0, j0, i1, j1, ...]} into
+     * {@code outPairs} and returns the number of pairs, or a negative status code on invalid arguments / overflow.
+     */
+    public int findCollidingEntityPairs(Entity[] entities, double eps, int[] outPairs, int maxPairs) {
+        if (entities == null || entities.length <= 1) {
+            return 0;
+        }
+        int n = entities.length;
+        double[] boxes = new double[n * 6];
+        for (int i = 0; i < n; i++) {
+            Entity e = entities[i];
+            AxisAlignedBB bb = e != null ? e.boundingBox : null;
+            if (bb == null) {
+                return -1;
+            }
+            int b = i * 6;
+            boxes[b] = bb.getMinX();
+            boxes[b + 1] = bb.getMinY();
+            boxes[b + 2] = bb.getMinZ();
+            boxes[b + 3] = bb.getMaxX();
+            boxes[b + 4] = bb.getMaxY();
+            boxes[b + 5] = bb.getMaxZ();
+        }
+        return cn.nukkit.utils.CollisionHelper.findCollidingPairs(boxes, n, eps, outPairs, maxPairs);
+    }
+
+    /**
+     * Samples a loaded block cuboid {@code [originX..originX+sx), [originY..originY+sy), [originZ..originZ+sz)}
+     * and computes its 3D flood-fill + 2D Chamfer {@code (2, 3)} terrain morphology profile when native voxel
+     * acceleration is active (returning {@code -1} when native voxel acceleration is inactive).
+     */
+    public int buildVoxelTerrainProfile(
+            int originX, int originY, int originZ,
+            int sx, int sy, int sz, int groundSliceY,
+            byte[] outCellKind, byte[] outHasArch,
+            int[] outArchMinDy, int[] outGroundSupportDy,
+            int[] outDistBlocks, byte[] outHasOpenBorderWater) {
+        if (sx <= 0 || sy <= 0 || sz <= 0 || !cn.nukkit.utils.nativeaccel.NukkitNative.isVoxelEnabled()) {
+            return -1;
+        }
+        long vol = (long) sx * (long) sy * (long) sz;
+        if (vol <= 0L || vol > 2_097_152L) {
+            return -1;
+        }
+        byte[] cellStates = new byte[(int) vol];
+        int area = sx * sz;
+        for (int dy = 0; dy < sy; dy++) {
+            int y = originY + dy;
+            int yOff = dy * area;
+            for (int dz = 0; dz < sz; dz++) {
+                int z = originZ + dz;
+                int zOff = yOff + dz * sx;
+                for (int dx = 0; dx < sx; dx++) {
+                    int id = this.getBlockIdAt(originX + dx, y, z);
+                    byte state;
+                    if (id == BlockID.AIR) {
+                        state = 0;
+                    } else if (Block.isWater(id)) {
+                        state = 4;
+                    } else if (Block.solid != null && id >= 0 && id < Block.solid.length && Block.solid[id]) {
+                        state = 1;
+                    } else {
+                        state = 2;
+                    }
+                    cellStates[zOff + dx] = state;
+                }
+            }
+        }
+        return cn.nukkit.utils.CollisionHelper.buildVoxelTerrainProfileNative(
+                sx, sy, sz, groundSliceY, cellStates,
+                outCellKind, outHasArch, outArchMinDy, outGroundSupportDy, outDistBlocks, outHasOpenBorderWater);
     }
 
     /**
@@ -6165,6 +6703,10 @@ public class Level implements ChunkManager, Metadatable {
                 }
             }
             levelProvider.unloadChunk(x, z, safe);
+            cn.nukkit.utils.nativeaccel.NativeWorldMirror mirror = this.nativeWorldMirror;
+            if (mirror != null) {
+                mirror.onChunkUnloaded(x, z);
+            }
         } catch (Exception e) {
             MainLogger logger = this.server.getLogger();
             logger.error(this.server.getLanguage().translateString("nukkit.level.chunkUnloadError", e.toString()));

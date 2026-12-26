@@ -30,6 +30,33 @@ public abstract class BlockLiquid extends BlockTransparentMeta {
     protected Vector3 flowVector = null;
     protected Long2ByteMap flowCostVisited = new Long2ByteOpenHashMap();
 
+    private static final class FlowCostScratch {
+        private static final int RADIUS = 5;
+        private static final int SIDE = RADIUS * 2 + 1; // 11
+        final byte[] status = new byte[SIDE * SIDE];
+        final int[] stamp = new int[SIDE * SIDE];
+        final int[] queue = new int[SIDE * SIDE * 4];
+        final byte[] queuedOrigins = new byte[SIDE * SIDE];
+        int generation;
+
+        int nextGeneration() {
+            int gen = ++this.generation;
+            if (gen == 0) {
+                java.util.Arrays.fill(this.stamp, 0);
+                gen = ++this.generation;
+            }
+            return gen;
+        }
+    }
+
+    private static final ThreadLocal<FlowCostScratch> FLOW_COST_SCRATCH =
+            ThreadLocal.withInitial(FlowCostScratch::new);
+
+    private static boolean isStandardLiquidClass(Class<?> type) {
+        return type == BlockWater.class || type == BlockWaterStill.class
+                || type == BlockLava.class || type == BlockLavaStill.class;
+    }
+
     protected BlockLiquid(int meta) {
         super(meta);
     }
@@ -429,10 +456,26 @@ public abstract class BlockLiquid extends BlockTransparentMeta {
         return 500;
     }
 
-    private int getOptimalFlowDirections() {
+    final int getOptimalFlowDirections() {
+        int maxCost = 4 / this.getFlowDecayPerBlock();
+        if (maxCost <= 4
+                && this.flowCostVisited.isEmpty()
+                && this.level != null
+                && this.level.getClass() == Level.class
+                && isStandardLiquidClass(this.getClass())
+                && cn.nukkit.utils.nativeaccel.NukkitNative.isSimEnabled()) {
+            cn.nukkit.utils.nativeaccel.NukkitNativeBackend backend =
+                    cn.nukkit.utils.nativeaccel.NukkitNative.backend();
+            if (backend != null) {
+                int nativeDirs = this.resolveOptimalFlowDirectionsNative(
+                        FLOW_COST_SCRATCH.get(), (int) this.x, (int) this.y, (int) this.z, maxCost, backend);
+                if (nativeDirs >= 0) {
+                    return nativeDirs;
+                }
+            }
+        }
         int minCost = Integer.MAX_VALUE;
         int directions = 0;
-        int maxCost = 4 / this.getFlowDecayPerBlock();
         for (int j = 0; j < 4; ++j) {
             int flowCost = 1000;
             int x = (int) this.x;
@@ -469,6 +512,112 @@ public abstract class BlockLiquid extends BlockTransparentMeta {
         }
         this.flowCostVisited.clear();
         return directions;
+    }
+
+    private int resolveOptimalFlowDirectionsNative(FlowCostScratch scratch,
+                                                   int originX, int originY, int originZ,
+                                                   int maxCost,
+                                                   cn.nukkit.utils.nativeaccel.NukkitNativeBackend backend) {
+        int gen = scratch.nextGeneration();
+        byte[] statuses = scratch.status;
+        int[] stamps = scratch.stamp;
+        int[] queue = scratch.queue;
+        byte[] queuedOrigins = scratch.queuedOrigins;
+        int openMask = 0;
+        int downMask = 0;
+        int qTail = 0;
+
+        for (int j = 0; j < 4; ++j) {
+            int dx = j == 0 ? -1 : (j == 1 ? 1 : 0);
+            int dz = j == 2 ? -1 : (j == 3 ? 1 : 0);
+            int x = originX + dx;
+            int z = originZ + dz;
+            int gx = dx + FlowCostScratch.RADIUS;
+            int gz = dz + FlowCostScratch.RADIUS;
+            int cellIdx = gx * FlowCostScratch.SIDE + gz;
+            stamps[cellIdx] = gen;
+            Block block = this.level.getBlock(x, originY, z);
+            if (!this.canFlowInto(block)) {
+                statuses[cellIdx] = BLOCKED;
+                queuedOrigins[cellIdx] = 0;
+            } else {
+                openMask |= 1 << j;
+                Block below = this.level.getBlock(x, originY - 1, z);
+                if (usesWaterLogging() ? below.canWaterloggingFlowInto() : below.canBeFlowedInto()) {
+                    statuses[cellIdx] = CAN_FLOW_DOWN;
+                    queuedOrigins[cellIdx] = 0;
+                    downMask |= 1 << j;
+                } else {
+                    statuses[cellIdx] = CAN_FLOW;
+                    int originBit = 1 << j;
+                    queuedOrigins[cellIdx] = (byte) originBit;
+                    queue[qTail++] = gx | (gz << 4) | (1 << 8) | (originBit << 12);
+                }
+            }
+        }
+        if (openMask == 0) {
+            return 15;
+        }
+        if (downMask != 0) {
+            return downMask;
+        }
+        if (maxCost <= 0) {
+            return 15;
+        }
+
+        int effectiveMaxCost = maxCost;
+        int winningDirs = 0;
+        for (int qHead = 0; qHead < qTail; ++qHead) {
+            int entry = queue[qHead];
+            int dist = (entry >>> 8) & 0xF;
+            if (dist > effectiveMaxCost) {
+                break;
+            }
+            int gx = entry & 0xF;
+            int gz = (entry >>> 4) & 0xF;
+            int originBit = (entry >>> 12) & 0xF;
+            for (int step = 0; step < 4; ++step) {
+                if ((1 << (step ^ 1)) == originBit) {
+                    continue;
+                }
+                int ngx = gx + (step == 0 ? -1 : (step == 1 ? 1 : 0));
+                int ngz = gz + (step == 2 ? -1 : (step == 3 ? 1 : 0));
+                int nextIdx = ngx * FlowCostScratch.SIDE + ngz;
+                byte st;
+                if (stamps[nextIdx] == gen) {
+                    st = statuses[nextIdx];
+                } else {
+                    int nx = originX + (ngx - FlowCostScratch.RADIUS);
+                    int nz = originZ + (ngz - FlowCostScratch.RADIUS);
+                    Block side = this.level.getBlock(nx, originY, nz);
+                    if (!this.canFlowInto(side)) {
+                        st = BLOCKED;
+                    } else {
+                        Block below = this.level.getBlock(nx, originY - 1, nz);
+                        st = (usesWaterLogging() ? below.canWaterloggingFlowInto() : below.canBeFlowedInto())
+                                ? CAN_FLOW_DOWN : CAN_FLOW;
+                    }
+                    stamps[nextIdx] = gen;
+                    statuses[nextIdx] = st;
+                    queuedOrigins[nextIdx] = 0;
+                }
+                if (st == CAN_FLOW_DOWN) {
+                    if (dist < effectiveMaxCost) {
+                        effectiveMaxCost = dist;
+                        winningDirs = originBit;
+                    } else if (dist == effectiveMaxCost) {
+                        winningDirs |= originBit;
+                    }
+                } else if (st == CAN_FLOW && dist < effectiveMaxCost) {
+                    if ((queuedOrigins[nextIdx] & originBit) == 0) {
+                        queuedOrigins[nextIdx] |= (byte) originBit;
+                        queue[qTail++] = ngx | (ngz << 4) | ((dist + 1) << 8) | (originBit << 12);
+                    }
+                }
+            }
+        }
+
+        return winningDirs != 0 ? winningDirs : 15;
     }
 
     private int getSmallestFlowDecay(Block block, int decay) {

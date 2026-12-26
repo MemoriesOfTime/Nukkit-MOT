@@ -9,15 +9,44 @@ public class NoiseGeneratorOctavesF {
     /**
      * Collection of noise generation functions.  Output is combined to produce different octaves of noise.
      */
+    private static final int MAX_NATIVE_OCTAVES = 32;
     private final NoiseGeneratorImprovedF[] generatorCollection;
     private final int octaves;
+    private final int[] packedPerms;
 
     public NoiseGeneratorOctavesF(NukkitRandom seed, int octavesIn) {
         this.octaves = octavesIn;
         this.generatorCollection = new NoiseGeneratorImprovedF[octavesIn];
+        int[] perms = (octavesIn > 0 && octavesIn <= MAX_NATIVE_OCTAVES) ? new int[octavesIn * 512] : null;
 
         for (int i = 0; i < octavesIn; ++i) {
-            this.generatorCollection[i] = new NoiseGeneratorImprovedF(seed);
+            NoiseGeneratorImprovedF gen = new NoiseGeneratorImprovedF(seed);
+            this.generatorCollection[i] = gen;
+            if (perms != null) {
+                System.arraycopy(gen.rawPermutations(), 0, perms, i * 512, 512);
+            }
+        }
+        this.packedPerms = perms;
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public int getOctaves() {
+        return this.octaves;
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public int[] packedPerms() {
+        return this.packedPerms;
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public void fillPackedCoords(float[] dst3PerOctave) {
+        for (int j = 0; j < this.octaves; ++j) {
+            NoiseGeneratorImprovedF g = this.generatorCollection[j];
+            int c3 = j * 3;
+            dst3PerOctave[c3] = g.xCoord;
+            dst3PerOctave[c3 + 1] = g.yCoord;
+            dst3PerOctave[c3 + 2] = g.zCoord;
         }
     }
 

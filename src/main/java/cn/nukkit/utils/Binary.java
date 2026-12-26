@@ -137,10 +137,201 @@ public class Binary {
         return (versions[0] & ((1L << 42) - 1)) | ((versions[0] & (1L << 44)) << 1);
     }
 
+    private static final class NativeMetadataScratch {
+        private static final int MAX_RETAINED_STR_BYTES = 16 * 1024;
+        private static final int MAX_RETAINED_ENTRIES = 128;
+        int[] kt = new int[128];
+        long[] vals = new long[64];
+        int[] aux = new int[192];
+        byte[] strBytes = new byte[512];
+        byte[] outBytes = new byte[512];
+        boolean inUse;
+    }
+
+    private static final ThreadLocal<NativeMetadataScratch> NATIVE_META_SCRATCH =
+            ThreadLocal.withInitial(NativeMetadataScratch::new);
+
+    private static byte[] tryWriteModernMetadataNative(GameVersion gameVersion, int protocol, Map<Integer, EntityData> map) {
+        cn.nukkit.utils.nativeaccel.NukkitNativeBackend backend =
+                cn.nukkit.utils.nativeaccel.NukkitNative.backend();
+        if (backend == null) {
+            return null;
+        }
+        int n = map.size();
+        if (n < 4) {
+            return null;
+        }
+        NativeMetadataScratch sc = NATIVE_META_SCRATCH.get();
+        if (sc.inUse) {
+            return null;
+        }
+        sc.inUse = true;
+        try {
+            if (sc.vals.length < n) {
+                int cap = Math.max(n, sc.vals.length << 1);
+                sc.vals = new long[cap];
+                sc.kt = new int[cap * 2];
+                sc.aux = new int[cap * 3];
+            }
+            int[] kt = sc.kt;
+            long[] vals = sc.vals;
+            int[] aux = sc.aux;
+            byte[] strBuf = sc.strBytes;
+            int strPos = 0;
+            boolean usesAux = false;
+            int maxBytes = 5;
+            int i = 0;
+            for (Map.Entry<Integer, EntityData> entry : map.entrySet()) {
+                Integer keyObj = entry.getKey();
+                EntityData d = entry.getValue();
+                if (keyObj == null || d == null) {
+                    return null;
+                }
+                int id = keyObj;
+                if (id < 0) {
+                    return null;
+                }
+                int type = d.getType();
+                kt[i * 2] = id;
+                kt[i * 2 + 1] = type;
+                maxBytes += 11;
+
+                switch (type) {
+                    case Entity.DATA_TYPE_BYTE -> {
+                        vals[i] = ((ByteEntityData) d).getData().byteValue() & 0xFFL;
+                        maxBytes += 1;
+                    }
+                    case Entity.DATA_TYPE_SHORT -> {
+                        vals[i] = ((ShortEntityData) d).getData() & 0xFFFFL;
+                        maxBytes += 2;
+                    }
+                    case Entity.DATA_TYPE_INT -> {
+                        int rawInt = ((IntEntityData) d).getData();
+                        int resolved;
+                        if (id == Entity.DATA_AREA_EFFECT_CLOUD_PARTICLE_ID) {
+                            resolved = Particle.getMultiversionId(gameVersion, rawInt);
+                        } else if (id == Entity.DATA_DISPLAY_ITEM) {
+                            if (rawInt == 0) {
+                                resolved = 0;
+                            } else {
+                                resolved = GlobalBlockPalette.getOrCreateRuntimeId(
+                                        gameVersion, rawInt & 0xFFFF, (rawInt >> 16) & 0xFFFF);
+                            }
+                        } else {
+                            resolved = rawInt;
+                        }
+                        vals[i] = resolved;
+                        maxBytes += 5;
+                    }
+                    case Entity.DATA_TYPE_FLOAT -> {
+                        vals[i] = Float.floatToIntBits(((FloatEntityData) d).getData()) & 0xFFFF_FFFFL;
+                        maxBytes += 4;
+                    }
+                    case Entity.DATA_TYPE_STRING -> {
+                        String s = ((StringEntityData) d).getData();
+                        if (s == null || s.isEmpty()) {
+                            vals[i] = ((long) strPos << 32);
+                            maxBytes += 1;
+                        } else {
+                            int sLen = s.length();
+                            boolean ascii = true;
+                            if (strPos + sLen > strBuf.length) {
+                                strBuf = Arrays.copyOf(strBuf, Math.max(strPos + sLen * 3, strBuf.length << 1));
+                                sc.strBytes = strBuf;
+                            }
+                            for (int cIdx = 0; cIdx < sLen; cIdx++) {
+                                char ch = s.charAt(cIdx);
+                                if (ch >= 0x80) {
+                                    ascii = false;
+                                    break;
+                                }
+                                strBuf[strPos + cIdx] = (byte) ch;
+                            }
+                            int utfLen;
+                            if (ascii) {
+                                utfLen = sLen;
+                            } else {
+                                byte[] utf = s.getBytes(StandardCharsets.UTF_8);
+                                utfLen = utf.length;
+                                if (strPos + utfLen > strBuf.length) {
+                                    strBuf = Arrays.copyOf(strBuf, Math.max(strPos + utfLen, strBuf.length << 1));
+                                    sc.strBytes = strBuf;
+                                }
+                                System.arraycopy(utf, 0, strBuf, strPos, utfLen);
+                            }
+                            vals[i] = ((long) strPos << 32) | (utfLen & 0xFFFF_FFFFL);
+                            strPos += utfLen;
+                            maxBytes += 5 + utfLen;
+                        }
+                    }
+                    case Entity.DATA_TYPE_POS -> {
+                        IntPositionEntityData p = (IntPositionEntityData) d;
+                        int b3 = i * 3;
+                        aux[b3] = p.x;
+                        aux[b3 + 1] = p.y;
+                        aux[b3 + 2] = p.z;
+                        usesAux = true;
+                        maxBytes += 15;
+                    }
+                    case Entity.DATA_TYPE_LONG -> {
+                        vals[i] = ((LongEntityData) d).getData();
+                        maxBytes += 10;
+                    }
+                    case Entity.DATA_TYPE_VECTOR3F -> {
+                        Vector3fEntityData v = (Vector3fEntityData) d;
+                        int b3 = i * 3;
+                        aux[b3] = Float.floatToIntBits(v.x);
+                        aux[b3 + 1] = Float.floatToIntBits(v.y);
+                        aux[b3 + 2] = Float.floatToIntBits(v.z);
+                        usesAux = true;
+                        maxBytes += 12;
+                    }
+                    default -> {
+                        return null;
+                    }
+                }
+                i++;
+            }
+            byte[] outBuf = sc.outBytes;
+            if (outBuf.length < maxBytes) {
+                outBuf = new byte[Math.max(maxBytes, outBuf.length << 1)];
+                sc.outBytes = outBuf;
+            }
+            int written = backend.netEncodeEntityMetadata(
+                    n, kt, vals, usesAux ? aux : null,
+                    strBuf, strPos, protocol >= ProtocolInfo.v1_26_40,
+                    outBuf, 0, outBuf.length);
+            if (written <= 0) {
+                return null;
+            }
+            return Arrays.copyOf(outBuf, written);
+        } finally {
+            if (sc.strBytes.length > NativeMetadataScratch.MAX_RETAINED_STR_BYTES) {
+                sc.strBytes = new byte[512];
+            }
+            if (sc.outBytes.length > NativeMetadataScratch.MAX_RETAINED_STR_BYTES) {
+                sc.outBytes = new byte[512];
+            }
+            if (sc.vals.length > NativeMetadataScratch.MAX_RETAINED_ENTRIES) {
+                sc.vals = new long[64];
+                sc.kt = new int[128];
+                sc.aux = new int[192];
+            }
+            sc.inUse = false;
+        }
+    }
+
     public static byte[] writeMetadata(GameVersion gameVersion, EntityMetadata metadata) {
         int protocol = gameVersion.getProtocol();
-        BinaryStream stream = new BinaryStream();
         Map<Integer, EntityData> map = metadata.getMap();
+        if (protocol >= ProtocolInfo.v1_19_50_20
+                && cn.nukkit.utils.nativeaccel.NukkitNative.isNetworkEnabled()) {
+            byte[] nativeOut = tryWriteModernMetadataNative(gameVersion, protocol, map);
+            if (nativeOut != null) {
+                return nativeOut;
+            }
+        }
+        BinaryStream stream = new BinaryStream();
 
         boolean alwaysShowNametag = protocol < ProtocolInfo.v1_2_13
                 && map.get(Entity.DATA_ALWAYS_SHOW_NAMETAG) instanceof ByteEntityData show
