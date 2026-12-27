@@ -97,7 +97,7 @@ public class BlockEntitySign extends BlockEntitySpawnable {
 
         this.updateLegacyCompoundTag();
 
-        // 区块加载或服务端重启后实体运行时 ID 会重排，必须在 spawnToAll() 前清空持久化锁避免广播陈旧锁定状态
+        // Runtime entity IDs are reused after a restart, a saved one must not lock the sign
         this.setEditorEntityRuntimeId(null);
 
         super.initBlockEntity();
@@ -158,9 +158,9 @@ public class BlockEntitySign extends BlockEntitySpawnable {
     }
 
     /**
-     * 该告示牌当前是否正被其他玩家编辑。
-     * 仅统计 1.19.80+ 客户端且距离在 {@link #MAX_EDITOR_DISTANCE} 格内的编辑者：
-     * 1.19.80 以下客户端因逐字发包限制在提交时不释放编辑锁，不参与互斥拦截，防止旧端玩家永久锁死告示牌。
+     * Whether another player has the editing screen of this sign open. The editor is released when its client sends
+     * the text back, one that never does (dead, teleported, disconnected...) is ignored once it is away from the sign.
+     * Clients older than 1.19.80 never tell when they are done, so they do not lock the sign.
      */
     public boolean isEditedByOther(Player player) {
         long editorId = this.getEditorEntityRuntimeId();

@@ -284,13 +284,19 @@ public class BlockSignPost extends BlockTransparentMeta implements Faceable, Blo
         return true;
     }
 
+    /**
+     * @return whether the player stands on the side of the front text
+     */
     protected boolean isFrontSide(Player player) {
         return this.isFrontSide(player, (this.getDamage() & 0x0f) * 22.5, 0.0);
     }
 
+    /**
+     * @param frontYawDegrees yaw the front text faces, in degrees
+     * @param boardOffset     distance from the block center to the board, towards the front
+     */
     protected boolean isFrontSide(Player player, double frontYawDegrees, double boardOffset) {
         double yaw = Math.toRadians(frontYawDegrees);
-        // 站立/悬挂/墙上告示牌共用角度判断，wall sign 可传入负 boardOffset 对齐靠墙偏移
         return (player.z - this.z - 0.5) * Math.cos(yaw)
                 - (player.x - this.x - 0.5) * Math.sin(yaw) >= boardOffset;
     }
