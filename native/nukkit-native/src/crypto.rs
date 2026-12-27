@@ -70,6 +70,7 @@ pub struct BedrockCipherSession {
     mode: CipherMode,
 }
 
+ffi_export! { std::ptr::null_mut();
 /// Allocates a stateful Bedrock stream cipher handle.
 /// `use_ctr`: 1 = AES-256-CTR (IV = key[0..12] || 0,0,0,2), 0 = AES-256-CFB8 (IV = key[0..16]).
 /// `encrypt`: 1 = encrypt, 0 = decrypt.
@@ -108,7 +109,9 @@ pub unsafe extern "C" fn nukkit_cipher_create(
         mode,
     }))
 }
+}
 
+ffi_export! { ();
 /// Frees a handle created by `nukkit_cipher_create`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nukkit_cipher_destroy(handle: *mut BedrockCipherSession) {
@@ -118,7 +121,9 @@ pub unsafe extern "C" fn nukkit_cipher_destroy(handle: *mut BedrockCipherSession
         }
     }
 }
+}
 
+ffi_export! { -1;
 /// Fused in-place SHA-256 trailer computation + AES-256-CTR/CFB8 encryption.
 /// `buf_ptr` must have at least `plaintext_len + 8` writable bytes; plaintext occupies `[0..plaintext_len]`.
 /// Writes 8-byte checksum at `[plaintext_len..plaintext_len+8]` and encrypts `[0..plaintext_len+8]` in place.
@@ -160,7 +165,9 @@ pub unsafe extern "C" fn nukkit_cipher_encrypt_fused(
     }
     0
 }
+}
 
+ffi_export! { -1;
 /// Fused single-call outbound framing (`0xFE` + optional compression prefix), compression
 /// (RFC 1951 raw deflate / stored block or RFC 1950 zlib), SHA-256 checksum trailer, and
 /// in-place AES-256-CTR/CFB8 encryption directly into a destination direct buffer.
@@ -309,7 +316,9 @@ pub unsafe extern "C" fn nukkit_cipher_compress_encrypt(
 
     i32::try_from(frame_end).unwrap_or(ERR_COMPRESS_FAILED)
 }
+}
 
+ffi_export! { -1;
 /// Fused in-place AES-256-CTR/CFB8 decryption + SHA-256 trailer verification.
 /// `buf_ptr` holds `total_len` encrypted bytes (must be >= 8; plaintext is `total_len - 8`).
 /// Returns 0 if decrypted and trailer matches, 1 if checksum mismatch, negative on error.
@@ -354,7 +363,9 @@ pub unsafe extern "C" fn nukkit_cipher_decrypt_verify_fused(
     }
     if diff == 0 { 0 } else { 1 }
 }
+}
 
+ffi_export! { -1;
 /// Single-call fused inbound AES-256-CTR/CFB8 in-place decryption + SHA-256 trailer verification
 /// + optional prefix dispatch (`0x00` ZLIB/ZLIB_RAW, `0xFF` NONE) + `libdeflate` decompression.
 ///
@@ -575,7 +586,9 @@ pub unsafe extern "C" fn nukkit_cipher_decrypt_verify_decompress(
         }
     }
 }
+}
 
+ffi_export! { -1;
 /// Zero-slice single-call fused inbound AES-256-CTR/CFB8 in-place decryption + 8-byte SHA-256
 /// trailer verification + prefix/deflate/snappy decompression + post-login VarUInt batch frame
 /// scanner (`out_quads4x[4*i .. 4*i + 4] = [frameStartAbs, bodyStartAbs, frameEndAbs, packetId]`).
@@ -727,7 +740,9 @@ pub unsafe extern "C" fn nukkit_cipher_decrypt_verify_decompress_scan(
 
     dec_len
 }
+}
 
+ffi_export! { -1;
 /// Zero-allocation NIST P-384 (`secp384r1`) + `SHA-384` JWS `ES384` signature verifier.
 ///
 /// - `msg`: ASCII JWS signing input (`headerB64.payloadB64`), arbitrary length `>= 0`.
@@ -804,6 +819,7 @@ pub unsafe extern "C" fn nukkit_crypto_es384_verify(
     }
     if vk.verify(msg_bytes, &sig).is_ok() { 1 } else { 0 }
 }
+}
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,bmi2,adx")]
@@ -815,6 +831,7 @@ unsafe fn es384_verify_x86_bmi2_adx(
     vk.verify(msg_bytes, sig).is_ok()
 }
 
+ffi_export! { -1;
 /// Deterministic RFC 6979 NIST P-384 (`secp384r1`) + `SHA-384` JWS `ES384` signer.
 ///
 /// Writes 96-byte IEEE P1363 `(R_48_BE || S_48_BE)` signature to `out_sig96_ptr` and returns `0`
@@ -895,6 +912,7 @@ pub unsafe extern "C" fn nukkit_crypto_es384_sign(
     out_sig.copy_from_slice(sig_bytes.as_slice());
     0
 }
+}
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,bmi2,adx")]
@@ -902,6 +920,7 @@ unsafe fn es384_sign_x86_bmi2_adx(sk: &P384SigningKey, msg_bytes: &[u8]) -> P384
     sk.sign(msg_bytes)
 }
 
+ffi_export! { -1;
 /// Fused NIST P-384 (`secp384r1`) ECDH shared-secret agreement + `SHA-256(token || shared_secret_48)`
 /// Bedrock session AES-256 key derivation in a single zero-allocation FFM call.
 ///
@@ -989,6 +1008,7 @@ pub unsafe extern "C" fn nukkit_crypto_p384_ecdh_sha256(
     out_key.copy_from_slice(digest.as_slice());
     0
 }
+}
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,bmi2,adx")]
@@ -1022,6 +1042,7 @@ fn update_be_image_prefixed(hasher: &mut Sha256, width: i32, height: i32, data: 
     hasher.update(data);
 }
 
+ffi_export! { -1;
 /// Hardware-accelerated (`SHA-NI` / ARMv8 `SHA2`) `Skin.getContentFingerprint()` SHA-256 digest
 /// over the 6 length-prefixed render fields (`skinId`, `geometryData`, `skinResourcePatch`,
 /// `capeId`, `skinData[w,h,bytes]`, `capeData[w,h,bytes]`) with zero intermediate heap allocations.
@@ -1083,6 +1104,7 @@ pub unsafe extern "C" fn nukkit_crypto_skin_fingerprint_sha256(
     out.copy_from_slice(digest.as_slice());
     0
 }
+}
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
@@ -1141,6 +1163,7 @@ fn rgba_is_fully_transparent_swar(rgba: &[u8]) -> bool {
     true
 }
 
+ffi_export! { -1;
 /// SIMD-accelerated RGBA alpha transparency check matching `Skin.isFullyTransparent()`.
 ///
 /// Returns `1` if `rgba_len >= 4`, `rgba_len % 4 == 0`, and every pixel's alpha byte (`rgba[4*k + 3]`)
@@ -1171,6 +1194,7 @@ pub unsafe extern "C" fn nukkit_rgba_is_fully_transparent(
         }
     }
     if rgba_is_fully_transparent_swar(rgba) { 1 } else { 0 }
+}
 }
 
 #[cfg(test)]

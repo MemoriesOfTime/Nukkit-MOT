@@ -103,6 +103,7 @@ fn move_delta_exact_len(eid: u64, flags: i32, bucket: i32) -> usize {
     1 + unsigned_varlong_size(eid) + framing + payload
 }
 
+ffi_export! { -1;
 /// Encodes `n` `MoveEntityDeltaPacket` records in a single native pass across all modern Bedrock
 /// protocol buckets:
 /// - `bucket = 0`: `v1_16_100 .. < v1_26_40` (`419..=2167`) — 2-byte LE flags header + present fields
@@ -309,7 +310,9 @@ pub unsafe extern "C" fn nukkit_net_encode_move_delta_batch(
 
     i32::try_from(pos).unwrap_or(ERR_INSUFFICIENT_SPACE)
 }
+}
 
+ffi_export! { -1;
 /// Encodes `n` `MoveEntityAbsolutePacket` (`protocol >= 274`) records in a single pass.
 /// Wire layout per packet:
 /// `[pid][UnsignedVarLong eid][u8 move_flags][LE f32 x][LE f32 y][LE f32 z][u8 pitch][u8 yaw][u8 headYaw]`.
@@ -402,7 +405,9 @@ pub unsafe extern "C" fn nukkit_net_encode_move_abs_batch(
 
     i32::try_from(pos).unwrap_or(ERR_INSUFFICIENT_SPACE)
 }
+}
 
+ffi_export! { -1;
 /// Encodes `n` `SetEntityMotionPacket` (`protocol > 274`) records in a single pass.
 /// - `bucket = 0`: `< v1_20_70` (`< 662`) — `[pid][UnsignedVarLong eid][LE f32 mx, my, mz]`
 /// - `bucket = 1`: `>= v1_20_70` (`>= 662`) — `[pid][UnsignedVarLong eid][LE f32 mx, my, mz][UnsignedVarLong tick]`
@@ -502,7 +507,9 @@ pub unsafe extern "C" fn nukkit_net_encode_motion_batch(
 
     i32::try_from(pos).unwrap_or(ERR_INSUFFICIENT_SPACE)
 }
+}
 
+ffi_export! { -1;
 /// Frames `count` packet slices (`src[offsets[i] .. offsets[i] + lengths[i]]`) with Bedrock
 /// `BatchPacket` unsigned VarInt length prefixes into `dst[0..dst_cap]` in a single pass.
 #[unsafe(no_mangle)]
@@ -569,6 +576,7 @@ pub unsafe extern "C" fn nukkit_net_frame_varuint_slices(
 
     i32::try_from(pos).unwrap_or(ERR_INSUFFICIENT_SPACE)
 }
+}
 
 #[inline(always)]
 fn zigzag32(v: i32) -> u32 {
@@ -589,6 +597,7 @@ fn write_le_u16_unchecked(out: &mut [u8], idx: usize, v: u16) -> usize {
     idx + 2
 }
 
+ffi_export! { -1;
 /// Encodes `count` modern Bedrock `EntityMetadata` entries (`protocol >= v1_19_50_20`, optional
 /// `extra_type_byte` on `protocol >= v1_26_40`) in ascending key order directly into `out[0..out_cap]`.
 ///
@@ -771,6 +780,7 @@ pub unsafe extern "C" fn nukkit_net_encode_entity_metadata(
     }
 
     i32::try_from(pos).unwrap_or(ERR_INSUFFICIENT_SPACE)
+}
 }
 
 /// Protocol feature bitflags passed from Java `PlayerAuthInputPacket.decode()` to
@@ -1150,6 +1160,7 @@ fn decode_one_player_auth_input(
     consumed
 }
 
+ffi_export! { -1;
 /// Zero-slice batch `PlayerAuthInputPacket` binary wire decoder across all standard Bedrock
 /// protocols (`v1_16_100 .. v1_26_70+`).
 ///
@@ -1220,7 +1231,9 @@ pub unsafe extern "C" fn nukkit_net_decode_player_auth_input_batch(
     }
     fast_decoded
 }
+}
 
+ffi_export! { -1;
 /// Zero-slice post-login Bedrock `BatchPacket` scanner (`src_base[src_off .. src_off + src_len]`)
 /// framed with `[UnsignedVarInt frameLen][UnsignedVarInt packetHeader][body...]` in a single pass.
 ///
@@ -1254,6 +1267,7 @@ pub unsafe extern "C" fn nukkit_net_scan_varuint_batch(
     let out_quads = unsafe { std::slice::from_raw_parts_mut(out_quads4x_ptr, quads_cap) };
 
     scan_varuint_batch_slice(src, src_off as usize, src_len as usize, max_packets as usize, out_quads)
+}
 }
 
 #[inline]

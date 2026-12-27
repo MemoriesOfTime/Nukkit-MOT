@@ -727,11 +727,14 @@ impl<'a> ChunkCache<'a> {
 
 // ---------- FFI: WorldMirror Lifecycle & Sync ----------
 
+ffi_export! { std::ptr::null_mut();
 #[unsafe(no_mangle)]
 pub extern "C" fn nukkit_sim_world_create() -> *mut WorldMirror {
     Box::into_raw(Box::new(WorldMirror::new(128)))
 }
+}
 
+ffi_export! { ();
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nukkit_sim_world_destroy(world: *mut WorldMirror) {
     if !world.is_null() {
@@ -740,7 +743,9 @@ pub unsafe extern "C" fn nukkit_sim_world_destroy(world: *mut WorldMirror) {
         }
     }
 }
+}
 
+ffi_export! { ();
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nukkit_sim_world_clear(world: *mut WorldMirror) {
     if !world.is_null() {
@@ -749,7 +754,9 @@ pub unsafe extern "C" fn nukkit_sim_world_clear(world: *mut WorldMirror) {
         }
     }
 }
+}
 
+ffi_export! { ();
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nukkit_sim_world_remove_section(
     world: *mut WorldMirror,
@@ -763,7 +770,9 @@ pub unsafe extern "C" fn nukkit_sim_world_remove_section(
         }
     }
 }
+}
 
+ffi_export! { ();
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nukkit_sim_world_remove_chunk(
     world: *mut WorldMirror,
@@ -778,7 +787,9 @@ pub unsafe extern "C" fn nukkit_sim_world_remove_chunk(
         }
     }
 }
+}
 
+ffi_export! { ();
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nukkit_sim_world_finalize_chunk(
     world: *mut WorldMirror,
@@ -791,7 +802,9 @@ pub unsafe extern "C" fn nukkit_sim_world_finalize_chunk(
         }
     }
 }
+}
 
+ffi_export! { -1;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nukkit_sim_world_sync_singleton(
     world: *mut WorldMirror,
@@ -808,7 +821,9 @@ pub unsafe extern "C" fn nukkit_sim_world_sync_singleton(
     w.upsert_section(cx, cz, sy, SectionStorage::Singleton(cell_class));
     0
 }
+}
 
+ffi_export! { -1;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nukkit_sim_world_sync_packed(
     world: *mut WorldMirror,
@@ -909,6 +924,7 @@ pub unsafe extern "C" fn nukkit_sim_world_sync_packed(
         }
     }
     0
+}
 }
 
 #[inline]
@@ -1084,6 +1100,7 @@ fn unpack_packed_into_column(
     }
 }
 
+ffi_export! { -1;
 /// Synchronizes `sec_count` (`1..=32`) sections of a single chunk `(cx, cz)` into `WorldMirror`
 /// in ONE FFM call and ONE hash-table probe, optionally rebuilding column sky-shade/surface caches!
 ///
@@ -1211,13 +1228,42 @@ pub unsafe extern "C" fn nukkit_sim_world_sync_chunk_batch(
     }
     0
 }
+}
 
 // ---------- Exact IEEE-754 AABB Offset Helpers (matching SimpleAxisAlignedBB) ----------
 
 #[inline(always)]
 fn floor_d(v: f64) -> i32 {
-    let i = v as i32;
-    if v < (i as f64) { i - 1 } else { i }
+    v.floor() as i32
+}
+
+const MAX_CLIP_BOX_VOLUME: i64 = 256;
+
+// Bounds are ordered and Y-clamped by the caller. Even i64 can overflow for three full i32 spans.
+#[inline(always)]
+fn check_clip_box_volume(x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32) -> Option<()> {
+    let dx = x1 as i64 - x0 as i64 + 1;
+    let dy = y1 as i64 - y0 as i64 + 1;
+    let dz = z1 as i64 - z0 as i64 + 1;
+    let vol = dx.checked_mul(dy)?.checked_mul(dz)?;
+    if vol <= 0 || vol > MAX_CLIP_BOX_VOLUME {
+        return None;
+    }
+    Some(())
+}
+
+#[inline(always)]
+fn batch_position_in_bounds(x: f64, y: f64, z: f64) -> bool {
+    x.abs() <= 3.0e7 && z.abs() <= 3.0e7 && y.abs() <= 1.0e5
+}
+
+#[inline(always)]
+fn valid_batch_aabb(bb: &[f64; 6]) -> bool {
+    batch_position_in_bounds(bb[0], bb[1], bb[2])
+        && batch_position_in_bounds(bb[3], bb[4], bb[5])
+        && bb[3] > bb[0] && bb[3] - bb[0] <= 16.0
+        && bb[4] > bb[1] && bb[4] - bb[1] <= 16.0
+        && bb[5] > bb[2] && bb[5] - bb[2] <= 16.0
 }
 
 /// Exact match for `SimpleAxisAlignedBB.calculateXOffset` where `self` is full cube `[bx..bx+1, by..by+1, bz..bz+1]`.
@@ -1352,10 +1398,7 @@ fn clip_aabb_in_mirror(
     if bx0 > bx1 || by0 > by1 || bz0 > bz1 {
         return Some((dx, dy, dz, [min_x + dx, min_y + dy, min_z + dz, max_x + dx, max_y + dy, max_z + dz]));
     }
-    let vol = (bx1 - bx0 + 1) as i64 * (by1 - by0 + 1) as i64 * (bz1 - bz0 + 1) as i64;
-    if vol <= 0 || vol > 256 {
-        return None;
-    }
+    check_clip_box_volume(bx0, by0, bz0, bx1, by1, bz1)?;
 
     // Uninitialized stack buffer: zero dead memset when 0 or 1-4 boxes collide!
     let mut boxes: [MaybeUninit<[f64; 3]>; 64] = unsafe { MaybeUninit::uninit().assume_init() };
@@ -1499,6 +1542,7 @@ fn clip_aabb_in_mirror(
     Some((dx, dy, dz, [min_x, min_y, min_z, max_x, max_y, max_z]))
 }
 
+ffi_export! { -1;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nukkit_sim_clip_aabb(
     world: *const WorldMirror,
@@ -1536,6 +1580,7 @@ pub unsafe extern "C" fn nukkit_sim_clip_aabb(
         }
         None => 1,
     }
+}
 }
 
 // ---------- Exact 3D Voxel DDA Line-of-Sight Raycast (NativeMobAi.clearRay) ----------
@@ -1606,6 +1651,7 @@ fn clear_ray_in_mirror(
     0
 }
 
+ffi_export! { -1;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nukkit_sim_clear_ray(
     world: *const WorldMirror,
@@ -1621,6 +1667,7 @@ pub unsafe extern "C" fn nukkit_sim_clear_ray(
     }
     let mut sc = ChunkCache::new(unsafe { &*world });
     clear_ray_in_mirror(&mut sc, fx, fy, fz, tx, ty, tz)
+}
 }
 
 // ---------- Batch Walker Tick Simulation Kernel ----------
@@ -2547,7 +2594,7 @@ unsafe fn step_walkers_core<const USE_ARCHETYPES: bool>(
         let activation_range = activation_range_sq.sqrt() * (1.0 + 1e-9) + 1e-6;
         let mut last_hit_p = 0usize;
         let mut sc = ChunkCache::new(w);
-        let void_y = (world_min_y - 18) as f64;
+        let void_y = world_min_y as f64 - 18.0;
         let mut fast_committed = 0i32;
 
         for i in 0..count {
@@ -2557,7 +2604,7 @@ unsafe fn step_walkers_core<const USE_ARCHETYPES: bool>(
             let y0 = unsafe { *pos.get_unchecked(p3 + 1) };
             let z0 = unsafe { *pos.get_unchecked(p3 + 2) };
 
-            if y0 <= void_y || !(x0 + y0 + z0).is_finite() {
+            if y0 <= void_y || !batch_position_in_bounds(x0, y0, z0) {
                 out_flags[i] = OUT_FALLBACK_JAVA;
                 continue;
             }
@@ -2608,6 +2655,10 @@ unsafe fn step_walkers_core<const USE_ARCHETYPES: bool>(
                 unsafe { *bbs.get_unchecked(bb_base + 4) },
                 unsafe { *bbs.get_unchecked(bb_base + 5) },
             ];
+            if !valid_batch_aabb(&bb) {
+                out_flags[i] = OUT_FALLBACK_JAVA;
+                continue;
+            }
 
             let fx = floor_d(x0);
             let fy = floor_d(y0);
@@ -3256,6 +3307,7 @@ unsafe fn step_walkers_core<const USE_ARCHETYPES: bool>(
     })
 }
 
+ffi_export! { -1;
 /// Single-call SoA batch walker step engine (v1 — explicit `params` array).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nukkit_sim_step_walkers_batch(
@@ -3287,6 +3339,7 @@ pub unsafe extern "C" fn nukkit_sim_step_walkers_batch(
             activation_range_sq, world_min_y, world_max_y, tick_rng_seed,
         )
     }
+}
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -3323,6 +3376,7 @@ unsafe fn step_walkers_v3_avx2(
     }
 }
 
+ffi_export! { -1;
 /// Compact SoA batch walker step engine (v2 — archetype packed in `in_flags[16..23]`,
 /// zero `params` traffic, cached `PlayerScanBuf` across fragmented calls via `players_epoch`).
 #[unsafe(no_mangle)]
@@ -3356,7 +3410,9 @@ pub unsafe extern "C" fn nukkit_sim_step_walkers_batch_v2(
         )
     }
 }
+}
 
+ffi_export! { -1;
 /// Compact SoA batch walker step engine (v3 — adds `follow_pos_ptr` for live creature chase
 /// distinct from navigation waypoint `target_ptr`, plus `ARCH_ZOMBIE_BABY` and `OUT_FOLLOW_HEAD_LOOK`).
 #[unsafe(no_mangle)]
@@ -3404,6 +3460,7 @@ pub unsafe extern "C" fn nukkit_sim_step_walkers_batch_v3(
             activation_range_sq, world_min_y, world_max_y, tick_rng_seed,
         )
     }
+}
 }
 
 // ---------- Batch Dropped Item (EntityItem) & Magnetic XP Orb (EntityXPOrb) Kernel ----------
@@ -3465,8 +3522,8 @@ unsafe fn step_pickups_core(
     const DRAG_XPORB_HORIZ: f64 = 1.0f64 - (0.02f32 as f64);
 
     let mut sc = ChunkCache::new(w);
-    let item_void_y = (world_min_y - 16) as f64;
-    let orb_void_y = (world_min_y - 18) as f64;
+    let item_void_y = world_min_y as f64 - 16.0;
+    let orb_void_y = world_min_y as f64 - 18.0;
     let mut fast_committed = 0i32;
 
     for i in 0..count {
@@ -3478,7 +3535,7 @@ unsafe fn step_pickups_core(
         let z0 = unsafe { *pos.get_unchecked(p3 + 2) };
         let void_y = if is_xporb { orb_void_y } else { item_void_y };
 
-        if y0 <= void_y || !(x0 + y0 + z0).is_finite() {
+        if y0 <= void_y || !batch_position_in_bounds(x0, y0, z0) {
             out_flags[i] = OUT_FALLBACK_JAVA;
             continue;
         }
@@ -3492,11 +3549,7 @@ unsafe fn step_pickups_core(
             unsafe { *bbs.get_unchecked(b6 + 4) },
             unsafe { *bbs.get_unchecked(b6 + 5) },
         ];
-        if !(bb[0] + bb[1] + bb[2] + bb[3] + bb[4] + bb[5]).is_finite()
-            || bb[3] <= bb[0]
-            || bb[4] <= bb[1]
-            || bb[5] <= bb[2]
-        {
+        if !valid_batch_aabb(&bb) {
             out_flags[i] = OUT_FALLBACK_JAVA;
             continue;
         }
@@ -3859,6 +3912,7 @@ unsafe fn step_pickups_avx2(
     }
 }
 
+ffi_export! { -1;
 /// Batch physics & magnetic-attraction step engine for `EntityItem` and `EntityXPOrb`.
 /// Exact Y -> X -> Z AABB collision clip, IEEE-754 float-widened drag/gravity/bounce,
 /// `EntityXPOrb.supportFriction` `(z - 1)` parity, and resting `OUT_PICKUP_KEEP_SCHEDULED` detection.
@@ -3895,6 +3949,7 @@ pub unsafe extern "C" fn nukkit_sim_step_pickups_batch(
             in_flags_ptr, out_flags_ptr, world_min_y, world_max_y,
         )
     }
+}
 }
 
 // ---------- Batch Airborne Falling Block (EntityFallingBlock) Kernel ----------
@@ -3953,7 +4008,7 @@ unsafe fn step_falling_blocks_core(
     const FRICTION_FB: f64 = (1.0f32 - 0.02f32) as f64;
 
     let mut sc = ChunkCache::new(w);
-    let void_y = (world_min_y - 18) as f64;
+    let void_y = world_min_y as f64 - 18.0;
     let mut fast_committed = 0i32;
 
     for i in 0..count {
@@ -3962,7 +4017,7 @@ unsafe fn step_falling_blocks_core(
         let x0 = unsafe { *pos.get_unchecked(p3) };
         let y0 = unsafe { *pos.get_unchecked(p3 + 1) };
         let z0 = unsafe { *pos.get_unchecked(p3 + 2) };
-        if y0 <= void_y || !(x0 + y0 + z0).is_finite() {
+        if y0 <= void_y || !batch_position_in_bounds(x0, y0, z0) {
             out_flags[i] = OUT_FALLBACK_JAVA;
             continue;
         }
@@ -3976,11 +4031,7 @@ unsafe fn step_falling_blocks_core(
             unsafe { *bbs.get_unchecked(b6 + 4) },
             unsafe { *bbs.get_unchecked(b6 + 5) },
         ];
-        if !(bb[0] + bb[1] + bb[2] + bb[3] + bb[4] + bb[5]).is_finite()
-            || bb[3] <= bb[0]
-            || bb[4] <= bb[1]
-            || bb[5] <= bb[2]
-        {
+        if !valid_batch_aabb(&bb) {
             out_flags[i] = OUT_FALLBACK_JAVA;
             continue;
         }
@@ -4254,6 +4305,7 @@ unsafe fn step_falling_blocks_avx2(
     }
 }
 
+ffi_export! { -1;
 /// Batch airborne physics step engine for `EntityFallingBlock` (sand, gravel, concrete powder, anvils).
 /// Landing transitions, chunk crossings, lava breaks, and despawns return `OUT_FALLBACK_JAVA` cleanly
 /// BEFORE mutating any output so Java settlement/events execute unchanged.
@@ -4295,6 +4347,7 @@ pub unsafe extern "C" fn nukkit_sim_step_falling_blocks_batch(
             world_min_y, world_max_y, dim_min_height, dim_max_height,
         )
     }
+}
 }
 
 // ---------- 10-Substep Swept AABB Trajectory Pre-Sweep (EntitySlenderProjectile) ----------
@@ -4361,10 +4414,9 @@ fn sweep_slender_projectile_core(
             let clamped_min_y = min_y.max(world_min_y);
             let clamped_max_y = max_y.min(world_max_y);
             if clamped_min_y <= clamped_max_y {
-                let vol = (max_x - min_x + 1) as i64
-                    * (clamped_max_y - clamped_min_y + 1) as i64
-                    * (max_z - min_z + 1) as i64;
-                if vol <= 0 || vol > 512 {
+                if check_clip_box_volume(
+                    min_x, clamped_min_y, min_z, max_x, clamped_max_y, max_z,
+                ).is_none() {
                     return substep;
                 }
                 let sy0 = clamped_min_y >> 4;
@@ -4440,6 +4492,7 @@ unsafe fn sweep_slender_projectile_avx2(
     )
 }
 
+ffi_export! { -1;
 /// Returns the earliest substep `0..9` whose swept AABB may collide with a block (or touches an
 /// unsynced/`CELL_SPECIAL_FALLBACK` cell), or `10` (`SPLIT_NUMBER`) if all 10 substeps are guaranteed
 /// free of any colliding block in `CollisionHelper.hasCollisionBlocks(..., checkCanPassThrough=false)`.
@@ -4478,6 +4531,7 @@ pub unsafe extern "C" fn nukkit_sim_sweep_slender_projectile(
         w, orig_min_x, orig_min_y, orig_min_z, orig_max_x, orig_max_y, orig_max_z,
         step_x, step_y, step_z, world_min_y, world_max_y,
     )
+}
 }
 
 // ---------- Batch Ballistic Projectile (EntityArrow + Thrown Projectiles) Kernel ----------
@@ -4561,7 +4615,7 @@ unsafe fn step_projectiles_core(
     const GRAV_LLAMA_SPIT: f64 = 0.001f32 as f64;
 
     let mut sc = ChunkCache::new(w);
-    let void_y = (world_min_y - 18) as f64;
+    let void_y = world_min_y as f64 - 18.0;
     let mut fast_committed = 0i32;
 
     for i in 0..count {
@@ -4575,7 +4629,7 @@ unsafe fn step_projectiles_core(
         let x0 = unsafe { *pos.get_unchecked(p3) };
         let y0 = unsafe { *pos.get_unchecked(p3 + 1) };
         let z0 = unsafe { *pos.get_unchecked(p3 + 2) };
-        if y0 <= void_y || !(x0 + y0 + z0).is_finite() {
+        if y0 <= void_y || !batch_position_in_bounds(x0, y0, z0) {
             out_flags[i] = OUT_FALLBACK_JAVA;
             continue;
         }
@@ -4589,11 +4643,7 @@ unsafe fn step_projectiles_core(
             unsafe { *bbs.get_unchecked(b6 + 4) },
             unsafe { *bbs.get_unchecked(b6 + 5) },
         ];
-        if !(bb[0] + bb[1] + bb[2] + bb[3] + bb[4] + bb[5]).is_finite()
-            || bb[3] <= bb[0]
-            || bb[4] <= bb[1]
-            || bb[5] <= bb[2]
-        {
+        if !valid_batch_aabb(&bb) {
             out_flags[i] = OUT_FALLBACK_JAVA;
             continue;
         }
@@ -4919,6 +4969,7 @@ unsafe fn step_projectiles_avx2(
     }
 }
 
+ffi_export! { -1;
 /// Batch physics, 10-substep slender sweep / AABB clip, `FastMath.atan2` rotation, and stuck-arrow/trident
 /// wall-integrity check for `EntityArrow`, `EntityThrownTrident`, `EntitySnowball`, `EntityEgg`, `EntityEnderPearl`,
 /// `EntityExpBottle`, `EntityPotion`, and `EntityLlamaSpit`.
@@ -4959,6 +5010,7 @@ pub unsafe extern "C" fn nukkit_sim_step_projectiles_batch(
             )
         }
     }
+}
 
 // ---------- Batch Primed TNT (EntityPrimedTNT) Kernel ----------
 
@@ -5011,7 +5063,7 @@ unsafe fn step_tnt_core(
     const FRICTION_TNT: f64 = (1.0f32 - 0.02f32) as f64;
 
     let mut sc = ChunkCache::new(w);
-    let void_y = (world_min_y - 18) as f64;
+    let void_y = world_min_y as f64 - 18.0;
     let mut fast_committed = 0i32;
 
     for i in 0..count {
@@ -5021,7 +5073,7 @@ unsafe fn step_tnt_core(
         let x0 = unsafe { *pos.get_unchecked(p3) };
         let y0 = unsafe { *pos.get_unchecked(p3 + 1) };
         let z0 = unsafe { *pos.get_unchecked(p3 + 2) };
-        if y0 <= void_y || !(x0 + y0 + z0).is_finite() {
+        if y0 <= void_y || !batch_position_in_bounds(x0, y0, z0) {
             out_flags[i] = OUT_FALLBACK_JAVA;
             continue;
         }
@@ -5035,11 +5087,7 @@ unsafe fn step_tnt_core(
             unsafe { *bbs.get_unchecked(b6 + 4) },
             unsafe { *bbs.get_unchecked(b6 + 5) },
         ];
-        if !(bb[0] + bb[1] + bb[2] + bb[3] + bb[4] + bb[5]).is_finite()
-            || bb[3] <= bb[0]
-            || bb[4] <= bb[1]
-            || bb[5] <= bb[2]
-        {
+        if !valid_batch_aabb(&bb) {
             out_flags[i] = OUT_FALLBACK_JAVA;
             continue;
         }
@@ -5273,6 +5321,7 @@ unsafe fn step_tnt_avx2(
     }
 }
 
+ffi_export! { -1;
 /// Batch physics, Y -> X -> Z AABB collision clip, idle support probe, and pre-bounce air drag
 /// for `EntityPrimedTNT` (`0.98 x 0.98`, `gravity = 0.04f`, `drag = 0.02f`).
 #[unsafe(no_mangle)]
@@ -5308,6 +5357,7 @@ pub unsafe extern "C" fn nukkit_sim_step_tnt_batch(
             clipped_out_ptr, in_flags_ptr, out_flags_ptr, world_min_y, world_max_y,
         )
     }
+}
 }
 
 // ---------- 6th Lane: Batch Jumper (EntitySlime, EntityMagmaCube, EntityRabbit, EntityFrog) Kernel ----------
@@ -5455,7 +5505,7 @@ unsafe fn step_jumpers_core(
         let activation_range = activation_range_sq.sqrt() * (1.0 + 1e-9) + 1e-6;
         let mut last_hit_p = 0usize;
         let mut sc = ChunkCache::new(w);
-        let void_y = (world_min_y - 18) as f64;
+        let void_y = world_min_y as f64 - 18.0;
         let mut fast_committed = 0i32;
 
         for i in 0..count {
@@ -5464,7 +5514,7 @@ unsafe fn step_jumpers_core(
             let x0 = unsafe { *pos.get_unchecked(p3) };
             let y0 = unsafe { *pos.get_unchecked(p3 + 1) };
             let z0 = unsafe { *pos.get_unchecked(p3 + 2) };
-            if y0 <= void_y || !(x0 + y0 + z0).is_finite() {
+            if y0 <= void_y || !batch_position_in_bounds(x0, y0, z0) {
                 out_flags[i] = OUT_FALLBACK_JAVA;
                 continue;
             }
@@ -5495,6 +5545,10 @@ unsafe fn step_jumpers_core(
                 unsafe { *bbs.get_unchecked(bb_base + 4) },
                 unsafe { *bbs.get_unchecked(bb_base + 5) },
             ];
+            if !valid_batch_aabb(&bb) {
+                out_flags[i] = OUT_FALLBACK_JAVA;
+                continue;
+            }
 
             let fx = floor_d(x0);
             let fy = floor_d(y0);
@@ -5938,6 +5992,7 @@ unsafe fn step_jumpers_avx2(
     }
 }
 
+ffi_export! { -1;
 /// Single-call SoA batch `EntityJumping` step engine (`EntitySlime`, `EntityMagmaCube`,
 /// `EntityRabbit`, `EntityFrog`) with `0-ULP` hop/chase/wander/AABB-clip parity.
 #[unsafe(no_mangle)]
@@ -5985,6 +6040,7 @@ pub unsafe extern "C" fn nukkit_sim_step_jumpers_batch(
             activation_range_sq, world_min_y, world_max_y, tick_rng_seed,
         )
     }
+}
 }
 
 // ---------- Off-Heap A* Walker Pathfinder (WalkerRouteFinder) ----------
@@ -6113,13 +6169,19 @@ thread_local! {
 }
 
 #[inline(always)]
+fn astar_position_in_bounds(x: i32, y: i32, z: i32) -> bool {
+    x.unsigned_abs() <= 30_000_512 && z.unsigned_abs() <= 30_000_512 && (-2048..=2048).contains(&y)
+}
+
+#[inline(always)]
 fn heuristic(x: i32, y: i32, z: i32, gx: i32, gy: i32, gz: i32) -> i32 {
-    let dx = (gx - x).abs();
-    let dy = (gy - y).abs();
-    let dz = (gz - z).abs();
+    let dx = (gx as i64 - x as i64).abs();
+    let dy = (gy as i64 - y as i64).abs();
+    let dz = (gz as i64 - z as i64).abs();
     let min_xz = dx.min(dz);
     let max_xz = dx.max(dz);
-    min_xz * DIAG_COST + (max_xz - min_xz) * DIRECT_COST + dy * DIRECT_COST
+    let h = min_xz * DIAG_COST as i64 + (max_xz - min_xz + dy) * DIRECT_COST as i64;
+    h.min(i64::from(i32::MAX / 2)) as i32
 }
 
 #[inline(always)]
@@ -6162,6 +6224,7 @@ fn resolve_stand_y(sc: &mut ChunkCache<'_>, x: i32, base_y: i32, z: i32, max_dro
     Ok(None)
 }
 
+ffi_export! { -1;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nukkit_sim_astar_walker(
     world: *const WorldMirror,
@@ -6175,7 +6238,9 @@ pub unsafe extern "C" fn nukkit_sim_astar_walker(
     out_xyz_ptr: *mut i32,
     max_waypoints: i32,
 ) -> i32 {
-    if world.is_null() || out_xyz_ptr.is_null() || max_waypoints <= 0 || max_search_nodes <= 0 {
+    if world.is_null() || out_xyz_ptr.is_null() || max_waypoints <= 0 || max_search_nodes <= 0
+        || !astar_position_in_bounds(sx, sy, sz) || !astar_position_in_bounds(gx, gy, gz)
+    {
         return -1;
     }
     let w = unsafe { &*world };
@@ -6332,13 +6397,17 @@ pub unsafe extern "C" fn nukkit_sim_astar_walker(
         emit as i32
     })
 }
+}
 
 pub const ASTAR_CERTIFIED_UNREACHABLE: i32 = -2;
 pub const ASTAR_CERTIFIED_UNREACHABLE_SINGLE_CHUNK: i32 = -3;
 
 #[inline(always)]
 fn safe_heuristic(x: i32, y: i32, z: i32, gx: i32, gy: i32, gz: i32) -> i32 {
-    10 * ((x - gx).abs() + (z - gz).abs()) + 11 * (y - gy).abs()
+    let dx = (gx as i64 - x as i64).abs();
+    let dy = (gy as i64 - y as i64).abs();
+    let dz = (gz as i64 - z as i64).abs();
+    (10 * (dx + dz) + 11 * dy).min(i64::from(i32::MAX / 2)) as i32
 }
 
 #[inline(always)]
@@ -6438,6 +6507,7 @@ fn safe_column_clear(
     Ok(true)
 }
 
+ffi_export! { -1;
 /// Exact off-heap Safe-Routing A* pathfinder matching `WalkerRouteFinder` when `mobAiSafeRoutes = true`
 /// for actors with `width * scale < 1.0` and `height * scale <= 2.0`.
 ///
@@ -6463,7 +6533,9 @@ pub unsafe extern "C" fn nukkit_sim_astar_safe_walker(
     out_xyz_ptr: *mut i32,
     max_waypoints: i32,
 ) -> i32 {
-    if world.is_null() || out_xyz_ptr.is_null() || max_waypoints <= 0 || max_search_nodes <= 0 {
+    if world.is_null() || out_xyz_ptr.is_null() || max_waypoints <= 0 || max_search_nodes <= 0
+        || !astar_position_in_bounds(sx, sy, sz) || !astar_position_in_bounds(gx, gy, gz)
+    {
         return -1;
     }
     let w = unsafe { &*world };
@@ -6697,6 +6769,7 @@ pub unsafe extern "C" fn nukkit_sim_astar_safe_walker(
         len as i32
     })
 }
+}
 
 const EXPLOSION_RAY_COUNT: usize = 1352;
 const EXPLOSION_DENSE_SIDE: i32 = 32;
@@ -6757,6 +6830,7 @@ fn has_safe_ray_force(previous: f64, current: f64, decay: f64) -> bool {
     current.is_finite() && current <= previous && (current <= 0.0 || (current - decay < current))
 }
 
+ffi_export! { -1;
 /// Exact IEEE-754 1,352-ray 3D explosion marcher over a pre-populated `32x32x32` resistance cube.
 ///
 /// Cell index layout matches `Explosion.explodeADense`: `(dx << 10) | (dz << 5) | dy` where
@@ -6922,6 +6996,7 @@ pub unsafe extern "C" fn nukkit_sim_explosion_rays(
 
     hit_count as i32
 }
+}
 
 // ---------- SIMD Spatial Sweep-and-Prune Broadphase & Batch 3D Raycast / LOS Kernels (ABI v11) ----------
 
@@ -6959,6 +7034,7 @@ fn boxes_intersect_eps(a: &[f64; 6], b: &[f64; 6], eps: f64) -> bool {
     }
 }
 
+ffi_export! { -1;
 /// Sweep-and-Prune O(N log N + K) broadphase entity-entity collision pair finder over `n` flat AABBs
 /// (`bbs_ptr` = `6 * n` `f64`s `[minX, minY, minZ, maxX, maxY, maxZ]`).
 ///
@@ -7083,7 +7159,9 @@ pub unsafe extern "C" fn nukkit_sim_spatial_collide_pairs(
         total_found as i32
     })
 }
+}
 
+ffi_export! { -1;
 /// Filters `n` candidate AABBs (`cand_bbs_ptr`, `6 * n` `f64`s) against a single query box
 /// `[q_min_x, q_min_y, q_min_z, q_max_x, q_max_y, q_max_z]`, writing matching candidate indices
 /// `0..n-1` in ascending order into `out_indices_ptr[0..out_cap]`.
@@ -7146,6 +7224,7 @@ pub unsafe extern "C" fn nukkit_sim_filter_colliding_boxes(
         }
     }
     hits as i32
+}
 }
 
 /// Exact IEEE-754 3D Slabs segment-vs-AABB intersection (`0-ULP` match with `HitboxRule.intersects`).
@@ -7228,6 +7307,7 @@ fn ray_intersects_aabb_slabs(
     near <= far
 }
 
+ffi_export! { -2;
 /// Batch 3D Slabs ray-vs-AABB intersection tester (`0-ULP` parity with `HitboxRule.intersects` /
 /// `PositionTrail.anyHitboxOnLine` and projectile hitbox queries).
 ///
@@ -7330,7 +7410,9 @@ pub unsafe extern "C" fn nukkit_sim_raycast_aabb_batch(
     }
     hits as i32
 }
+}
 
+ffi_export! { -1;
 /// Amanatides-Woo 3D voxel line-of-sight traversal over `WorldMirror` matching `WallRule.trace`
 /// (`0-ULP` IEEE-754 stepping, excluding start and end voxel cells).
 ///
@@ -7446,6 +7528,7 @@ pub unsafe extern "C" fn nukkit_sim_amanatides_woo_wall(
     }
     0
 }
+}
 
 // ---------- ABI v12: Liquid Flow Optimal Directions + Inventory Slot Matcher ----------
 
@@ -7498,6 +7581,7 @@ fn calc_liquid_flow_cost(
     cost
 }
 
+ffi_export! { -1;
 /// Solves `BlockLiquid.getOptimalFlowDirections` over a pre-classified `11x11` diamond status grid
 /// (`status[(dx + 5) * 11 + (dz + 5)]`: `1 = CAN_FLOW_DOWN`, `0 = CAN_FLOW`, `-1 = BLOCKED`)
 /// for `0 <= max_cost <= 4`.
@@ -7554,7 +7638,9 @@ pub unsafe extern "C" fn nukkit_sim_liquid_flow_directions(
         directions
     }
 }
+}
 
+ffi_export! { u64::MAX;
 /// Computes a 64-bit bitmask of candidate non-empty source slots (`0 <= s < src_len <= 64`) that
 /// can push at least 1 item into `dst_slots64_ptr[0..dst_len]` (`1 <= dst_len <= 64`).
 ///
@@ -7629,6 +7715,7 @@ pub unsafe extern "C" fn nukkit_sim_match_inventory_slots(
         }
     }
     mask
+}
 }
 
 #[cfg(test)]

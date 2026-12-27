@@ -4,6 +4,19 @@
 //! `Linker.Option.critical(true)` where safe (short bounded buffer operations with no
 //! callbacks or allocations that cross back into the JVM).
 
+// Catch inside each C entry point: unwinding across the ABI boundary aborts the JVM.
+// Preserve the declared safety, parameter types, return type and export name.
+macro_rules! ffi_export {
+    ($fallback:expr; $(#[$attr:meta])* pub $($qualifier:ident)+ "C" fn $name:ident
+        ($($args:tt)*) $(-> $ret:ty)? $body:block) => {
+        $(#[$attr])*
+        pub $($qualifier)+ "C" fn $name($($args)*) $(-> $ret)? {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| $body))
+                .unwrap_or($fallback)
+        }
+    };
+}
+
 pub mod chunk;
 pub mod crypto;
 pub mod nbt;
@@ -26,11 +39,14 @@ pub const FEAT_NETWORK: u64 = 1 << 5;
 pub const FEAT_NBT: u64 = 1 << 6;
 pub const FEAT_VOXEL: u64 = 1 << 7;
 
+ffi_export! { -1;
 #[unsafe(no_mangle)]
 pub extern "C" fn nukkit_native_abi_version() -> i32 {
     ABI_VERSION
 }
+}
 
+ffi_export! { 0;
 #[unsafe(no_mangle)]
 pub extern "C" fn nukkit_native_features() -> u64 {
     FEAT_ZLIB
@@ -42,7 +58,9 @@ pub extern "C" fn nukkit_native_features() -> u64 {
         | FEAT_NBT
         | FEAT_VOXEL
 }
+}
 
+ffi_export! { 0;
 /// Returns a bitmask of detected hardware SIMD / crypto capabilities for diagnostics.
 /// bit 0: x86 AVX2, bit 1: x86 AVX-512F, bit 2: x86 AES-NI, bit 3: x86 SHA-NI,
 /// bit 4: x86 BMI2, bit 8: aarch64 NEON, bit 9: aarch64 AES, bit 10: aarch64 SHA2.
@@ -80,4 +98,25 @@ pub extern "C" fn nukkit_native_cpu_caps() -> u64 {
         }
     }
     caps
+}
+}
+
+#[cfg(test)]
+mod tests {
+    ffi_export! { -1;
+        pub extern "C" fn failing_status() -> i32 { panic!("status") }
+    }
+    ffi_export! { std::ptr::null_mut();
+        pub extern "C" fn failing_handle() -> *mut u8 { panic!("handle") }
+    }
+    ffi_export! { ();
+        pub extern "C" fn failing_cleanup() { panic!("cleanup") }
+    }
+
+    #[test]
+    fn panics_are_contained_inside_c_entry_points() {
+        assert_eq!(failing_status(), -1);
+        assert!(failing_handle().is_null());
+        failing_cleanup();
+    }
 }

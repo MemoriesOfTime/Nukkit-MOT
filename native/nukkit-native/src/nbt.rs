@@ -464,6 +464,7 @@ fn transcode_payload(
     }
 }
 
+ffi_export! { -1;
 /// Transcodes one or more concatenated named root NBT tags from `src_fmt` (`0=LE, 1=BE, 2=NETWORK`)
 /// into `dst_fmt` (`0=LE, 1=BE, 2=NETWORK`) directly in binary with zero heap allocations.
 ///
@@ -562,6 +563,7 @@ pub unsafe extern "C" fn nukkit_nbt_transcode(
         }
     }
     i32::try_from(wpos).unwrap_or(ERR_INSUFFICIENT_SPACE)
+}
 }
 
 #[inline(always)]
@@ -830,6 +832,7 @@ fn parse_tape_value(
     }
 }
 
+ffi_export! { -1;
 /// Zero-copy single-pass binary NBT tape parser for `NBTIO.read`, `NBTIO.readAll`, and `NBTIO.readSlice`.
 ///
 /// Validates structure & bounds across `FMT_LE` (`0`), `FMT_BE` (`1`), and `FMT_NETWORK` (`2`),
@@ -945,6 +948,7 @@ pub unsafe extern "C" fn nukkit_nbt_parse_tape_at(
         *out_meta2_ptr.add(1) = rpos as i32;
     }
     root_count
+}
 }
 
 #[cfg(test)]

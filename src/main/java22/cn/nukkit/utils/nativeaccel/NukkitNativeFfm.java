@@ -2363,15 +2363,16 @@ final class NukkitNativeFfm extends NukkitNativeBackend {
             return -1;
         }
         int totalCells = yLen * 256;
-        if (cfg13 == null || cfg13.length < 13
+        if (cfg13 == null || cfg13.length < 13 || cfg13[1] < 0 || cfg13[1] > 64
                 || sinTable65536 == null || sinTable65536.length < 65536
                 || biomeInfo256 == null || biomeInfo256.length < 256
                 || (xzLutsLen > 0 && (xzLuts == null || xzLuts.length < xzLutsLen))
                 || biomes == null || biomes.length < totalCells
                 || cells == null || cells.length < totalCells
-                || outDirtyIndices == null || outDirtyIndices.length < outDirtyCap
-                || cells == outDirtyIndices || cells == cfg13 || cells == biomeInfo256 || cells == xzLuts
-                || outDirtyIndices == cfg13 || outDirtyIndices == biomeInfo256 || outDirtyIndices == xzLuts) {
+                || cells == cfg13 || cells == biomeInfo256 || cells == xzLuts
+                || (outDirtyCap > 0 && (outDirtyIndices == null || outDirtyIndices.length < outDirtyCap
+                    || outDirtyIndices == cells || outDirtyIndices == cfg13
+                    || outDirtyIndices == biomeInfo256 || outDirtyIndices == xzLuts))) {
             return -1;
         }
         try {
@@ -2379,6 +2380,9 @@ final class NukkitNativeFfm extends NukkitNativeBackend {
             MemorySegment lutSeg = xzLutsLen == 0
                     ? MemorySegment.NULL
                     : segs.ints(CallSegments.SLOT_CAVE_LUTS, xzLuts, xzLutsLen);
+            MemorySegment dirtySeg = outDirtyCap == 0
+                    ? MemorySegment.NULL
+                    : segs.ints(CallSegments.SLOT_CAVE_DIRTY, outDirtyIndices, outDirtyCap);
             return (int) this.mhWorldgenCarveCaves.invokeExact(
                     levelSeed, chunkX, chunkZ,
                     yBase, yLen,
@@ -2388,7 +2392,7 @@ final class NukkitNativeFfm extends NukkitNativeBackend {
                     lutSeg, xzLutsLen,
                     segs.bytes(CallSegments.SLOT_CAVE_BIOMES, biomes, 0, totalCells),
                     segs.ints(CallSegments.SLOT_CAVE_CELLS, cells, totalCells),
-                    segs.ints(CallSegments.SLOT_CAVE_DIRTY, outDirtyIndices, outDirtyCap), outDirtyCap);
+                    dirtySeg, outDirtyCap);
         } catch (Throwable t) {
             return -1;
         }
@@ -2449,6 +2453,12 @@ final class NukkitNativeFfm extends NukkitNativeBackend {
                 || outWords4096 == outPal128 || outWords4096 == simplexPerms1536
                 || outPal128 == simplexPerms1536) {
             return -1;
+        }
+        for (int s = 0; s < 3; s++) {
+            float oct = simplexParams18[s * 6 + 3];
+            if (!Float.isFinite(oct) || oct < 0.0f || oct > 64.0f) {
+                return -1;
+            }
         }
         try {
             return (int) this.mhWorldgenNetherChunk.invokeExact(
@@ -2545,7 +2555,7 @@ final class NukkitNativeFfm extends NukkitNativeBackend {
                     segs.longs(CallSegments.SLOT_INV_SRC, srcSlots64, srcLen), srcLen,
                     segs.longs(CallSegments.SLOT_INV_DST, dstSlots64, dstLen), dstLen);
         } catch (Throwable t) {
-            return 0L;
+            return -1L; // All slots remain eligible for the Java scan.
         }
     }
 

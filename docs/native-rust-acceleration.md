@@ -2,10 +2,10 @@
 
 Nukkit-MOT supports optional native acceleration backed by a self-contained Rust library (`native/nukkit-native`, compiled to `libnukkit_native.so` / `libnukkit_native.dylib` / `nukkit_native.dll`) invoked through the Java 22+ Foreign Function & Memory (FFM) API with `Linker.Option.critical(true)`.
 
-> **Opt-in & 100% Backward Compatible**
+> **Opt-in loading**
 > - **Disabled by default:** servers run the exact existing pure-Java code unless explicitly started with `-Dnukkit.native=true`.
 > - **JDK 17 / 21 safe:** FFM bindings live in `src/main/java22` and are packaged into `META-INF/versions/22` of the Multi-Release JAR only when building on JDK 22+. JDK 17 and JDK 21 builds and runtimes require **no Rust toolchain** and incur **zero overhead**.
-> - **Transparent pre-mutation fallback:** every native entry point degrades cleanly to the original Java implementation on unsupported OS/CPU/JDK combinations, missing library binaries, non-canonical custom subclasses, stale world mirrors, or boundary conditions — strictly **before** mutating Java state.
+> - **Fallback:** unsupported modules use the Java path. An unwinding Rust panic is caught at the C boundary and mapped to the return convention of that function. This does not provide transactional rollback or recover from a process abort.
 
 ---
 
@@ -62,10 +62,10 @@ Traditional JNI adds ~30–80 ns per call and forces either `GetPrimitiveArrayCr
   - `sim_sweep_slender_projectile` (`EntitySlenderProjectile.move`): 10-substep block-hit pre-sweep preserving exact entity-before-block collision priority.
   - `sim_astar_walker` (`WalkerRouteFinder.search`): off-heap A* pathfinding with exact `(gx, gy, gz)` goal termination, `< 0` fallback on budget exhaustion (preserving Java partial-path + `reachable = false` semantics), automatic primary-thread neighborhood sync, and strict background-thread chunk identity + revision/section-version validation under `readLock().tryLock()`.
   - `sim_spatial_collide_pairs` & `sim_filter_colliding_boxes` (`Level.findCollidingEntityPairs`, `Level.filterEntitiesIntersecting`, `CollisionHelper`): `O(N log N + K)` X-axis Sweep-and-Prune broadphase pair finder and single-AABB batch collision filter.
-  - `sim_raycast_aabb_batch` & `sim_amanatides_woo_wall` (`EntityProjectile`, `RewardPlayerDetector.hasLineOfSight`, `CollisionHelper`): batch 3D Slabs raycast pre-filter over entity hitboxes and Amanatides-Woo 3D voxel DDA clear-air line-of-sight tracing.
+  - `sim_raycast_aabb_batch` is available via `CollisionHelper`. Projectile hit selection stays in Java. `sim_amanatides_woo_wall` traces a clear line of sight through the voxel mirror.
   - `sim_explosion_rays` (`Explosion.explodeA`, `-Dnukkit.native.explosion=true`, enabled by default): marches all `1,352` perimeter explosion rays across a stamped `32×32×32` dense resistance grid populated from `chunk_unpack_blast_resistances` with `0-ULP` parity and automatic `StateBlockStorage.version` invalidation across cascading TNT/bed chains.
   - `sim_liquid_flow_directions` (`BlockLiquid.getOptimalFlowDirections`): solves the `11×11` depth-4 optimal water/lava flow cost graph in Rust after immediate-neighbor `openMask`/`downMask` short-circuiting and reachable-half-plane frontier expansion.
-  - `sim_match_inventory_slots` (`BaseInventory.candidateMoveSlotsMask`, `BlockHopper.IHopper.pullItems`, `BlockEntityHopper`): computes a 64-bit candidate source-slot bitmask for container-to-hopper transfers (eliminating full 54-slot double-chest item cloning on mismatched/full hoppers), paired with universal `O(1)` primitive `(nativeInventoryId, contentRevision)` stalled push/pull skipping via `BaseInventory.RevisionedSlotMap`.
+  - `sim_match_inventory_slots` produces a 64-bit candidate mask for `BlockHopper.IHopper.pullItems`. Java still performs the transfer. With move listeners or an unavailable scan, Java considers every slot.
 
 ### Module 5 — Full Overworld (`OverworldClimate` + 3D Cave Biomes + `OverworldTerrain` + `PopulatorCaves` + `PopulatorOre`), Full `Nether` Generator & Opt-In Perlin Octaves (`native/nukkit-native/src/worldgen.rs`)
 - **Wired into:** `OverworldClimate`, `BiomeSelector`, `OverworldTerrain.generate`, `Normal.generateChunk`, `PopulatorCaves.populate`, `OreType.spawn`, `Nether.generateChunk` (`-Dnukkit.native.terrain=true`, active by default when `-Dnukkit.native=true`), and `NoiseGeneratorOctavesD.generateNoiseOctaves` (opt-in `-Dnukkit.native.worldgen=true`).
@@ -147,7 +147,9 @@ On startup, the server logs the detected ABI, hardware ISA capabilities, and act
 
 ---
 
-## 4. Measured Performance Benchmarks (`ABI v16`)
+## 4. Historical kernel benchmarks (ABI v16)
+
+These figures predate the latest upstream integration. They measure isolated workloads and should not be used to predict tick time on this revision.
 
 All benchmarks below were measured using **4-pass alternating ABBA runs** (`Java -> Native -> Native -> Java`) on bare-metal **AMD Ryzen 9 9950X (Linux x86_64)** running **GraalVM CE 25.6.5.1** (and cross-checked on **OpenJDK 25 C2**), with `0-ULP` and wire-byte parity assertions verified alongside every kernel:
 
@@ -174,7 +176,6 @@ All benchmarks below were measured using **4-pass alternating ABBA runs** (`Java
 | **Pure-Rust `Snappy` direct decompress (`16 KiB` batch vs JNI scratch)** | `22.245 µs` | **`8.715 µs`** (`8.680 µs` best) | **2.55×** (`-60.8%` CPU) | Zero JNI `GetPrimitiveArrayCritical` |
 | **4-Tier cross-chunk `BlockEntityBeacon` pyramid (`164` blocks + sky column, `ABI v16`)** | `20.03 µs` | **`11.30 µs`** (`10.62 µs` best) | **1.77× – 1.89×** (`-43.6%` CPU) | `0.0 B` (`chunk_check_palette_mask_box`) |
 | **`BlockRedstoneWire.getWeakPower` (`20` queries across 4 dust topologies, `ABI v16`)** | `8.69 µs` | **`5.66 µs`** (`4.62 µs` best) | **1.53× – 1.88×** (`-34.9%` CPU) | `0.0 B` (16-state LUT + static faces) |
-| **Active `BlockEntityHopper` push (`54`-slot double chest, `52` full slots, `ABI v16`)** | `70.57 µs` | **`50.73 µs`** (`48.26 µs` best) | **1.39× – 1.46×** (`-28.1%` CPU) | **`-30.7%`** (`31.7 -> 21.9 KiB`) |
 | **Chunk compaction (`StateBlockStorage.compress()`)** | baseline | Single-pass remap + pack | **2.4× – 3.8×** | Eliminates hash-map & grow reallocs |
 | **Chunk network serialization (`StateBlockStorage` V1..V16)** | baseline | SWAR/BMI2 single-pass | **2.2× – 3.4×** | Eliminates intermediate `BitArray`/palette scratch |
 | **2D -> 3D biome column packing (`fromBiomeColumns`)** | baseline | Rust direct bit-pack | **3.1×+** | Single output allocation |

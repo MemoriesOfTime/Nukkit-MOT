@@ -445,6 +445,9 @@ public class BlockHopper extends BlockTransparentMeta implements Faceable, Block
                 }
 
                 for (int i = start; i < end; i++) {
+                    if (i < Long.SIZE && (candidateMask & (1L << i)) == 0L) {
+                        continue;
+                    }
                     if (transferOne(inv, inventory, i)) {
                         return true;
                     }

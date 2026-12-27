@@ -113,6 +113,7 @@ fn can_flood_raw_terrain(
     sk == STATE_RAW_TERRAIN || sk == STATE_SURFACE_SOIL
 }
 
+ffi_export! { -1;
 /// Computes the complete 3D terrain adaptation profile and 2D Chamfer octagonal distance field
 /// for an `sx * sy * sz` blueprint in a single zero-allocation native call.
 ///
@@ -141,7 +142,7 @@ pub unsafe extern "C" fn nukkit_voxel_build_terrain_profile(
     out_dist_blocks_ptr: *mut i32,
     out_has_open_border_water_ptr: *mut u8,
 ) -> i32 {
-    if sx <= 0 || sy <= 0 || sz <= 0 {
+    if sx <= 0 || sy <= 0 || sz <= 0 || ground_slice_y < 0 || ground_slice_y >= sy {
         return ERR_INVALID_ARG;
     }
     if cell_states_ptr.is_null()
@@ -205,10 +206,11 @@ pub unsafe extern "C" fn nukkit_voxel_build_terrain_profile(
             }
         }
 
-        let max_terrain_slice = ground_slice_y.max(0);
+        let max_terrain_slice = ground_slice_y;
+        let border_top = max_terrain_slice.saturating_add(4);
 
         // 2. 3D flood-fill of captured natural raw terrain / surface soil + upward wild foliage pass.
-        if ground_slice_y >= 0 {
+        {
             let stamp = sc.next_stamp(total);
             sc.queue.clear();
 
@@ -219,7 +221,7 @@ pub unsafe extern "C" fn nukkit_voxel_build_terrain_profile(
                     let z_border = dz == 0 || dz + 1 == sz_u;
                     for dx in 0..sx_u {
                         let border = z_border || dx == 0 || dx + 1 == sx_u;
-                        if y != 0 && !(border && y_i32 <= max_terrain_slice + 4) {
+                        if y != 0 && !(border && y_i32 <= border_top) {
                             continue;
                         }
                         let col = dz * sx_u + dx;
@@ -304,7 +306,7 @@ pub unsafe extern "C" fn nukkit_voxel_build_terrain_profile(
 
         // 3. 3D flood-fill of open border water.
         has_open_water.fill(0);
-        if ground_slice_y >= 0 {
+        {
             let stamp = sc.next_stamp(total);
             sc.queue.clear();
             let water_top = (sy - 1).min(max_terrain_slice) as usize;
@@ -454,7 +456,7 @@ pub unsafe extern "C" fn nukkit_voxel_build_terrain_profile(
         if sc.oct.len() < area {
             sc.oct.resize(area, CHAMFER_INF);
         }
-        let max_support_floor_dy = max_terrain_slice + 1;
+        let max_support_floor_dy = max_terrain_slice.saturating_add(1);
         let mut any_seed = false;
 
         for col in 0..area {
@@ -530,10 +532,31 @@ pub unsafe extern "C" fn nukkit_voxel_build_terrain_profile(
         0
     })
 }
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terrain_profile_rejects_ground_outside_volume_before_writing() {
+        let mut kind = 99u8;
+        let mut arch = 0u8;
+        let mut arch_min = 0;
+        let mut support = 0;
+        let mut dist = 0;
+        let mut water = 0u8;
+        for ground in [-1, 1, i32::MAX] {
+            let result = unsafe {
+                nukkit_voxel_build_terrain_profile(
+                    1, 1, 1, ground, &STATE_AIR_EXACT, &mut kind, &mut arch,
+                    &mut arch_min, &mut support, &mut dist, &mut water,
+                )
+            };
+            assert_eq!(result, ERR_INVALID_ARG);
+            assert_eq!(kind, 99);
+        }
+    }
 
     #[test]
     fn terrain_profile_flood_fills_soil_foliage_open_water_sub_air_and_chamfer_dist() {

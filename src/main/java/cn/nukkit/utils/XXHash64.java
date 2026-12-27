@@ -39,7 +39,13 @@ public final class XXHash64 {
         if (len >= NATIVE_XXH64_MIN_BYTES && NukkitNative.isChunkEnabled()) {
             NukkitNativeBackend backend = NukkitNative.backend();
             if (backend != null) {
-                return backend.hashXxh64(seed, data, off, len);
+                try {
+                    // Zero also denotes an unavailable native result. Recompute it in Java.
+                    long hash = backend.hashXxh64(seed, data, off, len);
+                    if (hash != 0L) return hash;
+                } catch (IllegalStateException unavailable) {
+                    // The input is read-only. The ordinary Java implementation can retry.
+                }
             }
         }
         long h;

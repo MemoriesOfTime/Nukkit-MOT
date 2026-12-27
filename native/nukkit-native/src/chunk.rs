@@ -763,6 +763,7 @@ thread_local! {
     static CHUNK_SCRATCH: RefCell<ChunkScratch> = RefCell::new(ChunkScratch::new());
 }
 
+ffi_export! { -1;
 /// Single-pass Rust implementation of `StateBlockStorage.writeSizedNetworkPalette` when
 /// `bitArray` is `Pow2BitArray` or `PaddedBitArray` of 4096 entries and all `palette_len`
 /// local states already have their resolved `local_net_ids[local]` runtime/hash IDs.
@@ -926,7 +927,9 @@ pub unsafe extern "C" fn nukkit_chunk_write_network_section(
         pos as i32
     })
 }
+}
 
+ffi_export! { -1;
 /// Bulk little-endian `u32` unpack from raw byte slice into Java `int[]` (zero per-word ByteBuf bounds checks).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nukkit_chunk_read_words_le(
@@ -954,7 +957,9 @@ pub unsafe extern "C" fn nukkit_chunk_read_words_le(
     }
     0
 }
+}
 
+ffi_export! { -1;
 /// Bulk cuboid block-state pair extraction from packed bit-array words + pre-packed `i64` palette pairs.
 /// Returns 0 on success, -1 on invalid arguments/bounds, -3 if any cell index is out of palette range.
 #[unsafe(no_mangle)]
@@ -1261,6 +1266,7 @@ pub unsafe extern "C" fn nukkit_chunk_fill_pairs_cuboid(
     }
     0
 }
+}
 
 /// Shared Pass-2 repacker writing `out_word_count` little-endian `u32` words (`out_word_count * 4` bytes)
 /// using AVX2/NEON/BMI2/LUT specialized paths when applicable and zeroing all padding bits.
@@ -1436,6 +1442,7 @@ fn repack_grow_const<const SB: u32, const SE: usize, const DB: u32, const DE: us
     }
 }
 
+ffi_export! { -1;
 /// Transcodes all 4,096 16x16x16 section indices from `src_bits` (`{1,2,3,4,5,6,8,16}`)
 /// into `dst_bits` (`{1,2,3,4,5,6,8,16}`) for `StateBlockStorage.grow` and
 /// `PalettedBlockStorage.onResize`, zeroing all unused PaddedBitArray and tail bits.
@@ -1596,7 +1603,9 @@ pub unsafe extern "C" fn nukkit_chunk_repack_words(
     }
     0
 }
+}
 
+ffi_export! { -1;
 /// Two-pass Rust section palette compaction for `StateBlockStorage.compressLocked()`.
 ///
 /// Invariants matching Java `StateBlockStorage.compressLocked()`:
@@ -1764,7 +1773,9 @@ pub unsafe extern "C" fn nukkit_chunk_compact_section(
         new_pal_len as i32
     })
 }
+}
 
+ffi_export! { -1;
 /// Single-pass section block-light seeding for `LevelDBChunk.populateBlockLight()`.
 ///
 /// Scans cells in exact `x = 0..15 -> z = 0..15 -> ly = ly_lo..=ly_hi` FIFO order
@@ -1909,6 +1920,7 @@ pub unsafe extern "C" fn nukkit_chunk_seed_blocklight(
     out_meta[1] = modified;
     0
 }
+}
 
 #[inline(always)]
 fn write_sky_nibble(sky_io: &mut [u8; 2048], x: usize, ly: usize, z: usize, val: u8) {
@@ -1917,6 +1929,7 @@ fn write_sky_nibble(sky_io: &mut [u8; 2048], x: usize, ly: usize, z: usize, val:
     sky_io[idx] = (sky_io[idx] & !(0x0Fu8 << shift)) | ((val & 0x0F) << shift);
 }
 
+ffi_export! { -1;
 /// Top-down section sky-light propagation kernel for isolated `LightPopulationTask` snapshots.
 ///
 /// Carries `next_light[256]`, `next_decrease[256]`, and `zero_top[256]` across sections
@@ -2016,12 +2029,12 @@ pub unsafe extern "C" fn nukkit_chunk_populate_skylight(
     for z in 0..16usize {
         for x in 0..16usize {
             let col = (z << 4) | x;
-            let top_y = top[col];
+            let local_top = i64::from(top[col]) - i64::from(sec_bottom);
 
             // 1. Cells strictly above `top_y`
             if skip_above_top == 0 && is_empty_section == 0 {
-                let above_lo = local_lo.max(top_y.saturating_add(1) - sec_bottom);
-                if above_lo <= local_hi {
+                let above_lo = i64::from(local_lo).max(local_top + 1);
+                if above_lo <= i64::from(local_hi) {
                     for ly in (above_lo as usize)..=(local_hi as usize) {
                         write_sky_nibble(&mut sky_stage, x, ly, z, 15);
                     }
@@ -2030,14 +2043,14 @@ pub unsafe extern "C" fn nukkit_chunk_populate_skylight(
             }
 
             // 2. Cells at and below `top_y` until light reaches 0
-            if zt_stage[col] == i32::MIN && top_y >= sec_bottom + local_lo {
-                let start_ly = local_hi.min(top_y - sec_bottom);
-                if start_ly >= local_lo {
+            if zt_stage[col] == i32::MIN {
+                let start_ly = i64::from(local_hi).min(local_top);
+                if start_ly >= i64::from(local_lo) {
                     let mut nl = nl_stage[col];
                     let mut nd = nd_stage[col];
                     let xz_base = (x << 8) | (z << 4);
 
-                    for ly_i in (local_lo..=start_ly).rev() {
+                    for ly_i in (local_lo..=start_ly as i32).rev() {
                         nl -= nd;
                         let light = if nl < 0 { 0 } else { nl };
                         if light == 0 {
@@ -2111,7 +2124,9 @@ pub unsafe extern "C" fn nukkit_chunk_populate_skylight(
     sky_io_slice.copy_from_slice(&sky_stage);
     status
 }
+}
 
+ffi_export! { -1;
 /// Top-down section heightmap scanner for `LevelDBChunk.recalculateHeightMap()`.
 ///
 /// Resolves only columns whose bit `(z << 4) | x` is still set (`1`) in `unresolved_io[0..4]`.
@@ -2313,6 +2328,7 @@ pub unsafe extern "C" fn nukkit_chunk_scan_heightmap_section(
         + u_stage[1].count_ones()
         + u_stage[2].count_ones()
         + u_stage[3].count_ones()) as i32
+}
 }
 
 // Cap at 63 sections (1,008 blocks) so `modified_section_mask` bits 0..=62 never touch the i64 sign bit;
@@ -2566,6 +2582,7 @@ fn unpack_section_steps_and_seed(
     Ok(())
 }
 
+ffi_export! { -1;
 /// Whole-chunk block-light seeding + 6-neighbor 3D flood-fill BFS for isolated
 /// `LevelDBChunk.cloneForLightPopulation()` snapshots.
 ///
@@ -2789,7 +2806,9 @@ pub unsafe extern "C" fn nukkit_chunk_populate_blocklight(
         }
     }
 }
+}
 
+ffi_export! { -1;
 /// Packs 256 2D `(x << 4) | z` biome column bytes (`0..=255` unsigned) into a 4,096-cell 3D
 /// `PalettedBlockStorage` (`V0, V1, V2, V3, V4, V5, V6, V8`) in a single pass with SWAR column
 /// broadcast, preserving exact first-seen palette order and `version = 16 * diff_cols`.
@@ -2931,7 +2950,9 @@ pub unsafe extern "C" fn nukkit_chunk_pack_biome_columns_2d(
     out_meta[2] = diff_cols * 16;
     word_count as i32
 }
+}
 
+ffi_export! { -1;
 /// Serializes a `PalettedBlockStorage` section (`V0..V16`) directly into a contiguous byte buffer:
 /// `[header_byte]` + (if `words_len > 0`: `[LE32 words...][ZigZag VarInt pal_len]`) + `[ZigZag VarInt pal[0..pal_len]]`.
 ///
@@ -3000,6 +3021,7 @@ pub unsafe extern "C" fn nukkit_chunk_write_paletted_section(
         }
     }
     pos as i32
+}
 }
 
 // ---------- Fused LevelDB Subchunk Word Unpacker + Raw LE NBT Palette Scanner ----------
@@ -3191,6 +3213,7 @@ fn scan_palette_entry_end_le(buf: &[u8], start: usize) -> Option<usize> {
     scan_nbt_compound_le(buf, cursor, max_end, NBT_MAX_DEPTH as isize)
 }
 
+ffi_export! { -1;
 /// Fused LevelDB subchunk storage unpacker + raw little-endian NBT palette boundary/hash scanner.
 ///
 /// `src_ptr` points to the byte immediately AFTER the 1-byte `BitArrayVersion` header in a LevelDB
@@ -3278,6 +3301,7 @@ pub unsafe extern "C" fn nukkit_chunk_scan_leveldb_subchunk(
     }
     out_meta2[1] = scanned as i32;
     0
+}
 }
 
 // ---------- 64-Bit Bitmask 3D Anti-Xray & Whole-Column 3D Biome Batch Serializer (ABI v11) ----------
@@ -3437,6 +3461,7 @@ fn compute_section_hidden_ore_mask64(
     hidden_total
 }
 
+ffi_export! { -1;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nukkit_chunk_compute_hidden_ores_mask64(
     src_words_ptr: *const u32,
@@ -3484,7 +3509,9 @@ pub unsafe extern "C" fn nukkit_chunk_compute_hidden_ores_mask64(
         out_hidden,
     )
 }
+}
 
+ffi_export! { -1;
 /// Fused 64-bit bitmask 3D Anti-Xray occlusion + single-pass Bedrock network subchunk writer.
 ///
 /// Replaces ONLY `XRAY_PAL_ORE` cells whose 6 orthogonal neighbors are all `XRAY_PAL_OPAQUE`
@@ -3681,7 +3708,9 @@ pub unsafe extern "C" fn nukkit_chunk_write_network_section_xray64(
         pos as i32
     })
 }
+}
 
+ffi_export! { -1;
 /// Serializes an entire column of `sec_count` (`1..=32`) 3D biome `PalettedBlockStorage` sections
 /// into `dst_ptr[0..dst_cap]` in a single FFM call (`NetworkChunkSerializer.BiomePayload`).
 ///
@@ -3818,7 +3847,9 @@ pub unsafe extern "C" fn nukkit_chunk_write_biomes_3d_batch(
 
     i32::try_from(pos).unwrap_or(-2)
 }
+}
 
+ffi_export! { -1;
 /// Unpacks 4,096 paletted subchunk cells (`V1..V16`, Pow2 or Padded `BitArray`) directly into
 /// `out_res4096_ptr[0..4096]` using `pal_res_ptr[0..pal_len]` blast resistances (`Explosion`
 /// section-versioned resistance cache).
@@ -3956,6 +3987,7 @@ pub unsafe extern "C" fn nukkit_chunk_unpack_blast_resistances(
         }
     }
 }
+}
 
 const XXH64_PRIME1: u64 = 0x9E37_79B1_85EB_CA87;
 const XXH64_PRIME2: u64 = 0xC2B2_AE3D_27D4_EB4F;
@@ -3977,6 +4009,7 @@ fn xxh64_merge_round(acc: u64, value: u64) -> u64 {
         .wrapping_add(XXH64_PRIME4)
 }
 
+ffi_export! { 0;
 /// Non-streaming 64-bit `xxHash64` (Yann Collet reference spec, bit-exact match for `XXHash64.hash`)
 /// used for Bedrock ClientBlobCache subchunk & biome content-addressing hashes.
 #[unsafe(no_mangle)]
@@ -4061,7 +4094,9 @@ pub unsafe extern "C" fn nukkit_hash_xxh64(
     h ^= h >> 32;
     h
 }
+}
 
+ffi_export! { -1;
 /// Branchless SIMD-friendly projection of a 256-entry chunk heightMap (`i16[256]`) into a
 /// subchunk relative heightMap (`i8[256]`, clamped to `-1..=16`) matching `SubChunkRequestProcessor.computeHeightMap`.
 ///
@@ -4103,7 +4138,9 @@ pub unsafe extern "C" fn nukkit_chunk_project_subchunk_heightmap(
         1
     }
 }
+}
 
+ffi_export! { -1;
 /// Writes a persisted LevelDB storage prefix (`header_byte` + optional `words_len` LE `u32` words
 /// + optional LE `i32` `pal_header_count` + optional `pal_ints_len` LE `i32` runtime palette entries)
 /// into `dst_ptr[0..dst_cap]` in a single native pass (`StateBlockStorage.writeToStorage` and
@@ -4185,7 +4222,9 @@ pub unsafe extern "C" fn nukkit_chunk_write_storage_words(
     }
     i32::try_from(pos).unwrap_or(-2)
 }
+}
 
+ffi_export! { -1;
 /// Serializes an entire LevelDB `Data3d` record (`256` LE `i16` heightMap entries + `sec_count`
 /// persisted 3D biome sections with automatic `0xFF` `COPY_LAST_MARKER` deduplication) directly into
 /// `dst_ptr[0..dst_cap]` in a single FFM call (`Data3dSerializer.serialize`).
@@ -4356,7 +4395,9 @@ pub unsafe extern "C" fn nukkit_chunk_write_data3d_batch(
 
     i32::try_from(pos).unwrap_or(-2)
 }
+}
 
+ffi_export! { -1;
 /// Parses a persisted LevelDB `Data3d` record (`256` LE `i16` heightMap entries + `sec_count`
 /// 3D biome sections including `V0`, `0xFF` `COPY_LAST_MARKER`, trailing EOF, and `V1..V16`)
 /// in a single FFM call (`Data3dSerializer.deserialize`).
@@ -4566,7 +4607,9 @@ pub unsafe extern "C" fn nukkit_chunk_read_data3d_batch(
 
     i32::try_from(words_pos).unwrap_or(-2)
 }
+}
 
+ffi_export! { -1;
 /// Zero-slice `ABI v14` entrypoints taking `(dst_base_ptr, dst_off, dst_cap)` so Java 22+ FFM
 /// reuses cached whole-array `MemorySegment`s without allocating per-section `asSlice` wrappers.
 #[unsafe(no_mangle)]
@@ -4597,7 +4640,9 @@ pub unsafe extern "C" fn nukkit_chunk_write_network_section_at(
         )
     }
 }
+}
 
+ffi_export! { -1;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nukkit_chunk_write_network_section_xray64_at(
     src_words_ptr: *const u32,
@@ -4634,7 +4679,9 @@ pub unsafe extern "C" fn nukkit_chunk_write_network_section_xray64_at(
         )
     }
 }
+}
 
+ffi_export! { -1;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nukkit_chunk_write_biomes_3d_batch_at(
     sec_count: i32,
@@ -4662,6 +4709,7 @@ pub unsafe extern "C" fn nukkit_chunk_write_biomes_3d_batch_at(
             dst_cap,
         )
     }
+}
 }
 
 // ---------- ABI v16: Runtime 3D Block-Light Removal/Spread BFS, Player View Orderer & Palette-Mask Cuboid ----------
@@ -4843,6 +4891,7 @@ fn ensure_runtime_filters_slot_ready(
     Ok(())
 }
 
+ffi_export! { -1;
 /// Dynamic runtime 3D block-light darkness-removal & repropagation BFS across a `3×3 × sec_span`
 /// (`48 × (sec_span * 16) × 48`) loaded `LevelDBChunk` window for `Level.updateBlockLight`.
 ///
@@ -5175,6 +5224,7 @@ pub unsafe extern "C" fn nukkit_chunk_update_block_light_local(
         }
     })
 }
+}
 
 pub const FOV_MODE_ZERO_SQRT_CONE: i32 = 0;
 pub const FOV_MODE_EUCLIDEAN_COS: i32 = 1;
@@ -5183,6 +5233,7 @@ const MAX_PLAYER_VIEW_STRIDE: usize = ((MAX_PLAYER_VIEW_RADIUS as usize + 1) * 2
 const MAX_PLAYER_VIEW_CELLS: usize = MAX_PLAYER_VIEW_STRIDE * MAX_PLAYER_VIEW_STRIDE; // 4,489
 const MAX_PLAYER_VIEW_WORDS: usize = (MAX_PLAYER_VIEW_CELLS + 63) >> 6; // 71
 
+ffi_export! { -1;
 /// Zero-hash `[u64; 71]` stack-bitset player chunk view planner & unload-diff calculator
 /// for `Player.orderChunks()` (`0 <= radius <= 32`).
 ///
@@ -5393,7 +5444,9 @@ pub unsafe extern "C" fn nukkit_chunk_order_player_view(
     }
     0
 }
+}
 
+ffi_export! { -1;
 /// Zero-copy bit-array palette-mask verifier across any section cuboid `[x0..=x1] × [y0..=y1] × [z0..=z1]`
 /// (`0 <= x0 <= x1 <= 15`, etc.) for `BlockEntityBeacon.calculatePowerLevel()` (horizontal pyramid layers)
 /// and `BlockEntityBeacon.hasSkyAccess()` (contiguous vertical subchunk columns).
@@ -5549,6 +5602,7 @@ pub unsafe extern "C" fn nukkit_chunk_check_palette_mask_box(
         }
     }
     1
+}
 }
 
 #[cfg(test)]
@@ -5999,6 +6053,29 @@ mod tests {
                 ref_words[i / de] |= (slot as u32) << (((i % de) as u32) * (db as u32));
             }
             assert_eq!(&dst_words[..dw_len], ref_words.as_slice());
+        }
+    }
+
+    #[test]
+    fn skylight_handles_extreme_column_heights() {
+        for (height, bottom, expected) in [
+            (i32::MIN, 16, 0xff),
+            (i32::MIN, i32::MAX, 0xff),
+            (i32::MAX, i32::MIN, 0x77),
+        ] {
+            let mut sky = [0u8; 2048];
+            let mut light = [7; 256];
+            let mut decrease = [0; 256];
+            let mut zero = [i32::MIN; 256];
+            let status = unsafe {
+                nukkit_chunk_populate_skylight(
+                    std::ptr::null(), 0, 0, 0, 0, 0, &0u8, 1,
+                    [height; 256].as_ptr(), bottom, 0, 15, light.as_mut_ptr(),
+                    decrease.as_mut_ptr(), zero.as_mut_ptr(), sky.as_mut_ptr(),
+                )
+            };
+            assert_eq!(status, 2);
+            assert_eq!(sky, [expected; 2048]);
         }
     }
 

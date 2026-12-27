@@ -261,6 +261,7 @@ pub(crate) fn compress_slices_into(
     })
 }
 
+ffi_export! { -1;
 /// Returns the upper bound on compressed size for `in_len` bytes.
 /// `format`: 0 = raw deflate (RFC 1951), 1 = zlib (RFC 1950), 2 = gzip (RFC 1952), 3 = snappy.
 #[unsafe(no_mangle)]
@@ -278,7 +279,9 @@ pub extern "C" fn nukkit_zlib_compress_bound(in_len: i32, format: i32) -> i32 {
     };
     i32::try_from(bound).unwrap_or(i32::MAX)
 }
+}
 
+ffi_export! { -1;
 /// Reads the Snappy uncompressed length varint header from `src[0..src_len]` without decompressing.
 /// Returns uncompressed byte length `>= 0`, `ERR_INVALID_ARG` (`-1`), or `ERR_BAD_DATA` (`-3`).
 #[unsafe(no_mangle)]
@@ -298,10 +301,12 @@ pub unsafe extern "C" fn nukkit_snappy_uncompressed_len(
         Err(_) => ERR_BAD_DATA,
     }
 }
+}
 
 /// Upper bound (`16 MiB`) for single-shot RFC 1952 GZIP `ISIZE` pre-allocation.
 const GZIP_MAX_SINGLE_MEMBER_OUTPUT: u32 = 16 * 1024 * 1024;
 
+ffi_export! { -1;
 /// Inspects a single-member RFC 1952 GZIP slice `src_base[src_off .. src_off + src_len]`
 /// without requiring a sliced `MemorySegment` on the Java heap:
 /// validates magic/method (`0x1f 0x8b 0x08`) and reserved flags (`(flg & 0xE0) == 0`),
@@ -381,7 +386,9 @@ pub unsafe extern "C" fn nukkit_gzip_uncompressed_len(
     }
     isize_u32 as i32
 }
+}
 
+ffi_export! { -1;
 /// Compresses `src[0..src_len]` into `dst[0..dst_cap]`.
 /// `format`: 0 = raw deflate, 1 = zlib, 2 = gzip, 3 = snappy.
 /// Returns compressed byte count >= 0, or negative error code (`ERR_INSUFFICIENT_SPACE` = -2).
@@ -440,7 +447,9 @@ pub unsafe extern "C" fn nukkit_zlib_compress(
         }
     })
 }
+}
 
+ffi_export! { -1;
 /// Compresses `hdr[0..hdr_len] || body[0..body_len]` into `dst[0..dst_cap]` without requiring
 /// Java to allocate a concatenated array. Uses a thread-local native scratch buffer.
 /// `format`: 0 = raw deflate, 1 = zlib, 2 = gzip, 3 = snappy.
@@ -526,6 +535,7 @@ pub unsafe extern "C" fn nukkit_zlib_compress_prefixed(
         }
     })
 }
+}
 
 #[inline(always)]
 fn gzip_decompress_single_member(dec: &mut Decompressor, src: &[u8], dst: &mut [u8]) -> Result<usize, i32> {
@@ -595,6 +605,7 @@ pub(crate) fn decompress_slice_into(src: &[u8], dst: &mut [u8], format: i32) -> 
         .unwrap_or(Err(ERR_INSUFFICIENT_SPACE))
 }
 
+ffi_export! { -1;
 /// Decompresses `src[0..src_len]` into `dst[0..dst_cap]`.
 /// `format`: 0 = raw deflate, 1 = zlib, 2 = gzip, 3 = snappy.
 /// Returns decompressed byte count >= 0, or `ERR_INSUFFICIENT_SPACE` (-2) if `dst_cap` was too small,
@@ -646,6 +657,7 @@ pub unsafe extern "C" fn nukkit_zlib_decompress(
             Err(DecompressionError::BadData) => ERR_BAD_DATA,
         }
     })
+}
 }
 
 #[cfg(test)]

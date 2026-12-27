@@ -34,8 +34,7 @@ fn grad3(hash: i32, x: f64, y: f64, z: f64) -> f64 {
 
 #[inline(always)]
 fn floor_i32(v: f64) -> i32 {
-    let i = v as i32;
-    if v < (i as f64) { i - 1 } else { i }
+    v.floor() as i32
 }
 
 #[inline(always)]
@@ -44,6 +43,7 @@ fn floor_i64(v: f64) -> i64 {
     if v < (i as f64) { i - 1 } else { i }
 }
 
+ffi_export! { -1;
 /// Evaluates `octaves` packed `NoiseGeneratorImprovedD` octaves in a single native call.
 ///
 /// Layout:
@@ -105,6 +105,7 @@ pub unsafe extern "C" fn nukkit_worldgen_octaves_d(
         perms_all, coords_all, oct, out, x_offset, y_offset, z_offset, xs, ys, zs,
         x_scale, y_scale, z_scale,
     )
+}
 }
 
 #[inline(always)]
@@ -531,8 +532,7 @@ fn grad3_f32(hash: i32, x: f32, y: f32, z: f32) -> f32 {
 
 #[inline(always)]
 fn floor_f32_i32(f: f32) -> i32 {
-    let i = f as i32;
-    if f >= (i as f32) { i } else { i - 1 }
+    f.floor() as i32
 }
 
 /// Evaluates a single `1x1x1` (`ySize == 1`) point of `NoiseGeneratorOctavesF` at `0-ULP` parity
@@ -624,6 +624,7 @@ fn overworld_depth_offset(noise: f32) -> f32 {
     }
 }
 
+ffi_export! { -1;
 /// Fused whole-chunk `OverworldTerrain.generate` kernel (`0-ULP` parity with Java).
 ///
 /// Evaluates all 4 Perlin octave fields (`depth`, `main`, `minimum`, `maximum`), 25 smoothed
@@ -923,6 +924,7 @@ pub unsafe extern "C" fn nukkit_worldgen_overworld_terrain(
     }
 
     0
+}
 }
 
 #[inline(always)]
@@ -1571,6 +1573,7 @@ impl OverworldCavesColumn {
     }
 }
 
+ffi_export! { -1;
 /// Evaluates `OverworldClimate` + `BiomeSelector.sampleTerrain` across the `9x9 = 81` density grid
 /// (`6,804` 3D Perlin octaves) in one FFM call (`0-ULP` parity with Java).
 #[unsafe(no_mangle)]
@@ -1623,6 +1626,7 @@ pub unsafe extern "C" fn nukkit_worldgen_overworld_climate_samples(
     }
     0
 }
+}
 
 #[inline]
 fn select_storage_bits(pal_len: usize) -> (i32, usize, usize) {
@@ -1660,6 +1664,7 @@ fn pack_cells_u8_to_words(cells4096: &[u8; 4096], bits: i32, epw: usize, word_co
     }
 }
 
+ffi_export! { -1;
 /// Fused whole-chunk `BiomeSelector.fillBiomes` (`OverworldClimate` 256 columns + 3D `Caves` across
 /// `sec_count` sections, `21,504` Perlin octaves + up to `98,304` 3D biome cells packed directly into
 /// `PalettedBlockStorage` bit-array words, palettes, and `-1` sparse `COPY_LAST_MARKER` descriptors).
@@ -1845,6 +1850,7 @@ pub unsafe extern "C" fn nukkit_worldgen_overworld_biomes_3d(
 
     0
 }
+}
 
 // ---------- PopulatorCaves (exact java.util.Random + MathHelper.SIN_TABLE) ----------
 
@@ -1963,7 +1969,7 @@ struct CaveCarveCtx<'a> {
 impl<'a> CaveCarveCtx<'a> {
     #[inline(always)]
     fn cell_index(&self, x: i32, y: i32, z: i32) -> Option<usize> {
-        let dy = y - self.y_base;
+        let dy = y.checked_sub(self.y_base)?;
         if dy < 0 || dy >= self.y_len {
             None
         } else {
@@ -1984,7 +1990,7 @@ impl<'a> CaveCarveCtx<'a> {
         if self.y_len <= 0 {
             return 0;
         }
-        let clamped_dy = (y - self.y_base).clamp(0, self.y_len - 1) as usize;
+        let clamped_dy = y.saturating_sub(self.y_base).clamp(0, self.y_len - 1) as usize;
         self.biomes[(clamped_dy << 8) | ((x as usize) << 4) | (z as usize)] as usize
     }
 
@@ -2065,10 +2071,10 @@ impl<'a> CaveCarveCtx<'a> {
 
     fn carve(&mut self, cx: f64, cy: f64, cz: f64, rx: f64, ry: f64, rz: f64) -> bool {
         let min_x = 0.max(floor_i32(cx - rx) - 1);
-        let min_y = (self.bedrock_layer + 1).max(floor_i32(cy - ry) - 1);
+        let min_y = (self.bedrock_layer + 1).max(floor_i32(cy - ry).saturating_sub(1));
         let min_z = 0.max(floor_i32(cz - rz) - 1);
         let max_x = 16.min(floor_i32(cx + rx) + 1);
-        let max_y = (self.world_height_cap - 8).min(floor_i32(cy + ry) + 1);
+        let max_y = (self.world_height_cap - 8).min(floor_i32(cy + ry).saturating_add(1));
         let max_z = 16.min(floor_i32(cz + rz) + 1);
         if min_x >= max_x || min_z >= max_z {
             return true;
@@ -2252,6 +2258,7 @@ impl<'a> CaveCarveCtx<'a> {
     }
 }
 
+ffi_export! { -1;
 /// Fused whole-chunk `PopulatorCaves.populate` (`17x17` neighbor-chunk window, `0-ULP` parity with
 /// `java.util.Random` + `MathHelper.SIN_TABLE`).
 ///
@@ -2284,7 +2291,7 @@ pub unsafe extern "C" fn nukkit_worldgen_carve_caves(
         || biome_info256_ptr.is_null()
         || biomes_ptr.is_null()
         || cells_ptr.is_null()
-        || out_dirty_indices_ptr.is_null()
+        || (out_dirty_cap > 0 && out_dirty_indices_ptr.is_null())
         || y_len <= 0
         || y_len > 384
         || xz_luts_len < 0
@@ -2309,13 +2316,39 @@ pub unsafe extern "C" fn nukkit_worldgen_carve_caves(
     let cave_system_pocket_max_size = cfg[11];
     let even_cave_distribution = cfg[12] != 0;
 
-    if check_area_size < 1 || check_area_size > 16 || cave_frequency <= 0 {
+    if !(0..=64).contains(&check_area_size) || cave_frequency <= 0
+        || y_base.checked_add(y_len - 1).is_none()
+        || bedrock_layer.checked_sub(1).is_none()
+        || bedrock_layer.checked_add(10).is_none()
+        || world_height_cap.checked_sub(8).is_none()
+        || cave_system_frequency.checked_add(cave_system_pocket_min_size).is_none()
+        || cave_system_frequency.checked_add(cave_system_pocket_max_size).is_none()
+    {
         return -1;
     }
-    let min_y = bedrock_layer.saturating_add(cave_min_altitude);
-    if cave_max_altitude < min_y || cave_system_pocket_max_size < cave_system_pocket_min_size {
+    let (Some(min_cx), Some(max_cx), Some(min_cz), Some(max_cz)) = (
+        chunk_x.checked_sub(check_area_size),
+        chunk_x.checked_add(check_area_size),
+        chunk_z.checked_sub(check_area_size),
+        chunk_z.checked_add(check_area_size),
+    ) else {
         return -1;
-    }
+    };
+    let Some(min_y) = bedrock_layer.checked_add(cave_min_altitude) else {
+        return -1;
+    };
+    let Some(pocket_threshold) = cave_system_pocket_chance.checked_sub(1) else {
+        return -1;
+    };
+    let inclusive_len = |low: i32, high: i32| {
+        high.checked_sub(low)?.checked_add(1).filter(|&n| n > 0)
+    };
+    let (Some(altitude_count), Some(pocket_count)) = (
+        inclusive_len(min_y, cave_max_altitude),
+        inclusive_len(cave_system_pocket_min_size, cave_system_pocket_max_size),
+    ) else {
+        return -1;
+    };
 
     let total_cells = (y_len as usize) * 256;
     let sin_table = unsafe { &*(sin_table65536_ptr as *const [f32; 65536]) };
@@ -2327,7 +2360,11 @@ pub unsafe extern "C" fn nukkit_worldgen_carve_caves(
     };
     let biomes = unsafe { std::slice::from_raw_parts(biomes_ptr, total_cells) };
     let cells = unsafe { std::slice::from_raw_parts_mut(cells_ptr, total_cells) };
-    let out_dirty = unsafe { std::slice::from_raw_parts_mut(out_dirty_indices_ptr, out_dirty_cap as usize) };
+    let out_dirty = if out_dirty_cap == 0 {
+        &mut [][..]
+    } else {
+        unsafe { std::slice::from_raw_parts_mut(out_dirty_indices_ptr, out_dirty_cap as usize) }
+    };
 
     // 384 * 256 / 64 = 1536 u64 words (12 KiB on stack).
     let mut dirty_bits = [0u64; 1536];
@@ -2355,8 +2392,8 @@ pub unsafe extern "C" fn nukkit_worldgen_carve_caves(
     let world_long1 = rng.next_long();
     let world_long2 = rng.next_long();
 
-    for cx in (chunk_x - check_area_size)..=(chunk_x + check_area_size) {
-        for cz in (chunk_z - check_area_size)..=(chunk_z + check_area_size) {
+    for cx in min_cx..=max_cx {
+        for cz in min_cz..=max_cz {
             let random_x = (cx as i64).wrapping_mul(world_long1);
             let random_z = (cz as i64).wrapping_mul(world_long2);
             rng.set_seed(random_x ^ random_z ^ level_seed);
@@ -2374,9 +2411,9 @@ pub unsafe extern "C" fn nukkit_worldgen_carve_caves(
             for _ in 0..count_i {
                 let x = (cx.wrapping_shl(4) + rng.next_int(16)) as f64;
                 let y = if even_cave_distribution {
-                    (min_y + rng.next_int(cave_max_altitude - min_y + 1)) as f64
+                    (min_y + rng.next_int(altitude_count)) as f64
                 } else {
-                    let u1 = rng.next_int(cave_max_altitude - min_y + 1) + 1;
+                    let u1 = rng.next_int(altitude_count) + 1;
                     (min_y + rng.next_int(u1)) as f64
                 };
                 let z = (cz.wrapping_shl(4) + rng.next_int(16)) as f64;
@@ -2389,9 +2426,8 @@ pub unsafe extern "C" fn nukkit_worldgen_carve_caves(
                     ctx.generate_cave_node(large_seed, x, y, z, large_radius, 0.0f32, 0.0f32, -1, -1, 0.5f64);
                     large_spawned = true;
                 }
-                if large_spawned || rng.next_int(100) <= cave_system_pocket_chance - 1 {
-                    sys_count += cave_system_pocket_min_size
-                        + rng.next_int(cave_system_pocket_max_size - cave_system_pocket_min_size + 1);
+                if large_spawned || rng.next_int(100) <= pocket_threshold {
+                    sys_count += cave_system_pocket_min_size + rng.next_int(pocket_count);
                 }
                 while sys_count > 0 {
                     sys_count -= 1;
@@ -2412,6 +2448,7 @@ pub unsafe extern "C" fn nukkit_worldgen_carve_caves(
     } else {
         ctx.dirty_count as i32
     }
+}
 }
 
 // ---------- NukkitRandom + OreType.spawn Capsule Vein Deduplicator ----------
@@ -2459,6 +2496,7 @@ impl NukkitRng {
     }
 }
 
+ffi_export! { -1;
 /// Evaluates `OreType.spawn` (`0-ULP` parity with `NukkitRandom` + `MathHelper.SIN_TABLE`),
 /// deduplicating overlapping sphere coordinates on stack so Java avoids ~85% redundant
 /// `level.getBlockIdAt` calls on large (`clusterSize = 17..128`) veins, and writes back the
@@ -2590,6 +2628,7 @@ pub unsafe extern "C" fn nukkit_worldgen_ore_vein_coords(
 
     unsafe { *out_seed_ptr = rng.seed };
     count as i32
+}
 }
 
 // ---------- Fused Whole-Chunk Nether.generateChunk (SimplexF 3D + ClimateNoise) ----------
@@ -2733,13 +2772,14 @@ fn simplex_f_noise_3d_norm(
     let sy = y * expansion;
     let sz = z * expansion;
 
-    let mut i = 0i32;
-    while (i as f32) < octaves {
-        result += simplex_f_get_noise_3d(perm_mod12, perm_raw, ox, oy, oz, sx * freq, sy * freq, sz * freq) * amp;
-        max += amp;
-        freq *= 2.0f32;
-        amp *= persistence;
-        i += 1;
+    let max_oct = (octaves.ceil() as i32).clamp(0, 64);
+    for i in 0..max_oct {
+        if (i as f32) < octaves {
+            result += simplex_f_get_noise_3d(perm_mod12, perm_raw, ox, oy, oz, sx * freq, sy * freq, sz * freq) * amp;
+            max += amp;
+            freq *= 2.0f32;
+            amp *= persistence;
+        }
     }
     result / max
 }
@@ -2768,6 +2808,7 @@ fn select_nether_biome(temperature: f64, humidity: f64) -> (u8, i32, i32) {
     }
 }
 
+ffi_export! { -1;
 /// Fused whole-chunk `Nether.generateChunk` (`0-ULP` parity with Java):
 /// - Evaluates `temperature` & `humidity` `ClimateNoise` across all 256 columns -> `out_biomes256_ptr`.
 /// - Evaluates 3x 4-octave 3D `SimplexF` (`gen1` `8x8x126`, `gen2` `4x4x126`, `gen0` `16x16x126`
@@ -2830,6 +2871,12 @@ pub unsafe extern "C" fn nukkit_worldgen_nether_chunk(
         return -1;
     }
     let s_params = unsafe { std::slice::from_raw_parts(simplex_params18_ptr, 18) };
+    for s in 0..3 {
+        let oct = s_params[s * 6 + 3];
+        if !oct.is_finite() || !(0.0..=64.0).contains(&oct) {
+            return -1;
+        }
+    }
 
     let mut perm_raw = [[0u8; 512]; 3];
     let mut perm_mod12 = [[0u8; 512]; 3];
@@ -3052,6 +3099,7 @@ pub unsafe extern "C" fn nukkit_worldgen_nether_chunk(
     unsafe { *out_rng_seed_ptr = rng.seed };
     light_sec_mask
 }
+}
 
 #[cfg(test)]
 mod tests {
@@ -3167,6 +3215,37 @@ mod tests {
     }
 
     #[test]
+    fn cave_bounds_and_null_dirty_buffer() {
+        assert_eq!(floor_i32(f64::MIN), i32::MIN);
+        assert_eq!(floor_f32_i32(f32::MIN), i32::MIN);
+        let sin = vec![0.0f32; 65536];
+        let info = [0u32; 256];
+        let biomes = [0u8; 256];
+        let mut cells = [0u32; 256];
+        let mut carve = |x, z, cfg: &[i32; 13], cap| unsafe {
+            nukkit_worldgen_carve_caves(
+                0, x, z, 0, 1, cfg.as_ptr(), sin.as_ptr(), info.as_ptr(),
+                std::ptr::null(), 0, biomes.as_ptr(), cells.as_mut_ptr(), std::ptr::null_mut(), cap,
+            )
+        };
+        let mut cfg = [-64, 0, 128, 0, 40, 8, 67, 25, 1, 0, 0, 4, 0];
+        assert_eq!(carve(i32::MIN, i32::MAX, &cfg, 0), 0);
+        assert_eq!(carve(0, 0, &cfg, 1), -1);
+        cfg[1] = 64;
+        assert_eq!(carve(0, 0, &cfg, 0), 0);
+        assert_eq!(carve(i32::MIN, 0, &cfg, 0), -1);
+        assert_eq!(carve(0, i32::MAX, &cfg, 0), -1);
+        for (index, value) in [
+            (1, -1), (1, 65), (2, i32::MIN), (5, i32::MIN), (6, i32::MAX),
+            (8, i32::MAX), (9, i32::MIN), (10, i32::MIN), (11, i32::MAX),
+        ] {
+            let mut invalid = cfg;
+            invalid[index] = value;
+            assert_eq!(carve(0, 0, &invalid, 0), -1, "cfg[{index}] = {value}");
+        }
+    }
+
+    #[test]
     fn abi_v12_climate_biomes3d_caves_ores_and_nether_kernels_work() {
         // 1. OverworldClimate samples + 3D biomes
         let mut c_perms = vec![0u8; OVERWORLD_CLIMATE_TOTAL_OCTAVES * 1024];
@@ -3276,7 +3355,7 @@ mod tests {
         let biomes = vec![BIOME_LUSH_CAVES; (y_len as usize) * 256];
         let mut cells = vec![(BLOCK_ID_STONE as u32) << BLOCK_DATA_BITS; (y_len as usize) * 256];
         let mut dirty_idx = vec![0i32; (y_len as usize) * 256];
-        let dirty_cnt = unsafe {
+        let carve = |cells: &mut [u32], dirty_ptr, dirty_cap| unsafe {
             nukkit_worldgen_carve_caves(
                 0,
                 200,
@@ -3290,10 +3369,12 @@ mod tests {
                 0,
                 biomes.as_ptr(),
                 cells.as_mut_ptr(),
-                dirty_idx.as_mut_ptr(),
-                dirty_idx.len() as i32,
+                dirty_ptr,
+                dirty_cap,
             )
         };
+        assert_eq!(carve(&mut cells.clone(), std::ptr::null_mut(), 0), -2);
+        let dirty_cnt = carve(&mut cells, dirty_idx.as_mut_ptr(), dirty_idx.len() as i32);
         assert!(dirty_cnt > 0);
 
         // 3. Nether full chunk generator
@@ -3316,7 +3397,7 @@ mod tests {
         let mut n_pal = [0i32; 128];
         let mut n_light = vec![0u8; 6144];
         let mut n_seed = 0i64;
-        let light_mask = unsafe {
+        let mut generate_nether = |params: &[f32; 18]| unsafe {
             nukkit_worldgen_nether_chunk(
                 2,
                 -3,
@@ -3329,7 +3410,7 @@ mod tests {
                 c_params[16..].as_ptr(),
                 2,
                 s_perms.as_ptr(),
-                s_params.as_ptr(),
+                params.as_ptr(),
                 n_biomes.as_mut_ptr(),
                 n_desc.as_mut_ptr(),
                 n_words.as_mut_ptr(),
@@ -3338,6 +3419,14 @@ mod tests {
                 &mut n_seed,
             )
         };
+        for s in 0..3 {
+            for oct in [f32::INFINITY, f32::NAN, 1.0e9, -1.0, 64.5] {
+                let mut invalid = s_params;
+                invalid[s * 6 + 3] = oct;
+                assert_eq!(generate_nether(&invalid), -1, "simplex {s}, octaves {oct}");
+            }
+        }
+        let light_mask = generate_nether(&s_params);
         assert!((0..=7).contains(&light_mask));
         assert_ne!(n_seed, 0xCAFE_BABE);
     }
