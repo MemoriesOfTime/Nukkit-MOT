@@ -222,8 +222,11 @@ public class BlockSignPost extends BlockTransparentMeta implements Faceable, Blo
 
     private boolean applyDye(Item item, Player player, BlockEntitySign sign) {
         boolean vanilla = this.level.getServer().getServerConfig().gameFeatureSettings().vanillaSignBehavior();
-        boolean canReopen = vanilla && player != null && player.protocol >= ProtocolInfo.v1_19_80;
-        boolean front = !canReopen || isFrontSide(player);
+        boolean twoSided = vanilla && player != null && player.protocol >= ProtocolInfo.v1_19_80;
+        boolean front = !twoSided || isFrontSide(player);
+        // 旧客户端逐字提交，染色和同色点击都不能接管它的编辑锁。
+        long editor = sign.getEditorEntityRuntimeId();
+        boolean canReopen = twoSided && (editor <= 0 || editor == player.getId());
         int meta = item.getDamage();
         int soundEvent;
 
@@ -249,8 +252,7 @@ public class BlockSignPost extends BlockTransparentMeta implements Faceable, Blo
             soundEvent = LevelEventPacket.EVENT_SOUND_DYE_USED;
         }
 
-        // 旧交互允许他人在放置者输入时染色，不能清掉放置者的编辑锁。
-        if (vanilla) {
+        if (twoSided && sign.getEditorEntityRuntimeId() == player.getId()) {
             sign.setEditorEntityRuntimeId(null);
         }
         sign.setDirty();

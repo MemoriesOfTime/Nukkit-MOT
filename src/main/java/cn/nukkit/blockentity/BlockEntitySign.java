@@ -36,6 +36,7 @@ public class BlockEntitySign extends BlockEntitySpawnable {
     private String[] backText;
     /** Which side is currently being edited (only meaningful for >=1.19.80). */
     private boolean editingFront = true;
+    private String[] textAtOpen;
 
     public BlockEntitySign(FullChunk chunk, CompoundTag nbt) {
         super(chunk, nbt);
@@ -162,7 +163,7 @@ public class BlockEntitySign extends BlockEntitySpawnable {
         if (editorId <= 0L) {
             return null;
         }
-        if (this.level.getEntity(editorId) instanceof Player editor
+        if (this.level.getEntity(editorId) instanceof Player editor && editor.isAlive()
                 && editor.distanceSquared(this) <= MAX_EDITOR_DISTANCE * MAX_EDITOR_DISTANCE) {
             return editor;
         }
@@ -188,12 +189,11 @@ public class BlockEntitySign extends BlockEntitySpawnable {
      * Only unwaxed signs can be edited. Older clients open the editor themselves on placement.
      */
     public boolean openEditor(Player player, boolean front) {
-        if (this.closed || this.isWaxed()) {
+        if (this.closed || this.isWaxed() || !player.isAlive() || isEditedByOther(player)) {
             return false;
         }
 
-        this.setEditorEntityRuntimeId(player.getId());
-        this.editingFront = front;
+        this.setEditor(player.getId(), front);
 
         if (player.protocol >= ProtocolInfo.v1_19_80) {
             OpenSignPacket packet = new OpenSignPacket();
@@ -225,7 +225,14 @@ public class BlockEntitySign extends BlockEntitySpawnable {
     }
 
     public void setEditorEntityRuntimeId(Long editorEntityRuntimeId) {
-        this.namedTag.putLong(TAG_LOCKED_FOR_EDITING_BY, editorEntityRuntimeId == null ? -1L : editorEntityRuntimeId);
+        // 旧插件只指定编辑者，始终编辑正面。
+        setEditor(editorEntityRuntimeId == null ? -1L : editorEntityRuntimeId, true);
+    }
+
+    private void setEditor(long editorId, boolean front) {
+        this.namedTag.putLong(TAG_LOCKED_FOR_EDITING_BY, editorId);
+        this.editingFront = front;
+        this.textAtOpen = editorId > 0 ? getText(front).clone() : null;
     }
 
     public boolean setText(String... lines) {
@@ -306,58 +313,76 @@ public class BlockEntitySign extends BlockEntitySpawnable {
 
     @Override
     public boolean updateCompoundTag(CompoundTag nbt, Player player) {
+        boolean current = getActiveEditor() == player;
+        boolean modern = player.protocol >= ProtocolInfo.v1_19_80;
+        boolean front = !modern || this.editingFront;
+        String[] original = this.textAtOpen;
+        SignChangeEvent event;
+        try {
+            String[] lines = readLines(nbt, player.protocol, front);
+            if (lines == null) {
+                return false;
+            }
+
+            // 关闭界面时客户端也会回传旧文本，不能覆盖插件对同一面的刷新。
+            if (current && modern && !Arrays.equals(original, getText(front))) {
+                return false;
+            }
+            if (player.getRemoveFormat()) {
+                cleanChangedLines(lines, getText(front));
+            }
+
+            boolean editable = current && !this.isWaxed();
+            event = new SignChangeEvent(this.getBlock(), player, lines, front);
+            if (!editable) {
+                event.setCancelled();
+            }
+            this.server.getPluginManager().callEvent(event);
+            if (!editable || event.isCancelled() || this.closed || this.isWaxed()) {
+                return false;
+            }
+            if (original != this.textAtOpen || (modern && !Arrays.equals(original, getText(front)))) {
+                return false;
+            }
+        } finally {
+            // 监听器需要读取编辑者，也可能已开启另一次编辑。旧客户端逐字提交，不能在此解锁。
+            if (current && modern && original == this.textAtOpen) {
+                this.setEditorEntityRuntimeId(null);
+            }
+        }
+        return front ? this.setText(event.getLines()) : this.setText(false, event.getLines());
+    }
+
+    private static String[] readLines(CompoundTag nbt, int protocol, boolean front) {
         String id = nbt.getString("id");
         if (!id.equals(BlockEntity.SIGN) && !id.equals(BlockEntity.HANGING_SIGN)) {
-            return false;
+            return null;
         }
-        boolean isCurrentEditor = getActiveEditor() == player;
-        // 低版本任何改动都会触发 updateCompoundTag，所以仅 >=1.19.80 提交或退出编辑后才清除编辑者
-        if (isCurrentEditor && player.protocol >= ProtocolInfo.v1_19_80) {
-            this.setEditorEntityRuntimeId(null);
-        }
-        final boolean front = player.protocol < ProtocolInfo.v1_19_80 || this.editingFront;
         String[] lines = new String[4];
         Arrays.fill(lines, "");
         String[] splitLines;
-        if (player.protocol >= ProtocolInfo.v1_19_80) {
+        if (protocol >= ProtocolInfo.v1_19_80) {
             String side = front ? TAG_FRONT_TEXT : TAG_BACK_TEXT;
             if (!nbt.containsCompound(side) || !nbt.getCompound(side).containsString(TAG_TEXT_BLOB)) {
-                return false;
+                return null;
             }
             splitLines = nbt.getCompound(side).getString(TAG_TEXT_BLOB).split("\n", 4);
-        } else if (player.protocol < ProtocolInfo.v1_2_0) {
+        } else if (protocol < ProtocolInfo.v1_2_0) {
             splitLines = readLegacyLines(nbt);
         } else {
             splitLines = nbt.getString(TAG_TEXT_BLOB).split("\n", 4);
         }
         System.arraycopy(splitLines, 0, lines, 0, Math.min(splitLines.length, 4));
-
         sanitizeText(lines);
+        return lines;
+    }
 
-        SignChangeEvent signChangeEvent = new SignChangeEvent(this.getBlock(), player, lines, front);
-
-        boolean waxed = this.isWaxed();
-        if (!isCurrentEditor || waxed) {
-            signChangeEvent.setCancelled();
-        }
-
-        if (player.getRemoveFormat()) {
-            String[] previous = getText(front);
-            for (int i = 0; i < lines.length; i++) {
-                if (!lines[i].equals(previous[i])) {
-                    lines[i] = TextFormat.clean(lines[i]);
-                }
+    private static void cleanChangedLines(String[] lines, String[] previous) {
+        for (int i = 0; i < lines.length; i++) {
+            if (!lines[i].equals(previous[i])) {
+                lines[i] = TextFormat.clean(lines[i]);
             }
         }
-
-        this.server.getPluginManager().callEvent(signChangeEvent);
-
-        if (isCurrentEditor && !waxed && !signChangeEvent.isCancelled()) {
-            this.setText(front, signChangeEvent.getLines());
-            return true;
-        }
-
-        return false;
     }
 
     @Override

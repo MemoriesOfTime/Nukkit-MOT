@@ -107,6 +107,7 @@ class BlockSignEditTest {
         player.y = y;
         player.z = z;
         when(player.getId()).thenReturn(id);
+        when(player.isAlive()).thenReturn(true);
         when(player.getGameVersion()).thenReturn(GameVersion.byProtocol(protocol, false));
         when(player.isAdventure()).thenReturn(false);
         when(player.isSneaking()).thenReturn(false);
