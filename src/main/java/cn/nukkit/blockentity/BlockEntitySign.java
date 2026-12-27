@@ -157,18 +157,29 @@ public class BlockEntitySign extends BlockEntitySpawnable {
         this.setDirty();
     }
 
-    /**
-     * Whether another player has the editing screen of this sign open. The editor is released when its client sends
-     * the text back, one that never does (dead, teleported, disconnected...) is ignored once it is away from the sign.
-     * Clients older than 1.19.80 never tell when they are done, so they do not lock the sign.
-     */
-    public boolean isEditedByOther(Player player) {
+    private Player getActiveEditor() {
         long editorId = this.getEditorEntityRuntimeId();
-        return editorId > 0L
-                && editorId != player.getId()
-                && this.level.getEntity(editorId) instanceof Player editor
-                && editor.protocol >= ProtocolInfo.v1_19_80
-                && editor.distanceSquared(this) <= MAX_EDITOR_DISTANCE * MAX_EDITOR_DISTANCE;
+        if (editorId <= 0L) {
+            return null;
+        }
+        if (this.level.getEntity(editorId) instanceof Player editor
+                && editor.distanceSquared(this) <= MAX_EDITOR_DISTANCE * MAX_EDITOR_DISTANCE) {
+            return editor;
+        }
+        this.setEditorEntityRuntimeId(null);
+        return null;
+    }
+
+    @Override
+    public boolean onUpdate() {
+        // 玩家离开后可能不提交文本，不能等到下次交互才检查距离。
+        return getActiveEditor() != null;
+    }
+
+    public boolean isEditedByOther(Player player) {
+        Player editor = getActiveEditor();
+        // 旧客户端逐字提交，无法判断编辑何时结束。
+        return editor != null && editor != player && editor.protocol >= ProtocolInfo.v1_19_80;
     }
 
     /**
@@ -176,22 +187,26 @@ public class BlockEntitySign extends BlockEntitySpawnable {
      * <p>
      * Only unwaxed signs can be edited. Older clients open the editor themselves on placement.
      */
-    public void openEditor(Player player, boolean front) {
-        if (this.isWaxed()) {
-            return;
+    public boolean openEditor(Player player, boolean front) {
+        if (this.closed || this.isWaxed()) {
+            return false;
         }
 
         this.setEditorEntityRuntimeId(player.getId());
         this.editingFront = front;
 
         if (player.protocol >= ProtocolInfo.v1_19_80) {
-            this.spawnTo(player);
-
             OpenSignPacket packet = new OpenSignPacket();
             packet.setPosition(this.asBlockVector3());
             packet.setFrontSide(front);
-            player.dataPacket(packet);
+            if (!player.dataPacket(this.createSpawnPacket(player.protocol)) || !player.dataPacket(packet)) {
+                this.setEditorEntityRuntimeId(null);
+                this.spawnTo(player);
+                return false;
+            }
         }
+        this.scheduleUpdate();
+        return true;
     }
 
     @Override
@@ -295,7 +310,7 @@ public class BlockEntitySign extends BlockEntitySpawnable {
         if (!id.equals(BlockEntity.SIGN) && !id.equals(BlockEntity.HANGING_SIGN)) {
             return false;
         }
-        boolean isCurrentEditor = this.getEditorEntityRuntimeId() == player.getId();
+        boolean isCurrentEditor = getActiveEditor() == player;
         // 低版本任何改动都会触发 updateCompoundTag，所以仅 >=1.19.80 提交或退出编辑后才清除编辑者
         if (isCurrentEditor && player.protocol >= ProtocolInfo.v1_19_80) {
             this.setEditorEntityRuntimeId(null);
@@ -304,8 +319,12 @@ public class BlockEntitySign extends BlockEntitySpawnable {
         String[] lines = new String[4];
         Arrays.fill(lines, "");
         String[] splitLines;
-        if (player.protocol >= ProtocolInfo.v1_19_80) { //1.19.80 =+ 开始支持双面文本，按正在编辑的一面读取
-            splitLines = nbt.getCompound(front ? TAG_FRONT_TEXT : TAG_BACK_TEXT).getString(TAG_TEXT_BLOB).split("\n", 4);
+        if (player.protocol >= ProtocolInfo.v1_19_80) {
+            String side = front ? TAG_FRONT_TEXT : TAG_BACK_TEXT;
+            if (!nbt.containsCompound(side) || !nbt.getCompound(side).containsString(TAG_TEXT_BLOB)) {
+                return false;
+            }
+            splitLines = nbt.getCompound(side).getString(TAG_TEXT_BLOB).split("\n", 4);
         } else if (player.protocol < ProtocolInfo.v1_2_0) {
             splitLines = readLegacyLines(nbt);
         } else {
@@ -323,14 +342,17 @@ public class BlockEntitySign extends BlockEntitySpawnable {
         }
 
         if (player.getRemoveFormat()) {
+            String[] previous = getText(front);
             for (int i = 0; i < lines.length; i++) {
-                lines[i] = TextFormat.clean(lines[i]);
+                if (!lines[i].equals(previous[i])) {
+                    lines[i] = TextFormat.clean(lines[i]);
+                }
             }
         }
 
         this.server.getPluginManager().callEvent(signChangeEvent);
 
-        if (!waxed && !signChangeEvent.isCancelled()) {
+        if (isCurrentEditor && !waxed && !signChangeEvent.isCancelled()) {
             this.setText(front, signChangeEvent.getLines());
             return true;
         }

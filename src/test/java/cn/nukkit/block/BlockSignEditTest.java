@@ -64,6 +64,7 @@ class BlockSignEditTest {
         FullChunk chunk = mock(FullChunk.class);
         LevelProvider provider = mock(LevelProvider.class);
         Server server = MockServer.get();
+        server.getServerConfig().gameFeatureSettings().vanillaSignBehavior(true);
         PluginManager pluginManager = mock(PluginManager.class);
 
         when(chunk.getX()).thenReturn(x >> 4);
@@ -133,6 +134,7 @@ class BlockSignEditTest {
         List<DataPacket> sent = new ArrayList<>();
 
         Player frontPlayer = mockPlayer(101L, ProtocolInfo.v1_19_80, 10.5, 64, 12.5, sent);
+        when(fixture.level().getEntity(101L)).thenReturn(frontPlayer);
         assertTrue(post.onActivate(Item.AIR_ITEM.clone(), frontPlayer));
 
         OpenSignPacket frontOpen = sent.stream()
@@ -152,6 +154,7 @@ class BlockSignEditTest {
 
         sent.clear();
         Player backPlayer = mockPlayer(102L, ProtocolInfo.v1_20_0, 10.5, 64, 8.0, sent);
+        when(fixture.level().getEntity(102L)).thenReturn(backPlayer);
         assertTrue(post.onActivate(Item.AIR_ITEM.clone(), backPlayer));
 
         OpenSignPacket backOpen = sent.stream()
@@ -231,6 +234,7 @@ class BlockSignEditTest {
         SignFixture fixture = createSignFixture(post, 0, 64, 0, null);
         List<DataPacket> sent = new ArrayList<>();
         Player player = mockPlayer(401L, ProtocolInfo.v1_20_10, 0.5, 64, 2.0, sent);
+        when(fixture.level().getEntity(401L)).thenReturn(player);
 
         Item honeycomb = new ItemHoneycomb(0, 2);
         assertTrue(post.onActivate(honeycomb, player));
@@ -418,6 +422,7 @@ class BlockSignEditTest {
 
         // Legacy 1.1 client uses Text1..Text4 and keeps its lock during editing
         Player client11 = mockPlayer(703L, ProtocolInfo.v1_1_0, 0.5, 64, 2.0, new ArrayList<>());
+        when(fixture.level().getEntity(703L)).thenReturn(client11);
         fixture.sign().openEditor(client11, true);
         CompoundTag legacy11Tag = new CompoundTag()
                 .putString("id", BlockEntity.SIGN)

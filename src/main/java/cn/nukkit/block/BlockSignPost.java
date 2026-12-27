@@ -175,6 +175,9 @@ public class BlockSignPost extends BlockTransparentMeta implements Faceable, Blo
         if (!(this.level.getBlockEntity(this) instanceof BlockEntitySign sign)) {
             return false;
         }
+        if (!this.level.getServer().getServerConfig().gameFeatureSettings().vanillaSignBehavior()) {
+            return item.getId() == Item.DYE && !sign.isWaxed() && applyDye(item, player, sign);
+        }
         if (player != null && (player.isAdventure() || this.level.isDenyProtected(this, player) || sign.isEditedByOther(player))) {
             return false;
         }
@@ -218,43 +221,39 @@ public class BlockSignPost extends BlockTransparentMeta implements Faceable, Blo
     }
 
     private boolean applyDye(Item item, Player player, BlockEntitySign sign) {
-        // 作用于玩家面对的那一面（1.19.80 以下只有正面）
-        final boolean front = player == null || player.protocol < ProtocolInfo.v1_19_80 || isFrontSide(player);
+        boolean vanilla = this.level.getServer().getServerConfig().gameFeatureSettings().vanillaSignBehavior();
+        boolean canReopen = vanilla && player != null && player.protocol >= ProtocolInfo.v1_19_80;
+        boolean front = !canReopen || isFrontSide(player);
         int meta = item.getDamage();
+        int soundEvent;
 
         if (meta == ItemDye.INK_SAC || meta == ItemDye.GLOW_INK_SAC) {
             boolean glow = meta == ItemDye.GLOW_INK_SAC;
             if (sign.isGlowing(front) == glow) {
-                return onSameDyeState(player, sign, front);
+                return canReopen ? sign.openEditor(player, front) : rejectDye(player, sign);
             }
-            return applyAppearanceChange(item, player, sign,
-                    new SignGlowEvent(this, player, glow, front),
-                    LevelEventPacket.EVENT_SOUND_INK_SACE_USED,
-                    () -> sign.setGlowing(front, glow));
+            if (!allowAppearanceChange(new SignGlowEvent(this, player, glow, front), player, sign)) {
+                return false;
+            }
+            sign.setGlowing(front, glow);
+            soundEvent = LevelEventPacket.EVENT_SOUND_INK_SACE_USED;
+        } else {
+            BlockColor color = DyeColor.getByDyeData(meta).getSignColor();
+            if (color.equals(sign.getColor(front))) {
+                return canReopen ? sign.openEditor(player, front) : rejectDye(player, sign);
+            }
+            if (!allowAppearanceChange(new SignColorChangeEvent(this, player, color, front), player, sign)) {
+                return false;
+            }
+            sign.setColor(front, color);
+            soundEvent = LevelEventPacket.EVENT_SOUND_DYE_USED;
         }
 
-        BlockColor color = DyeColor.getByDyeData(meta).getSignColor();
-        if (color.equals(sign.getColor(front))) {
-            return onSameDyeState(player, sign, front);
+        // 旧交互允许他人在放置者输入时染色，不能清掉放置者的编辑锁。
+        if (vanilla) {
+            sign.setEditorEntityRuntimeId(null);
         }
-        return applyAppearanceChange(item, player, sign,
-                new SignColorChangeEvent(this, player, color, front),
-                LevelEventPacket.EVENT_SOUND_DYE_USED,
-                () -> sign.setColor(front, color));
-    }
-
-    private boolean applyAppearanceChange(Item item, Player player, BlockEntitySign sign,
-                                          Event event, int soundEvent, Runnable mutation) {
-        this.level.getServer().getPluginManager().callEvent(event);
-        if (event.isCancelled()) {
-            if (player != null) {
-                sign.spawnTo(player);
-            }
-            return false;
-        }
-        // 在实际广播前清掉残留锁，防止 >=1.19.80 客户端因 LockedForEditingBy 等于自己而意外弹窗
-        sign.setEditorEntityRuntimeId(null);
-        mutation.run();
+        sign.setDirty();
         sign.spawnToAll();
         this.level.addLevelEvent(this, soundEvent);
         if (player != null && !player.isCreative()) {
@@ -263,16 +262,18 @@ public class BlockSignPost extends BlockTransparentMeta implements Faceable, Blo
         return true;
     }
 
-    private boolean onSameDyeState(Player player, BlockEntitySign sign, boolean front) {
-        if (player == null) {
-            return false;
+    private boolean allowAppearanceChange(Event event, Player player, BlockEntitySign sign) {
+        this.level.getServer().getPluginManager().callEvent(event);
+        if (event.isCancelled()) {
+            return rejectDye(player, sign);
         }
-        if (player.protocol >= ProtocolInfo.v1_19_80) {
-            sign.openEditor(player, front);
-            return true;
+        return true;
+    }
+
+    private boolean rejectDye(Player player, BlockEntitySign sign) {
+        if (player != null) {
+            sign.spawnTo(player);
         }
-        // 1.19.80 以下状态未变时保持原有 NBT 重同步，避免旧客户端本地预测与服务端不一致
-        sign.spawnTo(player);
         return false;
     }
 
@@ -280,8 +281,7 @@ public class BlockSignPost extends BlockTransparentMeta implements Faceable, Blo
         if (player == null || player.isSneaking() || player.protocol < ProtocolInfo.v1_19_80) {
             return false;
         }
-        sign.openEditor(player, isFrontSide(player));
-        return true;
+        return sign.openEditor(player, isFrontSide(player));
     }
 
     /**
