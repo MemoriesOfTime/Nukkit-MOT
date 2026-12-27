@@ -50,6 +50,7 @@ class EntityEnderPearlCeilingTeleportTest {
         chunk = mock(BaseFullChunk.class);
         LevelProvider provider = mock(LevelProvider.class);
         when(chunk.getProvider()).thenReturn(provider);
+        when(chunk.isGenerated()).thenReturn(true);
         when(provider.getLevel()).thenReturn(level);
         when(level.getChunkIfLoaded(0, 0)).thenReturn(chunk);
         when(level.getCollidingEntities(any(AxisAlignedBB.class), any(Entity.class))).thenReturn(new Entity[0]);
@@ -173,6 +174,31 @@ class EntityEnderPearlCeilingTeleportTest {
         Vector3 start = new Vector3(9.5, 64.62, 10.5);
         throwPearl(start, new Vector3(1.5, 0, 0));
         assertEquals(start, destination());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false, false", "true, false", "true, true"})
+    void fallbackRequiresGeneratedChunksAcrossPlayerWidth(boolean loaded, boolean generated) {
+        blocks.put(new BlockVector3(10, 63, 15), Block.STONE);
+        blocks.put(new BlockVector3(10, 65, 15), Block.STONE);
+        blocks.put(new BlockVector3(11, 64, 15), Block.STONE);
+        if (loaded) {
+            BaseFullChunk neighbor = mock(BaseFullChunk.class);
+            when(level.getChunkIfLoaded(0, 1)).thenReturn(neighbor);
+            when(neighbor.isGenerated()).thenReturn(generated);
+        }
+
+        // 珍珠未越过 Z=16，但两个回退位置的玩家碰撞箱都会跨界。
+        Vector3 start = new Vector3(9.5, 64.62, 15.8);
+        throwPearl(start, new Vector3(1.5, 0, 0));
+
+        if (generated) {
+            assertEquals(start, destination());
+        } else {
+            verify(shooter, never()).teleport(any(Vector3.class), eq(TeleportCause.ENDER_PEARL));
+            verify(shooter, never()).attack(any(EntityDamageEvent.class));
+        }
+        verify(level, never()).getChunk(anyInt(), anyInt(), anyBoolean());
     }
 
     @Test

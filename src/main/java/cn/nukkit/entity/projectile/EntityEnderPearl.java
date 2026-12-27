@@ -11,6 +11,7 @@ import cn.nukkit.event.player.PlayerTeleportEvent.TeleportCause;
 import cn.nukkit.level.Position;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.math.AxisAlignedBB;
+import cn.nukkit.math.NukkitMath;
 import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
@@ -185,6 +186,10 @@ public class EntityEnderPearl extends EntityProjectile {
         AxisAlignedBB probe = new SimpleAxisAlignedBB(
                 position.x - radius, position.y - height - 0.5, position.z - radius,
                 position.x + radius, position.y + height, position.z + radius);
+        // CollisionHelper 会把未加载的区块当作空气。
+        if (!hasGeneratedChunks(probe)) {
+            return false;
+        }
         double floor = Double.NEGATIVE_INFINITY;
         double ceiling = Double.POSITIVE_INFINITY;
         for (AxisAlignedBB box : CollisionHelper.getCollisionCubes(this.level, this.shootingEntity, probe)) {
@@ -198,5 +203,21 @@ public class EntityEnderPearl extends EntityProjectile {
         }
         position.y = Math.max(floor, Math.min(position.y, ceiling - height));
         return position.y + height <= ceiling + 1e-4;
+    }
+
+    private boolean hasGeneratedChunks(AxisAlignedBB probe) {
+        int minX = NukkitMath.floorDouble(probe.getMinX()) >> 4;
+        int maxX = NukkitMath.floorDouble(probe.getMaxX()) >> 4;
+        int minZ = NukkitMath.floorDouble(probe.getMinZ()) >> 4;
+        int maxZ = NukkitMath.floorDouble(probe.getMaxZ()) >> 4;
+        for (int x = minX; x <= maxX; x++) {
+            for (int z = minZ; z <= maxZ; z++) {
+                FullChunk chunk = this.level.getChunkIfLoaded(x, z);
+                if (chunk == null || !chunk.isGenerated()) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 }

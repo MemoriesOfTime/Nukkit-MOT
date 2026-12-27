@@ -158,7 +158,8 @@ public class EntityGhastFireBall extends EntityProjectile implements EntityExplo
             EntityExplosionPrimeEvent ev = new EntityExplosionPrimeEvent(this, 1.2);
             this.server.getPluginManager().callEvent(ev);
             if (!ev.isCancelled()) {
-                WeakExplosion explosion = new WeakExplosion(this, (float) ev.getForce(), this.shootingEntity);
+                Entity source = this.shootingEntity != null ? this.shootingEntity : this;
+                WeakExplosion explosion = new WeakExplosion(this, (float) ev.getForce(), source);
                 if (ev.isBlockBreaking() && this.level.getGameRules().getBoolean(GameRule.MOB_GRIEFING)) {
                     explosion.explodeA();
                 }

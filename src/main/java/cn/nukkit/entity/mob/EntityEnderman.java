@@ -14,6 +14,7 @@ import cn.nukkit.level.Location;
 import cn.nukkit.level.Sound;
 import cn.nukkit.level.biome.Biome;
 import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.NukkitMath;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
@@ -197,23 +198,28 @@ public class EntityEnderman extends EntityWalkingMob {
         int bx = pos.getFloorX();
         int bz = pos.getFloorZ();
         FullChunk chunk = level.getChunkIfLoaded(bx >> 4, bz >> 4);
+        if (chunk == null || !chunk.isGenerated()) {
+            return null;
+        }
         int x = bx & 0x0f;
         int z = bz & 0x0f;
-        if (chunk != null && chunk.isGenerated()) {
-            int minY = level.getMinBlockY();
-            int maxY = level.getMaxBlockY();
-            int clearBlocks = 0;
-            for (int y = Math.min(maxY, pos.getFloorY() + 1); y >= minY; y--) {
-                int blockId = chunk.getBlockId(x, y, z);
-                if (blockId == BlockID.AIR) {
-                    clearBlocks++;
-                } else {
-                    if (clearBlocks >= 3 && Block.isBlockSolidById(blockId)) {
-                        return new Location(bx + 0.5, (y + 1) + 0.1, bz + 0.5, level);
-                    }
-                    clearBlocks = 0;
+        int minY = level.getMinBlockY();
+        int maxY = level.getMaxBlockY();
+        int clearBlocks = 0;
+        for (int y = Math.min(maxY, pos.getFloorY() + 1); y >= minY; y--) {
+            int blockId = chunk.getBlockId(x, y, z);
+            if (blockId == BlockID.AIR) {
+                clearBlocks++;
+                continue;
+            }
+            if (clearBlocks >= 3 && Block.isBlockSolidById(blockId)) {
+                // 只取局部高度，避免栅栏计算连接时加载相邻区块。
+                AxisAlignedBB floor = Block.get(blockId, chunk.getBlockData(x, y, z)).getCollisionBoundingBox();
+                if (floor != null && floor.getMaxY() <= 1) {
+                    return new Location(bx + 0.5, y + 1, bz + 0.5, level);
                 }
             }
+            clearBlocks = 0;
         }
         return null;
     }

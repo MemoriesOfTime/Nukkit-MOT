@@ -8,10 +8,7 @@ import cn.nukkit.entity.passive.EntityCow;
 import cn.nukkit.event.EventPriority;
 import cn.nukkit.event.HandlerList;
 import cn.nukkit.event.Listener;
-import cn.nukkit.event.entity.EntityCombustByEntityEvent;
-import cn.nukkit.event.entity.EntityDamageByEntityEvent;
-import cn.nukkit.event.entity.EntityExplosionPrimeEvent;
-import cn.nukkit.event.entity.ProjectileHitEvent;
+import cn.nukkit.event.entity.*;
 import cn.nukkit.level.DimensionData;
 import cn.nukkit.level.GameRules;
 import cn.nukkit.level.Level;
@@ -199,6 +196,26 @@ class EntityGhastFireBallCombustionGuardTest {
         assertTrue(ball.onUpdate(tick + 2));
         verify(victim, never()).attack(any());
         verify(plugins, never()).callEvent(any(EntityExplosionPrimeEvent.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void explosionDamagesNearbyMobWithShooterOrFireballAsSource(boolean hasShooter) {
+        EntityGhastFireBall ball = fireballAimedAt(mock(Entity.class));
+        Entity shooter = hasShooter ? mock(Entity.class) : null;
+        ball.shootingEntity = shooter;
+        EntityCow nearby = new EntityCow(ball.chunk, Entity.getDefaultNBT(new Vector3(5.6, 64, 11.6)));
+        when(ball.getLevel().getNearbyEntities(any(AxisAlignedBB.class), nullable(Entity.class)))
+                .thenReturn(new Entity[]{nearby});
+
+        int tick = MockServer.get().getTick();
+        assertTrue(ball.onUpdate(tick + 1));
+        assertFalse(ball.onUpdate(tick + 2));
+
+        assertTrue(nearby.getHealth() < nearby.getMaxHealth());
+        var damage = assertInstanceOf(EntityDamageByEntityEvent.class, nearby.getLastDamageCause());
+        assertEquals(EntityDamageEvent.DamageCause.ENTITY_EXPLOSION, damage.getCause());
+        assertSame(hasShooter ? shooter : ball, damage.getDamager());
     }
 
     private static Level mockLevel() {
