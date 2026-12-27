@@ -11247,7 +11247,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         }
 
         if (this.isEnableNetworkEncryption()) {
-            this.server.getScheduler().scheduleAsyncTask(InternalPlugin.INSTANCE, new PrepareEncryptionTask(this) {
+            PrepareEncryptionTask task = new PrepareEncryptionTask(this) {
                 @Override
                 public void onCompletion(Server server) {
                     if (!Player.this.isConnected()) {
@@ -11269,7 +11269,15 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                         Player.this.getNetworkSession().setEncryption(this.getEncryptionKey(), this.getEncryptionCipher(), this.getDecryptionCipher());
                     }, ImmediatePacketMode.DIRECT_WRITE);
                 }
-            });
+            };
+            // 校验回调晚于本 tick 的任务派发。直接入池，完成回调仍由主线程处理。
+            // Verification completes after dispatch. Skip the next tick's queue, keeping completion on main.
+            try {
+                this.server.getScheduler().getAsyncPool().execute(task);
+            } catch (RejectedExecutionException rejected) {
+                log.debug("Encryption task rejected", rejected);
+                this.close("", "Network Encryption error");
+            }
         } else {
             this.processPreLogin();
         }
