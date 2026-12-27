@@ -3,6 +3,7 @@ package cn.nukkit.block;
 import cn.nukkit.Player;
 import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.blockentity.BlockEntitySign;
+import cn.nukkit.event.Event;
 import cn.nukkit.event.block.SignColorChangeEvent;
 import cn.nukkit.event.block.SignGlowEvent;
 import cn.nukkit.item.Item;
@@ -169,103 +170,134 @@ public class BlockSignPost extends BlockTransparentMeta implements Faceable, Blo
         return false;
     }
 
-    /**
-     * @return whether the player stands on the side of the front text
-     */
-    protected boolean isFrontSide(Player player) {
-        return this.isFrontSide(player, (this.getDamage() & 0x0f) * 22.5, 0);
-    }
-
-    /**
-     * @param frontYaw    yaw the front text faces, in degrees
-     * @param boardOffset distance from the block center to the board, towards the front
-     */
-    protected final boolean isFrontSide(Player player, double frontYaw, double boardOffset) {
-        double yaw = Math.toRadians(frontYaw);
-        return (player.z - this.z - 0.5) * Math.cos(yaw) - (player.x - this.x - 0.5) * Math.sin(yaw) >= boardOffset;
-    }
-
     @Override
     public boolean onActivate(Item item, Player player) {
         if (!(this.level.getBlockEntity(this) instanceof BlockEntitySign sign)) {
             return false;
         }
+        if (player != null && (player.isAdventure() || this.level.isDenyProtected(this, player) || sign.isEditedByOther(player))) {
+            return false;
+        }
 
+        if (item.isAxe() && sign.isWaxed()) {
+            return scrapeWax(item, player, sign);
+        }
         if (sign.isWaxed()) {
             this.level.addSound(this.add(0.5, 0.5, 0.5), Sound.BLOCK_SIGN_WAXED_INTERACT_FAIL);
             return true;
         }
-
+        if (item.getId() == Item.HONEYCOMB) {
+            return applyWax(item, player, sign);
+        }
         if (item.getId() == Item.DYE) {
-            int meta = item.getDamage();
-            if (meta == ItemDye.INK_SAC || meta == ItemDye.GLOW_INK_SAC) {
-                boolean glow = meta == ItemDye.GLOW_INK_SAC;
-                if (sign.isGlowing() == glow) {
-                    if (player != null) {
-                        sign.spawnTo(player);
-                    }
-                    return false;
-                }
+            return applyDye(item, player, sign);
+        }
+        return openEditor(player, sign);
+    }
 
-                SignGlowEvent event = new SignGlowEvent(this, player, glow);
-                this.level.getServer().getPluginManager().callEvent(event);
-                if (event.isCancelled()) {
-                    if (player != null) {
-                        sign.spawnTo(player);
-                    }
-                    return false;
-                }
+    private boolean scrapeWax(Item item, Player player, BlockEntitySign sign) {
+        sign.setEditorEntityRuntimeId(null);
+        sign.setWaxed(false);
+        sign.spawnToAll();
+        this.level.addLevelEvent(this.add(0.5, 0.5, 0.5), LevelEventPacket.EVENT_PARTICLE_WAX_OFF);
+        if (player != null && !player.isCreative()) {
+            item.useOn(this);
+        }
+        return true;
+    }
 
-                sign.setGlowing(glow);
-                sign.spawnToAll();
+    private boolean applyWax(Item item, Player player, BlockEntitySign sign) {
+        sign.setEditorEntityRuntimeId(null);
+        sign.setWaxed(true);
+        sign.spawnToAll();
+        this.level.addLevelEvent(this.add(0.5, 0.5, 0.5), LevelEventPacket.EVENT_PARTICLE_WAX_ON);
+        if (player != null && !player.isCreative()) {
+            item.count--;
+        }
+        return true;
+    }
 
-                this.level.addLevelEvent(this, LevelEventPacket.EVENT_SOUND_INK_SACE_USED);
+    private boolean applyDye(Item item, Player player, BlockEntitySign sign) {
+        // 作用于玩家面对的那一面（1.19.80 以下只有正面）
+        final boolean front = player == null || player.protocol < ProtocolInfo.v1_19_80 || isFrontSide(player);
+        int meta = item.getDamage();
 
-                if (player != null && (player.getGamemode() & 0x01) == 0) {
-                    item.count--;
-                }
-
-                return true;
+        if (meta == ItemDye.INK_SAC || meta == ItemDye.GLOW_INK_SAC) {
+            boolean glow = meta == ItemDye.GLOW_INK_SAC;
+            if (sign.isGlowing(front) == glow) {
+                return onSameDyeState(player, sign, front);
             }
+            return applyAppearanceChange(item, player, sign,
+                    new SignGlowEvent(this, player, glow, front),
+                    LevelEventPacket.EVENT_SOUND_INK_SACE_USED,
+                    () -> sign.setGlowing(front, glow));
+        }
 
-            BlockColor color = DyeColor.getByDyeData(meta).getSignColor();
-            if (color.equals(sign.getColor())) {
-                if (player != null) {
-                    sign.spawnTo(player);
-                }
-                return false;
+        BlockColor color = DyeColor.getByDyeData(meta).getSignColor();
+        if (color.equals(sign.getColor(front))) {
+            return onSameDyeState(player, sign, front);
+        }
+        return applyAppearanceChange(item, player, sign,
+                new SignColorChangeEvent(this, player, color, front),
+                LevelEventPacket.EVENT_SOUND_DYE_USED,
+                () -> sign.setColor(front, color));
+    }
+
+    private boolean applyAppearanceChange(Item item, Player player, BlockEntitySign sign,
+                                          Event event, int soundEvent, Runnable mutation) {
+        this.level.getServer().getPluginManager().callEvent(event);
+        if (event.isCancelled()) {
+            if (player != null) {
+                sign.spawnTo(player);
             }
+            return false;
+        }
+        // 在实际广播前清掉残留锁，防止 >=1.19.80 客户端因 LockedForEditingBy 等于自己而意外弹窗
+        sign.setEditorEntityRuntimeId(null);
+        mutation.run();
+        sign.spawnToAll();
+        this.level.addLevelEvent(this, soundEvent);
+        if (player != null && !player.isCreative()) {
+            item.count--;
+        }
+        return true;
+    }
 
-            SignColorChangeEvent event = new SignColorChangeEvent(this, player, color);
-            this.level.getServer().getPluginManager().callEvent(event);
-            if (event.isCancelled()) {
-                if (player != null) {
-                    sign.spawnTo(player);
-                }
-                return false;
-            }
-
-            sign.setColor(color);
-            sign.spawnToAll();
-
-            this.level.addLevelEvent(this, LevelEventPacket.EVENT_SOUND_DYE_USED);
-
-            if (player != null && (player.getGamemode() & 0x01) == 0) {
-                item.count--;
-            }
-
+    private boolean onSameDyeState(Player player, BlockEntitySign sign, boolean front) {
+        if (player == null) {
+            return false;
+        }
+        if (player.protocol >= ProtocolInfo.v1_19_80) {
+            sign.openEditor(player, front);
             return true;
         }
+        // 1.19.80 以下状态未变时保持原有 NBT 重同步，避免旧客户端本地预测与服务端不一致
+        sign.spawnTo(player);
+        return false;
+    }
 
-        // Clients older than 1.19.80 can only edit a sign while placing it
-        if (player == null || player.protocol < ProtocolInfo.v1_19_80) {
+    private boolean openEditor(Player player, BlockEntitySign sign) {
+        if (player == null || player.isSneaking() || player.protocol < ProtocolInfo.v1_19_80) {
             return false;
         }
-        if (player.isAdventure() || this.level.isDenyProtected(this, player) || sign.isEditedByOther(player)) {
-            return false;
-        }
-
-        sign.openEditor(player, this.isFrontSide(player));
+        sign.openEditor(player, isFrontSide(player));
         return true;
+    }
+
+    /**
+     * @return whether the player stands on the side of the front text
+     */
+    protected boolean isFrontSide(Player player) {
+        return this.isFrontSide(player, (this.getDamage() & 0x0f) * 22.5, 0.0);
+    }
+
+    /**
+     * @param frontYawDegrees yaw the front text faces, in degrees
+     * @param boardOffset     distance from the block center to the board, towards the front
+     */
+    protected boolean isFrontSide(Player player, double frontYawDegrees, double boardOffset) {
+        double yaw = Math.toRadians(frontYawDegrees);
+        return (player.z - this.z - 0.5) * Math.cos(yaw)
+                - (player.x - this.x - 0.5) * Math.sin(yaw) >= boardOffset;
     }
 }

@@ -166,7 +166,10 @@ public abstract class BlockHangingSign extends BlockSignPost {
 
     @Override
     protected boolean isFrontSide(Player player) {
-        return this.isFrontSide(player, isAttached() ? getAttachedDirection() * 22.5 : getBlockFace().getHorizontalAngle(), 0);
+        double frontYaw = this.isAttached()
+                ? this.getAttachedDirection() * 22.5
+                : this.getBlockFace().getHorizontalAngle();
+        return this.isFrontSide(player, frontYaw, 0.0);
     }
 
     @Override

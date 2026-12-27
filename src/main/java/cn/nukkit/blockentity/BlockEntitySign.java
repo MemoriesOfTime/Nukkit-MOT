@@ -30,10 +30,11 @@ public class BlockEntitySign extends BlockEntitySpawnable {
     public static final String TAG_WAXED = "IsWaxed";
     public static final String TAG_LOCKED_FOR_EDITING_BY = "LockedForEditingBy";
 
-    private static final double MAX_EDITOR_DISTANCE = 13;
+    public static final int MAX_EDITOR_DISTANCE = 13;
 
     private String[] frontText;
     private String[] backText;
+    /** Which side is currently being edited (only meaningful for >=1.19.80). */
     private boolean editingFront = true;
 
     public BlockEntitySign(FullChunk chunk, CompoundTag nbt) {
@@ -147,24 +148,13 @@ public class BlockEntitySign extends BlockEntitySpawnable {
                 .putLong(TAG_LOCKED_FOR_EDITING_BY, getEditorEntityRuntimeId());
     }
 
-    @Override
-    public boolean isBlockEntityValid() {
-        int blockID = getBlock().getId();
-        return blockID == Block.SIGN_POST || blockID == Block.WALL_SIGN;
+    public boolean isWaxed() {
+        return this.namedTag.getBoolean(TAG_WAXED);
     }
 
-    /**
-     * 设置编辑此告示牌的玩家的运行时实体 ID。只有此玩家才能编辑告示牌。这用于防止多个玩家同时编辑同一告示牌。
-     * <p>
-     * Sets the runtime entity ID of the player editing this sign. Only this player will be able to edit the sign.
-     * This is used to prevent multiple players from editing the same sign at the same time.
-     */
-    public long getEditorEntityRuntimeId() {
-        return this.namedTag.getLong(TAG_LOCKED_FOR_EDITING_BY);
-    }
-
-    public void setEditorEntityRuntimeId(Long editorEntityRuntimeId) {
-        this.namedTag.putLong(TAG_LOCKED_FOR_EDITING_BY, editorEntityRuntimeId == null ? -1L : editorEntityRuntimeId);
+    public void setWaxed(boolean waxed) {
+        this.namedTag.putBoolean(TAG_WAXED, waxed);
+        this.setDirty();
     }
 
     /**
@@ -174,15 +164,17 @@ public class BlockEntitySign extends BlockEntitySpawnable {
      */
     public boolean isEditedByOther(Player player) {
         long editorId = this.getEditorEntityRuntimeId();
-        return editorId != player.getId()
+        return editorId > 0L
+                && editorId != player.getId()
                 && this.level.getEntity(editorId) instanceof Player editor
                 && editor.protocol >= ProtocolInfo.v1_19_80
                 && editor.distanceSquared(this) <= MAX_EDITOR_DISTANCE * MAX_EDITOR_DISTANCE;
     }
 
     /**
-     * Makes the player the editor of this sign and opens the editing screen on the given side, unless the sign is waxed.
-     * Clients older than 1.19.80 open it by themselves when they place a sign.
+     * 仅未上蜡的告示牌允许编辑。旧客户端在放置时自行打开编辑界面。
+     * <p>
+     * Only unwaxed signs can be edited. Older clients open the editor themselves on placement.
      */
     public void openEditor(Player player, boolean front) {
         if (this.isWaxed()) {
@@ -195,36 +187,43 @@ public class BlockEntitySign extends BlockEntitySpawnable {
         if (player.protocol >= ProtocolInfo.v1_19_80) {
             this.spawnTo(player);
 
-            OpenSignPacket openSignPacket = new OpenSignPacket();
-            openSignPacket.setPosition(this.asBlockVector3());
-            openSignPacket.setFrontSide(front);
-            player.dataPacket(openSignPacket);
+            OpenSignPacket packet = new OpenSignPacket();
+            packet.setPosition(this.asBlockVector3());
+            packet.setFrontSide(front);
+            player.dataPacket(packet);
         }
+    }
+
+    @Override
+    public boolean isBlockEntityValid() {
+        int blockID = getBlock().getId();
+        return blockID == Block.SIGN_POST || blockID == Block.WALL_SIGN;
     }
 
     /**
-     * A waxed sign cannot be modified by players.
+     * 只有当前编辑者可以提交告示牌文本。
+     * <p>
+     * Only the current editor can submit sign text.
      */
-    public boolean isWaxed() {
-        return this.namedTag.getBoolean(TAG_WAXED);
+    public long getEditorEntityRuntimeId() {
+        return this.namedTag.getLong(TAG_LOCKED_FOR_EDITING_BY);
     }
 
-    public void setWaxed(boolean waxed) {
-        this.namedTag.putBoolean(TAG_WAXED, waxed);
-        this.setDirty();
+    public void setEditorEntityRuntimeId(Long editorEntityRuntimeId) {
+        this.namedTag.putLong(TAG_LOCKED_FOR_EDITING_BY, editorEntityRuntimeId == null ? -1L : editorEntityRuntimeId);
     }
 
     public boolean setText(String... lines) {
-        return this.setText(true, lines);
+        return setText(true, lines);
     }
 
     public boolean setText(boolean front, String... lines) {
-        String[] text = front ? frontText : backText;
+        String[] target = front ? frontText : backText;
         for (int i = 0; i < 4; i++) {
-            text[i] = i < lines.length && lines[i] != null ? lines[i] : "";
+            target[i] = i < lines.length && lines[i] != null ? lines[i] : "";
         }
 
-        this.namedTag.getCompound(front ? TAG_FRONT_TEXT : TAG_BACK_TEXT).putString(TAG_TEXT_BLOB, String.join("\n", text));
+        this.namedTag.getCompound(front ? TAG_FRONT_TEXT : TAG_BACK_TEXT).putString(TAG_TEXT_BLOB, String.join("\n", target));
         this.spawnToAll();
 
         if (this.chunk != null) {
@@ -296,33 +295,31 @@ public class BlockEntitySign extends BlockEntitySpawnable {
         if (!id.equals(BlockEntity.SIGN) && !id.equals(BlockEntity.HANGING_SIGN)) {
             return false;
         }
+        boolean isCurrentEditor = this.getEditorEntityRuntimeId() == player.getId();
+        // 低版本任何改动都会触发 updateCompoundTag，所以仅 >=1.19.80 提交或退出编辑后才清除编辑者
+        if (isCurrentEditor && player.protocol >= ProtocolInfo.v1_19_80) {
+            this.setEditorEntityRuntimeId(null);
+        }
+        final boolean front = player.protocol < ProtocolInfo.v1_19_80 || this.editingFront;
         String[] lines = new String[4];
         Arrays.fill(lines, "");
-        boolean front = player.protocol < ProtocolInfo.v1_19_80 || this.editingFront;
         String[] splitLines;
-        if (player.protocol >= ProtocolInfo.v1_19_80) { //1.19.80 =+ 开始支持双面文本，这里读取正在编辑的一面
+        if (player.protocol >= ProtocolInfo.v1_19_80) { //1.19.80 =+ 开始支持双面文本，按正在编辑的一面读取
             splitLines = nbt.getCompound(front ? TAG_FRONT_TEXT : TAG_BACK_TEXT).getString(TAG_TEXT_BLOB).split("\n", 4);
         } else if (player.protocol < ProtocolInfo.v1_2_0) {
             splitLines = readLegacyLines(nbt);
         } else {
             splitLines = nbt.getString(TAG_TEXT_BLOB).split("\n", 4);
         }
-        System.arraycopy(splitLines, 0, lines, 0, splitLines.length);
+        System.arraycopy(splitLines, 0, lines, 0, Math.min(splitLines.length, 4));
 
         sanitizeText(lines);
 
         SignChangeEvent signChangeEvent = new SignChangeEvent(this.getBlock(), player, lines, front);
 
-        if (this.getEditorEntityRuntimeId() != player.getId()) {
+        boolean waxed = this.isWaxed();
+        if (!isCurrentEditor || waxed) {
             signChangeEvent.setCancelled();
-        } else {
-            if (this.isWaxed()) {
-                signChangeEvent.setCancelled();
-            }
-            //1.19.80 =+ 关闭编辑界面时才会发送，低版本任何改动都会触发updateCompoundTag，暂时不用把他设置为null
-            if (player.protocol >= ProtocolInfo.v1_19_80) {
-                this.setEditorEntityRuntimeId(null);
-            }
         }
 
         if (player.getRemoveFormat()) {
@@ -333,7 +330,7 @@ public class BlockEntitySign extends BlockEntitySpawnable {
 
         this.server.getPluginManager().callEvent(signChangeEvent);
 
-        if (!signChangeEvent.isCancelled()) {
+        if (!waxed && !signChangeEvent.isCancelled()) {
             this.setText(front, signChangeEvent.getLines());
             return true;
         }
