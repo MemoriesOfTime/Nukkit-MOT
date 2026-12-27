@@ -1,5 +1,6 @@
 package cn.nukkit.block;
 
+import cn.nukkit.Player;
 import cn.nukkit.item.Item;
 import cn.nukkit.level.Level;
 import cn.nukkit.math.BlockFace;
@@ -32,6 +33,11 @@ public class BlockWallSign extends BlockSignPost {
     @Override
     public String getName() {
         return "Wall Sign";
+    }
+
+    @Override
+    protected boolean isFrontSide(Player player) {
+        return this.isFrontSide(player, this.getBlockFace().getHorizontalAngle(), -7 / 16.0);
     }
 
     @Override
