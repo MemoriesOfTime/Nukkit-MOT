@@ -20,6 +20,7 @@ import cn.nukkit.level.GameRules;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.LevelProvider;
+import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.vibration.VibrationManager;
 import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.math.Vector3;
@@ -125,7 +126,10 @@ public class ArmorDamageReductionTest {
         Player player = Mockito.spy(new Player(mock(SourceInterface.class), 1L,
                 new InetSocketAddress("127.0.0.1", 19132)));
         Mockito.doReturn(true).when(player).dataPacket(any(DataPacket.class));
-        player.init(newMockChunk(level), baseNbt());
+        BaseFullChunk chunk = newMockChunk(level);
+        Mockito.when(level.getChunkIfLoaded(0, 0)).thenReturn(chunk);
+        Mockito.when(chunk.isGenerated()).thenReturn(true);
+        player.init(chunk, baseNbt());
         int[] ids = {ItemID.DIAMOND_HELMET, ItemID.DIAMOND_CHESTPLATE, ItemID.DIAMOND_LEGGINGS, ItemID.DIAMOND_BOOTS};
         Item[] armor = new Item[ids.length];
         for (int i = 0; i < ids.length; i++) {
@@ -1069,8 +1073,8 @@ public class ArmorDamageReductionTest {
         return block;
     }
 
-    private static FullChunk newMockChunk(Level level) {
-        FullChunk chunk = mock(FullChunk.class);
+    private static BaseFullChunk newMockChunk(Level level) {
+        BaseFullChunk chunk = mock(BaseFullChunk.class);
         LevelProvider provider = mock(LevelProvider.class);
         lenient().when(chunk.getProvider()).thenReturn(provider);
         lenient().when(provider.getLevel()).thenReturn(level);

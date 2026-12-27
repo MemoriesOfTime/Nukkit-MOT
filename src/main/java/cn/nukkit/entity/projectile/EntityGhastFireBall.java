@@ -1,6 +1,7 @@
 package cn.nukkit.entity.projectile;
 
 import cn.nukkit.Player;
+import cn.nukkit.entity.BaseEntity;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.EntityExplosive;
 import cn.nukkit.event.entity.*;
@@ -8,6 +9,7 @@ import cn.nukkit.level.GameRule;
 import cn.nukkit.level.MovingObjectPosition;
 import cn.nukkit.level.WeakExplosion;
 import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
 
 public class EntityGhastFireBall extends EntityProjectile implements EntityExplosive {
@@ -15,6 +17,8 @@ public class EntityGhastFireBall extends EntityProjectile implements EntityExplo
     public static final int NETWORK_ID = 85;
 
     private boolean canExplode;
+    private boolean resolvingImpact;
+    private boolean impactAccepted;
 
     public Player directionChanged;
 
@@ -66,12 +70,12 @@ public class EntityGhastFireBall extends EntityProjectile implements EntityExplo
 
     @Override
     public boolean onUpdate(int currentTick) {
-        if (this.closed) {
+        if (this.closed || this.resolvingImpact) {
             return false;
         }
 
-        if (this.age > 1200 || this.isCollided || this.hadCollision) {
-            if (this.isCollided && this.canExplode) {
+        if (this.age > 1200 || this.impactAccepted || this.isCollided || this.hadCollision) {
+            if ((this.impactAccepted || this.isCollided) && this.canExplode) {
                 this.explode();
             } else {
                 this.close();
@@ -84,32 +88,55 @@ public class EntityGhastFireBall extends EntityProjectile implements EntityExplo
     }
 
     @Override
+    public boolean move(double dx, double dy, double dz) {
+        // EntityProjectile still calls move after dispatching an entity hit.
+        return !this.impactAccepted && super.move(dx, dy, dz);
+    }
+
+    @Override
     public void onCollideWithEntity(Entity entity) {
-        ProjectileHitEvent hitEvent = new ProjectileHitEvent(this, MovingObjectPosition.fromEntity(entity));
-        this.server.getPluginManager().callEvent(hitEvent);
-        if (hitEvent.isCancelled()) {
+        if (this.closed || this.impactAccepted || this.isCollided || this.hadCollision || this.resolvingImpact) {
             return;
         }
+        this.resolvingImpact = true;
+        try {
+            ProjectileHitEvent hitEvent = new ProjectileHitEvent(this, MovingObjectPosition.fromEntity(entity));
+            this.server.getPluginManager().callEvent(hitEvent);
+            if (hitEvent.isCancelled() || this.closed || this.impactAccepted || this.isCollided || this.hadCollision) {
+                return;
+            }
 
-        float damage = this.getResultDamage();
-        EntityDamageEvent ev;
-        if (this.shootingEntity == null) {
-            ev = new EntityDamageByEntityEvent(this, entity, EntityDamageEvent.DamageCause.PROJECTILE, damage);
-        } else {
-            ev = new EntityDamageByChildEntityEvent(this.shootingEntity, this, entity, EntityDamageEvent.DamageCause.PROJECTILE, damage);
-        }
+            // Seal this physical source before damage/combustion listeners can reenter it.
+            this.impactAccepted = true;
+            this.isCollided = true;
+            this.hadCollision = true;
+            EntityDamageByEntityEvent ev = this.createProjectileDamageEvent(entity, this.getResultDamage());
+            Vector3 impact = ev.getHitPosition();
+            if (impact != null) {
+                this.setPosition(impact);
+            }
+            this.motionX = this.motionY = this.motionZ = 0;
 
-        entity.attack(ev);
-        this.isCollided = true;
-        EntityCombustByEntityEvent combustEvent = new EntityCombustByEntityEvent(this, entity, 5);
-        this.server.getPluginManager().callEvent(combustEvent);
-        if (!combustEvent.isCancelled()) {
-            entity.setOnFire(combustEvent.getDuration());
+            // BaseEntity 在无敌帧内拒绝伤害时也可能返回 true。
+            if (!entity.attack(ev) || ev.isCancelled()
+                    || entity instanceof BaseEntity && entity.getLastDamageCause() != ev) {
+                return;
+            }
+            EntityCombustByEntityEvent combustEvent = new EntityCombustByEntityEvent(this, entity, 5);
+            this.server.getPluginManager().callEvent(combustEvent);
+            if (!combustEvent.isCancelled()) {
+                entity.setOnFire(combustEvent.getDuration());
+            }
+        } finally {
+            this.resolvingImpact = false;
         }
     }
 
     @Override
     public boolean attack(EntityDamageEvent source) {
+        if (this.closed || this.resolvingImpact || this.impactAccepted) {
+            return false;
+        }
         if (this.directionChanged == null && source instanceof EntityDamageByEntityEvent) {
             if (((EntityDamageByEntityEvent) source).getDamager() instanceof Player player) {
                 this.directionChanged = player;
@@ -131,7 +158,8 @@ public class EntityGhastFireBall extends EntityProjectile implements EntityExplo
             EntityExplosionPrimeEvent ev = new EntityExplosionPrimeEvent(this, 1.2);
             this.server.getPluginManager().callEvent(ev);
             if (!ev.isCancelled()) {
-                WeakExplosion explosion = new WeakExplosion(this, (float) ev.getForce(), this.shootingEntity);
+                Entity source = this.shootingEntity != null ? this.shootingEntity : this;
+                WeakExplosion explosion = new WeakExplosion(this, (float) ev.getForce(), source);
                 if (ev.isBlockBreaking() && this.level.getGameRules().getBoolean(GameRule.MOB_GRIEFING)) {
                     explosion.explodeA();
                 }
