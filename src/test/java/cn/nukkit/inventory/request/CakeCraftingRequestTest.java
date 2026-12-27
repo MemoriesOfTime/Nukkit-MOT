@@ -10,6 +10,7 @@ import cn.nukkit.inventory.transaction.ItemStackRequestCraftingTransaction;
 import cn.nukkit.item.*;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.ListTag;
+import cn.nukkit.nbt.tag.StringTag;
 import cn.nukkit.network.protocol.DataPacket;
 import cn.nukkit.network.protocol.ItemStackResponsePacket;
 import cn.nukkit.network.protocol.types.inventory.ContainerSlotType;
@@ -29,10 +30,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Optional;
-import java.util.UUID;
+import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -896,6 +894,174 @@ class CakeCraftingRequestTest {
         assertTrue(inventory.getItem(10).equalsExact(original));
         assertTrue(inventory.getItem(11).equalsExact(blank));
         assertTrue(inventory.getItem(7).isNull());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"small", "corner", "single", "uneven", "valid"})
+    void brickPotBaseRecipeRequiresOneDebitPerSideAndCraft(String layout) {
+        boolean small = layout.equals("small");
+        CraftingGrid grid = small ? ui.getCraftingGrid() : ui.getBigCraftingGrid();
+        Mockito.when(player.getCraftingGrid()).thenReturn(grid);
+        Item pot = Item.fromString("minecraft:decorated_pot");
+        int recipeId = findNetworkId(pot.getId());
+        assertTrue(recipeId > 0);
+        int[] slots = switch (layout) {
+            case "small" -> new int[]{0, 1, 2, 3};
+            case "corner" -> new int[]{0, 3, 5, 7};
+            case "single" -> new int[]{1};
+            default -> new int[]{1, 3, 5, 7};
+        };
+        List<ItemStackRequestAction> actions = new ArrayList<>();
+        actions.add(new CraftRecipeAction(recipeId, 2));
+        for (int slot : slots) {
+            int count = layout.equals("uneven") ? (slot == 1 ? 5 : 1) : 8 / slots.length;
+            grid.setItem(slot, Item.get(Item.BRICK, 0, count), false);
+            var source = small ? new ItemStackRequestSlotData(ContainerSlotType.CRAFTING_INPUT, 28 + slot, 0, null) : gridSlot(slot);
+            actions.add(new ConsumeAction(count, source));
+        }
+        actions.add(createAction(0));
+        actions.add(placeCreatedToHotbar(7, 2));
+        var request = new ItemStackRequest(11, actions.toArray(ItemStackRequestAction[]::new), new String[0]);
+        ItemStackRequestHandler.handleRequests(player, List.of(request));
+
+        if (layout.equals("valid")) {
+            assertOk();
+            pot.setCount(2);
+            assertTrue(pot.equalsExact(inventory.getItem(7)));
+            assertTrue(grid.isEmpty());
+        } else {
+            assertEquals(ItemStackResponseStatus.ERROR, lastResponse().entries.get(0).getResult());
+            assertEquals(8, grid.getContents().values().stream().mapToInt(Item::getCount).sum());
+            assertTrue(inventory.getItem(7).isNull());
+            Mockito.verify(pluginManager, Mockito.never()).callEvent(Mockito.any(CraftItemEvent.class));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void brickPotBaseRecipeBookRequiresAWorkbench(boolean atTable) {
+        if (!atTable) {
+            Mockito.when(player.getCraftingGrid()).thenReturn(ui.getCraftingGrid());
+        }
+        Item pot = Item.fromString("minecraft:decorated_pot");
+        Item bricks = Item.get(Item.BRICK, 0, 8);
+        inventory.setItem(10, bricks, false);
+        var ingredient = new ItemDescriptorWithCount(new DefaultDescriptor(Item.BRICK, 0), 8);
+        var request = new ItemStackRequest(11, join(
+                new AutoCraftRecipeAction(findNetworkId(pot.getId()), 2, 2, List.of(ingredient)),
+                new ConsumeAction(8, inventorySlot(10)), createAction(0), placeCreatedToHotbar(7, 2)
+        ), new String[0]);
+        ItemStackRequestHandler.handleRequests(player, List.of(request));
+
+        if (atTable) {
+            assertOk();
+            pot.setCount(2);
+            assertTrue(pot.equalsExact(inventory.getItem(7)));
+            assertTrue(inventory.getItem(10).isNull());
+        } else {
+            assertEquals(ItemStackResponseStatus.ERROR, lastResponse().entries.get(0).getResult());
+            assertTrue(inventory.getItem(10).equalsExact(bricks));
+            assertTrue(inventory.getItem(7).isNull());
+            Mockito.verify(pluginManager, Mockito.never()).callEvent(Mockito.any(CraftItemEvent.class));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1, 3, 1", "1, 3, 2", "0, 3, 1", "1, 5, 1"})
+    void decoratedPotUsesGridPositionsRegardlessOfConsumeOrder(int back, int left, int times) {
+        MultiRecipe recipe = manager.getMultiRecipes().get(UUID.fromString(MultiRecipe.TYPE_DECORATED_POT_RECIPE));
+        CraftingGrid grid = ui.getBigCraftingGrid();
+        int[] slots = {back, left, 8 - left, 7};
+        String[] names = {"heart_pottery_sherd", "brick", "angler_pottery_sherd", "skull_pottery_sherd"};
+        ListTag<StringTag> sides = new ListTag<>("sherds");
+        for (int i = 0; i < slots.length; i++) {
+            Item item = Item.fromString("minecraft:" + names[i]);
+            item.setCount(times);
+            grid.setItem(slots[i], item, false);
+            sides.add(new StringTag("", item.getNamespaceId()));
+        }
+        Item pot = Item.fromString("minecraft:decorated_pot").setNamedTag(new CompoundTag().putList(sides));
+        ItemStackRequest request = new ItemStackRequest(10, join(
+                new CraftRecipeAction(recipe.getNetworkId(), times),
+                new CraftResultsDeprecatedAction(new Item[]{pot}, times),
+                new ConsumeAction(times, gridSlot(7)), new ConsumeAction(times, gridSlot(left)),
+                new ConsumeAction(times, gridSlot(back)), new ConsumeAction(times, gridSlot(8 - left)),
+                createAction(0), placeCreatedToHotbar(7, times)
+        ), new String[0]);
+
+        ItemStackRequestHandler.handleRequests(player, List.of(request));
+
+        if (back == 1 && left == 3) {
+            assertOk();
+            pot.setCount(times);
+            assertTrue(pot.equalsExact(inventory.getItem(7)));
+            assertTrue(grid.isEmpty());
+        } else {
+            assertEquals(ItemStackResponseStatus.ERROR, lastResponse().entries.get(0).getResult());
+            assertTrue(inventory.getItem(7).isNull());
+            for (int slot : slots) {
+                assertEquals(times, grid.getItem(slot).getCount());
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"8, true", "7, true", "8, false"})
+    void potRecipeBookNeedsAWorkbenchAndFourBricksPerPot(int count, boolean atTable) {
+        MultiRecipe recipe = manager.getMultiRecipes().get(UUID.fromString(MultiRecipe.TYPE_DECORATED_POT_RECIPE));
+        if (!atTable) {
+            Mockito.when(player.getCraftingGrid()).thenReturn(ui.getCraftingGrid());
+        }
+        Item bricks = Item.get(Item.BRICK, 0, count);
+        inventory.setItem(10, bricks, false);
+        Item pot = Item.fromString("minecraft:decorated_pot");
+        var ingredient = new ItemDescriptorWithCount(new DefaultDescriptor(Item.BRICK, 0), count);
+        ItemStackRequest request = new ItemStackRequest(11, join(
+                new AutoCraftRecipeAction(recipe.getNetworkId(), 2, 2, List.of(ingredient)),
+                new CraftResultsDeprecatedAction(new Item[]{pot}, 2),
+                new ConsumeAction(count, inventorySlot(10)), createAction(0), placeCreatedToHotbar(7, 2)
+        ), new String[0]);
+
+        ItemStackRequestHandler.handleRequests(player, List.of(request));
+
+        if (atTable && count == 8) {
+            assertOk();
+            pot.setCount(2);
+            assertTrue(pot.equalsExact(inventory.getItem(7)));
+            assertTrue(inventory.getItem(10).isNull());
+        } else {
+            assertEquals(ItemStackResponseStatus.ERROR, lastResponse().entries.get(0).getResult());
+            assertTrue(inventory.getItem(10).equalsExact(bricks));
+            assertTrue(inventory.getItem(7).isNull());
+            Mockito.verify(pluginManager, Mockito.never()).callEvent(Mockito.any(CraftItemEvent.class));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"4, 1, 12", "12, 1, 12", "1, 4, 1", "3, 4, 1"})
+    void potRecipeBookCanGroupOrSplitDebitsAcrossInventorySlots(int count, int descriptors, int slots) {
+        MultiRecipe recipe = manager.getMultiRecipes().get(UUID.fromString(MultiRecipe.TYPE_DECORATED_POT_RECIPE));
+        Item pot = Item.fromString("minecraft:decorated_pot");
+        var ingredient = new ItemDescriptorWithCount(new DefaultDescriptor(Item.BRICK, 0), count);
+        ConsumeAction[] consumes = new ConsumeAction[slots];
+        for (int offset = 0; offset < slots; offset++) {
+            inventory.setItem(10 + offset, Item.get(Item.BRICK, 0, 12 / slots), false);
+            consumes[offset] = new ConsumeAction(12 / slots, inventorySlot(10 + offset));
+        }
+        ItemStackRequest request = new ItemStackRequest(12, join(
+                new AutoCraftRecipeAction(recipe.getNetworkId(), 3, 3, Collections.nCopies(descriptors, ingredient)),
+                new CraftResultsDeprecatedAction(new Item[]{pot}, 3),
+                consumes, createAction(0), placeCreatedToHotbar(7, 3)
+        ), new String[0]);
+
+        ItemStackRequestHandler.handleRequests(player, List.of(request));
+
+        assertOk();
+        pot.setCount(3);
+        assertTrue(pot.equalsExact(inventory.getItem(7)));
+        for (int i = 10; i < 10 + slots; i++) {
+            assertTrue(inventory.getItem(i).isNull());
+        }
     }
 
     @ParameterizedTest

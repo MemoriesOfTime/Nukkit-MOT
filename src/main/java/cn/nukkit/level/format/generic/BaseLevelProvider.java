@@ -361,12 +361,12 @@ public abstract class BaseLevelProvider implements LevelProvider {
 
     @Override
     public void setSpawn(Vector3 pos) {
-        this.levelData.putInt("SpawnX", (int) pos.x);
-        this.levelData.putInt("SpawnY", (int) pos.y);
-        this.levelData.putInt("SpawnZ", (int) pos.z);
+        this.levelData.putInt("SpawnX", pos.getFloorX());
+        this.levelData.putInt("SpawnY", pos.getFloorY());
+        this.levelData.putInt("SpawnZ", pos.getFloorZ());
         if (this.levelData.get("spawn") instanceof CompoundTag spawnTag) {
             // 1.21.9+ clients read spawn.pos; keep the compound in sync with the legacy keys.
-            spawnTag.putIntArray("pos", new int[]{(int) pos.x, (int) pos.y, (int) pos.z});
+            spawnTag.putIntArray("pos", new int[]{pos.getFloorX(), pos.getFloorY(), pos.getFloorZ()});
         }
         spawn = pos;
     }

@@ -10,10 +10,14 @@ import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
+import cn.nukkit.level.generator.math.BoundingBox;
 import cn.nukkit.level.generator.populator.overworld.PopulatorDesertWell;
 import cn.nukkit.level.generator.populator.overworld.PopulatorScatteredStructure;
+import cn.nukkit.level.generator.populator.overworld.PopulatorVillage;
 import cn.nukkit.level.generator.populator.type.Populator;
 import cn.nukkit.level.generator.structure.ScatteredStructurePiece;
+import cn.nukkit.level.generator.structure.VillagePieces;
+import cn.nukkit.math.BlockFace;
 import cn.nukkit.math.BlockVector3;
 import cn.nukkit.math.NukkitRandom;
 import cn.nukkit.plugin.InternalPlugin;
@@ -24,6 +28,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.*;
 
@@ -148,6 +154,33 @@ class StructureGenerationTest {
             }
         }
         assertTrue(waterPlaced, "desert well populator should place water through the structure manager");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"NORTH, 8, 15", "SOUTH, 8, 0", "WEST, 15, 8", "EAST, 0, 8"})
+    void villageLightPostPlacesRoadsideTorchInAdjacentChunk(BlockFace orientation, int x, int z) {
+        StructureChunkManager world = new StructureChunkManager(this.provider, SEED);
+        NukkitRandom random = new NukkitRandom(SEED);
+        PopulatorVillage.VillageStart village = new PopulatorVillage.VillageStart(world, 0, 0, EnumBiome.PLAINS.id);
+        int startX = orientation.getAxis() == BlockFace.Axis.Z ? x - 1 : x;
+        int startZ = orientation.getAxis() == BlockFace.Axis.X ? z - 1 : z;
+        BoundingBox box = VillagePieces.LightPost.findPieceBox(null, village.getPieces(), random, startX, 74, startZ, orientation);
+        village.getPieces().add(new VillagePieces.LightPost(null, 1, random, box, orientation));
+        this.center.setBlock(x, 70, z, BlockID.GRASS);
+        BlockVector3 road = new BlockVector3(x, 70, z).getSide(orientation.getOpposite());
+        world.setBlockAt(road.x, road.y, road.z, BlockID.GRASS_PATH);
+
+        village.postProcess(world, random, new BoundingBox(0, 0, 15, 15), 0, 0);
+        assertEquals(BlockID.WOOL, world.getBlockIdAt(x, 73, z));
+        assertEquals(BlockID.AIR, world.getBlockIdAt(road.x, 73, road.z));
+
+        int minX = road.x & ~15;
+        int minZ = road.z & ~15;
+        village.postProcess(world, random, new BoundingBox(minX, minZ, minX + 15, minZ + 15), road.x >> 4, road.z >> 4);
+        assertEquals(BlockID.GRASS_PATH, world.getBlockIdAt(road.x, road.y, road.z));
+        for (BlockFace side : BlockFace.Plane.HORIZONTAL) {
+            assertEquals(BlockID.TORCH, world.getBlockIdAt(x + side.getXOffset(), 73, z + side.getZOffset()), side.name());
+        }
     }
 
     @Test

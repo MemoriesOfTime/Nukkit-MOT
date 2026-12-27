@@ -278,7 +278,6 @@ public class BlockEntityCommandBlock extends BlockEntitySpawnable
         this.lastOutputCondionalMode = this.conditionalMode;
         this.lastOutputRedstoneMode = !this.auto;
 
-        this.spawnToAll();
         // Only refresh comparator/diode output signals, not general redstone updates,
         // to avoid re-triggering this command block's own redstone onUpdate (JE uses
         // updateNeighbourForOutputSignal).

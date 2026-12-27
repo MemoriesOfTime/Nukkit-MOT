@@ -139,6 +139,7 @@ class LightPopulationTaskTest {
         verify(level, never()).tryGenerateChunkCallback(anyInt(), anyInt(), any());
         verify(level, never()).abandonChunkPopulation(anyInt(), anyInt());
         verify(level, never()).releaseChunkPopulationLocks(anyInt(), anyInt());
+        verify(server.getLogger()).error("Light population gave up for chunk 3, 5");
     }
 
     @Test
@@ -609,6 +610,7 @@ class LightPopulationTaskTest {
         third.onCompletion(server);
 
         assertEquals(List.of(false), results, "the exhausted chain must report failure exactly once");
+        verify(server.getLogger()).error("Light population gave up for chunk 3, 5");
     }
 
     @Test

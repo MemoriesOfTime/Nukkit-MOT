@@ -71,6 +71,22 @@ class PlayerAuthInputBlockActionsTest extends AbstractPacketRegressionTest {
         harness.assertRestoredLayers(List.of(rejectedX));
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {Player.SURVIVAL, Player.ADVENTURE})
+    void onlySuccessfulPredictedBreaksConsumeFood(int gameMode) {
+        Harness harness = new Harness(2169, 2);
+        harness.player.gamemode = gameMode;
+        harness.player.foodData = Mockito.spy(new PlayerFood(harness.player, 20, 0));
+
+        harness.player.handleDataPacket(input(2169,
+                action(BLOCK_PREDICT_DESTROY, 1), action(BLOCK_PREDICT_DESTROY, 2)));
+
+        assertEquals(List.of(1, 2), harness.breaks);
+        assertEquals(List.of(2), harness.restored);
+        Mockito.verify(harness.player.foodData).addBedrockExhaustion(0.005);
+        Mockito.verify(harness.player.foodData).updateFoodExpLevel(0.005);
+    }
+
     @ParameterizedTest(name = "v{0}")
     @ValueSource(ints = {589, 844, 2168, 2169})
     void interleavedStartsStayBetweenTheBreaksTheySeparate(int protocol) {

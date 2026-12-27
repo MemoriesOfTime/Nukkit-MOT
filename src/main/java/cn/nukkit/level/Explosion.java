@@ -1,9 +1,6 @@
 package cn.nukkit.level;
 
-import cn.nukkit.block.Block;
-import cn.nukkit.block.BlockID;
-import cn.nukkit.block.BlockLayer;
-import cn.nukkit.block.BlockTNT;
+import cn.nukkit.block.*;
 import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.blockentity.BlockEntityShulkerBox;
 import cn.nukkit.entity.Entity;
@@ -339,6 +336,8 @@ public class Explosion {
             if (currentBlock instanceof BlockTNT tnt) {
                 Entity exploder = (this.sourceObject instanceof ExplosionSource.EntitySource es) ? es.entity() : null;
                 tnt.prime(random.nextInt(10, 31), exploder);
+            } else if (currentBlock instanceof BlockDecoratedPot pot) {
+                dropDecoratedPot(pot, yield);
             } else {
                 BlockEntity container = currentBlock.getLevel().getBlockEntity(currentBlock);
                 if (container instanceof InventoryHolder inventoryHolder) {
@@ -408,8 +407,7 @@ public class Explosion {
             data.putFloat(prefix + "z", (float) pos.z);
         }
 
-        this.level.addParticle(new HugeExplodeSeedParticle(this.source));
-        this.level.addSound(this.source, Sound.RANDOM_EXPLODE);
+        this.sendExplosionEffects(this.source, data);
 
         Object initiator = null;
         if (this.sourceObject instanceof ExplosionSource.EntitySource entitySource) {
@@ -420,6 +418,24 @@ public class Explosion {
         this.level.getVibrationManager().callVibrationEvent(new VibrationEvent(initiator, this.source.clone(), VibrationType.EXPLODE));
 
         return true;
+    }
+
+    final void dropDecoratedPot(BlockDecoratedPot pot, double dropChance) {
+        // 爆炸掉落率作用于陶罐本体，存放的物品沿用容器的掉落规则。
+        if (level.getGameRules().getBoolean(GameRule.DO_TILE_DROPS)
+                && ThreadLocalRandom.current().nextDouble() * 100 < dropChance) {
+            level.dropItem(pot.add(0.5), pot.toItem());
+        }
+        BlockEntity tile = pot.getBlockEntity();
+        if (tile != null) {
+            tile.onBreak();
+            tile.close();
+        }
+    }
+
+    protected void sendExplosionEffects(Position center, CompoundTag data) {
+        this.level.addParticle(new HugeExplodeSeedParticle(center));
+        this.level.addSound(center, Sound.RANDOM_EXPLODE);
     }
 
     private void processBlockUpdate(Vector3 pos) {

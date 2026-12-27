@@ -201,6 +201,7 @@ public class PlayerActionProcessor_v113 extends DataPacketProcessor<PlayerAction
                 break;
 
             case PlayerActionPacket.ACTION_JUMP:
+                playerHandle.handleLegacyJump();
                 break;
 
             case PlayerActionPacket.ACTION_START_SPRINT:

@@ -6,6 +6,7 @@ import cn.nukkit.level.format.ChunkSection;
 import cn.nukkit.level.format.leveldb.LevelDBKey;
 import cn.nukkit.level.format.leveldb.LevelDBProvider;
 import cn.nukkit.level.format.leveldb.serializer.ChunkSerializerV3;
+import cn.nukkit.level.format.leveldb.serializer.Data2dSerializer;
 import cn.nukkit.level.format.leveldb.serializer.Data3dSerializer;
 import cn.nukkit.level.util.BitArray;
 import cn.nukkit.level.util.BitArrayVersion;
@@ -82,6 +83,128 @@ public class ByteArrayStagingTest {
         CapturingBatch roundTrip = new CapturingBatch();
         Data3dSerializer.serialize(roundTrip, chunk(provider, new ChunkSection[24], builder.heightMap, builder.biomes3d));
         assertArrayEquals(data, roundTrip.value(LevelDBKey.DATA_3D.getKey(X, Z, 0)));
+    }
+
+    @Test
+    void firstColumnWritePreservesPluginPaletteIdsAcrossSave() {
+        LevelDBProvider provider = provider();
+        LevelDBChunk chunk = new LevelDBChunk(provider, X, Z);
+        chunk.setBiomeId(2, 11, 452);
+        chunk.setBiomeId(3, 11, 452);
+        CapturingBatch batch = new CapturingBatch();
+        Data3dSerializer.serialize(batch, chunk);
+        LevelDBChunk restored = decode(provider, batch.value(LevelDBKey.DATA_3D.getKey(X, Z, 0))).build();
+        for (int x : new int[]{2, 3}) {
+            assertEquals(452, restored.getBiomeId(x, -64, 11));
+            assertEquals(452, restored.getBiomeId(x, 319, 11));
+            assertEquals(0, restored.getBiomeIdArray()[(x << 4) | 11]);
+        }
+    }
+
+    @Test
+    void returningToColumnsKeepsTheSurfaceAndRemovesTheStale3dRecord() {
+        LevelDBProvider provider = provider();
+        when(provider.getMinBlockY()).thenReturn(-64);
+        LevelDBChunk chunk = new LevelDBChunk(provider, X, Z);
+        chunk.setBiomeId(3, 11, 17);
+        chunk.setHeightMap(3, 11, 65);
+        chunk.setBiomeId(3, 64, 11, 193);
+        chunk.setBiomeId(3, 0, 11, 187);
+        chunk.setBiomes3d(null);
+        assertFalse(chunk.has3dBiomes());
+        assertEquals(193, chunk.getBiomeId(3, 11));
+        CapturingBatch batch = new CapturingBatch();
+        Data2dSerializer.serialize(batch, chunk);
+        assertTrue(batch.deleted(LevelDBKey.DATA_3D.getKey(X, Z, 0)));
+        byte[] saved = batch.value(LevelDBKey.DATA_2D.getKey(X, Z, 0));
+        DB db = mock(DB.class);
+        when(db.get(LevelDBKey.DATA_2D.getKey(X, Z, 0))).thenReturn(saved);
+        ChunkBuilder builder = new ChunkBuilder(X, Z, provider);
+        Data2dSerializer.deserialize(db, builder);
+        assertEquals(193, builder.build().getBiomeId(3, 11));
+    }
+
+    @Test
+    void surfaceProjectionSurvivesThreeDimensionalStorageAndCopyLast() {
+        LevelDBProvider provider = provider();
+        when(provider.getMinBlockY()).thenReturn(-64);
+        int[] heights = new int[256];
+        heights[(11 << 4) | 2] = 128;
+        LevelDBChunk chunk = chunk(provider, new ChunkSection[24], heights, biomes());
+        chunk.setBiomeId(2, 11, 192);
+        chunk.setBiomeId(2, -64, 11, 190);
+        chunk.setBiomeId(2, 0, 11, 187);
+        chunk.setBiomeId(2, 63, 11, 195);
+        CapturingBatch batch = new CapturingBatch();
+        Data3dSerializer.serialize(batch, chunk);
+        LevelDBChunk restored = decode(provider, batch.value(LevelDBKey.DATA_3D.getKey(X, Z, 0))).build();
+        assertEquals(190, restored.getBiomeId(2, -64, 11));
+        assertEquals(187, restored.getBiomeId(2, 0, 11));
+        assertEquals(195, restored.getBiomeId(2, 11));
+        assertEquals(195, restored.getBiomeIdArray()[(2 << 4) | 11] & 255);
+        assertEquals(192, restored.getBiomeId(2, 64, 11));
+        assertEquals(192, restored.getBiomeId(2, 319, 11));
+        LevelDBChunk snapshot = restored.cloneForChunkSending();
+        restored.getBiomeStorage(3).setBlock(2, 15, 11, 193);
+        assertEquals(193, restored.getBiomeId(2, 11));
+        assertEquals(193, restored.getBiomeIdArray()[(2 << 4) | 11] & 255);
+        restored.setHeightMap(2, 11, 65);
+        assertEquals(192, restored.getBiomeId(2, 11));
+        assertEquals(192, restored.getBiomeIdArray()[(2 << 4) | 11] & 255);
+        assertEquals(193, restored.getBiomeId(2, 63, 11));
+        assertEquals(195, snapshot.getBiomeId(2, 11));
+        assertEquals(195, snapshot.getBiomeId(2, 63, 11));
+    }
+
+    @Test
+    void absoluteHeightsCannotMoveTheSurfaceIntoACaveOnReload() {
+        var builder = savedPlateau();
+        var chunk = builder.build();
+        assertEquals(80, chunk.getHeightMap(3, 11));
+        assertEquals(21, chunk.getBiomeId(3, 11));
+        assertEquals(21, chunk.getBiomeIdArray()[(3 << 4) | 11] & 255);
+        assertEquals(188, chunk.getBiomeId(3, 15, 11));
+        assertEquals(80, builder.heightMap[0]);
+        assertFalse(chunk.hasChanged());
+        assertFalse(chunk.isHeightmapOrBiomesDirty());
+
+        CapturingBatch batch = new CapturingBatch();
+        Data3dSerializer.serialize(batch, chunk);
+        var restored = decode(builder.provider, batch.value(LevelDBKey.DATA_3D.getKey(X, Z, 0)))
+                .sections(builder.sections).state(ChunkState.FINISHED).build();
+        assertEquals(80, restored.getHeightMap(3, 11));
+        assertEquals(21, restored.getBiomeId(3, 11));
+    }
+
+    @Test
+    void partialOrUnfinishedHeightsAreNotReinterpretedAsAbsolute() {
+        var builder = savedPlateau();
+        assertEquals(16, builder.state(ChunkState.GENERATED).build().getHeightMap(0, 0));
+        builder.heightMap[255] = 144;
+        var chunk = builder.state(ChunkState.FINISHED).build();
+        assertEquals(16, chunk.getHeightMap(0, 0));
+        assertEquals(80, chunk.getHeightMap(15, 15));
+        assertEquals(188, chunk.getBiomeId(0, 0));
+
+        builder.heightMap[255] = 80;
+        builder.sections[9] = section(5, 1);
+        assertEquals(16, builder.build().getHeightMap(0, 0), "a solid layer below the surface is not a match");
+    }
+
+    private static ChunkBuilder savedPlateau() {
+        LevelDBProvider provider = provider();
+        when(provider.getMinBlockY()).thenReturn(-64);
+        when(provider.getLevel().getMinBlockY()).thenReturn(-64);
+        when(provider.getLevel().getMaxBlockY()).thenReturn(319);
+        int[] absolute = new int[256];
+        Arrays.fill(absolute, 80);
+        var storage = biomes();
+        storage[4] = PalettedBlockStorage.createWithDefaultState(BitArrayVersion.V0, 188);
+        storage[8] = PalettedBlockStorage.createWithDefaultState(BitArrayVersion.V0, 21);
+        ChunkSection[] sections = new ChunkSection[24];
+        sections[8] = section(4, 1);
+        return new ChunkBuilder(X, Z, provider).heightMap(absolute).biomes3d(storage)
+                .sections(sections).state(ChunkState.FINISHED);
     }
 
     @Test @Order(2)

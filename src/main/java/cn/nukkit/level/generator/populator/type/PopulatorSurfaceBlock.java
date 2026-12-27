@@ -1,6 +1,7 @@
 package cn.nukkit.level.generator.populator.type;
 
 import cn.nukkit.level.ChunkManager;
+import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.generator.populator.helper.PopulatorHelpers;
 import cn.nukkit.math.NukkitRandom;
@@ -16,6 +17,7 @@ public abstract class PopulatorSurfaceBlock extends PopulatorCount {
     protected void populateCount(ChunkManager level, int chunkX, int chunkZ, NukkitRandom random, FullChunk chunk) {
         int x = random.nextBoundedInt(16);
         int z = random.nextBoundedInt(16);
+        if (chunk != null && !EnumBiome.canPlant(this, chunk.getBiomeId(x, z), level)) return;
         int y = getHighestWorkableBlock(level, x, z, chunk);
         if (y > 0 && canStay(x, y, z, chunk)) {
             placeBlock(x, y, z, getBlockId(x, z, random, chunk), chunk, random);

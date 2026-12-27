@@ -5,6 +5,7 @@ import cn.nukkit.Server;
 import cn.nukkit.event.inventory.CraftItemEvent;
 import cn.nukkit.inventory.*;
 import cn.nukkit.inventory.special.BookCloningRecipe;
+import cn.nukkit.inventory.special.DecoratedPotRecipe;
 import cn.nukkit.inventory.special.RepairItemRecipe;
 import cn.nukkit.inventory.transaction.action.CraftingTakeResultAction;
 import cn.nukkit.inventory.transaction.action.CraftingTransferMaterialAction;
@@ -116,6 +117,7 @@ public class CraftingTransaction extends InventoryTransaction {
         this.repetitions = 1;
         CraftingManager manager = source.getServer().getCraftingManager();
         Recipe recipe = manager.matchRecipe(this.inputs, this.primaryOutput, this.secondaryOutputs);
+        boolean pot = DecoratedPotRecipe.isBaseRecipe(recipe);
         if (recipe instanceof CraftingRecipe matched) {
             // matchRecipe 也会尝试单次配方。旧版上报的是总产量，需要按对应次数核对实际消耗。
             // matchRecipe also tries a single craft. Check the debits against the entire reported batch.
@@ -131,6 +133,7 @@ public class CraftingTransaction extends InventoryTransaction {
         } else {
             MultiRecipe multiRecipe = manager.getMultiRecipe(this.source, this.getPrimaryOutput(), this.getInputList());
             if (multiRecipe != null) {
+                pot = multiRecipe instanceof DecoratedPotRecipe;
                 this.repairItemRecipe = multiRecipe instanceof RepairItemRecipe;
                 recipe = multiRecipe.toRecipe(this.getPrimaryOutput(), this.getInputList());
                 // Multi-recipe output is rebuilt authoritatively by the server, overriding the client NBT (#798).
@@ -139,12 +142,54 @@ public class CraftingTransaction extends InventoryTransaction {
                 }
             }
         }
+        if (pot) {
+            if (!hasValidPotDebits()) {
+                return false;
+            }
+            this.repetitions = primaryOutput.getCount();
+        }
         if (recipe != null && this.primaryOutput != null && !this.hasValidOutputNbt(recipe)) {
             source.getServer().getLogger().debug("Rejecting crafted output with unexpected NBT: " + this.primaryOutput);
             return false;
         }
         this.setTransactionRecipe(recipe);
         return this.getTransactionRecipe() != null && super.canExecute();
+    }
+
+    private boolean hasValidPotDebits() {
+        CraftingGrid grid = source.getCraftingGrid();
+        if (!(grid instanceof BigCraftingGrid) || !DecoratedPotRecipe.matchesGrid(grid, primaryOutput)) {
+            return false;
+        }
+        // 同种材料在 inputs 中已合并，必须核对工作台每一面的实际扣料。
+        boolean[] debited = new boolean[grid.getSize()];
+        int sides = 0;
+        for (InventoryAction action : actions) {
+            if (!(action instanceof SlotChangeAction change)) {
+                continue;
+            }
+            int slot = change.getSlot();
+            if (change.getInventory() == source.getUIInventory()) {
+                slot -= BigCraftingGrid.UI_OFFSET;
+                if (slot < 0 || slot >= grid.getSize()) {
+                    continue;
+                }
+            } else if (change.getInventory() != grid) {
+                continue;
+            }
+            if (slot < 0 || slot >= grid.getSize() || slot % 2 == 0 || debited[slot]) {
+                return false;
+            }
+            Item before = change.getSourceItem();
+            Item after = change.getTargetItem();
+            if (!after.isNull() && !before.equals(after, true, true)
+                    || before.getCount() - (after.isNull() ? 0 : after.getCount()) != primaryOutput.getCount()) {
+                return false;
+            }
+            debited[slot] = true;
+            sides++;
+        }
+        return sides == 4;
     }
 
     private boolean hasValidRemainders(MultiRecipe multiRecipe, Recipe resolved) {

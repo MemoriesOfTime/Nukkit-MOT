@@ -2,6 +2,7 @@ package cn.nukkit.level.generator.populator.overworld;
 
 import cn.nukkit.level.ChunkManager;
 import cn.nukkit.level.biome.Biome;
+import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.generator.populator.type.PopulatorJigsawStructure;
 import cn.nukkit.level.generator.structure.AncientCityStructure;
@@ -70,12 +71,11 @@ public class PopulatorAncientCity extends PopulatorJigsawStructure {
 
     static boolean isDeepDarkStart(FullChunk chunk, int y) {
         int biome = chunk.getBiomeId(7, y, 7);
+        if (biome == EnumBiome.DEEP_DARK.id) return true;
+        if (chunk.has3dBiomes()) return false;
+        // 只有二维存档缺少地下气候。/ Only 2D formats need the highland approximation.
         String name = Biome.getBiomeNameFromId(ProtocolInfo.CURRENT_PROTOCOL, biome);
-        if ("deep_dark".equals(name)) return true;
-        // Normal 把地表群系复制到整列。没有独立地下群系时，以山地和高原近似低侵蚀区。
-        // Normal repeats the surface biome vertically. Approximate low erosion by highlands
-        // only when the underground sample has no distinct biome.
-        return name != null && HIGHLANDS.contains(name) && biome == chunk.getBiomeId(7, 64, 7);
+        return name != null && HIGHLANDS.contains(name);
     }
 
     /**

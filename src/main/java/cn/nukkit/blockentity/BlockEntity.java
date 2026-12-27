@@ -74,6 +74,7 @@ public abstract class BlockEntity extends Position {
     public static final String SCULK_SENSOR = "SculkSensor";
     public static final String CALIBRATED_SCULK_SENSOR = "CalibratedSculkSensor";
     public static final String SCULK_SHRIEKER = "SculkShrieker";
+    public static final String LODESTONE = "Lodestone";
 
     // Not a vanilla block entity
     public static final String PERSISTENT_CONTAINER = "PersistentContainer";

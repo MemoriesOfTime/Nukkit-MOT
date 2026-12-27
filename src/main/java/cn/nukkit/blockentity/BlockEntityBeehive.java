@@ -3,17 +3,17 @@ package cn.nukkit.blockentity;
 import cn.nukkit.Player;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockBeehive;
-import cn.nukkit.block.BlockID;
+import cn.nukkit.block.BlockFire;
 import cn.nukkit.block.BlockLiquid;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.passive.EntityBee;
+import cn.nukkit.level.Level;
 import cn.nukkit.level.Position;
 import cn.nukkit.level.Sound;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.math.BlockFace;
+import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.nbt.tag.CompoundTag;
-import cn.nukkit.nbt.tag.DoubleTag;
-import cn.nukkit.nbt.tag.FloatTag;
 import cn.nukkit.nbt.tag.ListTag;
 
 import java.util.ArrayList;
@@ -24,7 +24,10 @@ import java.util.concurrent.ThreadLocalRandom;
 
 public class BlockEntityBeehive extends BlockEntity {
 
+    private static final int CAPACITY = 3;
+    private static final int FIRE_CHECK_INTERVAL = 20;
     private List<Occupant> occupants;
+    private int fireCheckTicks;
 
     public BlockEntityBeehive(FullChunk chunk, CompoundTag nbt) {
         super(chunk, nbt);
@@ -34,12 +37,12 @@ public class BlockEntityBeehive extends BlockEntity {
     protected void initBlockEntity() {
         super.initBlockEntity();
 
-        this.occupants = new ArrayList<>(4);
+        this.occupants = new ArrayList<>(CAPACITY);
         if (!this.namedTag.contains("ShouldSpawnBees")) {
             this.namedTag.putByte("ShouldSpawnBees", 0);
         }
 
-        if(!this.namedTag.contains("Occupants")) {
+        if (!this.namedTag.contains("Occupants")) {
             this.namedTag.putList(new ListTag<>("Occupants"));
         } else {
             ListTag<CompoundTag> occupantsTag = namedTag.getList("Occupants", CompoundTag.class);
@@ -48,19 +51,9 @@ public class BlockEntityBeehive extends BlockEntity {
             }
         }
 
-        // Backward compatibility
-        if (this.namedTag.contains("HoneyLevel")) {
-            int faceHorizontalIndex = 0;
-            Block block = getBlock();
-            if (block instanceof BlockBeehive) {
-                faceHorizontalIndex = block.getDamage() & 0b11;
-                int honeyLevel = this.namedTag.getByte("HoneyLevel");
-                BlockBeehive beehive = (BlockBeehive) block;
-                beehive.setBlockFace(BlockFace.fromHorizontalIndex(faceHorizontalIndex));
-                beehive.setHoneyLevel(honeyLevel);
-                beehive.getLevel().setBlock(beehive, beehive, true, true);
-            }
-            this.namedTag.remove("HoneyLevel");
+        if (namedTag.contains("HoneyLevel")) {
+            setHoneyLevel(namedTag.getByte("HoneyLevel"));
+            namedTag.remove("HoneyLevel");
         }
 
         if (!isEmpty()) {
@@ -76,21 +69,6 @@ public class BlockEntityBeehive extends BlockEntity {
             occupantsTag.add(occupant.saveNBT());
         }
         this.namedTag.putList(occupantsTag);
-
-        // Backward compatibility
-        if (this.namedTag.contains("HoneyLevel")) {
-            int faceHorizontalIndex = 0;
-            Block block = getBlock();
-            if (block instanceof BlockBeehive) {
-                faceHorizontalIndex = block.getDamage() & 0b11;
-                int honeyLevel = this.namedTag.getByte("HoneyLevel");
-                BlockBeehive beehive = (BlockBeehive) block;
-                beehive.setBlockFace(BlockFace.fromHorizontalIndex(faceHorizontalIndex));
-                beehive.setHoneyLevel(honeyLevel);
-                beehive.getLevel().setBlock(beehive, beehive, true, true);
-            }
-            this.namedTag.remove("HoneyLevel");
-        }
     }
 
     public int getHoneyLevel() {
@@ -106,15 +84,18 @@ public class BlockEntityBeehive extends BlockEntity {
         Block block = getBlock();
         if (block instanceof BlockBeehive) {
             ((BlockBeehive) block).setHoneyLevel(honeyLevel);
-            block.getLevel().setBlock(block, block, true, true);
+            if (level.setBlock(block, block, true, true)) {
+                level.updateComparatorOutputLevelSelective(block, false);
+            }
         }
     }
 
     public boolean addOccupant(Occupant occupant) {
+        if (closed || isFull()) {
+            return false;
+        }
         occupants.add(occupant);
-        ListTag<CompoundTag> occupants = this.namedTag.getList("Occupants", CompoundTag.class);
-        occupants.add(occupant.saveNBT());
-        this.namedTag.putList(occupants);
+        setDirty();
         scheduleUpdate();
         return true;
     }
@@ -129,7 +110,7 @@ public class BlockEntityBeehive extends BlockEntity {
     }
 
     public Occupant addOccupant(Entity entity, int ticksLeftToStay) {
-        return addOccupant(entity, ticksLeftToStay, false, true);
+        return addOccupant(entity, ticksLeftToStay, entity instanceof EntityBee bee && bee.getHasNectar(), true);
     }
 
     public Occupant addOccupant(Entity entity, int ticksLeftToStay, boolean hasNectar) {
@@ -137,19 +118,20 @@ public class BlockEntityBeehive extends BlockEntity {
     }
 
     public Occupant addOccupant(Entity entity, int ticksLeftToStay, boolean hasNectar, boolean playSound) {
+        if (closed || isFull() || entity.isClosed() || !entity.isAlive()) {
+            return null;
+        }
         entity.saveNBT();
         Occupant occupant = new Occupant(ticksLeftToStay, entity.getSaveId(), entity.namedTag.clone());
-        if(!addOccupant(occupant)) {
+        occupant.setHasNectar(hasNectar);
+        if (!addOccupant(occupant)) {
             return null;
         }
 
-        entity.close();
         if (playSound) {
-            entity.level.addSound(this, Sound.BLOCK_BEEHIVE_ENTER);
-            if (entity.level != null && (entity.level != level || distanceSquared(this) >= 4)) {
-                entity.level.addSound(entity, Sound.BLOCK_BEEHIVE_ENTER);
-            }
+            level.addSound(this, Sound.BLOCK_BEEHIVE_ENTER);
         }
+        entity.close();
         return occupant;
     }
 
@@ -158,7 +140,11 @@ public class BlockEntityBeehive extends BlockEntity {
     }
 
     public boolean removeOccupant(Occupant occupant) {
-        return occupants.remove(occupant);
+        if (!occupants.remove(occupant)) {
+            return false;
+        }
+        setDirty();
+        return true;
     }
 
     public boolean isHoneyEmpty() {
@@ -173,15 +159,28 @@ public class BlockEntityBeehive extends BlockEntity {
         return occupants.isEmpty();
     }
 
+    public boolean isFull() {
+        return occupants.size() >= CAPACITY;
+    }
+
     public int getOccupantsCount() {
         return occupants.size();
     }
     
     public boolean isSpawnFaceValid(BlockFace face) {
-        Block side = getSide(face).getLevelBlock();
-        return side.canPassThrough() && !(side instanceof BlockLiquid);
+        Position pos = getSide(face);
+        if (pos.y < level.getMinBlockY() || pos.y > level.getMaxBlockY()) {
+            return false;
+        }
+        FullChunk sideChunk = level.getChunkIfLoaded(pos.getChunkX(), pos.getChunkZ());
+        if (sideChunk == null || !sideChunk.isGenerated()) {
+            return false;
+        }
+        Block side = level.getBlock(pos, false);
+        return side.canPassThrough() && !(side instanceof BlockLiquid) && !(side instanceof BlockFire)
+                && level.getBlock(pos, 1, false).isAir();
     }
-    
+
     public List<BlockFace> scanValidSpawnFaces() {
         return scanValidSpawnFaces(false);
     }
@@ -209,152 +208,181 @@ public class BlockEntityBeehive extends BlockEntity {
     }
 
     public Entity spawnOccupant(Occupant occupant, List<BlockFace> validFaces) {
-        if (validFaces != null && validFaces.isEmpty()) {
+        if (closed) {
             return null;
         }
-        
-        CompoundTag saveData = occupant.saveData.clone();
-
-        ThreadLocalRandom random = ThreadLocalRandom.current();
-
-        Position lookAt;
-        Position spawnPosition;
-        if (validFaces != null) {
-            BlockFace face = validFaces.get(random.nextInt(validFaces.size()));
-            spawnPosition = add(
-                    face.getXOffset() * 0.25 - face.getZOffset() * 0.5,
-                    face.getYOffset() + (face.getYOffset() < 0 ? -0.4 : 0.2),
-                    face.getZOffset() * 0.25 - face.getXOffset() * 0.5
-            );
-    
-            saveData.putList(new ListTag<DoubleTag>("Pos")
-                    .add(new DoubleTag("0", spawnPosition.x))
-                    .add(new DoubleTag("1", spawnPosition.y))
-                    .add(new DoubleTag("2", spawnPosition.z))
-            );
-    
-            saveData.putList(new ListTag<DoubleTag>("Motion")
-                    .add(new DoubleTag("0", 0))
-                    .add(new DoubleTag("1", 0))
-                    .add(new DoubleTag("2", 0))
-            );
-    
-            lookAt = getSide(face, 2);
-        } else {
-            spawnPosition = add(random.nextDouble(), 0.2, random.nextDouble());
-            lookAt = spawnPosition.add(random.nextDouble(), 0, random.nextDouble());
+        boolean emergency = validFaces == null;
+        if (emergency) {
+            validFaces = emergencyExits();
         }
-    
-        double dx = lookAt.getX() - spawnPosition.getX();
-        double dz = lookAt.getZ() - spawnPosition.getZ();
-        float yaw = 0;
+        if (validFaces.isEmpty()) {
+            return null;
+        }
+        return spawnOccupant(occupant, validFaces, emergency);
+    }
 
-        if (dx != 0) {
-            if (dx < 0) {
-                yaw = (float) (1.5 * Math.PI);
-            } else {
-                yaw = (float) (0.5 * Math.PI);
+    private List<BlockFace> emergencyExits() {
+        List<BlockFace> exits = scanValidSpawnFaces();
+        if (isSpawnFaceValid(BlockFace.UP)) {
+            exits.add(BlockFace.UP);
+        }
+        if (isSpawnFaceValid(BlockFace.DOWN)) {
+            exits.add(BlockFace.DOWN);
+        }
+        return exits;
+    }
+
+    private Entity spawnOccupant(Occupant occupant, List<BlockFace> validFaces, boolean emergency) {
+        if (!occupants.contains(occupant)) {
+            return null;
+        }
+        BlockFace face = validFaces.isEmpty() ? null : validFaces.get(ThreadLocalRandom.current().nextInt(validFaces.size()));
+        Position pos = (face == null ? this : getSide(face)).add(0.5, 0.25, 0.5);
+        FullChunk destination = level.getChunkIfLoaded(pos.getChunkX(), pos.getChunkZ());
+        if (destination == null || !destination.isGenerated()) {
+            return null;
+        }
+
+        CompoundTag data = occupant.getSaveData();
+        float yaw = face == null ? 0 : face.getHorizontalAngle();
+        Entity.getDefaultNBT(pos, null, yaw, 0).getTags().forEach(data::put);
+        if (data.getBoolean("Baby") && data.contains("Age") && !data.getBoolean("AgeLocked")) {
+            int age = Math.min(0, data.getShort("Age") + occupant.ticksInHive);
+            data.putShort("Age", age).putBoolean("Baby", age < 0);
+            if (age == 0) {
+                data.putFloat("Scale", 1f);
             }
-            yaw = yaw - (float) Math.atan(dz / dx);
-        } else if (dz < 0) {
-            yaw = (float) Math.PI;
         }
-
-        yaw = -yaw * 180f / (float) Math.PI;
-
-        saveData.putList(new ListTag<FloatTag>("Rotation")
-                .add(new FloatTag("0", yaw))
-                .add(new FloatTag("1", 0))
-        );
-        
-        Entity entity = Entity.createEntity(occupant.actorIdentifier, spawnPosition.getChunk(), saveData);
-        if (entity != null) {
-            removeOccupant(occupant);
-            level.addSound(this, Sound.BLOCK_BEEHIVE_EXIT);
+        data.putShort("InLoveTicks", Math.max(0, data.getShort("InLoveTicks") - occupant.ticksInHive));
+        data.putShort("InLoveCooldown", Math.max(0, data.getShort("InLoveCooldown") - occupant.ticksInHive));
+        Entity entity = Entity.createEntity(occupant.actorIdentifier, destination, data);
+        if (entity == null || entity.isClosed()) {
+            return null;
         }
-
-        EntityBee bee = entity instanceof EntityBee? (EntityBee) entity : null;
-        
-        if (occupant.getHasNectar() && occupant.getTicksLeftToStay() <= 0) {
-            if (!isHoneyFull()) {
-                setHoneyLevel(getHoneyLevel() + 1);
-            }
-            if (bee != null) {
+        removeOccupant(occupant);
+        level.addSound(this, Sound.BLOCK_BEEHIVE_EXIT);
+        if (entity instanceof EntityBee bee) {
+            if (!emergency && occupant.hasNectar && occupant.ticksLeftToStay <= 0) {
+                if (!isHoneyFull()) {
+                    setHoneyLevel(getHoneyLevel() + 1);
+                }
                 bee.nectarDelivered(this);
-            }
-        } else {
-            if (bee != null) {
+            } else {
                 bee.leftBeehive(this);
             }
         }
-        
-        if (entity != null) {
-            entity.spawnToAll();
-        }
-
+        entity.spawnToAll();
         return entity;
     }
-    
+
     @Override
     public void onBreak() {
-        if (!isEmpty()) {
-            for (Occupant occupant : getOccupants()) {
-                Entity entity = spawnOccupant(occupant, null);
-                if (level == null || level.getBlock(down()).getId() != BlockID.CAMPFIRE_BLOCK) {
-                    if (entity instanceof EntityBee) {
-                        ((EntityBee) entity).setAngry(true);
-                    }
-                }
+        onBreak(null);
+    }
+
+    public void onBreak(Player player) {
+        if (closed) {
+            return;
+        }
+        boolean anger = player != null && !player.isCreative() && server.getDifficulty() > 0;
+        // 只有拆除时蜂巢本身才会腾空，可在没有出口时原地释放。
+        // Only breaking the hive frees its own cell for a trapped occupant.
+        List<BlockFace> exits = isEmpty() ? List.of() : emergencyExits();
+        for (Occupant occupant : getOccupants()) {
+            if (spawnOccupant(occupant, exits, true) instanceof EntityBee bee && anger) {
+                bee.setHasNectar(false);
+                bee.angerAt(player);
             }
         }
+        if (anger) {
+            angerNearbyBees(player);
+        }
     }
-    
+
     public void angerBees(Player player) {
-        if (!isEmpty()) {
-            List<BlockFace> validFaces = scanValidSpawnFaces();
-            if (isSpawnFaceValid(BlockFace.UP)) {
-                validFaces.add(BlockFace.UP);
+        for (Occupant occupant : getOccupants()) {
+            if (spawnOccupant(occupant, null) instanceof EntityBee bee) {
+                bee.setHasNectar(false);
+                bee.angerAt(player);
             }
-            if (isSpawnFaceValid(BlockFace.DOWN)) {
-                validFaces.add(BlockFace.DOWN);
-            }
-            for (Occupant occupant : getOccupants()) {
-                Entity entity = spawnOccupant(occupant, validFaces);
-                if (entity instanceof EntityBee) {
-                    EntityBee bee = (EntityBee) entity;
-                    bee.setAngry(true);
-                    bee.setTarget(player, true);
-                }
+        }
+        angerNearbyBees(player);
+    }
+
+    private void angerNearbyBees(Player player) {
+        var area = new SimpleAxisAlignedBB(x - 8, y - 6, z - 8, x + 9, y + 7, z + 9);
+        for (Entity entity : level.getNearbyEntities(area)) {
+            if (entity instanceof EntityBee bee && !bee.isAngry()) {
+                bee.angerAt(player);
             }
         }
     }
-    
+
+    public static boolean isShelterTime(Level level) {
+        return level.getDimension() == Level.DIMENSION_OVERWORLD && (!level.isDaytime() || level.isRaining());
+    }
+
+    public boolean isNearFire() {
+        for (BlockFace face : BlockFace.values()) {
+            if (level.getBlock(getSide(face), false) instanceof BlockFire) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void evacuate() {
+        for (Occupant occupant : getOccupants()) {
+            Entity released = spawnOccupant(occupant, null);
+            if (released instanceof EntityBee bee) {
+                bee.escapeFire();
+            } else if (released == null) {
+                // 出口刚打开时仍需先检查火情，避免按正常出巢结算蜂蜜。
+                // Recheck fire before a newly opened exit can trigger normal honey delivery.
+                occupant.ticksLeftToStay = Math.max(occupant.ticksLeftToStay, FIRE_CHECK_INTERVAL);
+            }
+        }
+    }
+
     @Override
     public boolean onUpdate() {
-        if (this.closed || isEmpty()) {
+        if (closed || isEmpty()) {
             return false;
         }
-
-        List<BlockFace> validSpawnFaces = null;
-
-        // getOccupants will avoid ConcurrentModificationException if plugins changes the contents while iterating
-        for (Occupant occupant: getOccupants()) {
-            if (--occupant.ticksLeftToStay <= 0) {
-                if (validSpawnFaces == null) {
-                    validSpawnFaces = scanValidSpawnFaces(true);
+        if (fireCheckTicks-- <= 0) {
+            if (!isBlockEntityValid()) {
+                onBreak();
+                close();
+                return false;
+            }
+            setDirty();
+            fireCheckTicks = FIRE_CHECK_INTERVAL - 1;
+            if (isNearFire()) {
+                evacuate();
+                return !isEmpty();
+            }
+        }
+        boolean shelter = isShelterTime(level);
+        List<BlockFace> exits = null;
+        for (Occupant occupant : getOccupants()) {
+            occupant.ticksInHive++;
+            if (occupant.ticksLeftToStay > 0) {
+                occupant.ticksLeftToStay--;
+            }
+            if (occupant.ticksLeftToStay == 0 && !shelter) {
+                if (exits == null) {
+                    exits = scanValidSpawnFaces(true);
                 }
-
-                if (spawnOccupant(occupant, validSpawnFaces) == null) {
-                    occupant.ticksLeftToStay = 600;
+                if (spawnOccupant(occupant, exits) == null) {
+                    occupant.ticksLeftToStay = 20;
                 }
             } else if (!occupant.isMuted() && ThreadLocalRandom.current().nextDouble() < 0.005) {
                 level.addSound(add(0.5, 0, 0.5), occupant.workSound, 1f, occupant.workSoundPitch);
             }
         }
-
-        return true;
+        return !isEmpty();
     }
-    
+
     @Override
     public boolean isBlockEntityValid() {
         int id = this.getBlock().getId();
@@ -366,6 +394,7 @@ public class BlockEntityBeehive extends BlockEntity {
         public static final Occupant[] EMPTY_ARRAY = new Occupant[0];
         
         private int ticksLeftToStay;
+        private int ticksInHive;
         private String actorIdentifier;
         private CompoundTag saveData;
         private Sound workSound = Sound.BLOCK_BEEHIVE_WORK;
@@ -374,13 +403,14 @@ public class BlockEntityBeehive extends BlockEntity {
         private boolean muted;
 
         public Occupant(int ticksLeftToStay, String actorIdentifier, CompoundTag saveData) {
-            this.ticksLeftToStay = ticksLeftToStay;
+            this.ticksLeftToStay = Math.max(0, ticksLeftToStay);
             this.actorIdentifier = actorIdentifier;
             this.saveData = saveData;
         }
 
         private Occupant(CompoundTag saved) {
-            this.ticksLeftToStay = saved.getInt("TicksLeftToStay");
+            this.ticksLeftToStay = Math.max(0, saved.getInt("TicksLeftToStay"));
+            this.ticksInHive = saved.getInt("TicksInHive");
             this.actorIdentifier = saved.getString("ActorIdentifier");
             this.saveData = saved.getCompound("SaveData").clone();
             if (saved.contains("WorkSound")) {
@@ -393,7 +423,7 @@ public class BlockEntityBeehive extends BlockEntity {
             if (saved.contains("WorkSoundPitch")) {
                 this.workSoundPitch = saved.getFloat("WorkSoundPitch");
             }
-            this.hasNectar = saved.getBoolean("HasNectar");
+            this.hasNectar = saved.getBoolean("HasNectar", saveData.getBoolean("HasNectar"));
             this.muted = saved.getBoolean("Muted");
         }
 
@@ -401,6 +431,7 @@ public class BlockEntityBeehive extends BlockEntity {
             CompoundTag compoundTag = new CompoundTag();
             compoundTag.putString("ActorIdentifier", actorIdentifier)
                     .putInt("TicksLeftToStay", ticksLeftToStay)
+                    .putInt("TicksInHive", ticksInHive)
                     .putCompound("SaveData", saveData)
                     .putString("WorkSound", workSound.name())
                     .putFloat("WorkSoundPitch", workSoundPitch)
@@ -422,7 +453,7 @@ public class BlockEntityBeehive extends BlockEntity {
         }
 
         public void setTicksLeftToStay(int ticksLeftToStay) {
-            this.ticksLeftToStay = ticksLeftToStay;
+            this.ticksLeftToStay = Math.max(0, ticksLeftToStay);
         }
 
         public String getActorIdentifier() {

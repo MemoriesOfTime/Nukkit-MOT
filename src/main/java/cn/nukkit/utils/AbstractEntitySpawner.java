@@ -8,6 +8,7 @@ import cn.nukkit.entity.mob.EntityPhantom;
 import cn.nukkit.entity.passive.EntityStrider;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.Position;
+import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.format.FullChunk;
 
 /**
@@ -39,71 +40,71 @@ public abstract class AbstractEntitySpawner implements EntitySpawner {
         Level level = player.getLevel();
         Position pos = new Position(player.getFloorX(), player.getFloorY(), player.getFloorZ(), level);
 
-        if (SpawnerTask.entitySpawnAllowed(level, this.getEntityNetworkId(), player)) {
-            if (getEntityNetworkId() == EntityPhantom.NETWORK_ID) {
-                if (!level.isInSpawnRadius(pos)) { // Do not spawn mobs in the world spawn area
-                    pos.x = pos.x + Utils.rand(-2, 2);
-                    pos.y = pos.y + Utils.rand(20, 34);
-                    pos.z = pos.z + Utils.rand(-2, 2);
-                    spawn(player, pos, level);
-                }
-            } else {
-                pos.x += SpawnerTask.getRandomSafeXZCoord(Utils.rand(48, 52), Utils.rand(24, 28), Utils.rand(4, 8));
-                pos.z += SpawnerTask.getRandomSafeXZCoord(Utils.rand(48, 52), Utils.rand(24, 28), Utils.rand(4, 8));
+        if (!SpawnerTask.entitySpawnAllowed(level, this.getEntityNetworkId(), player)) return;
+        if (getEntityNetworkId() == EntityPhantom.NETWORK_ID) {
+            if (!level.isInSpawnRadius(pos)) { // Do not spawn mobs in the world spawn area
+                pos.x = pos.x + Utils.rand(-2, 2);
+                pos.y = pos.y + Utils.rand(20, 34);
+                pos.z = pos.z + Utils.rand(-2, 2);
+                spawn(player, pos, level);
+            }
+            return;
+        }
 
-                FullChunk chunk = level.getChunkIfLoaded((int) pos.x >> 4, (int) pos.z >> 4); // pos is already floored
-                if (chunk == null || !chunk.isGenerated() || !chunk.isPopulated()) {
+        pos.x += SpawnerTask.getRandomSafeXZCoord(Utils.rand(48, 52), Utils.rand(24, 28), Utils.rand(4, 8));
+        pos.z += SpawnerTask.getRandomSafeXZCoord(Utils.rand(48, 52), Utils.rand(24, 28), Utils.rand(4, 8));
+
+        FullChunk chunk = level.getChunkIfLoaded((int) pos.x >> 4, (int) pos.z >> 4); // pos is already floored
+        if (chunk == null || !chunk.isGenerated() || !chunk.isPopulated()) {
+            return;
+        }
+
+        if (level.isInSpawnRadius(pos)) {
+            return;
+        }
+
+        pos.y = SpawnerTask.getSafeYCoord(level, pos);
+        if (pos.y > level.getMaxBlockY()) return;
+
+        if (this.isWaterMob()) {
+            pos.y--;
+        }
+
+        if (pos.y <= level.getMinBlockY() || level.getDimension() == 1 && pos.y > 125.0) {
+            return;
+        }
+
+        if (Utils.monstersList.contains(this.getEntityNetworkId())) {
+            int spawnY = pos.getFloorY() + (isWaterMob() ? -1 : 1);
+            int biome = chunk.getBiomeId(pos.getFloorX() & 15, spawnY, pos.getFloorZ() & 15);
+            if (biome == EnumBiome.MUSHROOM_ISLAND.id || biome == EnumBiome.MUSHROOM_ISLAND_SHORE.id) return;
+        }
+
+        if (AbstractEntitySpawner.isTooNearOfPlayer(pos)) {
+            return;
+        }
+
+        Block block = level.getBlock(pos, false);
+        if (this.getEntityNetworkId() == EntityStrider.NETWORK_ID) {
+            if (!(block instanceof BlockLava)) {
+                return;
+            }
+        } else {
+            if (block.getId() == Block.BROWN_MUSHROOM_BLOCK || block.getId() == Block.RED_MUSHROOM_BLOCK) { // Mushrooms aren't transparent but shouldn't have mobs spawned on them
+                return;
+            }
+
+            if (block.isTransparent() && block.getId() != Block.SNOW_LAYER) { // Snow layer is an exception
+                if ((block.getId() != Block.WATER && block.getId() != Block.STILL_WATER) || !this.isWaterMob()) { // Water mobs can spawn in water
                     return;
-                }
-
-                if (level.isInSpawnRadius(pos)) {
-                    return;
-                }
-
-                if (Utils.monstersList.contains(this.getEntityNetworkId())) {
-                    int biome = chunk.getBiomeId(((int) pos.x) & 0x0f, ((int) pos.z) & 0x0f);
-                    if (biome == 14 || biome == 15) {
-                        return; // Hostile mobs don't spawn on mushroom island
-                    }
-                }
-
-                pos.y = SpawnerTask.getSafeYCoord(level, pos);
-
-                if (this.isWaterMob()) {
-                    pos.y--;
-                }
-
-                if (pos.y <= level.getMinBlockY() || pos.y > level.getMaxBlockY() || level.getDimension() == 1 && pos.y > 125.0) {
-                    return;
-                }
-
-                if (AbstractEntitySpawner.isTooNearOfPlayer(pos)) {
-                    return;
-                }
-
-                Block block = level.getBlock(pos, false);
-                if (this.getEntityNetworkId() == EntityStrider.NETWORK_ID) {
-                    if (!(block instanceof BlockLava)) {
-                        return;
-                    }
-                } else {
-                    if (block.getId() == Block.BROWN_MUSHROOM_BLOCK || block.getId() == Block.RED_MUSHROOM_BLOCK) { // Mushrooms aren't transparent but shouldn't have mobs spawned on them
-                        return;
-                    }
-
-                    if (block.isTransparent() && block.getId() != Block.SNOW_LAYER) { // Snow layer is an exception
-                        if ((block.getId() != Block.WATER && block.getId() != Block.STILL_WATER) || !this.isWaterMob()) { // Water mobs can spawn in water
-                            return;
-                        }
-                    }
-                }
-
-                try {
-                    this.spawn(player, pos, level);
-                } catch (Exception e) {
-                    Server.getInstance().getLogger().error("Error while spawning entity", e);
                 }
             }
+        }
+
+        try {
+            this.spawn(player, pos, level);
+        } catch (Exception e) {
+            Server.getInstance().getLogger().error("Error while spawning entity", e);
         }
     }
 

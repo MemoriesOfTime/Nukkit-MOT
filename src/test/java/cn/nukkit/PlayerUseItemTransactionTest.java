@@ -1,5 +1,8 @@
 package cn.nukkit;
 
+import cn.nukkit.block.Block;
+import cn.nukkit.blockentity.BlockEntity;
+import cn.nukkit.blockentity.BlockEntityBrushableBlock;
 import cn.nukkit.event.entity.EntityInventoryChangeEvent;
 import cn.nukkit.event.player.PlayerInteractEvent;
 import cn.nukkit.event.player.PlayerItemConsumeEvent;
@@ -7,10 +10,14 @@ import cn.nukkit.event.player.PlayerItemHeldEvent;
 import cn.nukkit.inventory.Inventory;
 import cn.nukkit.inventory.PlayerInventory;
 import cn.nukkit.inventory.PlayerOffhandInventory;
+import cn.nukkit.inventory.PlayerUIInventory;
 import cn.nukkit.inventory.transaction.data.ReleaseItemData;
 import cn.nukkit.inventory.transaction.data.UseItemData;
 import cn.nukkit.item.*;
+import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.math.BlockFace;
+import cn.nukkit.math.BlockVector3;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.math.Vector3f;
 import cn.nukkit.network.SourceInterface;
@@ -25,6 +32,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.InetSocketAddress;
@@ -39,12 +47,14 @@ class PlayerUseItemTransactionTest {
     private Server server;
     private TestPlayer player;
     private boolean previousLimit;
+    private boolean previousAuthoritativeInventory;
 
     @BeforeEach
     void setUp() {
         MockServer.reset();
         server = MockServer.get();
         previousLimit = server.doNotLimitInteractions;
+        previousAuthoritativeInventory = server.serverAuthoritativeInventory;
         server.doNotLimitInteractions = false;
         when(server.getTick()).thenAnswer(call -> tick);
         when(server.getDefaultLevel().getServer()).thenReturn(server);
@@ -58,6 +68,7 @@ class PlayerUseItemTransactionTest {
     @AfterEach
     void tearDown() {
         server.doNotLimitInteractions = previousLimit;
+        server.serverAuthoritativeInventory = previousAuthoritativeInventory;
         MockServer.reset();
     }
 
@@ -99,6 +110,141 @@ class PlayerUseItemTransactionTest {
         auth(true, null);
         assertFalse(player.isUsingItem());
         verify(server.getPluginManager(), times(1)).callEvent(any(PlayerInteractEvent.class));
+    }
+
+    private InventoryTransactionPacket brushClick() {
+        InventoryTransactionPacket tx = press();
+        tx.gameVersion = player.getGameVersion();
+        tx.protocol = player.protocol;
+        UseItemData data = (UseItemData) tx.transactionData;
+        if (tx.protocol < ProtocolInfo.v1_21_20) {
+            data.hasTriggerType = false;
+            data.triggerType = UseItemData.TRIGGER_UNKNOWN;
+        }
+        data.actionType = USE_ITEM_ACTION_CLICK_BLOCK;
+        data.blockPos = new BlockVector3(0, 63, 0);
+        data.clickPos = new Vector3f(0.5f, 1, 0.5f);
+        data.face = BlockFace.UP;
+        return tx;
+    }
+
+    private void sendBrushClick(InventoryTransactionPacket tx, boolean embedded, boolean start) {
+        if (embedded) {
+            auth(start, tx);
+        } else {
+            player.handleInventoryTransactionPacket(tx);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"V1_20_0,false", "V1_21_20,true", "V1_26_70,true", "V1_26_70,false"})
+    void defaultInteractionLimitLetsTheBlockPaceContinuousBrushing(GameVersion version, boolean embedded) {
+        assertFalse(server.doNotLimitInteractions);
+        server.serverAuthoritativeInventory = true;
+        player.playerUIInventory = new PlayerUIInventory(player);
+        player.gameVersion = version;
+        player.protocol = version.getProtocol();
+        player.getInventory().setItem(0, new ItemBrush());
+        var level = player.level;
+        var chunk = mock(FullChunk.class);
+        var provider = mock(LevelProvider.class);
+        when(chunk.getProvider()).thenReturn(provider);
+        when(provider.getLevel()).thenReturn(level);
+        when(level.getCurrentTick()).thenAnswer(call -> (long) tick);
+        Block sand = Block.get(Block.SUSPICIOUS_SAND, 0, level, 0, 63, 0);
+        when(level.getBlock(any(Vector3.class))).thenReturn(sand);
+        when(level.getBlock(0, 63, 0, false)).thenReturn(sand);
+        var tile = new BlockEntityBrushableBlock(chunk, BlockEntity.getDefaultCompound(sand, BlockEntity.BRUSHABLE_BLOCK));
+        when(level.getBlockEntity(any(Vector3.class))).thenReturn(tile);
+        when(level.useItemOn(any(Vector3.class), any(ItemBrush.class), eq(BlockFace.UP),
+                anyFloat(), anyFloat(), anyFloat(), eq(player))).thenAnswer(call -> {
+            Item held = call.getArgument(1);
+            assertTrue(held.onActivate(level, player, Block.get(Block.AIR), sand, BlockFace.UP, 0.5, 1, 0.5));
+            return held;
+        });
+
+        InventoryTransactionPacket tx = brushClick();
+        sendBrushClick(tx, embedded, true);
+        player.resetPacketCounters();
+        UseItemData data = (UseItemData) tx.transactionData;
+        if (data.hasTriggerType) {
+            data.triggerType = UseItemData.TRIGGER_SIMULATION_TICK;
+        }
+        for (int elapsed = 1; elapsed <= 20; elapsed++) {
+            tick++;
+            sendBrushClick(tx, embedded, false);
+            player.resetPacketCounters();
+            assertEquals(1 + elapsed / 10, tile.getBrushCount());
+        }
+        assertEquals(100, player.getStartActionTick());
+        assertEquals(embedded ? 0 : 21, player.inventoryRefreshes);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void brushWearDoesNotOverwriteAnInventoryListenersReplacement(boolean embedded) {
+        PlayerInventory inventory = player.getInventory();
+        inventory.setItem(0, new ItemBrush());
+        Item diamonds = Item.get(Item.DIAMOND, 0, 32);
+        when(player.level.useItemOn(any(Vector3.class), any(ItemBrush.class), eq(BlockFace.UP),
+                anyFloat(), anyFloat(), anyFloat(), eq(player))).thenAnswer(call -> {
+            Item held = call.getArgument(1);
+            held.setDamage(1);
+            return held;
+        });
+        var plugins = server.getPluginManager();
+        doAnswer(call -> {
+            EntityInventoryChangeEvent event = call.getArgument(0);
+            if (event.getNewItem() instanceof ItemBrush) {
+                inventory.setItem(0, diamonds);
+            }
+            return null;
+        }).when(plugins).callEvent(any(EntityInventoryChangeEvent.class));
+
+        sendBrushClick(brushClick(), embedded, true);
+        assertTrue(diamonds.equalsExact(inventory.getItemInHand()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void heldBrushProcessesRepeatedClicksUntilReleaseOrSlotChange(boolean embedded) {
+        server.doNotLimitInteractions = true;
+        player.getInventory().setItem(0, new ItemBrush());
+        Block stone = Block.get(Block.STONE);
+        when(player.level.useItemOn(any(Vector3.class), any(ItemBrush.class), eq(BlockFace.UP),
+                anyFloat(), anyFloat(), anyFloat(), eq(player))).thenAnswer(call -> {
+            Item held = call.getArgument(1);
+            assertTrue(held.onActivate(player.level, player, Block.get(Block.AIR), stone, BlockFace.UP, 0.5, 1, 0.5));
+            return held;
+        });
+        InventoryTransactionPacket tx = brushClick();
+        UseItemData data = (UseItemData) tx.transactionData;
+        sendBrushClick(tx, embedded, true);
+        assertTrue(player.isUsingItem());
+        tick += 10;
+        data.triggerType = UseItemData.TRIGGER_SIMULATION_TICK;
+        sendBrushClick(tx, embedded, false);
+        assertEquals(100, player.getStartActionTick());
+        verify(player.level, times(2)).useItemOn(any(Vector3.class), any(ItemBrush.class), eq(BlockFace.UP),
+                anyFloat(), anyFloat(), anyFloat(), eq(player));
+        release();
+        tick += 10;
+        sendBrushClick(tx, embedded, false);
+        assertFalse(player.isUsingItem());
+        verify(player.level, times(2)).useItemOn(any(Vector3.class), any(ItemBrush.class), eq(BlockFace.UP),
+                anyFloat(), anyFloat(), anyFloat(), eq(player));
+        data.triggerType = UseItemData.TRIGGER_PLAYER_INPUT;
+        player.handleInventoryTransactionPacket(tx);
+        assertEquals(tick, player.getStartActionTick());
+        equipment(1);
+        assertFalse(player.isUsingItem());
+        auth(false, tx);
+        assertEquals(1, player.getInventory().getHeldItemIndex());
+        assertFalse(player.isUsingItem());
+        data.triggerType = UseItemData.TRIGGER_SIMULATION_TICK;
+        player.handleInventoryTransactionPacket(tx);
+        assertEquals(1, player.getInventory().getHeldItemIndex());
+        assertFalse(player.isUsingItem());
     }
 
     @Test
@@ -704,6 +850,8 @@ class PlayerUseItemTransactionTest {
 
     private void auth(boolean start, InventoryTransactionPacket use) {
         PlayerAuthInputPacket packet = new PlayerAuthInputPacket();
+        packet.gameVersion = player.getGameVersion();
+        packet.protocol = player.protocol;
         packet.setPosition(new Vector3f(0, 65.62f, 0));
         packet.setTick(tick);
         if (start) packet.setInputData(EnumSet.of(AuthInputAction.START_USING_ITEM));
@@ -744,6 +892,7 @@ class PlayerUseItemTransactionTest {
     private static final class TestPlayer extends Player {
         private SetEntityDataPacket lastFlags;
         private boolean javaClient;
+        private int inventoryRefreshes;
 
         TestPlayer(SourceInterface source) {
             super(source, 1L, new InetSocketAddress("127.0.0.1", 19132));
@@ -761,6 +910,7 @@ class PlayerUseItemTransactionTest {
         }
 
         @Override public boolean isJavaClient() { return javaClient; }
+        @Override public void sendAllInventories() { inventoryRefreshes++; }
         @Override public boolean canEat(boolean update) { return true; }
         @Override public Inventory getWindowById(int id) { return id == 0 ? inventory : super.getWindowById(id); }
         @Override public boolean dataPacket(DataPacket packet) {

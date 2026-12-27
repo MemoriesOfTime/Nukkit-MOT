@@ -172,9 +172,15 @@ public class BlockEntitySign extends BlockEntitySpawnable {
     }
 
     /**
-     * 为玩家锁定告示牌；若为 &gt;=1.19.80 客户端，同步实体 NBT 并下发 OpenSignPacket 打开对应面编辑界面。
+     * 仅未上蜡的告示牌允许编辑。旧客户端在放置时自行打开编辑界面。
+     * <p>
+     * Only unwaxed signs can be edited. Older clients open the editor themselves on placement.
      */
     public void openEditor(Player player, boolean front) {
+        if (this.isWaxed()) {
+            return;
+        }
+
         this.setEditorEntityRuntimeId(player.getId());
         this.editingFront = front;
 
@@ -195,11 +201,9 @@ public class BlockEntitySign extends BlockEntitySpawnable {
     }
 
     /**
-     * 设置编辑此告示牌的玩家的运行时实体 ID。只有此玩家才能编辑告示牌。这用于防止多个玩家同时编辑同一告示牌，并防止玩家编辑他们未放置的告示牌。
+     * 只有当前编辑者可以提交告示牌文本。
      * <p>
-     * Sets the runtime entity ID of the player editing this sign. Only this player will be able to edit the sign.
-     * This is used to prevent multiple players from editing the same sign at the same time, and to prevent players
-     * from editing signs they didn't place.
+     * Only the current editor can submit sign text.
      */
     public long getEditorEntityRuntimeId() {
         return this.namedTag.getLong(TAG_LOCKED_FOR_EDITING_BY);
@@ -230,7 +234,7 @@ public class BlockEntitySign extends BlockEntitySpawnable {
     }
 
     public String[] getText() {
-        return frontText;
+        return this.getText(true);
     }
 
     public String[] getText(boolean front) {
@@ -296,9 +300,6 @@ public class BlockEntitySign extends BlockEntitySpawnable {
         if (isCurrentEditor && player.protocol >= ProtocolInfo.v1_19_80) {
             this.setEditorEntityRuntimeId(null);
         }
-        if (this.isWaxed()) {
-            return false;
-        }
         final boolean front = player.protocol < ProtocolInfo.v1_19_80 || this.editingFront;
         String[] lines = new String[4];
         Arrays.fill(lines, "");
@@ -316,7 +317,8 @@ public class BlockEntitySign extends BlockEntitySpawnable {
 
         SignChangeEvent signChangeEvent = new SignChangeEvent(this.getBlock(), player, lines, front);
 
-        if (!isCurrentEditor) {
+        boolean waxed = this.isWaxed();
+        if (!isCurrentEditor || waxed) {
             signChangeEvent.setCancelled();
         }
 
@@ -328,7 +330,7 @@ public class BlockEntitySign extends BlockEntitySpawnable {
 
         this.server.getPluginManager().callEvent(signChangeEvent);
 
-        if (!signChangeEvent.isCancelled()) {
+        if (!waxed && !signChangeEvent.isCancelled()) {
             this.setText(front, signChangeEvent.getLines());
             return true;
         }

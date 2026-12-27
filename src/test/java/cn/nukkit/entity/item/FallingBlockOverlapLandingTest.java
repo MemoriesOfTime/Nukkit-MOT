@@ -11,6 +11,7 @@ import cn.nukkit.item.Item;
 import cn.nukkit.level.*;
 import cn.nukkit.level.format.anvil.Anvil;
 import cn.nukkit.level.format.anvil.Chunk;
+import cn.nukkit.level.particle.DestroyBlockParticle;
 import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.math.Vector3;
 import org.junit.jupiter.api.BeforeAll;
@@ -81,6 +82,35 @@ class FallingBlockOverlapLandingTest {
         assertFalse(chunk.isStructureProtected());
         chunk.setBlock(0, 64, 0, Block.DIAMOND_BLOCK);
         assertTrue(chunk.isStructureProtected());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {Block.SUSPICIOUS_SAND, Block.SUSPICIOUS_GRAVEL})
+    void suspiciousBlocksShatterOnLandingEvenWhenTheCellIsOccupied(int blockId) {
+        Fixture fixture = new Fixture(blockId);
+        for (int landingId : new int[]{Block.AIR, Block.STONE}) {
+            fixture.cell = Block.get(landingId);
+            EntityFallingBlock falling = fixture.entity(blockId, 64);
+            falling.onUpdate(1);
+            assertTrue(falling.closed);
+            assertFalse(falling.onUpdate(2));
+        }
+        assertEquals(0, fixture.placements);
+        assertTrue(fixture.drops.isEmpty());
+        verify(fixture.level, times(2)).addParticle(any(DestroyBlockParticle.class));
+    }
+
+    @Test
+    void lavaStillBreaksAnOrdinaryFallingBlockOnTheLandingTick() {
+        Fixture fixture = new Fixture(Block.SAND);
+        fixture.cell = Block.get(Block.LAVA);
+        EntityFallingBlock falling = fixture.entity(Block.SAND, 64);
+        falling.breakOnLava = true;
+        falling.onUpdate(1);
+        assertTrue(falling.closed);
+        assertEquals(0, fixture.placements);
+        assertEquals(1, fixture.drops.size());
+        assertEquals(Block.SAND, fixture.drops.get(0).getId());
     }
 
     @Test

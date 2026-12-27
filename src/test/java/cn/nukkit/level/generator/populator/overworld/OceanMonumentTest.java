@@ -41,10 +41,10 @@ class OceanMonumentTest {
     private static final long SEED = 123456789L;
     private static final int SPACING = 32;
     private static final int RANGE = 27;
-    /** 该种子下 0,0 区域的候选区块通过真实 BiomeSelector 的群系闸门 / candidate of region 0,0 passing the real biome gate. */
+    /** 双层柏林噪声下的深海候选点。<p>Deep ocean candidate under double Perlin noise. */
     private static final long WIRING_SEED = 1L;
-    private static final int CANDIDATE_X = 14;
-    private static final int CANDIDATE_Z = 2;
+    private static final int CANDIDATE_X = 74;
+    private static final int CANDIDATE_Z = 73;
     /** 同样是候选区块，但群系闸门不通过 / also a candidate chunk, rejected by the biome gate. */
     private static final int REJECTED_X = -17;
     private static final int REJECTED_Z = 13;
@@ -173,6 +173,19 @@ class OceanMonumentTest {
     }
 
     @Test
+    void shallowWaterIsAllowedOnlyOutsideTheDeepOceanCore() {
+        for (int shallowX : new int[]{8, 24, 28}) {
+            var selector = new BiomeSelector(NukkitRandom.seeded(SEED), SEED) {
+                @Override
+                public Biome pickBiome(int x, int z) {
+                    return x == shallowX && z == 8 ? EnumBiome.OCEAN.biome : EnumBiome.DEEP_COLD_OCEAN.biome;
+                }
+            };
+            assertEquals(shallowX > 24, new PopulatorOceanMonument(selector).hasValidBiomes(0, 0));
+        }
+    }
+
+    @Test
     void elderGuardianHeightsFollowPieceBoundingBox() {
         // MonumentBuilding: 翼房 y0 = 39 + 1，顶层房间 y0 = 39 + 13
         BoundingBox wing = new BoundingBox(0, OceanMonumentPieces.MONUMENT_MIN_Y + 1, 0, 22, OceanMonumentPieces.MONUMENT_MIN_Y + 8, 20);
@@ -191,14 +204,19 @@ class OceanMonumentTest {
 
     @Test
     void initRegistersExactlyOneMonumentPopulator() {
+        assertTrue(PopulatorOceanMonument.isCandidateChunk(WIRING_SEED, CANDIDATE_X, CANDIDATE_Z));
+        assertTrue(new PopulatorOceanMonument(new BiomeSelector(NukkitRandom.seeded(WIRING_SEED), WIRING_SEED))
+                .hasValidBiomes(CANDIDATE_X, CANDIDATE_Z));
         for (Generator generator : List.of(new Normal(), new OldNormal())) {
-            PopChunkManager manager = manager(CANDIDATE_X, CANDIDATE_Z);
+            int x = generator instanceof OldNormal ? 14 : CANDIDATE_X;
+            int z = generator instanceof OldNormal ? 2 : CANDIDATE_Z;
+            PopChunkManager manager = manager(x, z);
             // Level.getGenerator() 在主线程 init 一次，随后用 PopChunkManager 再 init 一次
             // Level.getGenerator() calls init twice: once on the primary thread, once with a PopChunkManager
             generator.init(manager, new NukkitRandom(WIRING_SEED));
             generator.init(manager, new NukkitRandom(WIRING_SEED));
 
-            generator.populateStructure(CANDIDATE_X, CANDIDATE_Z);
+            generator.populateStructure(x, z);
 
             assertEquals(1, monumentTasks().size(), generator.getClass().getSimpleName()
                     + " must register exactly one PopulatorOceanMonument");
@@ -208,12 +226,27 @@ class OceanMonumentTest {
 
     @Test
     void candidateRejectedByBiomeGateSchedulesNoMonumentTask() {
+        assertTrue(PopulatorOceanMonument.isCandidateChunk(WIRING_SEED, REJECTED_X, REJECTED_Z));
         Normal normal = new Normal();
         normal.init(manager(REJECTED_X, REJECTED_Z), new NukkitRandom(WIRING_SEED));
 
         normal.populateStructure(REJECTED_X, REJECTED_Z);
 
         assertTrue(monumentTasks().isEmpty(), "the biome gate must reject non-ocean candidates");
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void oldOceanSiteUsesTheNewClimateButExplicitVersionStillReturnsOcean() {
+        BiomeSelector selector = new BiomeSelector(NukkitRandom.seeded(WIRING_SEED), WIRING_SEED);
+        assertTrue(PopulatorOceanMonument.isCandidateChunk(WIRING_SEED, 14, 2));
+        assertEquals(EnumBiome.OCEAN.biome, selector.pickBiome(232, 40, 0));
+        assertEquals(EnumBiome.DESERT.biome, selector.pickBiome(232, 40));
+        assertFalse(new PopulatorOceanMonument(selector).hasValidBiomes(14, 2));
+        assertTrue(PopulatorOceanMonument.isCandidateChunk(WIRING_SEED, -109, 134));
+        assertEquals(EnumBiome.OCEAN.biome, selector.pickBiome(-1736, 2152, 0));
+        assertEquals(EnumBiome.FOREST.biome, selector.pickBiome(-1736, 2152));
+        assertFalse(new PopulatorOceanMonument(selector).hasValidBiomes(-109, 134));
     }
 
     @Test

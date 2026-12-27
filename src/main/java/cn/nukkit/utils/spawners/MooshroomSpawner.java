@@ -21,7 +21,7 @@ public class MooshroomSpawner extends AbstractEntitySpawner {
         if (Utils.rand(0, 3) == 1) {
             return;
         }
-        int biomeId = level.getBiomeId((int) pos.x, (int) pos.z);
+        int biomeId = level.getBiomeId(pos.up());
         if (biomeId == 14 || biomeId == 15) {
             if (level.isAnimalSpawningAllowedByTime()) {
                 if (level.getBlockIdAt((int) pos.x, (int) pos.y, (int) pos.z) == Block.MYCELIUM) {

@@ -5,7 +5,10 @@ import cn.nukkit.event.EventPriority;
 import cn.nukkit.event.HandlerList;
 import cn.nukkit.event.Listener;
 import cn.nukkit.event.player.PlayerInvalidMoveEvent;
+import cn.nukkit.event.player.PlayerJumpEvent;
 import cn.nukkit.event.player.PlayerMoveEvent;
+import cn.nukkit.inventory.PlayerInventory;
+import cn.nukkit.level.GameRules;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.Location;
 import cn.nukkit.level.format.FullChunk;
@@ -14,14 +17,13 @@ import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.math.Vector3f;
 import cn.nukkit.network.SourceInterface;
-import cn.nukkit.network.protocol.DataPacket;
-import cn.nukkit.network.protocol.MovePlayerPacket;
-import cn.nukkit.network.protocol.PlayerAuthInputPacket;
-import cn.nukkit.network.protocol.ProtocolInfo;
+import cn.nukkit.network.process.DataPacketManager;
+import cn.nukkit.network.protocol.*;
 import cn.nukkit.network.protocol.types.AuthInputAction;
 import cn.nukkit.network.session.NetworkPlayerSession;
 import cn.nukkit.plugin.Plugin;
 import cn.nukkit.plugin.PluginManager;
+import cn.nukkit.potion.Effect;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -29,7 +31,10 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -38,8 +43,179 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Movement collision regression coverage using native handleMovement and real block shapes. */
 class PlayerMovementCollisionGateTest {
-    private static final int FLOOR = 64;
-    private static final int[] TICK = {1000};
+    static final int FLOOR = 64;
+    static final int[] TICK = {1000};
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void sprintJumpMatchesBedrockEveryTick(boolean holdJump) throws Exception {
+        Map<String, Block> blocks = ground(1);
+        for (int x = 4; x <= 133; x++) put(blocks, new BlockStone(), x, FLOOR - 1, 0);
+        TestPlayer player = player(blocks);
+        player.enableFood();
+        player.setSprinting(true, false);
+
+        // 原版平地疾跑 16 刻后连续跳 30 次，起始饱和度和消耗均为零。
+        // BDS 1.26.70.3, 16 flat sprint ticks then 30 jumps, zero initial saturation and exhaustion.
+        var trace = getClass().getResourceAsStream("sprint-jump-1.26.70.csv");
+        assertNotNull(trace);
+        try (var reader = new BufferedReader(new InputStreamReader(trace, StandardCharsets.UTF_8))) {
+            reader.readLine();
+            for (int tick = 1; tick <= 376; tick++) {
+                String[] row = reader.readLine().split(",");
+                AuthInputAction jump = row[2].equals("1") ? AuthInputAction.START_JUMPING : null;
+                if (holdJump && tick > 17) jump = AuthInputAction.JUMPING;
+                player.foodStep(Double.parseDouble(row[0]), Double.parseDouble(row[1]), jump);
+                int hunger = player.getFoodData().getLevel();
+                assertEquals(Integer.parseInt(row[3]), hunger, "hunger at tick " + tick);
+                double total = 4 * (20 - hunger) + player.getFoodData().getExhaustion();
+                assertEquals(Double.parseDouble(row[4]), total, 0.0001, "exhaustion at tick " + tick);
+            }
+            assertNull(reader.readLine());
+        }
+    }
+
+    @Test
+    void movementAndNextTickSettleAgainstTheSamePluginFoodData() {
+        TestPlayer player = Mockito.spy(player(ground(1)));
+        player.enableFood();
+        PlayerFood custom = new PlayerFood(player, 20, 0);
+        Mockito.doReturn(custom).when(player).getFoodData();
+        custom.addBedrockExhaustion(3.9);
+        player.setSprinting(true, false);
+
+        player.foodStep(0.3, 0.42, AuthInputAction.START_JUMPING);
+        assertEquals(4.1, custom.getExhaustion(), 1.0E-6);
+        assertEquals(20, custom.getLevel());
+        player.foodStep(0.6, 0.75, AuthInputAction.JUMPING);
+        assertEquals(19, custom.getLevel());
+        assertEquals(0.1, custom.getExhaustion(), 1.0E-6);
+        assertTrue(player.canEat(false));
+        assertEquals(20, player.foodData.getLevel());
+        assertEquals(0, player.foodData.getExhaustion());
+    }
+
+    @Test
+    void normalJumpsCostOnceAndWalkingIsFree() {
+        TestPlayer player = player(ground(1));
+        player.enableFood();
+        player.foodStep(0, 0.42, AuthInputAction.START_JUMPING);
+        player.foodStep(0, 0.75, AuthInputAction.START_JUMPING);
+        player.foodStep(0, 0, null);
+        player.foodStep(0.2, 0, null);
+        assertEquals(0.05, player.foodData.getExhaustion(), 1.0E-6);
+        player.foodStep(0.4, 0.42, AuthInputAction.START_JUMPING);
+        assertEquals(0.1, player.foodData.getExhaustion(), 1.0E-6);
+    }
+
+    @Test
+    void sprintOffLedgeCountsLastLevelStepBeforeTheFirstFallingTick() {
+        TestPlayer player = player(ground(1));
+        player.enableFood();
+        player.setSprinting(true, false);
+        player.place(4.0554657, FLOOR, 0.5);
+        player.step(4.3360748, FLOOR, 0.5);
+        assertEquals(0.028061, player.foodData.getExhaustion(), 1.0E-6);
+        player.step(4.6166992, FLOOR - 0.0784, 0.5);
+        assertEquals(0.028061, player.foodData.getExhaustion(), 1.0E-6);
+    }
+
+    @Test
+    void sprintFallOnlyChargesHorizontalLandingDistance() {
+        TestPlayer player = player(ground(1));
+        player.enableFood();
+        player.setSprinting(true, false);
+        player.place(0.5, FLOOR + 2, 0.5);
+        for (int i = 1; i <= 6; i++) {
+            player.foodStep(0.28 * i, 2 - 0.3 * i, null);
+            assertEquals(0, player.foodData.getExhaustion());
+        }
+        player.foodStep(0.28 * 7, 0, null);
+        assertEquals(0.028, player.foodData.getExhaustion(), 1.0E-6);
+    }
+
+    @Test
+    void slowWaterMovementIncludesVerticalDistanceWithoutJumpCost() {
+        TestPlayer player = player(ground(1));
+        player.enableFood();
+        player.inWater = true;
+        player.foodStep(0.1, 0, null);
+        assertEquals(0.001, player.foodData.getExhaustion(), 1.0E-6);
+        player.foodStep(0.1, 0.16, AuthInputAction.START_JUMPING);
+        assertEquals(0.0026, player.foodData.getExhaustion(), 1.0E-6);
+    }
+
+    @Test
+    void cancelledJumpDoesNotChargeOrCarryOverToNextMove() {
+        TestPlayer player = player(ground(1));
+        player.enableFood();
+        PluginManager plugins = player.getServer().getPluginManager();
+        Mockito.doAnswer(call -> {
+            call.getArgument(0, PlayerMoveEvent.class).setCancelled();
+            return null;
+        }).doNothing().when(plugins).callEvent(Mockito.any(PlayerMoveEvent.class));
+        player.foodStep(0, 0.42, AuthInputAction.START_JUMPING);
+        assertEquals(FLOOR, player.y);
+        player.forceMovement = null;
+        player.foodStep(0, 0.42, null);
+        assertEquals(FLOOR + 0.42, player.y, 0.00001);
+        assertEquals(0, player.foodData.getExhaustion());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {ProtocolInfo.v1_1_0, ProtocolInfo.v1_2_0})
+    void legacyJumpNeedsAcceptedUpwardMovement(int protocol) {
+        TestPlayer player = player(ground(1));
+        player.enableFood();
+        DataPacketManager.registerDefaultProcessors();
+        player.protocol = protocol;
+        player.gameVersion = GameVersion.byProtocol(player.protocol, false);
+        var jump = new PlayerActionPacket();
+        jump.protocol = protocol;
+        jump.gameVersion = player.gameVersion;
+        jump.action = PlayerActionPacket.ACTION_JUMP;
+        TICK[0]++;
+        player.handleDataPacket(jump);
+        player.onUpdate(TICK[0]);
+        assertEquals(0, player.foodData.getExhaustion());
+        player.packetStep(0.5, FLOOR + 0.42, 0.5);
+        assertEquals(0.05, player.foodData.getExhaustion(), 1.0E-6);
+        int jumpEvents = protocol == ProtocolInfo.v1_1_0 ? 0 : 1;
+        Mockito.verify(player.getServer().getPluginManager(), Mockito.times(jumpEvents))
+                .callEvent(Mockito.any(PlayerJumpEvent.class));
+    }
+
+    @Test
+    void staleLegacyJumpDoesNotChargeAnUnrelatedAscent() {
+        TestPlayer player = player(ground(1));
+        player.enableFood();
+        player.protocol = ProtocolInfo.v1_2_0;
+        player.gameVersion = GameVersion.byProtocol(player.protocol, false);
+        var jump = new PlayerActionPacket();
+        jump.action = PlayerActionPacket.ACTION_JUMP;
+        player.handleDataPacket(jump);
+        player.onUpdate(++TICK[0]);
+        player.onUpdate(++TICK[0]);
+
+        player.packetStep(0.5, FLOOR + 0.42, 0.5);
+
+        assertEquals(0, player.foodData.getExhaustion());
+    }
+
+    @Test
+    void flightAndDisabledFoodIgnoreGroundAndJumpCosts() {
+        TestPlayer player = player(ground(1));
+        player.enableFood();
+        player.setSprinting(true, false);
+        player.adventureSettings.set(AdventureSettings.Type.FLYING, true);
+        player.foodStep(0.3, 0, null);
+        player.foodStep(0.6, 0.42, AuthInputAction.START_JUMPING);
+        player.adventureSettings.set(AdventureSettings.Type.FLYING, false);
+        player.setFoodEnabled(false);
+        player.foodStep(0.9, 0, null);
+        player.foodStep(1.2, 0.42, AuthInputAction.START_JUMPING);
+        assertEquals(0, player.foodData.getExhaustion());
+    }
 
     @Test
     void slowWalkIntoWallIsRejectedWithoutCorrection() {
@@ -342,6 +518,23 @@ class PlayerMovementCollisionGateTest {
     }
 
     @ParameterizedTest
+    @ValueSource(ints = {ProtocolInfo.v1_20_0, ProtocolInfo.v1_26_70})
+    void boostedJumpStillChecksTheWholePathThroughACeiling(int protocol) {
+        Map<String, Block> blocks = ground(1);
+        put(blocks, new BlockStone(), 0, FLOOR + 3, 0);
+        TestPlayer player = player(blocks);
+        player.protocol = protocol;
+        player.gameVersion = GameVersion.byProtocol(protocol, false);
+        MockServer.get().serverAuthoritativeMovementMode = 0;
+        player.getEffects().put(Effect.JUMP, new Effect(Effect.JUMP, "Jump Boost", 34, 255, 76).setAmplifier(255));
+        player.packetStep(0.5, FLOOR + 16, 0.5);
+        assertNotNull(player.lastQueued);
+        assertEquals(FLOOR, player.y);
+        assertEquals(1, player.selfPositionPackets);
+        assertNotNull(player.forceMovement);
+    }
+
+    @ParameterizedTest
     @MethodSource("movementModes")
     void packetMovementCannotSinkAndMustAcknowledgeCorrection(int protocol, int mode, boolean netease) {
         TestPlayer player = player(ground(4));
@@ -559,7 +752,7 @@ class PlayerMovementCollisionGateTest {
         return lowest;
     }
 
-    private static Map<String, Block> ground(int thickness) {
+    static Map<String, Block> ground(int thickness) {
         Map<String, Block> blocks = new HashMap<>();
         for (int x = -1; x <= 3; x++) {
             for (int z = -1; z <= 1; z++) {
@@ -576,7 +769,7 @@ class PlayerMovementCollisionGateTest {
         blocks.put(x + ":" + y + ":" + z, block);
     }
 
-    private static TestPlayer player(Map<String, Block> blocks) {
+    static TestPlayer player(Map<String, Block> blocks) {
         MockServer.reset();
         TICK[0] = 1000;
         Level level = Mockito.mock(Level.class);
@@ -649,11 +842,15 @@ class PlayerMovementCollisionGateTest {
         return player;
     }
 
-    private static final class TestPlayer extends Player {
+    static final class TestPlayer extends Player {
         private int lastSendMode = -1;
-        private int selfPositionPackets;
+        int selfPositionPackets;
+        int abilityPackets;
+        int motionPackets;
+        boolean cancelMotionPacket;
         private double lastCorrectionY = Double.NaN;
         private boolean fallGrounded;
+        private boolean inWater;
         private Vector3 lastQueued;
         private int inputTick;
 
@@ -665,7 +862,42 @@ class PlayerMovementCollisionGateTest {
             this.health = 20;
         }
 
-        private void place(double x, double y, double z) {
+        private void enableFood() {
+            Mockito.when(server.getDifficulty()).thenReturn(2);
+            Mockito.when(level.getGameRules()).thenReturn(GameRules.getDefault());
+            inventory = new PlayerInventory(this);
+            foodData = new PlayerFood(this, 20, 0);
+            lastUpdate = TICK[0];
+            onGround = true;
+            protocol = ProtocolInfo.v1_26_70;
+            gameVersion = GameVersion.byProtocol(protocol, false);
+        }
+
+        void input(double x, double y, AuthInputAction action) {
+            var packet = new PlayerAuthInputPacket();
+            packet.protocol = protocol;
+            packet.gameVersion = gameVersion;
+            packet.setTick(++inputTick);
+            packet.setPosition(new Vector3f((float) x, (float) (y + getBaseOffset()), 0.5f));
+            if (action != null) packet.getInputData().add(action);
+            handleDataPacket(packet);
+        }
+
+        private void foodStep(double distance, double height, AuthInputAction jump) {
+            input(0.5 + distance, FLOOR + height, jump);
+            onUpdate(++TICK[0]);
+        }
+
+        @Override
+        protected void checkNearEntities() {
+        }
+
+        @Override
+        public boolean entityBaseTick(int tickDiff) {
+            return true;
+        }
+
+        void place(double x, double y, double z) {
             this.x = x;
             this.y = y;
             this.z = z;
@@ -707,11 +939,16 @@ class PlayerMovementCollisionGateTest {
 
         @Override
         public boolean isInsideOfWater() {
-            return false;
+            return inWater;
         }
 
         @Override
         public boolean dataPacket(DataPacket packet) {
+            if (packet instanceof AdventureSettingsPacket || packet instanceof UpdateAbilitiesPacket) abilityPackets++;
+            if (packet instanceof SetEntityMotionPacket) {
+                motionPackets++;
+                return !cancelMotionPacket;
+            }
             return true;
         }
 

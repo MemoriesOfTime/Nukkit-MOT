@@ -61,59 +61,59 @@ public class PopulatorIgloo extends Populator {
     @Override
     public void populate(final ChunkManager level, final int chunkX, final int chunkZ, final NukkitRandom random, final FullChunk chunk) {
         final int biome = chunk.getBiomeId(7, 7);
-        if ((biome == EnumBiome.ICE_PLAINS.id || biome == EnumBiome.COLD_TAIGA.id || biome == EnumBiome.ICE_PLAINS_SPIKES.id)
-            && chunkX == (chunkX < 0 ? chunkX - SPACING + 1 : chunkX) / SPACING * SPACING + random.nextBoundedInt(SPACING - SEPARATION)
-            && chunkZ == (chunkZ < 0 ? chunkZ - SPACING + 1 : chunkZ) / SPACING * SPACING + random.nextBoundedInt(SPACING - SEPARATION)) {
-            ReadableStructureTemplate template;
-            final boolean hasLaboratory = random.nextBoolean();
+        if (biome != EnumBiome.ICE_PLAINS.id && biome != EnumBiome.COLD_TAIGA.id && biome != EnumBiome.SNOWY_SLOPES.id) return;
+        if (chunkX != Math.floorDiv(chunkX, SPACING) * SPACING + random.nextBoundedInt(SPACING - SEPARATION)
+                || chunkZ != Math.floorDiv(chunkZ, SPACING) * SPACING + random.nextBoundedInt(SPACING - SEPARATION)) return;
 
-            if (hasLaboratory) {
-                template = IGLOO_WITH_TRAPDOOR;
-            } else {
-                template = IGLOO;
-            }
+        ReadableStructureTemplate template;
+        final boolean hasLaboratory = random.nextBoolean();
 
-            final BlockVector3 size = template.getSize();
-            int sumY = 0;
-            int blockCount = 0;
+        if (hasLaboratory) {
+            template = IGLOO_WITH_TRAPDOOR;
+        } else {
+            template = IGLOO;
+        }
 
-            for (int x = 0; x < size.x; x++) {
-                for (int z = 2; z < size.z + 2; z++) {
-                    int y = chunk.getHighestBlockAt(x, z);
+        final BlockVector3 size = template.getSize();
+        int sumY = 0;
+        int blockCount = 0;
 
-                    int id = chunk.getBlockId(x, y, z);
-                    while (BlockTypes.isPlant[id] && y > 64) {
-                        id = chunk.getBlockId(x, --y, z);
-                    }
+        for (int x = 0; x < size.x; x++) {
+            for (int z = 2; z < size.z + 2; z++) {
+                int y = chunk.getHighestBlockAt(x, z);
 
-                    sumY += Math.max(64, y);
-                    blockCount++;
-                }
-            }
-
-            final BlockVector3 vec = new BlockVector3(chunkX << 4, sumY / blockCount, (chunkZ << 4) + 2);
-            template.placeInChunk(chunk, random, vec, StructurePlaceSettings.DEFAULT);
-
-            if (hasLaboratory) {
-                template = LADDER;
-                final int yOffset = template.getSize().getY();
-                vec.x += 2;
-                vec.z += 4;
-
-                for (int i = 0; i < random.nextBoundedInt(8) + 3; ++i) {
-                    vec.y -= yOffset;
-
-                    template.placeInChunk(chunk, random, vec, SETTINGS_LADDER);
+                int id = chunk.getBlockId(x, y, z);
+                while (BlockTypes.isPlant[id] && y > 64) {
+                    id = chunk.getBlockId(x, --y, z);
                 }
 
-                template = LABORATORY;
-                vec.x -= 2;
-                vec.z -= 6;
-                vec.y -= template.getSize().getY();
-
-                template.placeInChunk(chunk, random, vec, new StructurePlaceSettings()
-                    .setBlockActorProcessor(getBlockActorProcessor(chunk, random)));
+                sumY += Math.max(64, y);
+                blockCount++;
             }
+        }
+
+        final BlockVector3 vec = new BlockVector3(chunkX << 4, sumY / blockCount, (chunkZ << 4) + 2);
+        template.placeInChunk(chunk, random, vec, StructurePlaceSettings.DEFAULT);
+
+        if (hasLaboratory) {
+            template = LADDER;
+            final int yOffset = template.getSize().getY();
+            vec.x += 2;
+            vec.z += 4;
+
+            for (int i = 0; i < random.nextBoundedInt(8) + 3; ++i) {
+                vec.y -= yOffset;
+
+                template.placeInChunk(chunk, random, vec, SETTINGS_LADDER);
+            }
+
+            template = LABORATORY;
+            vec.x -= 2;
+            vec.z -= 6;
+            vec.y -= template.getSize().getY();
+
+            template.placeInChunk(chunk, random, vec, new StructurePlaceSettings()
+                .setBlockActorProcessor(getBlockActorProcessor(chunk, random)));
         }
     }
 }

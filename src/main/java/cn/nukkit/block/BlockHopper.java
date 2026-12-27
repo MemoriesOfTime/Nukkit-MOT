@@ -9,7 +9,7 @@ import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.item.EntityItem;
 import cn.nukkit.event.inventory.InventoryMoveItemEvent;
 import cn.nukkit.inventory.ContainerInventory;
-import cn.nukkit.inventory.FurnaceInventory;
+import cn.nukkit.inventory.DoubleChestInventory;
 import cn.nukkit.inventory.Inventory;
 import cn.nukkit.inventory.InventoryHolder;
 import cn.nukkit.item.Item;
@@ -23,8 +23,9 @@ import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.ListTag;
-import cn.nukkit.utils.Faceable;
 import cn.nukkit.utils.CollisionHelper;
+import cn.nukkit.utils.Faceable;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.List;
@@ -294,6 +295,32 @@ public class BlockHopper extends BlockTransparentMeta implements Faceable, Block
         return BlockFace.fromHorizontalIndex(this.getDamage() & 0x7);
     }
 
+    static boolean isUnavailable(Inventory inventory) {
+        if (inventory instanceof DoubleChestInventory chest) {
+            return isDetached(chest.getLeftSide().getHolder()) || isDetached(chest.getRightSide().getHolder());
+        }
+        InventoryHolder holder = inventory.getHolder();
+        return holder instanceof BlockEntity tile && isDetached(tile) || holder instanceof Entity entity && entity.isClosed();
+    }
+
+    private static boolean isDetached(BlockEntity tile) {
+        // setBlock 可直接移除区块中的方块实体，不会调用 close()。
+        return tile.closed || tile.chunk == null
+                || tile.chunk.getTile(tile.getFloorX() & 15, tile.getFloorY(), tile.getFloorZ() & 15) != tile;
+    }
+
+    static boolean moveOne(InventoryMoveItemEvent event, int slot, Item stack) {
+        event.call();
+        // 监听器可以取走物品、替换源槽，甚至拆掉任一容器。
+        Inventory from = event.getInventory();
+        if (event.isCancelled() || event.getItem() == null || event.getItem().isNull()
+                || isUnavailable(from) || isUnavailable(event.getTargetInventory())
+                || !stack.equalsExact(from.getItem(slot))) {
+            return false;
+        }
+        return IHopper.applyTransfer(event, slot, stack);
+    }
+
     public interface IHopper extends InventoryHolder {
 
         Position getPosition();
@@ -304,6 +331,91 @@ public class BlockHopper extends BlockTransparentMeta implements Faceable, Block
 
         /** Keep a cancelled transfer eligible when plugin policy changes without an inventory write. */
         default void requestTransferRetry() { }
+
+        @ApiStatus.Internal
+        default boolean transferOne(Inventory from, Inventory to, int slot) {
+            Item stack = from.getItem(slot);
+            if (stack.isNull() || isUnavailable(from) || isUnavailable(to)) {
+                return false;
+            }
+            Item one = stack.clone();
+            one.setCount(1);
+            if (!to.canAddItem(one)) {
+                return false;
+            }
+
+            var event = new InventoryMoveItemEvent(from, to, this, one, InventoryMoveItemEvent.Action.SLOT_CHANGE);
+            boolean moved = moveOne(event, slot, stack);
+            if (!moved) {
+                requestTransferRetry();
+            }
+            return moved;
+        }
+
+        private static boolean applyTransfer(InventoryMoveItemEvent event, int slot, Item stack) {
+            Inventory from = event.getInventory();
+            Inventory to = event.getTargetInventory();
+            Item one = event.getItem().clone();
+            one.setCount(1);
+            if (!to.canAddItem(one)) {
+                return false;
+            }
+
+            // 先写可取消的矿车槽位。回调可能取走源物品，不能用旧快照覆盖它的操作。
+            if (to.getHolder() instanceof Entity) {
+                int target = findMinecartSlot(to, one);
+                if (target < 0) {
+                    return false;
+                }
+                Item before = to.getItem(target);
+                if (!writeTransferSlot(to, target, before.isNull() ? one : before.increment(1))) {
+                    return false;
+                }
+                if (!isUnavailable(from) && !isUnavailable(to) && stack.equalsExact(from.getItem(slot))
+                        && writeTransferSlot(from, slot, stack.decrement(1))) {
+                    return true;
+                }
+                restoreSlot(to, target, before);
+                return false;
+            }
+
+            if (!writeTransferSlot(from, slot, stack.decrement(1))) {
+                return false;
+            }
+            if (!isUnavailable(to) && to.addItem(one).length == 0) {
+                return true;
+            }
+            restoreSlot(from, slot, stack);
+            return false;
+        }
+
+        private static boolean writeTransferSlot(Inventory inventory, int slot, Item expected) {
+            if (!(inventory.getHolder() instanceof Entity)) {
+                return inventory.setItem(slot, expected);
+            }
+            // 槽位事件可以原地修改或替换物品，setItem 返回成功也不代表转移生效。
+            if (!inventory.setItem(slot, expected.clone())) {
+                return false;
+            }
+            Item actual = inventory.getItemFast(slot);
+            return expected.isNull() ? actual.isNull() : expected.equalsExact(actual);
+        }
+
+        private static void restoreSlot(Inventory inventory, int slot, Item before) {
+            inventory.setItemForce(slot, before);
+            inventory.sendSlot(slot, inventory.getViewers());
+        }
+
+        private static int findMinecartSlot(Inventory to, Item one) {
+            int limit = Math.min(one.getMaxStackSize(), to.getMaxStackSize());
+            for (int i = 0; i < to.getSize(); i++) {
+                Item stored = to.getItemFast(i);
+                if (one.equals(stored) && stored.getCount() < limit) {
+                    return i;
+                }
+            }
+            return to.firstEmpty(one);
+        }
 
         default boolean pullItems() {
             Vector3 up = this.getPosition().up();
@@ -318,67 +430,15 @@ public class BlockHopper extends BlockTransparentMeta implements Faceable, Block
                 return false;
             }
 
-            if (blockEntity instanceof BlockEntityFurnace) {
-                FurnaceInventory inv = ((BlockEntityFurnace) blockEntity).getInventory();
-                Item item = inv.getResult();
-
-                if (!item.isNull()) {
-                    Item itemToAdd = item.clone();
-                    itemToAdd.count = 1;
-
-                    if (!inventory.canAddItem(itemToAdd)) {
-                        return false;
-                    }
-
-                    InventoryMoveItemEvent ev = new InventoryMoveItemEvent(inv, inventory, this, itemToAdd, InventoryMoveItemEvent.Action.SLOT_CHANGE);
-                    ev.call();
-
-                    if (ev.isCancelled()) {
-                        this.requestTransferRetry();
-                        return false;
-                    }
-
-                    Item[] items = inventory.addItem(itemToAdd);
-
-                    if (items.length <= 0) {
-                        item.count--;
-                        inv.setResult(item);
-                        return true;
-                    }
-                }
+            if (blockEntity instanceof BlockEntityFurnace furnace) {
+                return transferOne(furnace.getInventory(), inventory, 2);
             } else if (blockEntity instanceof InventoryHolder) {
                 Inventory inv = ((InventoryHolder) blockEntity).getInventory();
                 int start = blockEntity instanceof BlockEntityBrewingStand ? 1 : 0;
                 int end = blockEntity instanceof BlockEntityBrewingStand ? 4 : inv.getSize();
 
                 for (int i = start; i < end; i++) {
-                    Item item = inv.getItem(i);
-
-                    if (!item.isNull()) {
-                        Item itemToAdd = item.clone();
-                        itemToAdd.count = 1;
-
-                        if (!inventory.canAddItem(itemToAdd)) {
-                            continue;
-                        }
-
-                        InventoryMoveItemEvent ev = new InventoryMoveItemEvent(inv, inventory, this, itemToAdd, InventoryMoveItemEvent.Action.SLOT_CHANGE);
-                        ev.call();
-
-                        if (ev.isCancelled()) {
-                            this.requestTransferRetry();
-                            continue;
-                        }
-
-                        Item[] items = inventory.addItem(itemToAdd);
-
-                        if (items.length >= 1) {
-                            continue;
-                        }
-
-                        item.count--;
-
-                        inv.setItem(i, item);
+                    if (transferOne(inv, inventory, i)) {
                         return true;
                     }
                 }

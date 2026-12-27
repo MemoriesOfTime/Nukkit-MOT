@@ -58,6 +58,7 @@ import cn.nukkit.network.RakNetInterface;
 import cn.nukkit.network.SourceInterface;
 import cn.nukkit.network.encryption.EncryptionUtils;
 import cn.nukkit.network.encryption.LoginChainVerifier;
+import cn.nukkit.network.positiontracking.PositionTrackingService;
 import cn.nukkit.network.protocol.*;
 import cn.nukkit.network.protocol.types.auth.AuthType;
 import cn.nukkit.network.query.QueryHandler;
@@ -169,6 +170,7 @@ public class Server {
     private final ResourcePackManager resourcePackManager;
     private final ConsoleCommandSender consoleSender;
     private final IScoreboardManager scoreboardManager;
+    private final PositionTrackingService positionTrackingService;
 
     private final TickingAreaManager tickingAreaManager;
 
@@ -793,6 +795,7 @@ public class Server {
         this.playerMetadata = new PlayerMetadataStore();
         this.levelMetadata = new LevelMetadataStore();
         this.scoreboardManager = new ScoreboardManager(new JSONScoreboardStorage(this.dataPath + "scoreboard.json"));
+        this.positionTrackingService = new PositionTrackingService(new File(this.dataPath, "position-tracking.json"));
         this.tickingAreaManager = new SimpleTickingAreaManager(new JSONTickingAreaStorage(this.dataPath + "worlds/"));
 
         this.operators = new Config(this.dataPath + "ops.txt", Config.ENUM);
@@ -1437,6 +1440,10 @@ public class Server {
         return scoreboardManager;
     }
 
+    public PositionTrackingService getPositionTrackingService() {
+        return positionTrackingService;
+    }
+
     public void reload() {
         log.info("Reloading...");
 
@@ -1447,6 +1454,10 @@ public class Server {
         }
 
         this.pluginManager.clearPlugins();
+        // Drop loaders registered by the plugins that were just disabled; re-enabled
+        // plugins will register fresh instances. Old loaders would otherwise accumulate
+        // on every reload and pin unloaded plugin class loaders.
+        this.resourcePackManager.clearPluginPackLoaders();
         this.commandMap.clearCommands();
 
         // Reload server.properties
@@ -1484,6 +1495,11 @@ public class Server {
         }
         this.enablePlugins(PluginLoadOrder.STARTUP);
         this.enablePlugins(PluginLoadOrder.POSTWORLD);
+
+        // Reload after plugins so pack loaders registered during plugin enable
+        // are included, and plugin-jar resource packs pick up updated jars.
+        log.info("Reloading resource packs...");
+        this.resourcePackManager.reloadPacks();
     }
 
     public void shutdown() {
@@ -3342,7 +3358,7 @@ public class Server {
             return false;
         }
 
-        Level level;
+        Level level = null;
         try {
             provider.getMethod("generate", String.class, String.class, long.class, Class.class, Map.class).invoke(null, path, folderName, seed, generator, options);
 
@@ -3350,15 +3366,29 @@ public class Server {
             this.levels.put(level.getId(), level);
 
             level.initLevel();
+            if (level.getGenerator() instanceof Normal normal && normal.getClass() == Normal.class) {
+                OverworldSpawn.initialize(normal, level.requireProvider());
+            }
 
             level.setTickRate(this.baseTickRate);
         } catch (Exception e) {
             log.error(this.baseLang.translateString("nukkit.level.generationError", new String[]{name, Utils.getExceptionMessage(e)}));
+            if (level != null) {
+                level.setAutoSave(false);
+                level.close();
+            }
             return false;
         }
 
         this.pluginManager.callEvent(new LevelInitEvent(level));
         this.pluginManager.callEvent(new LevelLoadEvent(level));
+        // 启动世界由后续出生区域流程准备，该流程在要塞坐标初始化后运行。
+        // Startup worlds are prepared by the later spawn-region pass, after stronghold positions exist.
+        if (this.defaultLevel != null && level.getProvider() != null
+                && level.getGenerator() instanceof Normal normal && normal.getClass() == Normal.class) {
+            Position spawn = level.getSpawnLocation();
+            level.populateChunk(spawn.getChunkX(), spawn.getChunkZ(), true);
+        }
         return true;
     }
 
@@ -4058,6 +4088,7 @@ public class Server {
         BlockEntity.registerBlockEntity(BlockEntity.SCULK_SENSOR, BlockEntitySculkSensor.class);
         BlockEntity.registerBlockEntity(BlockEntity.CALIBRATED_SCULK_SENSOR, BlockEntityCalibratedSculkSensor.class);
         BlockEntity.registerBlockEntity(BlockEntity.SCULK_SHRIEKER, BlockEntitySculkShrieker.class);
+        BlockEntity.registerBlockEntity(BlockEntity.LODESTONE, BlockEntityLodestone.class);
 
         // Persistent container, not on vanilla
         BlockEntity.registerBlockEntity(BlockEntity.PERSISTENT_CONTAINER, PersistentDataContainerBlockEntity.class);

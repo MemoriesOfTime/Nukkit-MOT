@@ -3,7 +3,6 @@ package cn.nukkit.entity.mob.enderdragon;
 import cn.nukkit.block.Block;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.item.EntityEndCrystal;
-import cn.nukkit.level.Explosion;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.Position;
 import cn.nukkit.level.format.FullChunk;
@@ -78,7 +77,7 @@ final class DragonPillars {
         }
         if (explode) {
             Position center = new Position(x + 0.5, y, z + 0.5, this.level);
-            new Explosion(center, 5, cap).explodeB();
+            new DragonRespawnExplosion(center, cap).explodeB();
         }
         new PopulatorEndObsidianPillar(pillar).place(this.level);
         FullChunk chunk = this.level.getChunk(x >> 4, z >> 4);

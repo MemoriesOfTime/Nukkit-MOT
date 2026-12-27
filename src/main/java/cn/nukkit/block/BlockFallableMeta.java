@@ -17,19 +17,23 @@ public abstract class BlockFallableMeta extends BlockSolidMeta {
 
     @Override
     public int onUpdate(int type) {
-        if (type == Level.BLOCK_UPDATE_NORMAL) {
-            Block down = this.down();
-            if (this.canFallInto(down)) {
-                BlockFallEvent event = new BlockFallEvent(this);
-                this.level.getServer().getPluginManager().callEvent(event);
-                if (event.isCancelled()) {
-                    return type;
-                }
-                this.level.setBlock(this, Block.get(Block.AIR), true, true);
-                EntityFallingBlock fall = this.createFallingEntity(new CompoundTag());
-                fall.spawnToAll();
+        if (type != Level.BLOCK_UPDATE_NORMAL || !this.canFallInto(this.down())) {
+            return type;
+        }
+        BlockFallEvent event = new BlockFallEvent(this);
+        this.level.getServer().getPluginManager().callEvent(event);
+        if (event.isCancelled()) {
+            return type;
+        }
+        if (this instanceof BlockBrushable brushable) {
+            var entity = brushable.getBlockEntity();
+            if (entity != null) {
+                entity.close();
             }
         }
+        this.level.setBlock(this, Block.get(Block.AIR), true, true);
+        EntityFallingBlock fall = this.createFallingEntity(new CompoundTag());
+        fall.spawnToAll();
         return type;
     }
 

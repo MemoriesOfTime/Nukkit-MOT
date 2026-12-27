@@ -35,6 +35,21 @@ class JeBiomeMappingTest {
     }
 
     @Test
+    void modernBiomesMapBothWaysAndResolveToNukkitIds() {
+        String[] names = {
+                "lush_caves", "dripstone_caves", "stony_peaks", "deep_dark", "mangrove_swamp",
+                "cherry_grove", "pale_garden", "sulfur_caves", "dappled_forest", "ice_caves"
+        };
+        for (int i = 0; i < names.length; i++) {
+            String name = names[i];
+            assertEquals(name, JeBiomeMapping.toJava(name));
+            assertEquals(name, JeBiomeMapping.toBedrock(name));
+            assertEquals(187 + i, JeBiomeMapping.toNukkitId(name));
+        }
+        assertEquals(-1, JeBiomeMapping.toNukkitId("unknown_biome"));
+    }
+
+    @Test
     void legacyNumericIdsUseTheBedrockRegistry() {
         // Java and Bedrock agree up to 39, then diverge (End/oceans/caves).
         assertEquals(1, JeBiomeMapping.fromLegacyId(1));

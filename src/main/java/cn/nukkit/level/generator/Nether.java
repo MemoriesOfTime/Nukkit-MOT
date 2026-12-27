@@ -8,7 +8,7 @@ import cn.nukkit.level.biome.Biome;
 import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.biome.impl.nether.NetherBiome;
 import cn.nukkit.level.format.generic.BaseFullChunk;
-import cn.nukkit.level.generator.noise.nukkit.OpenSimplex2S;
+import cn.nukkit.level.generator.noise.ClimateNoise;
 import cn.nukkit.level.generator.noise.nukkit.f.SimplexF;
 import cn.nukkit.level.generator.object.ore.OreType;
 import cn.nukkit.level.generator.populator.impl.*;
@@ -21,14 +21,9 @@ import cn.nukkit.math.Vector3;
 import cn.nukkit.utils.Utils;
 import com.google.common.collect.ImmutableList;
 
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 
 public class Nether extends Generator {
-    private static final double BIOME_AMPLIFICATION = 512;
-
     private final int lavaHeight = 32;
     private final List<Populator> generationPopulators = ImmutableList.of(
         new PopulatorBedrock()
@@ -55,7 +50,8 @@ public class Nether extends Generator {
     private final SimplexF[] noiseGen = new SimplexF[3];
     private ChunkManager level;
     private NukkitRandom nukkitRandom;
-    private OpenSimplex2S biomeGen;
+    private ClimateNoise temperature;
+    private ClimateNoise humidity;
     private long localSeed1;
     private long localSeed2;
 
@@ -91,7 +87,8 @@ public class Nether extends Generator {
             noiseGen[i] = new SimplexF(nukkitRandom, 4, 1 / 4f, 1 / 64f);
         }
 
-        biomeGen = new OpenSimplex2S(random.getSeed());
+        temperature = new ClimateNoise(new SplittableRandom(level.getSeed()), -7, 1, 1);
+        humidity = new ClimateNoise(new SplittableRandom(level.getSeed() + 1), -7, 1, 1);
 
         nukkitRandom.setSeed(this.level.getSeed());
         localSeed1 = Utils.random.nextLong();
@@ -110,36 +107,36 @@ public class Nether extends Generator {
         nukkitRandom.setSeed(chunkX * localSeed1 ^ chunkZ * localSeed2 ^ level.getSeed());
 
         final BaseFullChunk chunk = level.getChunk(chunkX, chunkZ);
+        byte[] columns = new byte[256];
+        for (int column = 0; column < columns.length; column++) {
+            int x = column >> 4, z = column & 15;
+            final NetherBiome biome = (NetherBiome) pickBiome(baseX + x, baseZ + z).biome;
+            columns[column] = (byte) biome.getId();
 
-        for (int x = 0; x < 16; ++x) {
-            for (int z = 0; z < 16; ++z) {
-                final NetherBiome biome = (NetherBiome) pickBiome(baseX + x, baseZ + z).biome;
-                chunk.setBiomeId(x, z, biome.getId());
-
-                chunk.setBlockId(x, 0, z, BlockID.BEDROCK);
-                for (int i = 0; i < nukkitRandom.nextBoundedInt(6); i++) {
-                    chunk.setBlockId(x, 126 - i, z, biome.getMiddleBlock());
-                }
-                for (int y = 126; y < 127; ++y) {
+            chunk.setBlockId(x, 0, z, BlockID.BEDROCK);
+            for (int i = 0; i < nukkitRandom.nextBoundedInt(6); i++) {
+                chunk.setBlockId(x, 126 - i, z, biome.getMiddleBlock());
+            }
+            chunk.setBlockId(x, 126, z, biome.getMiddleBlock());
+            chunk.setBlockId(x, 127, z, BlockID.BEDROCK);
+            for (int y = 1; y < 127; ++y) {
+                if (getNoise(baseX | x, y, baseZ | z) > 0) {
                     chunk.setBlockId(x, y, z, biome.getMiddleBlock());
+                    continue;
                 }
-                chunk.setBlockId(x, 127, z, BlockID.BEDROCK);
-                for (int y = 1; y < 127; ++y) {
-                    if (getNoise(baseX | x, y, baseZ | z) > 0) {
-                        chunk.setBlockId(x, y, z, biome.getMiddleBlock());
-                    } else if (y <= lavaHeight) {
-                        chunk.setBlockId(x, y, z, BlockID.LAVA);
-                        chunk.setBlockLight(x, y + 1, z, 15);
-                    }
+                if (y <= lavaHeight) {
+                    chunk.setBlockId(x, y, z, BlockID.LAVA);
+                    chunk.setBlockLight(x, y + 1, z, 15);
                 }
-                for (int y = 1; y < 127; ++y) {
-                    if (getNoise(baseX | x, y, baseZ | z) > 0) {
-                        if (chunk.getBlockId(x, y + 1, z) == 0) chunk.setBlockId(x, y, z, biome.getCoverBlock());
-                    }
+            }
+            for (int y = 1; y < 127; ++y) {
+                if (getNoise(baseX | x, y, baseZ | z) > 0 && chunk.getBlockId(x, y + 1, z) == 0) {
+                    chunk.setBlockId(x, y, z, biome.getCoverBlock());
                 }
             }
         }
 
+        chunk.initializeBiomeColumns(columns);
         for (final Populator populator : generationPopulators) {
             populator.populate(level, chunkX, chunkZ, nukkitRandom, chunk);
         }
@@ -190,14 +187,25 @@ public class Nether extends Generator {
     }
 
     public EnumBiome pickBiome(final int x, final int z) {
-        final double value = biomeGen.noise2(x / BIOME_AMPLIFICATION, z / BIOME_AMPLIFICATION);
-        final double secondaryValue = biomeGen.noise3_XZBeforeY(x / (BIOME_AMPLIFICATION * 2d), 0, z / (BIOME_AMPLIFICATION * 2d));
-        if (value >= 1 / 3f) {
-            return secondaryValue >= 0 ? EnumBiome.WARPED_FOREST : EnumBiome.CRIMSON_FOREST;
-        }
-        if (value >= -1 / 3f) {
-            return EnumBiome.HELL;
-        }
-        return secondaryValue >= 0 ? EnumBiome.BASALT_DELTAS : EnumBiome.SOUL_SAND_VALLEY;
+        return selectBiome(temperature.sample(x * 0.25, z * 0.25), humidity.sample(x * 0.25, z * 0.25));
+    }
+
+    // 原版下界仅采样两个水平参数，偏移也计入距离平方。
+    // Vanilla's Nether preset samples two horizontal axes and includes the squared offset in the cost.
+    static EnumBiome selectBiome(double temperature, double humidity) {
+        double wastes = square(temperature) + square(humidity);
+        double valley = square(temperature) + square(humidity + 0.5);
+        double crimson = square(temperature - 0.4) + square(humidity);
+        double warped = square(temperature) + square(humidity - 0.5) + square(0.375);
+        double basalt = square(temperature + 0.5) + square(humidity) + square(0.175);
+        double nearest = Math.min(Math.min(valley, crimson), Math.min(warped, basalt));
+        if (wastes <= nearest) return EnumBiome.HELL;
+        if (valley == nearest) return EnumBiome.SOUL_SAND_VALLEY;
+        if (crimson == nearest) return EnumBiome.CRIMSON_FOREST;
+        return warped == nearest ? EnumBiome.WARPED_FOREST : EnumBiome.BASALT_DELTAS;
+    }
+
+    private static double square(double value) {
+        return value * value;
     }
 }

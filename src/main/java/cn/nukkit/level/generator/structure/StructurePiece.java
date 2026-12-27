@@ -48,6 +48,10 @@ public abstract class StructurePiece {
 
     public abstract boolean postProcess(final ChunkManager level, final NukkitRandom random, final BoundingBox boundingBox, final int chunkX, final int chunkZ);
 
+    boolean intersectsChunk(final BoundingBox chunk) {
+        return getBoundingBox().intersects(chunk);
+    }
+
     public BoundingBox getBoundingBox() {
         return boundingBox;
     }

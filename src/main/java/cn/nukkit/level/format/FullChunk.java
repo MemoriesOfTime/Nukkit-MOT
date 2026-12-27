@@ -178,6 +178,7 @@ public interface FullChunk extends Cloneable, BlockLayerWriter {
         return false;
     }
 
+    /** 参数为世界子区块 Y，可为负。<p>Takes a signed world section Y. */
     default PalettedBlockStorage getBiomeStorage(int y) {
         return null;
     }
@@ -186,6 +187,7 @@ public interface FullChunk extends Cloneable, BlockLayerWriter {
         return getBiomeId(x, z);
     }
 
+    /** 兼容旧插件的地表群系。<p>Surface biome for legacy column callers. */
     int getBiomeId(int x, int z);
 
     @Deprecated
@@ -293,9 +295,25 @@ public interface FullChunk extends Cloneable, BlockLayerWriter {
 
     void initChunk();
 
+    /**
+     * 三维存档返回地表投影。修改请使用 setBiomeId 或 setBiomeIdArray。
+     * <p>
+     * 3D formats return a surface projection. Use setBiomeId or setBiomeIdArray to make changes.
+     */
     byte[] getBiomeIdArray();
 
     void setBiomeIdArray(byte[] biomeIdArray);
+
+    /**
+     * 生成时以地表群系初始化整列。支持三维群系的存档可一次构造所有子区块的调色板。
+     * <p>
+     * Initializes whole columns for generation. 3D formats can build all section palettes in one pass.
+     */
+    default void initializeBiomeColumns(byte[] columns) {
+        for (int i = 0; i < 256; i++) {
+            setBiomeId(i >> 4, i & 15, columns[i] & 255);
+        }
+    }
 
     int[] getBiomeColorArray();
 

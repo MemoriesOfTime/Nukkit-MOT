@@ -252,31 +252,7 @@ public class EntityMinecartHopper extends EntityMinecartAbstract implements Inve
             }
 
             for (int i = 0; i < this.inventory.getSize(); i++) {
-                Item item = this.inventory.getItem(i);
-
-                if (!item.isNull()) {
-                    Item itemToAdd = item.clone();
-                    itemToAdd.setCount(1);
-
-                    if (!target.canAddItem(itemToAdd)) {
-                        continue;
-                    }
-
-                    InventoryMoveItemEvent ev = new InventoryMoveItemEvent(this.inventory, target, this, itemToAdd, InventoryMoveItemEvent.Action.SLOT_CHANGE);
-                    this.server.getPluginManager().callEvent(ev);
-
-                    if (ev.isCancelled()) {
-                        continue;
-                    }
-
-                    Item[] items = target.addItem(itemToAdd);
-
-                    if (items.length > 0) {
-                        continue;
-                    }
-
-                    item.count--;
-                    this.inventory.setItem(i, item);
+                if (transferOne(this.inventory, target, i)) {
                     return true;
                 }
             }

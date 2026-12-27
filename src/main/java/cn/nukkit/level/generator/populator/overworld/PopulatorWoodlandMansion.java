@@ -31,11 +31,11 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 林地府邸：每 80×80 区块区域三角分布取一个候选区块，仅黑森林群系，按 5×5 高度采样确定基点后
+ * 林地府邸：每 80×80 区块区域三角分布取一个候选区块，仅黑森林/苍白花园群系，按 5×5 高度采样确定基点后
  * 逐区块生成 6×6 区块的府邸，并补箱子战利品、蜘蛛刷怪笼、卫道士/唤魔者/悦灵与地基。
  * <p>
- * Woodland mansion: one triangular-distributed candidate per 80x80 chunk region, roofed-forest only,
- * anchored by a 5x5 height sample, then post-processed over its ~6x6 chunk footprint with chest loot,
+ * Woodland mansion: one triangular-distributed candidate per 80x80 chunk region, dark forest / pale
+ * garden only, anchored by a 5x5 height sample, then post-processed over its ~6x6 chunk footprint with chest loot,
  * a spider spawner, illagers/allays and a cobblestone foundation.
  * <p>
  * Adapted from PowerNukkitX (<a href="https://github.com/PowerNukkitX/PowerNukkitX">PowerNukkitX</a>)
@@ -120,7 +120,8 @@ public class PopulatorWoodlandMansion extends PopulatorJigsawStructure {
 
     static boolean isRoofedForest(FullChunk chunk) {
         final int biome = chunk.getBiomeId(7, 7);
-        return biome == EnumBiome.ROOFED_FOREST.id || biome == EnumBiome.ROOFED_FOREST_M.id;
+        return biome == EnumBiome.ROOFED_FOREST.id || biome == EnumBiome.ROOFED_FOREST_M.id
+                || biome == EnumBiome.PALE_GARDEN.id;
     }
 
     /**

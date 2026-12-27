@@ -157,6 +157,7 @@ public abstract class BlockHangingSign extends BlockSignPost {
 
     @Override
     public boolean onActivate(Item item, Player player) {
+        // Let hanging signs be chained instead of opening the editor
         if (item.getBlockUnsafe() instanceof BlockHangingSign) {
             return false;
         }

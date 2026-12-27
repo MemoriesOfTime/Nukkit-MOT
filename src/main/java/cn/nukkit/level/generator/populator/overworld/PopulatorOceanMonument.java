@@ -34,25 +34,10 @@ public class PopulatorOceanMonument extends Populator {
     protected static final int SEPARATION = 5;
     protected static final int SALT = 10387313;
     protected static final int OCEAN_RADIUS = 29;
+    private static final int DEEP_OCEAN_RADIUS = 16;
 
     private static final long REGION_X_MULTIPLIER = 0x4f9939f508L;
     private static final long REGION_Z_MULTIPLIER = 0x1ef1565bd5L;
-    private static final boolean[] OCEAN_OR_RIVER = new boolean[256];
-
-    static {
-        OCEAN_OR_RIVER[EnumBiome.OCEAN.id] = true;
-        OCEAN_OR_RIVER[EnumBiome.RIVER.id] = true;
-        OCEAN_OR_RIVER[EnumBiome.FROZEN_RIVER.id] = true;
-        OCEAN_OR_RIVER[EnumBiome.DEEP_OCEAN.id] = true;
-        OCEAN_OR_RIVER[EnumBiome.WARM_OCEAN.id] = true;
-        OCEAN_OR_RIVER[EnumBiome.DEEP_WARM_OCEAN.id] = true;
-        OCEAN_OR_RIVER[EnumBiome.LUKEWARM_OCEAN.id] = true;
-        OCEAN_OR_RIVER[EnumBiome.DEEP_LUKEWARM_OCEAN.id] = true;
-        OCEAN_OR_RIVER[EnumBiome.COLD_OCEAN.id] = true;
-        OCEAN_OR_RIVER[EnumBiome.DEEP_COLD_OCEAN.id] = true;
-        OCEAN_OR_RIVER[EnumBiome.FROZEN_OCEAN.id] = true;
-        OCEAN_OR_RIVER[EnumBiome.DEEP_FROZEN_OCEAN.id] = true;
-    }
 
     private final BiomeSelector selector;
 
@@ -200,11 +185,16 @@ public class PopulatorOceanMonument extends Populator {
         return (chunk < 0 ? chunk - (SPACING - 1) : chunk) / SPACING;
     }
 
+    private static boolean isDeepOcean(int id) {
+        return id == EnumBiome.DEEP_OCEAN.id || id == EnumBiome.DEEP_FROZEN_OCEAN.id
+                || id == EnumBiome.DEEP_COLD_OCEAN.id || id == EnumBiome.DEEP_LUKEWARM_OCEAN.id
+                || id == EnumBiome.DEEP_WARM_OCEAN.id;
+    }
+
     /**
-     * 以区块中心为圆心、半径 29、4 格步长采样群系（与写入区块群系的同一个 selector），样本必须全是海洋/河流。
+     * 新气候要求中心 16 格内为深海。旧世界只检查外围 29 格内的水域。
      * <p>
-     * Samples biomes on a 4-block grid within radius 29 of the chunk centre using the same selector that
-     * writes chunk biomes; every sample must be an ocean or river.
+     * Modern worlds need a deep ocean core. Legacy worlds only check the surrounding 29 blocks for water.
      */
     boolean hasValidBiomes(int chunkX, int chunkZ) {
         final int centerX = (chunkX << 4) + 8;
@@ -216,7 +206,11 @@ public class PopulatorOceanMonument extends Populator {
 
         for (int quartX = minQuartX; quartX <= maxQuartX; quartX++) {
             for (int quartZ = minQuartZ; quartZ <= maxQuartZ; quartZ++) {
-                if (!OCEAN_OR_RIVER[selector.pickBiome(quartX << 2, quartZ << 2).getId()]) {
+                int x = quartX << 2, z = quartZ << 2;
+                int id = selector.pickBiome(x, z).getId();
+                if (!selector.usesLegacyBiomes() && Math.abs(x - centerX) <= DEEP_OCEAN_RADIUS && Math.abs(z - centerZ) <= DEEP_OCEAN_RADIUS
+                        && !isDeepOcean(id)) return false;
+                if (!EnumBiome.isOcean(id) && id != EnumBiome.RIVER.id && id != EnumBiome.FROZEN_RIVER.id) {
                     return false;
                 }
             }

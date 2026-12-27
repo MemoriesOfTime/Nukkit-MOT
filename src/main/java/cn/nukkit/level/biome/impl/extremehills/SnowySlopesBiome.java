@@ -1,6 +1,7 @@
 package cn.nukkit.level.biome.impl.extremehills;
 
 import cn.nukkit.block.Block;
+import cn.nukkit.level.generator.Normal;
 import cn.nukkit.level.generator.populator.impl.WaterIcePopulator;
 
 /**
@@ -22,6 +23,16 @@ public class SnowySlopesBiome extends ExtremeHillsBiome {
     @Override
     public String getName() {
         return "Snowy Slopes";
+    }
+
+    @Override
+    public int getSurfaceId(int x, int y, int z) {
+        return SNOW_BLOCK << Block.DATA_BITS;
+    }
+
+    @Override
+    public int getGroundId(int x, int y, int z) {
+        return (y >= Normal.seaHeight ? SNOW_BLOCK : STONE) << Block.DATA_BITS;
     }
 
     @Override

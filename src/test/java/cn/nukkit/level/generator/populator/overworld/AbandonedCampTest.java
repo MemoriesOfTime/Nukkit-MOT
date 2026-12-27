@@ -15,6 +15,7 @@ import cn.nukkit.level.generator.SimpleChunkManager;
 import cn.nukkit.level.generator.loot.AbandonedCampChest;
 import cn.nukkit.level.generator.loot.RandomizableContainer;
 import cn.nukkit.level.generator.task.BlockActorSpawnTask;
+import cn.nukkit.math.BlockVector3;
 import cn.nukkit.math.NukkitRandom;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.ListTag;
@@ -109,8 +110,10 @@ class AbandonedCampTest {
     @Test
     void nonForestBiomeWritesNothing() {
         final int[] candidate = firstCandidate(SEED);
-        final Run run = run(SEED, candidate[0], candidate[1], EnumBiome.OCEAN.id);
+        final Run run = run(new TestWorld(provider, SEED, EnumBiome.OCEAN.id), candidate[0], candidate[1]);
         assertTrue(run.writes.isEmpty(), "an ocean candidate must not be built");
+        var custom = new TestWorld(provider, SEED, 256 + EnumBiome.FOREST.id);
+        assertTrue(run(custom, candidate[0], candidate[1]).writes.isEmpty(), "a plugin ID must not alias forest");
     }
 
     @Test
@@ -126,7 +129,7 @@ class AbandonedCampTest {
             }
         }
 
-        final Run run = run(SEED, chunkX, chunkZ, EnumBiome.FOREST.id);
+        final Run run = run(new TestWorld(provider, SEED, EnumBiome.FOREST.id), chunkX, chunkZ);
         assertTrue(run.writes.isEmpty(), "a non-candidate chunk must not be modified");
     }
 
@@ -204,7 +207,7 @@ class AbandonedCampTest {
 
     @Test
     void buildsTentCampsiteCampfireAndLoot() {
-        final Run run = firstRun(EnumBiome.FOREST.id);
+        final Run run = firstRun(EnumBiome.FOREST.id, false);
         assertNotNull(run, "no candidate chunk produced a camp");
 
         assertTrue(run.has(BlockID.WOOL), "tent walls");
@@ -228,7 +231,7 @@ class AbandonedCampTest {
 
     @Test
     void schedulesFourBlockEntities() {
-        final Run run = firstRun(EnumBiome.FOREST.id);
+        final Run run = firstRun(EnumBiome.FOREST.id, false);
         assertNotNull(run, "no candidate chunk produced a camp");
 
         assertEquals(4, this.scheduled.size(), "two chests, one barrel and one campfire");
@@ -239,11 +242,68 @@ class AbandonedCampTest {
 
     @Test
     void sameSeedAndChunkProduceSameWrites() {
-        final Run first = firstRun(EnumBiome.FOREST.id);
+        final Run first = firstRun(EnumBiome.FOREST.id, false);
         assertNotNull(first, "no candidate chunk produced a camp");
-        final Run second = run(first.seed, first.chunkX, first.chunkZ, EnumBiome.FOREST.id);
+        final Run second = run(new TestWorld(provider, first.seed, EnumBiome.FOREST.id), first.chunkX, first.chunkZ);
 
         assertEquals(first.signature(), second.signature());
+    }
+
+    @Test
+    void newBiomesBuildCampWithMatchingTreeSpecies() {
+        Run cherry = firstRun(EnumBiome.CHERRY_GROVE.id, false);
+        assertNotNull(cherry, "cherry grove candidate must build a camp");
+        assertTrue(cherry.has(BlockID.CHERRY_LOG), "cherry grove tree trunk");
+        assertTrue(cherry.has(BlockID.CHERRY_LEAVES), "cherry grove tree leaves");
+
+        Run pale = firstRun(EnumBiome.PALE_GARDEN.id, false);
+        assertNotNull(pale, "pale garden candidate must build a camp");
+        assertTrue(pale.has(BlockID.PALE_OAK_LOG), "pale garden tree trunk");
+        assertTrue(pale.has(BlockID.PALE_OAK_LEAVES), "pale garden tree leaves");
+
+        Run dappled = firstRun(EnumBiome.DAPPLED_FOREST.id, false);
+        assertNotNull(dappled, "dappled forest candidate must build a camp");
+        assertTrue(dappled.has(BlockID.POPLAR_LOG), "dappled forest tree trunk");
+        assertTrue(dappled.has(BlockID.ORANGE_POPLAR_LEAVES), "dappled forest tree leaves");
+    }
+
+    /**
+     * 树冠边缘的树叶下方常是空气；采样地表时必须穿过空气落到地面，随后由 clearArea 清空树冠。
+     * <p>
+     * Canopy edges often have air under the leaves; surface sampling must descend through air to the
+     * ground, and clearArea must then clear the canopy.
+     */
+    @Test
+    void canopyWithAirGapsStillFindsTheGroundAndIsCleared() {
+        for (EnumBiome biome : List.of(EnumBiome.CHERRY_GROVE, EnumBiome.PALE_GARDEN, EnumBiome.DAPPLED_FOREST)) {
+            Run run = firstRun(biome.id, true);
+            assertNotNull(run, biome + " candidate with canopy terrain must still build a camp");
+            assertFalse(run.canopyPositions.isEmpty(), "test terrain must place canopy blocks");
+            assertTrue(run.writes.stream().allMatch(block -> block[1] >= MIN_WRITE_Y && block[1] <= MAX_WRITE_Y),
+                    "canopy must not shift the sampled camp height band");
+            for (int[] canopy : run.canopyPositions) {
+                assertTrue(run.writes.stream().anyMatch(block -> block[0] == canopy[0] && block[1] == canopy[1]
+                                && block[2] == canopy[2] && block[3] == 0 && block[4] == BlockID.AIR),
+                        "canopy at " + Arrays.toString(canopy) + " must be cleared for " + biome);
+            }
+        }
+    }
+
+    @Test
+    void vegetationWhitelistCoversNewTreeBlocks() {
+        int[] newVegetation = {
+                BlockID.MANGROVE_LOG, BlockID.MANGROVE_LEAVES, BlockID.MANGROVE_PROPAGULE,
+                BlockID.CHERRY_LOG, BlockID.CHERRY_LEAVES, BlockID.CHERRY_SAPLING,
+                BlockID.PALE_OAK_LOG, BlockID.PALE_OAK_LEAVES, BlockID.PALE_OAK_SAPLING,
+                BlockID.POPLAR_LOG, BlockID.ORANGE_POPLAR_LEAVES, BlockID.RED_POPLAR_LEAVES,
+                BlockID.YELLOW_POPLAR_LEAVES, BlockID.POPLAR_SAPLING
+        };
+        for (int id : newVegetation) {
+            assertTrue(PopulatorAbandonedCamp.isVegetation(id), "vegetation id " + id);
+        }
+        assertFalse(PopulatorAbandonedCamp.isVegetation(BlockID.AIR));
+        assertFalse(PopulatorAbandonedCamp.isVegetation(BlockID.STONE));
+        assertFalse(PopulatorAbandonedCamp.isVegetation(BlockID.GRASS_BLOCK));
     }
 
     @Test
@@ -360,22 +420,21 @@ class AbandonedCampTest {
         assertTrue(nonEmpty, name + " must roll at least one item");
     }
 
-    private Run firstRun(int biome) {
+    private Run firstRun(int biome, boolean canopy) {
         for (long seed = SEED; seed < SEED + 64; seed++) {
             final int[] candidate = firstCandidate(seed);
-            final Run run = run(seed, candidate[0], candidate[1], biome);
-            if (!run.writes.isEmpty()) {
-                return run;
-            }
+            TestWorld world = new TestWorld(provider, seed, biome);
+            if (canopy) world.placeCanopy(world.getChunk(candidate[0], candidate[1]));
+            Run run = run(world, candidate[0], candidate[1]);
+            if (!run.writes.isEmpty()) return run;
         }
         return null;
     }
 
-    private Run run(long seed, int chunkX, int chunkZ, int biome) {
-        final TestWorld world = new TestWorld(this.provider, seed, biome);
-        final BaseFullChunk chunk = world.getChunk(chunkX, chunkZ);
-        new PopulatorAbandonedCamp().populate(world, chunkX, chunkZ, new NukkitRandom(seed), chunk);
-        return new Run(seed, chunkX, chunkZ, world.writes);
+    private Run run(TestWorld world, int chunkX, int chunkZ) {
+        BaseFullChunk chunk = world.getChunk(chunkX, chunkZ);
+        new PopulatorAbandonedCamp().populate(world, chunkX, chunkZ, new NukkitRandom(world.getSeed()), chunk);
+        return new Run(world, chunk);
     }
 
     private static int[] firstCandidate(long seed) {
@@ -400,6 +459,7 @@ class AbandonedCampTest {
         private final int biome;
         private final Map<Long, BaseFullChunk> chunks = new HashMap<>();
         private final List<int[]> writes = new ArrayList<>();
+        private final List<int[]> canopyPositions = new ArrayList<>();
 
         private TestWorld(LevelProvider provider, long seed, int biome) {
             super(seed);
@@ -423,6 +483,38 @@ class AbandonedCampTest {
             chunk.setBiomeId(7, 7, this.biome);
             chunk.setGenerated();
             return chunk;
+        }
+
+        private record TreeBlocks(int log, int leaves, int sapling) {}
+
+        private void placeCanopy(BaseFullChunk chunk) {
+            placeTree(chunk, new BlockVector3(8, BASE_Y, 8),
+                    new TreeBlocks(BlockID.CHERRY_LOG, BlockID.CHERRY_LEAVES, BlockID.CHERRY_SAPLING));
+            placeTree(chunk, new BlockVector3(7, BASE_Y, 9),
+                    new TreeBlocks(BlockID.PALE_OAK_LOG, BlockID.PALE_OAK_LEAVES, BlockID.PALE_OAK_SAPLING));
+            placeTree(chunk, new BlockVector3(9, BASE_Y, 7),
+                    new TreeBlocks(BlockID.POPLAR_LOG, BlockID.ORANGE_POPLAR_LEAVES, BlockID.POPLAR_SAPLING));
+        }
+
+        private void placeTree(BaseFullChunk chunk, BlockVector3 base, TreeBlocks tree) {
+            for (int y = 1; y <= 5; y++) {
+                placeCanopyBlock(chunk, base.up(y), tree.log);
+            }
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    if (dx == 0 && dz == 0) continue;
+                    placeCanopyBlock(chunk, base.add(dx, 6, dz), tree.leaves);
+                }
+            }
+            placeCanopyBlock(chunk, base.add(-1, 5, 0), tree.leaves);
+            placeCanopyBlock(chunk, base.add(1, 5, 0), tree.leaves);
+            placeCanopyBlock(chunk, base.add(0, 1, 1), tree.sapling);
+        }
+
+        private void placeCanopyBlock(BaseFullChunk chunk, BlockVector3 pos, int id) {
+            if (chunk.getBlockId(pos.x, pos.y, pos.z) != BlockID.AIR) return;
+            chunk.setBlock(pos.x, pos.y, pos.z, id);
+            this.canopyPositions.add(new int[]{(chunk.getX() << 4) + pos.x, pos.y, (chunk.getZ() << 4) + pos.z, id});
         }
 
         @Override
@@ -469,12 +561,14 @@ class AbandonedCampTest {
         private final int chunkX;
         private final int chunkZ;
         private final List<int[]> writes;
+        private final List<int[]> canopyPositions;
 
-        private Run(long seed, int chunkX, int chunkZ, List<int[]> writes) {
-            this.seed = seed;
-            this.chunkX = chunkX;
-            this.chunkZ = chunkZ;
-            this.writes = writes;
+        private Run(TestWorld world, BaseFullChunk chunk) {
+            this.seed = world.getSeed();
+            this.chunkX = chunk.getX();
+            this.chunkZ = chunk.getZ();
+            this.writes = world.writes;
+            this.canopyPositions = world.canopyPositions;
         }
 
         private boolean has(int id) {

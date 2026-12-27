@@ -121,18 +121,18 @@ public class BlockCake extends BlockTransparentMeta {
         if (this.getDamage() == 0 && item.getBlockId() >= BlockID.CANDLE && item.getBlockId() <= BlockID.BLACK_CANDLE) {
             return false;
         }
-        if (player != null && player.canEat(false)) {
-            if (getDamage() <= 0x06) setDamage(getDamage() + 1);
-            this.level.getVibrationManager().callVibrationEvent(new VibrationEvent(player, this.add(0.5, 0.5, 0.5), VibrationType.EAT));
-            if (getDamage() > 0x06) {
-                getLevel().setBlock(this, Block.get(BlockID.AIR), true);
-            } else {
-                Food.getByRelative(this).eatenBy(player);
-                getLevel().setBlock(this, this, true);
-            }
+        if (player == null || !player.canEat(false) || getDamage() > 6) {
+            return false;
+        }
+        // 取消进食后仍需拦截点击，否则 Level 会继续使用手持物品。
+        // Consume a cancelled bite so Level does not also activate the held item.
+        if (!Food.getByRelative(this).eatenBy(player)) {
             return true;
         }
-        return false;
+        setDamage(getDamage() + 1);
+        this.level.getVibrationManager().callVibrationEvent(new VibrationEvent(player, this.add(0.5, 0.5, 0.5), VibrationType.EAT));
+        getLevel().setBlock(this, getDamage() > 6 ? Block.get(BlockID.AIR) : this, true);
+        return true;
     }
 
     @Override

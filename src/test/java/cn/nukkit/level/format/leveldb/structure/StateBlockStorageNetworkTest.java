@@ -54,6 +54,140 @@ class StateBlockStorageNetworkTest {
                 GameVersion.V1_19_80, GameVersion.V1_21_50_NETEASE, GameVersion.getLastVersion());
     }
 
+    static Stream<GameVersion> compactProtocols() {
+        return Stream.concat(Stream.of(GameVersion.V1_18_0, GameVersion.V1_18_30,
+                        GameVersion.V1_19_80, GameVersion.getLastVersion()),
+                Stream.of(GameVersion.getValues()).filter(GameVersion::isNetEase));
+    }
+
+    @ParameterizedTest
+    @MethodSource("compactProtocols")
+    void compactSectionOmitsOnlyTheAirOverlayAndKeepsStorageIntact(GameVersion version) {
+        LevelDBChunkSection section = new LevelDBChunkSection(-4);
+        StateBlockStorage overlay = section.getStorages()[1];
+        BinaryStream output = new BinaryStream();
+        section.writeTo(version, output, false);
+        BinaryStream input = new BinaryStream(output.getBuffer());
+        boolean hasY = version.getProtocol() >= ProtocolInfo.v1_19_80;
+        assertEquals(hasY ? 9 : 8, input.getByte());
+        assertEquals(1, input.getByte());
+        if (hasY) {
+            assertEquals(-4, (byte) input.getByte());
+        }
+        assertEquals(1, input.getByte());
+        assertEquals(GlobalBlockPalette.getOrCreateRuntimeId(version, Block.AIR, 0), input.getVarInt());
+        assertTrue(input.feof());
+        assertSame(overlay, section.getStorages()[1]);
+    }
+
+    @Test
+    void packedLayerWithUnusedAirEntryStopsUsingV0AfterOneEdit() {
+        GameVersion version = GameVersion.getLastVersion();
+        StateBlockStorage stone = filledWith(BlockStateMapping.get().getState(Block.STONE, 0));
+        LevelDBChunkSection section = new LevelDBChunkSection(0, new StateBlockStorage[]{stone}, false);
+        var snapshot = section.copy();
+        stone.set(4095, BlockStateMapping.get().getState(Block.DIRT, 0));
+
+        BinaryStream output = new BinaryStream();
+        snapshot.writeTo(version, output, false);
+        BinaryStream input = new BinaryStream(output.getBuffer());
+        assertArrayEquals(new byte[]{9, 1, 0, 1}, input.get(4));
+        assertEquals(GlobalBlockPalette.getOrCreateRuntimeId(version, Block.STONE, 0), input.getVarInt());
+        assertTrue(input.feof());
+
+        BinaryStream expected = new BinaryStream();
+        expected.put(new byte[]{9, 1, 0});
+        stone.writeTo(version, expected, false);
+        section.writeTo(version, output.reset(), false);
+        assertArrayEquals(expected.getBuffer(), output.getBuffer());
+    }
+
+    @Test
+    void repeatedMixedWordsNeverCollapseToOneState() {
+        GameVersion version = GameVersion.getLastVersion();
+        for (BitArrayVersion width : BitArrayVersion.values()) {
+            if (width == BitArrayVersion.V0) {
+                continue;
+            }
+            StateBlockStorage storage = new StateBlockStorage(width);
+            BlockStateSnapshot stone = BlockStateMapping.get().getState(Block.STONE, 0);
+            for (int i = 1; i < 4096; i += 2) {
+                storage.set(i, stone);
+            }
+            LevelDBChunkSection section = new LevelDBChunkSection(0, new StateBlockStorage[]{storage}, false);
+            BinaryStream actual = new BinaryStream();
+            section.writeTo(version, actual, false);
+            BinaryStream expected = new BinaryStream();
+            expected.put(new byte[]{9, 1, 0});
+            storage.writeTo(version, expected, false);
+            assertArrayEquals(expected.getBuffer(), actual.getBuffer(), width.name());
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("compactProtocols")
+    void uniformNonAirLayersUseTheirActualIndexAndNetworkIds(GameVersion version) {
+        BitArray cells = BitArrayVersion.V0.createPalette(4096);
+        cells.set(0, 1);
+        BlockStateMapping mapping = BlockStateMapping.get();
+        StateBlockStorage ore = new StateBlockStorage(cells, List.of(mapping.getState(Block.AIR, 0),
+                mapping.getState(Block.DIAMOND_ORE, 0)), null, null);
+        StateBlockStorage water = new StateBlockStorage(BitArrayVersion.V0.createPalette(4096),
+                List.of(mapping.getState(Block.WATER, 0)), null, null);
+        LevelDBChunkSection section = new LevelDBChunkSection(2, new StateBlockStorage[]{ore, water}, false);
+        assertFalse(section.isEmpty());
+        for (boolean hashed : new boolean[]{false, true}) {
+            GlobalBlockPalette.setUseHashedBlockNetworkIds(hashed);
+            for (boolean antiXray : new boolean[]{false, true}) {
+                BinaryStream output = new BinaryStream();
+                section.writeTo(version, output, antiXray);
+                BinaryStream input = new BinaryStream(output.getBuffer());
+                if (version.getProtocol() >= ProtocolInfo.v1_19_80) {
+                    assertArrayEquals(new byte[]{9, 2, 2, 1}, input.get(4));
+                } else {
+                    assertArrayEquals(new byte[]{8, 2, 1}, input.get(3));
+                }
+                int id = antiXray ? Block.STONE : Block.DIAMOND_ORE;
+                assertEquals(GlobalBlockPalette.getOrCreateRuntimeId(version, id, 0), input.getVarInt());
+                assertEquals(1, input.getByte());
+                assertEquals(GlobalBlockPalette.getOrCreateRuntimeId(version, Block.WATER, 0), input.getVarInt());
+                assertTrue(input.feof());
+            }
+        }
+        section.compress();
+        assertTrue(section.hasLayer(1));
+        assertFalse(section.isEmpty());
+    }
+
+    @Test
+    void legacySectionsKeepBothOriginalLayers() {
+        LevelDBChunkSection section = new LevelDBChunkSection(3);
+        for (GameVersion version : List.of(GameVersion.V1_16_100, GameVersion.V1_17_40)) {
+            BinaryStream expected = new BinaryStream();
+            expected.put(new byte[]{8, 2});
+            for (StateBlockStorage storage : section.getStorages()) {
+                storage.writeTo(version, expected, false);
+            }
+            BinaryStream actual = new BinaryStream();
+            section.writeTo(version, actual, false);
+            assertArrayEquals(expected.getBuffer(), actual.getBuffer());
+        }
+    }
+
+    @Test
+    void sectionHonorsPluginStorageWritersEvenForEmptyLayers() {
+        StateBlockStorage pluginStorage = new StateBlockStorage() {
+            @Override
+            public void writeTo(GameVersion version, BinaryStream stream, boolean antiXray) {
+                stream.putByte((byte) 42);
+            }
+        };
+        StateBlockStorage[] layers = {pluginStorage, pluginStorage};
+        BinaryStream output = new BinaryStream();
+        new LevelDBChunkSection(1, layers, false).writeTo(GameVersion.getLastVersion(), output, false);
+        assertArrayEquals(new byte[]{9, 2, 1, 42, 42}, output.getBuffer());
+    }
+
     @ParameterizedTest
     @MethodSource("protocols")
     void bytesMatchPerBlockLookupWithAndWithoutAntiXrayAndHashedIds(GameVersion protocol) {

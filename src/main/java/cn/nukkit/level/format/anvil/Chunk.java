@@ -3,7 +3,6 @@ package cn.nukkit.level.format.anvil;
 import cn.nukkit.Player;
 import cn.nukkit.Server;
 import cn.nukkit.block.Block;
-import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.anvil.palette.BiomePalette;
@@ -335,16 +334,8 @@ public class Chunk extends BaseChunk {
         entityListTag.setAll(entities);
         nbt.putList(entityListTag);
 
-        ArrayList<CompoundTag> tiles = new ArrayList<>();
-        for (BlockEntity blockEntity : this.getBlockEntities().values()) {
-            if (!blockEntity.closed) {
-                blockEntity.saveNBT();
-                tiles.add(blockEntity.namedTag);
-            }
-        }
-        tiles.addAll(this.getUnknownTiles()); // preserve unknown/unconstructable tiles verbatim
         ListTag<CompoundTag> tileListTag = new ListTag<>("TileEntities");
-        tileListTag.setAll(tiles);
+        tileListTag.setAll(getBlockEntityTagsForSave(tile -> !tile.closed));
         nbt.putList(tileListTag);
 
         this.writeTileTicks(nbt);
@@ -409,16 +400,8 @@ public class Chunk extends BaseChunk {
         entityListTag.setAll(entities);
         nbt.putList(entityListTag);
 
-        ArrayList<CompoundTag> tiles = new ArrayList<>();
-        for (BlockEntity blockEntity : this.getBlockEntities().values()) {
-            if (!blockEntity.closed) {
-                blockEntity.saveNBT();
-                tiles.add(blockEntity.namedTag);
-            }
-        }
-        tiles.addAll(this.getUnknownTiles()); // preserve unknown/unconstructable tiles verbatim
         ListTag<CompoundTag> tileListTag = new ListTag<>("TileEntities");
-        tileListTag.setAll(tiles);
+        tileListTag.setAll(getBlockEntityTagsForSave(tile -> !tile.closed));
         nbt.putList(tileListTag);
 
         this.writeTileTicks(nbt);

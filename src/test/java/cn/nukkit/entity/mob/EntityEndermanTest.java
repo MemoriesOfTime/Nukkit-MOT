@@ -6,10 +6,13 @@ import cn.nukkit.event.entity.EntityDamageByEntityEvent;
 import cn.nukkit.event.entity.EntityDamageEvent;
 import cn.nukkit.level.GameRules;
 import cn.nukkit.level.Level;
+import cn.nukkit.level.biome.Biome;
+import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.vibration.VibrationManager;
 import cn.nukkit.math.Vector3;
+import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.plugin.PluginManager;
 import cn.nukkit.potion.Effect;
 import org.junit.jupiter.api.AfterEach;
@@ -106,6 +109,15 @@ class EntityEndermanTest {
         assertFalse(hit.isCancelled());
         assertEquals(health - 6f, enderman.getHealth(), 0.0001f);
         assertTrue(enderman.isAngry());
+    }
+
+    @Test
+    void rainDamageUsesNewBiomeDefinitionsAndEmptyDefinitionsStayDry() {
+        assertTrue(EntityEnderman.isRainBiome(Biome.getBiomeDefinitions(EnumBiome.SULFUR_CAVES.id)));
+        assertTrue(EntityEnderman.isRainBiome(Biome.getBiomeDefinitions(EnumBiome.DAPPLED_FOREST.id)));
+        assertFalse(EntityEnderman.isRainBiome(Biome.getBiomeDefinitions(EnumBiome.ICE_CAVES.id)));
+        assertFalse(EntityEnderman.isRainBiome(new CompoundTag()));
+        assertFalse(EntityEnderman.isRainBiome(null));
     }
 
     private static EntityDamageEvent projectileHit(EntityEnderman enderman, float damage) {

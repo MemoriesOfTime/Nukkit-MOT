@@ -5,6 +5,7 @@ import cn.nukkit.MockServer;
 import cn.nukkit.Player;
 import cn.nukkit.Server;
 import cn.nukkit.entity.Entity;
+import cn.nukkit.entity.route.FlightNavigation;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.anvil.Anvil;
 import cn.nukkit.level.format.anvil.Chunk;
@@ -38,7 +39,8 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.*;
 
 class ChunkSerializationFailureGenerationTest {
@@ -162,6 +164,7 @@ class ChunkSerializationFailureGenerationTest {
             server.chunksPerTick = 4;
             when(server.getLogger()).thenReturn(mock(MainLogger.class));
             set(level, Level.class, "server", server);
+            doReturn(new FlightNavigation()).when(level).getFlightNavigation();
 
             LevelProvider provider;
             BaseChunk source;

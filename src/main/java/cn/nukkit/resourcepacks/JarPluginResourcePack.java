@@ -28,6 +28,13 @@ public class JarPluginResourcePack extends AbstractResourcePack {
     protected String packPath;
     protected ByteBuffer zippedByteBuffer;
     protected byte[] sha256;
+    /**
+     * jar 内嵌密钥，packs.yml 未配置时生效。
+     * <p>
+     * Key embedded in the plugin jar, effective when packs.yml configures none.
+     */
+    private String jarEncryptionKey = "";
+    private boolean encryptionKeyConfigured;
 
     public static boolean hasResourcePack(File jarPluginFile) {
         return hasManifest(jarPluginFile, RESOURCE_PACK_PATH, true);
@@ -99,7 +106,7 @@ public class JarPluginResourcePack extends AbstractResourcePack {
             ZipEntry encryptionKeyEntry = jar.getEntry(packPath + "encryption.key");
             if (encryptionKeyEntry != null) {
                 try (InputStream in = jar.getInputStream(encryptionKeyEntry)) {
-                    this.setEncryptionKey(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+                    this.jarEncryptionKey = new String(in.readAllBytes(), StandardCharsets.UTF_8);
                 }
             }
 
@@ -176,5 +183,26 @@ public class JarPluginResourcePack extends AbstractResourcePack {
         }
 
         return chunk;
+    }
+
+    /**
+     * 生效密钥：packs.yml 显式配置优先，未配置时回退到 jar 内嵌密钥。
+     * <p>
+     * Effective key: an explicit packs.yml value wins, otherwise the jar key applies.
+     */
+    @Override
+    public String getEncryptionKey() {
+        return this.encryptionKeyConfigured ? super.getEncryptionKey() : this.jarEncryptionKey;
+    }
+
+    /**
+     * {@code null} 表示未配置（回退到 jar 密钥），空串表示显式关闭加密。
+     * <p>
+     * {@code null} means unconfigured (falls back to the jar key); an empty string disables encryption.
+     */
+    @Override
+    public void setEncryptionKey(String key) {
+        this.encryptionKeyConfigured = key != null;
+        super.setEncryptionKey(key);
     }
 }

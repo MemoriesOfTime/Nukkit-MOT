@@ -148,10 +148,8 @@ public class LightPopulationTask extends AsyncTask {
         }
         StructureBlockLight neighbours = this.structureLight;
         this.structureLight = null;
-        // 快照之后才开始的邻区填充仍持有原列，过早挂载会被它的回调换回旧列。
-        // A later neighbour population holds the original column and would mount it over this copy.
         if (!this.state || source == null
-                || (this.populationReceipt == null && level.isChunkPopulationBusy(source.getX(), source.getZ()))
+                || this.hasConflictingWriter(level, source)
                 || level.getChunkIfLoaded(source.getX(), source.getZ()) != source
                 || source.getModificationVersion() != this.sourceVersion
                 || (neighbours != null && !neighbours.isCurrent(source))) {
@@ -212,6 +210,14 @@ public class LightPopulationTask extends AsyncTask {
         }
     }
 
+    // 填充可在快照后取得写锁，此时区块版本号可能还未变化。
+    // A population can take ownership after the snapshot but before the first version change.
+    private boolean hasConflictingWriter(Level level, BaseFullChunk source) {
+        if (this.populationReceipt != null) return false;
+        return this.resendAfterLight ? level.isStructureLightAreaBusy(source.getX(), source.getZ())
+                : level.isChunkPopulationBusy(source.getX(), source.getZ());
+    }
+
     private void retry(Level level, Server server, BaseFullChunk source) {
         if (source == null) {
             this.finish(false);
@@ -221,51 +227,51 @@ public class LightPopulationTask extends AsyncTask {
         int z = source.getZ();
         if (this.attempt >= MAX_ATTEMPTS) {
             if (this.populationReceipt == null) {
-                server.getLogger().error("Light population gave up for chunk " + x + ", " + z);
+                // 快照失效时由结构队列继续重试，实际计算失败仍需报错。
+                // The structure owner retries stale snapshots. Computation failures remain errors.
+                if (!this.state || !this.resendAfterLight || this.onFinished == null) {
+                    server.getLogger().error("Light population gave up for chunk " + x + ", " + z);
+                }
                 this.finish(false);
                 return;
             }
             level.releaseChunkPopulationLocks(x, z);
             server.getLogger().error("Light population is still failing for chunk " + x + ", " + z + "; retrying later");
-            this.scheduleRetry(level, server, x, z, LONG_RETRY_DELAY_TICKS, true);
-            return;
         }
-        this.scheduleRetry(level, server, x, z, RETRY_DELAY_TICKS, false);
+        this.scheduleRetry(level, server);
     }
 
-    private void scheduleRetry(Level level, Server server, int x, int z, int delay, boolean restart) {
+    private void scheduleRetry(Level level, Server server) {
+        int delay = this.attempt >= MAX_ATTEMPTS ? LONG_RETRY_DELAY_TICKS : RETRY_DELAY_TICKS;
         try {
             server.getScheduler().scheduleDelayedTask(InternalPlugin.INSTANCE, () -> {
                 try {
-                    this.retryLoadedChunk(level, server, x, z, delay, restart);
+                    this.retryLoadedChunk(level, server);
                 } catch (RuntimeException | Error failure) {
-                    this.pauseRejectedRetry(level, server, x, z, failure);
+                    this.pauseRejectedRetry(level, server, failure);
                 }
             }, delay);
         } catch (RuntimeException | Error failure) {
-            this.pauseRejectedRetry(level, server, x, z, failure);
+            this.pauseRejectedRetry(level, server, failure);
         }
     }
 
-    private void retryLoadedChunk(Level level, Server server, int x, int z, int delay, boolean restart) {
+    private void retryLoadedChunk(Level level, Server server) {
+        int x = this.sourceChunk.getX();
+        int z = this.sourceChunk.getZ();
         if (this.populationReceipt != null && !level.isChunkLightRetryCurrent(x, z, this.populationReceipt)) {
             this.finish(false);
             return;
         }
         BaseFullChunk live = level.getChunkIfLoaded(x, z);
-        if (live == null) {
-            level.pauseChunkLightRetry(x, z, this.populationReceipt);
-            this.finish(false);
-            return;
-        }
-        if (!live.isPopulated()) {
+        if (live == null || !live.isPopulated()) {
             level.pauseChunkLightRetry(x, z, this.populationReceipt);
             this.finish(false);
             return;
         }
         // 200 tick 恢复必须先于 lit 短路；否则回执任务耗尽后该列再也不会重新入队
         // The 200-tick recovery must precede the lit short-circuit, or an exhausted receipt task is never requeued
-        if (restart) {
+        if (this.attempt >= MAX_ATTEMPTS) {
             level.pauseChunkLightRetry(x, z, this.populationReceipt);
             level.scheduleChunkLightRetry(x, z, live, this.resendAfterLight);
             return;
@@ -279,21 +285,12 @@ public class LightPopulationTask extends AsyncTask {
                 return;
             }
             if (!level.completeChunkLightRetry(x, z, live, this.populationReceipt)) {
-                this.scheduleRetry(level, server, x, z, delay, restart);
+                this.scheduleRetry(level, server);
             }
             return;
         }
-        // isLightPopulated 写入后不会清除，重提交仍受次数上限约束
-        // isLightPopulated is a latch that block writes never clear, so the resubmission stays bounded
-        if (this.attempt >= MAX_ATTEMPTS) {
-            if (this.populationReceipt == null) {
-                server.getLogger().error("Light population gave up for chunk " + x + ", " + z);
-                this.finish(false);
-                return;
-            }
-            level.releaseChunkPopulationLocks(x, z);
-            server.getLogger().error("Light population is still failing for chunk " + x + ", " + z + "; retrying later");
-            this.scheduleRetry(level, server, x, z, LONG_RETRY_DELAY_TICKS, true);
+        if (this.resendAfterLight && this.onFinished != null && this.hasConflictingWriter(level, live)) {
+            this.finish(false);
             return;
         }
         server.getScheduler().scheduleAsyncTask(InternalPlugin.INSTANCE,
@@ -301,7 +298,9 @@ public class LightPopulationTask extends AsyncTask {
                         this.resendAfterLight, this.onFinished));
     }
 
-    private void pauseRejectedRetry(Level level, Server server, int x, int z, Throwable failure) {
+    private void pauseRejectedRetry(Level level, Server server, Throwable failure) {
+        int x = this.sourceChunk.getX();
+        int z = this.sourceChunk.getZ();
         level.pauseChunkLightRetry(x, z, this.populationReceipt);
         server.getLogger().error("Failed to schedule light retry for chunk " + x + ", " + z, failure);
         this.finish(false);

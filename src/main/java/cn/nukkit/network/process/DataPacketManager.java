@@ -264,6 +264,7 @@ public final class DataPacketManager {
                 PlayerHotbarProcessor.INSTANCE,
                 PlayerInputProcessor.INSTANCE,
                 PlayerSkinProcessor.INSTANCE,
+                PositionTrackingDBClientRequestProcessor.INSTANCE,
                 PyRpcProcessor.INSTANCE,
                 SyncSkinProcessor.INSTANCE,
                 RequestChunkRadiusProcessor.INSTANCE,

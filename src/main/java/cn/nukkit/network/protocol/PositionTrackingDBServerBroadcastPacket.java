@@ -32,6 +32,10 @@ public class PositionTrackingDBServerBroadcastPacket extends DataPacket {
         return tag;
     }
 
+    public Action getAction() {
+        return action;
+    }
+
     public void setAction(Action action) {
         this.action = action;
     }
@@ -117,7 +121,11 @@ public class PositionTrackingDBServerBroadcastPacket extends DataPacket {
 
     @Override
     public void decode() {
-        action = ACTIONS[getByte()];
+        int actionId = getByte();
+        if (actionId < 0 || actionId >= ACTIONS.length) {
+            throw new IllegalArgumentException("Unknown PositionTrackingDBServerBroadcast action: " + actionId);
+        }
+        action = ACTIONS[actionId];
         trackingId = getVarInt();
         try (FastByteArrayInputStream inputStream = new FastByteArrayInputStream(get())) {
             // uncompressed network NBT (LE varint fields); readNetworkCompressed would be GZIP + big-endian

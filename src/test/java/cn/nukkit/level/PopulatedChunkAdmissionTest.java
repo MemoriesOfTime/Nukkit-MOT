@@ -695,6 +695,86 @@ class PopulatedChunkAdmissionTest {
     }
 
     @Test
+    void structureRelightWaitsForWritesToADiagonalLightSource() throws Exception {
+        PopulationFixture fixture = new PopulationFixture();
+        BaseFullChunk center = fixture.restoreStructureLight();
+        assertFalse(fixture.level.populateChunk(5, 7));
+        assertFalse(fixture.level.isChunkPopulationBusy(3, 5));
+        assertTrue(fixture.level.isChunkPopulationBusy(4, 6));
+
+        assertFalse(fixture.level.tryScheduleStructureRelight(3, 5, center));
+        fixture.level.resumeStructureLights();
+        assertEquals(1, fixture.tasks.size(), "only the population task should run");
+
+        fixture.level.abandonChunkPopulation(5, 7);
+        fixture.level.resumeStructureLights();
+        assertEquals(2, fixture.tasks.size());
+        assertInstanceOf(LightPopulationTask.class, fixture.tasks.get(1));
+    }
+
+    @Test
+    void onlyActiveNeighbourLightRecoveryBlocksAStructureSnapshot() throws Exception {
+        PopulationFixture fixture = new PopulationFixture();
+        BaseFullChunk center = fixture.restoreStructureLight();
+        fixture.startLightRecovery(4, 6);
+        fixture.level.releaseChunkPopulationLocks(4, 6);
+        assertFalse(fixture.level.tryScheduleStructureRelight(3, 5, center));
+        fixture.level.pauseChunkLightRetry(4, 6);
+        assertTrue(fixture.level.tryScheduleStructureRelight(3, 5, center));
+    }
+
+    @Test
+    void relightRechecksNeighbourOwnershipBeforeMounting() throws Exception {
+        PopulationFixture fixture = new PopulationFixture();
+        BaseFullChunk source = fixture.restoreStructureLight();
+        fixture.level.resumeStructureLights();
+        AsyncTask task = fixture.tasks.get(0);
+        task.onRun();
+
+        assertFalse(fixture.level.populateChunk(5, 7));
+        task.onCompletion(fixture.server);
+        assertSame(source, fixture.chunk(3, 5));
+        verify(fixture.level, never()).resendChunk(3, 5);
+        ArgumentCaptor<Runnable> retry = ArgumentCaptor.forClass(Runnable.class);
+        verify(fixture.scheduler).scheduleDelayedTask(eq(InternalPlugin.INSTANCE), retry.capture(), eq(20));
+
+        fixture.level.abandonChunkPopulation(5, 7);
+        retry.getValue().run();
+        AsyncTask resumed = fixture.tasks.get(2);
+        resumed.onRun();
+        resumed.onCompletion(fixture.server);
+        assertFalse(fixture.chunk(3, 5).isStructureLightPending());
+        verify(fixture.level).resendChunk(3, 5);
+    }
+
+    @Test
+    void busyNeighbourAtRetryHandsThePendingRelightBackToItsOwner() throws Exception {
+        PopulationFixture fixture = new PopulationFixture();
+        BaseFullChunk source = fixture.restoreStructureLight();
+        fixture.level.resumeStructureLights();
+        AsyncTask first = fixture.tasks.get(0);
+        first.onRun();
+        source.setBlock(1, 64, 8, BlockID.STONE);
+        first.onCompletion(fixture.server);
+        ArgumentCaptor<Runnable> retry = ArgumentCaptor.forClass(Runnable.class);
+        verify(fixture.scheduler).scheduleDelayedTask(eq(InternalPlugin.INSTANCE), retry.capture(), eq(20));
+
+        assertFalse(fixture.level.populateChunk(5, 5));
+        retry.getValue().run();
+        assertEquals(2, fixture.tasks.size(), "avoid cloning a neighbour while it is being written");
+        assertTrue(source.isStructureLightPending());
+        fixture.level.abandonChunkPopulation(5, 5);
+        doReturn(200L).when(fixture.level).getCurrentTick();
+        fixture.level.resumeStructureLights();
+        assertEquals(3, fixture.tasks.size());
+        AsyncTask resumed = fixture.tasks.get(2);
+        resumed.onRun();
+        resumed.onCompletion(fixture.server);
+        assertFalse(fixture.chunk(3, 5).isStructureLightPending());
+        verify(fixture.level).resendChunk(3, 5);
+    }
+
+    @Test
     void restoredRelightRetriesAfterRepeatedEditsWithoutAnotherReload() throws Exception {
         PopulationFixture fixture = new PopulationFixture();
         BaseFullChunk source = fixture.restoreStructureLight();
@@ -714,6 +794,7 @@ class PopulatedChunkAdmissionTest {
 
         assertTrue(source.isStructureLightPending());
         assertFalse(source.takeStructureResumeRequest());
+        verify(fixture.server.getLogger(), never()).error(contains("Light population gave up"));
         verify(fixture.level, never()).tryGenerateChunkCallback(anyInt(), anyInt(), any());
         fixture.level.resumeStructureLights();
         assertEquals(3, fixture.tasks.size(), "terminal failures must back off");

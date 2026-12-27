@@ -4,9 +4,11 @@ import cn.nukkit.Server;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.level.ChunkManager;
+import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.generator.block.BlockTypes;
+import cn.nukkit.level.generator.loot.ArchaeologyLoot;
 import cn.nukkit.level.generator.loot.RuinBigChest;
 import cn.nukkit.level.generator.loot.RuinSmallChest;
 import cn.nukkit.level.generator.populator.type.Populator;
@@ -23,6 +25,8 @@ import cn.nukkit.nbt.tag.ListTag;
 import cn.nukkit.plugin.InternalPlugin;
 import com.google.common.collect.Lists;
 
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -140,10 +144,11 @@ public class PopulatorOceanRuin extends Populator {
     @Override
     public void populate(final ChunkManager level, final int chunkX, final int chunkZ, final NukkitRandom random, final FullChunk chunk) {
         final int biome = chunk.getBiomeId(7, 7);
-        if (biome >= 44 && biome <= 50
+        if (EnumBiome.isOcean(biome)
             && chunkX == (chunkX < 0 ? chunkX - SPACING + 1 : chunkX) / SPACING * SPACING + random.nextBoundedInt(SPACING - SEPARATION)
             && chunkZ == (chunkZ < 0 ? chunkZ - SPACING + 1 : chunkZ) / SPACING * SPACING + random.nextBoundedInt(SPACING - SEPARATION)) {
-            final boolean isWarm = random.nextBoundedInt(10) < 4;
+            final boolean isWarm = biome == EnumBiome.WARM_OCEAN.id || biome == EnumBiome.DEEP_WARM_OCEAN.id
+                    || biome == EnumBiome.LUKEWARM_OCEAN.id || biome == EnumBiome.DEEP_LUKEWARM_OCEAN.id;
             final boolean isLarge = random.nextBoundedInt(100) <= 30;
 
             final ReadableStructureTemplate template;
@@ -200,7 +205,7 @@ public class PopulatorOceanRuin extends Populator {
     }
 
     protected void placeRuin(final ReadableStructureTemplate template, final FullChunk chunk, final int seed, final boolean isLarge, final int index) {
-        final NukkitRandom random = new NukkitRandom(seed);
+        final NukkitRandom random = NukkitRandom.seeded(seed);
 
         final BlockVector3 size = template.getSize();
         final int x = random.nextBoundedInt(16 - size.x);
@@ -221,12 +226,15 @@ public class PopulatorOceanRuin extends Populator {
         }
 
         final BlockVector3 vec = new BlockVector3((chunk.getX() << 4) + x, y, (chunk.getZ() << 4) + z);
-        template.placeInChunk(chunk, random, vec, new StructurePlaceSettings()
-            .setIgnoreAir(true)
-            .setIntegrity(isLarge ? 90 : 80)
-            .setBlockActorProcessor(isLarge ? getBigRuinProcessor(chunk, random) : getSmallRuinProcessor(chunk, random)));
+        boolean warm = index == -1;
+        int sediment = warm ? BlockID.SAND : BlockID.GRAVEL;
+        var candidates = new LinkedHashSet<BlockVector3>();
+        var settings = new StructurePlaceSettings().setIgnoreAir(true)
+                .collectBlocks(sediment, candidates)
+                .setBlockActorProcessor(isLarge ? getBigRuinProcessor(chunk, random) : getSmallRuinProcessor(chunk, random));
+        template.placeInChunk(chunk, random, vec, settings.setIntegrity(isLarge ? 90 : 80));
 
-        if (index != -1) {
+        if (!warm) {
             final ReadableStructureTemplate mossy;
             final ReadableStructureTemplate cracked;
 
@@ -238,14 +246,17 @@ public class PopulatorOceanRuin extends Populator {
                 cracked = RUINS_CRACKED[index];
             }
 
-            mossy.placeInChunk(chunk, random, vec, new StructurePlaceSettings()
-                .setIgnoreAir(true)
-                .setIntegrity(70)
-                .setBlockActorProcessor(isLarge ? getBigRuinProcessor(chunk, random) : getSmallRuinProcessor(chunk, random)));
-            cracked.placeInChunk(chunk, random, vec, new StructurePlaceSettings()
-                .setIgnoreAir(true)
-                .setIntegrity(50)
-                .setBlockActorProcessor(isLarge ? getBigRuinProcessor(chunk, random) : getSmallRuinProcessor(chunk, random)));
+            mossy.placeInChunk(chunk, random, vec, settings.setIntegrity(70));
+            cracked.placeInChunk(chunk, random, vec, settings.setIntegrity(50));
+        }
+
+        // 三层冷水模板共用五个名额，后铺的墙体、箱子不能再被替换。
+        candidates.removeIf(pos -> chunk.getBlockId(pos.x & 15, pos.y, pos.z & 15) != sediment);
+        var positions = new ArrayList<>(candidates);
+        random.shuffle(positions);
+        ArchaeologyLoot loot = warm ? ArchaeologyLoot.WARM_OCEAN_RUINS : ArchaeologyLoot.COLD_OCEAN_RUINS;
+        for (int i = 0; i < Math.min(5, positions.size()); i++) {
+            loot.place(chunk, positions.get(i), random);
         }
     }
 

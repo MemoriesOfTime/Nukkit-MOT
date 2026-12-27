@@ -87,7 +87,8 @@ public class BlockTorchflowerCrop extends BlockCrops {
         return 0;
     }
 
-    private boolean growOneStage() {
+    @Override
+    public boolean growOneStage() {
         int growth = this.getPropertyValue(GROWTH);
         Block newState;
         if (growth >= MAX_GROWTH) {

@@ -13,7 +13,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * Java Edition level.dat schema changes: the 1.21.9+ {@code spawn} compound and the seed/generator
@@ -102,6 +103,26 @@ class ModernAnvilLevelDataTest {
 
         assertArrayEquals(new int[]{4, 5, 6},
                 provider.getLevelData().getCompound("spawn").getIntArray("pos"));
+    }
+
+    @Test
+    void setSpawnFloorsNegativeFractionalCoordinates() throws Exception {
+        Path world = this.writeWorld("floorspawn",
+                new CompoundTag("Data")
+                        .putInt("DataVersion", 4554)
+                        .putCompound("spawn", new CompoundTag()
+                                .putIntArray("pos", new int[]{1, 2, 3})
+                                .putString("dimension", "minecraft:overworld")),
+                null);
+
+        ModernAnvil provider = new ModernAnvil(null, world + "/");
+        provider.setSpawn(new Vector3(-18.5, 70.5, -3.5));
+
+        assertArrayEquals(new int[]{-19, 70, -4},
+                provider.getLevelData().getCompound("spawn").getIntArray("pos"));
+        assertEquals(-19, provider.getLevelData().getInt("SpawnX"));
+        assertEquals(70, provider.getLevelData().getInt("SpawnY"));
+        assertEquals(-4, provider.getLevelData().getInt("SpawnZ"));
     }
 
     private Path writeWorld(String name, CompoundTag data, CompoundTag worldGenSettings) throws Exception {

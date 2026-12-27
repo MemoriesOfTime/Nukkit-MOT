@@ -10,6 +10,7 @@ import cn.nukkit.entity.item.EntityEndCrystal;
 import cn.nukkit.entity.mob.EntityEnderDragon;
 import cn.nukkit.entity.projectile.EntityEnderPearl;
 import cn.nukkit.event.block.BlockExplodeEvent;
+import cn.nukkit.event.entity.EntityCombustByBlockEvent;
 import cn.nukkit.event.entity.EntityDeathEvent;
 import cn.nukkit.event.entity.EntityExplodeEvent;
 import cn.nukkit.event.entity.EntitySpawnEvent;
@@ -17,11 +18,13 @@ import cn.nukkit.event.player.PlayerTeleportEvent.TeleportCause;
 import cn.nukkit.level.GameRules;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.Location;
+import cn.nukkit.level.Sound;
 import cn.nukkit.level.format.anvil.Chunk;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.format.generic.BaseLevelProvider;
 import cn.nukkit.level.format.leveldb.LevelDBProvider;
 import cn.nukkit.level.generator.populator.impl.PopulatorEndObsidianPillar.ObsidianPillar;
+import cn.nukkit.level.particle.HugeExplodeSeedParticle;
 import cn.nukkit.level.vibration.VibrationManager;
 import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockVector3;
@@ -31,9 +34,7 @@ import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.IntTag;
 import cn.nukkit.nbt.tag.ListTag;
-import cn.nukkit.network.protocol.BossEventPacket;
-import cn.nukkit.network.protocol.ProtocolInfo;
-import cn.nukkit.network.protocol.UpdateAttributesPacket;
+import cn.nukkit.network.protocol.*;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -167,6 +168,82 @@ class EnderDragonFightTest {
         when(level.getNearbyEntities(any())).thenReturn(new Entity[]{crystal});
         fight.beforeChunkPopulateEvent(chunk);
         verify(level, times(1)).addEntity(isA(EntityEndCrystal.class));
+    }
+
+    @Test
+    void endFireStaysUnderCrystalsWithoutIgnitingThem() {
+        var fight = new EnderDragonFight(level);
+        when(level.getEnderDragonFight()).thenReturn(fight);
+        var tag = Entity.getDefaultNBT(new Vector3(42.5, 89, 0.5)).putShort("Fire", 156);
+        var crystal = new EntityEndCrystal(chunk, tag);
+        assertFalse(crystal.isOnFire());
+        assertTrue(crystal.getDataFlag(Entity.DATA_FLAGS, Entity.DATA_FLAG_FIRE_IMMUNE));
+
+        crystal.onUpdate(crystal.lastUpdate);
+        verify(level).setBlockAt(42, 89, 0, Block.FIRE);
+        Block.get(Block.FIRE).onEntityCollide(crystal);
+        verify(MockServer.get().getPluginManager(), never()).callEvent(isA(EntityCombustByBlockEvent.class));
+        crystal.setOnFire(8);
+        assertFalse(crystal.isOnFire());
+        assertFalse(crystal.getDataFlag(Entity.DATA_FLAGS, Entity.DATA_FLAG_ONFIRE));
+        crystal.saveNBT();
+        assertEquals(0, crystal.namedTag.getShort("Fire"));
+    }
+
+    @Test
+    void pillarBlastPrecedesCrystalAndUsesBedrockEffectsForEachViewer() {
+        var pillars = new DragonPillars(level);
+        var top = pillars.crystalPosition(5);
+        var legacy = mock(Player.class);
+        legacy.protocol = ProtocolInfo.v1_12_0;
+        var viewer = mock(Player.class);
+        viewer.protocol = ProtocolInfo.v1_13_0;
+        when(chunk.isGenerated()).thenReturn(true);
+        when(level.getChunkPlayers(top.x >> 4, top.z >> 4)).thenReturn(Map.of(1, viewer, 2, legacy));
+        pillars.rebuild(5, true);
+
+        var explosion = ArgumentCaptor.forClass(LevelEventPacket.class);
+        var debris = ArgumentCaptor.forClass(LevelEventGenericPacket.class);
+        var order = inOrder(viewer, level);
+        order.verify(viewer).dataPacket(explosion.capture());
+        order.verify(viewer).dataPacket(debris.capture());
+        order.verify(level).addEntity(isA(EntityEndCrystal.class));
+        var event = explosion.getValue();
+        assertEquals(2025, event.evid);
+        assertEquals(5, event.data);
+        assertEquals(top.x + 0.5, event.x);
+        assertEquals(top.y - 1, event.y);
+        assertEquals(top.z + 0.5, event.z);
+        assertEquals(2026, debris.getValue().eventId);
+        var data = debris.getValue().tag;
+        assertEquals(event.x, data.getFloat("originX"));
+        assertEquals(event.y, data.getFloat("originY"));
+        assertEquals(event.z, data.getFloat("originZ"));
+        assertEquals(5f, data.getFloat("radius"));
+        assertTrue(data.contains("size"));
+        assertEquals(0, data.getInt("size"));
+        verify(level).setBlockAt(top.x, top.y, top.z, Block.FIRE);
+        verify(level).addParticle(isA(HugeExplodeSeedParticle.class), same(legacy));
+        verify(legacy, never()).dataPacket(isA(LevelEventGenericPacket.class));
+        verify(level, never()).addParticle(isA(HugeExplodeSeedParticle.class));
+        verify(level, never()).addSound(any(), eq(Sound.RANDOM_EXPLODE));
+    }
+
+    @Test
+    void cancelledAndRepairedPillarsDoNotPlayExplosionEffects() {
+        var pillars = new DragonPillars(level);
+        when(level.getChunkPlayers(anyInt(), anyInt())).thenReturn(Map.of(1, player));
+        var plugins = MockServer.get().getPluginManager();
+        doAnswer(call -> {
+            call.getArgument(0, BlockExplodeEvent.class).setCancelled();
+            return null;
+        }).doNothing().when(plugins).callEvent(isA(BlockExplodeEvent.class));
+        pillars.rebuild(0, true);
+        pillars.rebuild(1, false);
+        verify(player, never()).dataPacket(isA(LevelEventPacket.class));
+        verify(player, never()).dataPacket(isA(LevelEventGenericPacket.class));
+        verify(level, never()).addLevelSoundEvent(any(), eq(LevelSoundEventPacket.SOUND_EXPLODE),
+                anyInt(), anyString(), anyBoolean(), anyBoolean(), any(Player[].class));
     }
 
     @Test
@@ -573,6 +650,9 @@ class EnderDragonFightTest {
     @Test
     void firstKillAndRespawnConsumeOneGatewayEachAndAwardOneEgg() {
         EnderDragonFight fight = new EnderDragonFight(level);
+        var viewer = mock(Player.class);
+        viewer.protocol = ProtocolInfo.CURRENT_PROTOCOL;
+        when(level.getChunkPlayers(anyInt(), anyInt())).thenReturn(Map.of(1, viewer));
         fight.tick();
         var dragons = ArgumentCaptor.forClass(EntityEnderDragon.class);
         verify(level).addEntity(dragons.capture());
@@ -600,6 +680,12 @@ class EnderDragonFightTest {
         assertEquals(new BlockVector3(), pillar.getDataProperty(Entity.DATA_BLOCK_TARGET).getData());
         verify(MockServer.get().getPluginManager(), times(10)).callEvent(isA(BlockExplodeEvent.class));
         verify(MockServer.get().getPluginManager(), times(4)).callEvent(isA(EntityExplodeEvent.class));
+        var blasts = ArgumentCaptor.forClass(LevelEventPacket.class);
+        verify(viewer, times(14)).dataPacket(blasts.capture());
+        assertEquals(10, blasts.getAllValues().stream().filter(p -> p.evid == 2025 && p.data == 5).count());
+        assertEquals(4, blasts.getAllValues().stream().filter(p -> p.evid == 2025 && p.data == 6).count());
+        verify(level, times(14)).addLevelSoundEvent(any(), eq(LevelSoundEventPacket.SOUND_EXPLODE),
+                eq(-1), eq(""), eq(false), eq(false), any(Player[].class));
         for (EntityEndCrystal crystal : crystals) {
             verify(crystal).close();
         }

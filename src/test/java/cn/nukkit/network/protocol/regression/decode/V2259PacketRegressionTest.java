@@ -669,7 +669,7 @@ public class V2259PacketRegressionTest {
     @Test
     void serverboundDataStoreDecodesVariableNameOn2259() {
         BinaryStream stream = new BinaryStream();
-        stream.putString("store:prop/path");
+        stream.putString("store.prop.path");
         stream.putUnsignedVarInt(2); // string control
         stream.putString("value");
         stream.putLInt(5);
@@ -682,7 +682,7 @@ public class V2259PacketRegressionTest {
 
         DataStoreUpdate update = packet.getUpdate();
         assertNotNull(update);
-        assertEquals("store:prop/path", update.getVariableName());
+        assertEquals("store.prop.path", update.getVariableName());
         assertEquals("store", update.getDataStoreName());
         assertEquals("prop", update.getProperty());
         assertEquals("path", update.getPath());

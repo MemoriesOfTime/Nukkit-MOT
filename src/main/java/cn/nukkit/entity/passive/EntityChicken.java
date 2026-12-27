@@ -66,7 +66,7 @@ public class EntityChicken extends EntityWalkingAnimal implements EntityClimateV
         if (namedTag.contains("variant")) {
             setVariant(Variant.get(namedTag.getString("variant")));
         } else {
-            setVariant(getBiomeVariant(getLevel().getBiomeId(getFloorX(), getFloorZ())));
+            setVariant(getBiomeVariant(getLevel().getBiomeId(this)));
         }
 
         if (this.namedTag.contains("EggLayTime")) {

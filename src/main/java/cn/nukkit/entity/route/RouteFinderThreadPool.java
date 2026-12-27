@@ -1,6 +1,6 @@
 package cn.nukkit.entity.route;
 
-import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
@@ -9,25 +9,23 @@ import java.util.concurrent.TimeUnit;
  */
 public class RouteFinderThreadPool {
 
-    private static volatile boolean running = true;
+    private static final ThreadPoolExecutor executor = new ThreadPoolExecutor(
+            1, 1, 1, TimeUnit.SECONDS, new ArrayBlockingQueue<>(256),
+            (task, pool) -> ((RouteFinderSearchTask) task).release());
 
-    private static final ThreadPoolExecutor executor =
-            new ThreadPoolExecutor(
-                    1,
-                    Runtime.getRuntime().availableProcessors(),
-                    1, TimeUnit.SECONDS,
-                    new LinkedBlockingQueue<>(),
-                    new ThreadPoolExecutor.AbortPolicy()
-            );
+    static {
+        executor.allowCoreThreadTimeOut(true);
+    }
 
-    public static void executeRouteFinderThread(RouteFinderSearchTask t) {
-        if (running) {
-            executor.execute(t);
+    public static void executeRouteFinderThread(RouteFinderSearchTask task) {
+        if (task.reserve()) {
+            executor.execute(task);
         }
     }
 
     public static void shutdown() {
-        running = false;
-        executor.shutdownNow();
+        for (Runnable task : executor.shutdownNow()) {
+            ((RouteFinderSearchTask) task).release();
+        }
     }
 }

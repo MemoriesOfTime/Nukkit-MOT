@@ -57,8 +57,12 @@ class AnvilChunkFormatTest {
         assertNotNull(section0);
         assertTrue(section0.getCompound("block_states").getList("palette", CompoundTag.class)
                 .get(0).containsString("id"));
-        assertEquals(64, section0.getCompound("biomes").getLongArray("data").length); // 4096 one-bit values
-        assertEquals(1, section0.getCompound("noise_biomes").getLongArray("data").length); // 64 one-bit values
+        // 角落的平原不在任何噪声格中心，只有逐方块调色板包含全部三种群系。
+        // The corner plains misses every noise-cell center. Only the dense palette has all three biomes.
+        assertEquals(3, section0.getCompound("biomes").getList("palette").size());
+        assertEquals(128, section0.getCompound("biomes").getLongArray("data").length);
+        assertEquals(2, section0.getCompound("noise_biomes").getList("palette").size());
+        assertEquals(1, section0.getCompound("noise_biomes").getLongArray("data").length);
 
         Chunk decoded = Chunk.fromFastBinary(binary, null);
         assertNotNull(decoded);
@@ -68,6 +72,9 @@ class AnvilChunkFormatTest {
         assertEquals(BlockID.DIRT, decoded.getBlockId(5, 63, 9));
         assertEquals(BlockID.GLASS, decoded.getBlockId(15, 15, 15));
         assertEquals(2, decoded.getBiomeId(6, 6));
+        assertEquals(1, decoded.getBiomeId(0, 15, 0));
+        assertEquals(0, decoded.getBiomeId(1, 15, 0));
+        assertEquals(2, decoded.getBiomeId(6, 15, 6));
         assertTrue(decoded.isGenerated());
         assertTrue(decoded.isPopulated());
     }

@@ -1,5 +1,6 @@
 package cn.nukkit.item.enchantment.protection;
 
+import cn.nukkit.Server;
 import cn.nukkit.event.entity.EntityDamageEvent;
 import cn.nukkit.event.entity.EntityDamageEvent.DamageCause;
 
@@ -25,7 +26,7 @@ public class EnchantmentProtectionFall extends EnchantmentProtection {
 
     @Override
     public double getTypeModifier() {
-        return 2;
+        return Server.getInstance().getServerConfig().gameFeatureSettings().vanillaArmorReduction() ? 3 : 2;
     }
 
     @Override

@@ -33,11 +33,13 @@ import java.util.List;
 
 /**
  * 废弃传送门：按 40×40 区块区域散布候选区块（下界 25×25），按群系决定高度模式并放置 13 个模板之一。
+ * 群系 setup 的 mossiness/vines 等属性尚未建模。
  * <p>
  * Ruined portal: one candidate per 40x40 chunk region (25x25 in the Nether), picks a height mode from the
  * biome and places one of the 13 templates. Post-processing mirrors PowerNukkitX: template air below sea
  * level turns into water, jigsaw placeholders become netherrack, obsidian may crack into crying obsidian,
- * and Nether biomes swap the stone-brick palette for polished blackstone.
+ * and Nether biomes swap the stone-brick palette for polished blackstone. Biome setup attributes such as
+ * mossiness and vines are not modeled yet.
  * <p>
  * Adapted from PowerNukkitX (<a href="https://github.com/PowerNukkitX/PowerNukkitX">PowerNukkitX</a>)
  * PopulatorRuinedPortal.
@@ -181,6 +183,10 @@ public class PopulatorRuinedPortal extends PopulatorJigsawStructure {
                 || biome == EnumBiome.DESERT_M.id;
     }
 
+    static boolean isMangroveSwamp(int biome) {
+        return biome == EnumBiome.MANGROVE_SWAMP.id;
+    }
+
     private static boolean isJungleOrSwampBiome(int biome) {
         return biome == EnumBiome.JUNGLE.id || biome == EnumBiome.JUNGLE_HILLS.id
                 || biome == EnumBiome.JUNGLE_EDGE.id || biome == EnumBiome.BAMBOO_JUNGLE.id
@@ -189,13 +195,41 @@ public class PopulatorRuinedPortal extends PopulatorJigsawStructure {
                 || biome == EnumBiome.SWAMPLAND_M.id;
     }
 
-    private static boolean isMountainBiome(int biome) {
+    static boolean isMountainBiome(int biome) {
         return biome == EnumBiome.EXTREME_HILLS.id || biome == EnumBiome.EXTREME_HILLS_EDGE.id
                 || biome == EnumBiome.EXTREME_HILLS_PLUS.id || biome == EnumBiome.EXTREME_HILLS_M.id
                 || biome == EnumBiome.EXTREME_HILLS_PLUS_M.id || biome == EnumBiome.STONE_BEACH.id
                 || biome == EnumBiome.JAGGED_PEAKS.id || biome == EnumBiome.FROZEN_PEAKS.id
                 || biome == EnumBiome.SNOWY_SLOPES.id || biome == EnumBiome.GROVE.id
-                || biome == EnumBiome.MEADOW.id;
+                || biome == EnumBiome.MEADOW.id || biome == EnumBiome.STONY_PEAKS.id
+                || biome == EnumBiome.CHERRY_GROVE.id;
+    }
+
+    /**
+     * 确定的高度模式；山地与默认群系随机分支返回 null。
+     * 红树林沼泽按原版用洋底高度，旧沼泽/沼泽变种保留既有陆地高度以保持旧存档结构位置不变。
+     * <p>
+     * Deterministic height modes; mountain and default random branches return null.
+     * Mangrove swamp uses ocean floor like vanilla, while legacy swamp/swampland keep land surface
+     * to preserve existing portal placement in old worlds.
+     */
+    static PortalHeight fixedHeightMode(int biome) {
+        if (isDesertBiome(biome)) {
+            return PortalHeight.PARTLY_BURIED;
+        }
+        if (isMangroveSwamp(biome)) {
+            return PortalHeight.ON_OCEAN_FLOOR;
+        }
+        if (isJungleOrSwampBiome(biome)) {
+            return PortalHeight.ON_LAND_SURFACE;
+        }
+        if (isOceanBiome(biome)) {
+            return PortalHeight.ON_OCEAN_FLOOR;
+        }
+        if (isNetherBiome(biome)) {
+            return PortalHeight.IN_NETHER;
+        }
+        return null;
     }
 
     private static boolean isOceanBiome(int biome) {
@@ -225,7 +259,7 @@ public class PopulatorRuinedPortal extends PopulatorJigsawStructure {
         }
     }
 
-    private enum PortalHeight {
+    enum PortalHeight {
         ON_LAND_SURFACE,
         PARTLY_BURIED,
         ON_OCEAN_FLOOR,
@@ -403,20 +437,12 @@ public class PopulatorRuinedPortal extends PopulatorJigsawStructure {
         }
 
         private PortalHeight heightMode(int biome) {
-            if (isDesertBiome(biome)) {
-                return PortalHeight.PARTLY_BURIED;
-            }
-            if (isJungleOrSwampBiome(biome)) {
-                return PortalHeight.ON_LAND_SURFACE;
+            PortalHeight fixed = fixedHeightMode(biome);
+            if (fixed != null) {
+                return fixed;
             }
             if (isMountainBiome(biome)) {
                 return this.random.nextBoolean() ? PortalHeight.ON_LAND_SURFACE : PortalHeight.IN_MOUNTAIN;
-            }
-            if (isOceanBiome(biome)) {
-                return PortalHeight.ON_OCEAN_FLOOR;
-            }
-            if (isNetherBiome(biome)) {
-                return PortalHeight.IN_NETHER;
             }
             return this.random.nextBoolean() ? PortalHeight.ON_LAND_SURFACE : PortalHeight.UNDERGROUND;
         }

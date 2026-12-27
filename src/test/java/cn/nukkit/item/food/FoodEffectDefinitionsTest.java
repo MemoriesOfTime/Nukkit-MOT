@@ -4,26 +4,36 @@ import cn.nukkit.MockServer;
 import cn.nukkit.Player;
 import cn.nukkit.PlayerFood;
 import cn.nukkit.Server;
+import cn.nukkit.block.Block;
+import cn.nukkit.block.BlockAir;
+import cn.nukkit.block.BlockCake;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.EntityLiving;
 import cn.nukkit.event.Event;
 import cn.nukkit.event.entity.EntityDamageEvent;
 import cn.nukkit.event.entity.EntityPotionEffectEvent;
 import cn.nukkit.event.player.PlayerEatFoodEvent;
+import cn.nukkit.item.Item;
 import cn.nukkit.level.Level;
+import cn.nukkit.level.vibration.VibrationManager;
+import cn.nukkit.math.BlockFace;
+import cn.nukkit.math.Vector3;
 import cn.nukkit.plugin.PluginManager;
 import cn.nukkit.potion.Effect;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.lang.reflect.Field;
 import java.util.*;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -36,6 +46,74 @@ import static org.mockito.Mockito.*;
 class FoodEffectDefinitionsTest {
     @BeforeAll static void bootstrap() { MockServer.init(); Effect.init(); }
     @BeforeEach void reset() { MockServer.reset(); }
+
+    private static Stream<Arguments> bedrockFoods() {
+        return Stream.of(
+                Arguments.of(Item.SWEET_BERRIES, 2, 1.2f),
+                Arguments.of(Item.GLOW_BERRIES, 2, 1.2f),
+                Arguments.of(Item.BAKED_POTATO, 5, 6f),
+                Arguments.of(Item.CARROT, 3, 3.6f),
+                Arguments.of(Item.DRIED_KELP, 1, 0.2f));
+    }
+
+    @ParameterizedTest
+    @MethodSource("bedrockFoods")
+    void restoresBedrockFoodAndSaturation(int id, int hunger, float saturation) throws Exception {
+        Fixture f = new Fixture();
+        f.foodData.setLevel(10, 0);
+        assertTrue(Food.getByRelative(id, 0).eatenBy(f.player));
+        assertEquals(10 + hunger, f.foodData.getLevel());
+        assertEquals(saturation, f.foodData.getFoodSaturationLevel(), 0.00001f);
+    }
+
+    @Test
+    void allSevenCakeSlicesRestoreFoodIncludingTheLastOne() throws Exception {
+        Fixture f = new Fixture();
+        f.foodData.setLevel(2, 0);
+        when(f.player.canEat(false)).thenReturn(true);
+        BlockCake cake = new BlockCake();
+        cake.level = f.player.getLevel();
+        when(cake.level.getVibrationManager()).thenReturn(mock(VibrationManager.class));
+
+        for (int slice = 1; slice <= 7; slice++) {
+            assertTrue(cake.onActivate(Item.AIR_ITEM, f.player));
+            assertEquals(2 + 2 * slice, f.foodData.getLevel());
+            assertEquals(0.4f * slice, f.foodData.getFoodSaturationLevel(), 0.00001f);
+        }
+        assertEquals(7, f.count(PlayerEatFoodEvent.class));
+        verify(cake.level).setBlock(same(cake), argThat(block -> block.getId() == Block.AIR), eq(true));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 6})
+    void cancelledSliceLeavesCakeAndFoodUntouchedAndConsumesTheClick(int bites) throws Exception {
+        Fixture f = new Fixture();
+        when(f.player.canEat(false)).thenReturn(true);
+        Level level = f.player.getLevel();
+        field(level, "server", f.server);
+        BlockCake cake = spy(new BlockCake(bites));
+        cake.level = level;
+        doReturn(new BlockAir()).when(cake).getSide(BlockFace.UP);
+        Vector3 pos = new Vector3(0, 64, 0);
+        Item held = mock(Item.class);
+        when(held.canBeActivated()).thenReturn(true);
+        when(level.getBlock(pos)).thenReturn(cake);
+        when(level.isYInRange(anyInt())).thenReturn(true);
+        when(level.getVibrationManager()).thenReturn(mock(VibrationManager.class));
+        when(level.useItemOn(pos, held, BlockFace.UP, 0, 0, 0, f.player, true)).thenCallRealMethod();
+        doAnswer(call -> {
+            call.getArgument(0, PlayerEatFoodEvent.class).setCancelled();
+            return null;
+        }).when(f.manager).callEvent(any(PlayerEatFoodEvent.class));
+
+        assertSame(held, level.useItemOn(pos, held, BlockFace.UP, 0, 0, 0, f.player, true));
+        verify(f.manager).callEvent(any(PlayerEatFoodEvent.class));
+        verify(held, never()).onActivate(any(), any(), any(), any(), any(), anyDouble(), anyDouble(), anyDouble());
+        assertEquals(bites, cake.getDamage());
+        assertEquals(0, f.foodData.getLevel());
+        verify(level, never()).setBlock(same(cake), any(Block.class), anyBoolean());
+        verifyNoInteractions(level.getVibrationManager());
+    }
 
     @ParameterizedTest @CsvSource({"19,1,1200", "9,0,300", "17,2,300"})
     void pufferfishStoresPrimaryBedrockLevelAndDuration(int id, int amplifier, int duration) throws Exception {

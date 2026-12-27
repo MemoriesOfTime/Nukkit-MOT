@@ -2,6 +2,7 @@ package cn.nukkit.level.generator.populator.overworld;
 
 import cn.nukkit.Server;
 import cn.nukkit.level.ChunkManager;
+import cn.nukkit.level.Level;
 import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.generic.BaseFullChunk;
@@ -14,7 +15,9 @@ import cn.nukkit.level.generator.task.CallbackableChunkGenerationTask;
 import cn.nukkit.math.NukkitRandom;
 import cn.nukkit.plugin.InternalPlugin;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class PopulatorVillage extends Populator {
     protected static final int SIZE = 0;
@@ -24,47 +27,74 @@ public class PopulatorVillage extends Populator {
     public PopulatorVillage() {
     }
 
+    static boolean isValidBiome(int biome) {
+        return biome == EnumBiome.PLAINS.id || biome == EnumBiome.SUNFLOWER_PLAINS.id
+                || biome == EnumBiome.MEADOW.id || biome == EnumBiome.DESERT.id
+                || biome == EnumBiome.SAVANNA.id || biome == EnumBiome.TAIGA.id
+                || biome == EnumBiome.COLD_TAIGA.id || biome == EnumBiome.ICE_PLAINS.id;
+    }
+
     @Override
     public void populate(final ChunkManager level, final int chunkX, final int chunkZ, final NukkitRandom random, final FullChunk chunk) {
-        //\\ VillageFeature::isFeatureChunk(BiomeSource const &,Random &,ChunkPos const &,uint)
         final int biome = chunk.getBiomeId(7, 7);
-        if (biome == EnumBiome.PLAINS.id || biome == EnumBiome.DESERT.id || biome == EnumBiome.SAVANNA.id || biome == EnumBiome.TAIGA.id || biome == EnumBiome.COLD_TAIGA.id || biome == EnumBiome.ICE_PLAINS.id) {
-            final long seed = level.getSeed();
-            final int cX = (chunkX < 0 ? chunkX - (SPACING - 1) : chunkX) / SPACING;
-            final int cZ = (chunkZ < 0 ? chunkZ - (SPACING - 1) : chunkZ) / SPACING;
-            random.setSeed(cX * 0x4f9939f508L + cZ * 0x1ef1565bd5L + seed + 0x9e7f70);
+        if (!isValidBiome(biome)) return;
 
-            if (chunkX == cX * SPACING + random.nextBoundedInt(SPACING - SEPARATION) && chunkZ == cZ * SPACING + random.nextBoundedInt(SPACING - SEPARATION)) {
-                //\\ VillageFeature::createStructureStart(Dimension &,Random &,ChunkPos const &)
-                final VillageStart start = new VillageStart(level, chunkX, chunkZ, biome);
-                start.generatePieces(level, chunkX, chunkZ);
+        final long seed = level.getSeed();
+        final int cX = Math.floorDiv(chunkX, SPACING);
+        final int cZ = Math.floorDiv(chunkZ, SPACING);
+        random.setSeed(cX * 0x4f9939f508L + cZ * 0x1ef1565bd5L + seed + 0x9e7f70);
+        if (chunkX != cX * SPACING + random.nextBoundedInt(SPACING - SEPARATION)
+                || chunkZ != cZ * SPACING + random.nextBoundedInt(SPACING - SEPARATION)) return;
 
-                if (start.isValid()) { //TODO: serialize nbt
-                    random.setSeed(seed);
-                    final int r1 = random.nextInt();
-                    final int r2 = random.nextInt();
+        final VillageStart start = new VillageStart(level, chunkX, chunkZ, biome);
+        start.generatePieces(level, chunkX, chunkZ);
+        if (!start.isValid()) return;
 
-                    final BoundingBox boundingBox = start.getBoundingBox();
-                    for (int cx = boundingBox.x0 >> 4; cx <= boundingBox.x1 >> 4; cx++) {
-                        for (int cz = boundingBox.z0 >> 4; cz <= boundingBox.z1 >> 4; cz++) {
-                            final NukkitRandom rand = new NukkitRandom((long) cx * r1 ^ (long) cz * r2 ^ seed);
-                            final int x = cx << 4;
-                            final int z = cz << 4;
-                            BaseFullChunk ck = level.getChunk(cx, cz);
-                            if (ck == null) {
-                                ck = chunk.getProvider().getChunk(cx, cz, true);
-                            }
+        random.setSeed(seed);
+        final int r1 = random.nextInt();
+        final int r2 = random.nextInt();
 
-                            if (ck.isGenerated()) {
-                                start.postProcess(level, rand, new BoundingBox(x, z, x + 15, z + 15), cx, cz);
-                            } else {
-                                final int f_cx = cx;
-                                final int f_cz = cz;
-                                Server.getInstance().getScheduler().scheduleAsyncTask(InternalPlugin.INSTANCE, new CallbackableChunkGenerationTask<>(chunk.getProvider().getLevel(), ck, start, structure -> structure.postProcess(level, rand, new BoundingBox(x, z, x + 15, z + 15), f_cx, f_cz)));
-                            }
-                        }
-                    }
+        final BoundingBox boundingBox = start.getBoundingBox();
+        final List<BaseFullChunk> pending = new ArrayList<>();
+        for (int cx = boundingBox.x0 >> 4; cx <= boundingBox.x1 >> 4; cx++) {
+            for (int cz = boundingBox.z0 >> 4; cz <= boundingBox.z1 >> 4; cz++) {
+                BaseFullChunk ck = level.getChunk(cx, cz);
+                if (ck == null) {
+                    ck = chunk.getProvider().getChunk(cx, cz, true);
                 }
+                if (!ck.isGenerated()) {
+                    pending.add(ck);
+                }
+            }
+        }
+
+        // 等全部村庄区块生成后再统一写入，避免早处理区块漏掉延迟落位的部件。
+        // Wait for every village chunk before placing, so chunks processed early never miss deferred pieces.
+        if (pending.isEmpty()) {
+            postProcessAllChunks(level, start, boundingBox, r1, r2, seed);
+            return;
+        }
+
+        final AtomicInteger remaining = new AtomicInteger(pending.size());
+        final Level world = chunk.getProvider().getLevel();
+        for (final BaseFullChunk ck : pending) {
+            Server.getInstance().getScheduler().scheduleAsyncTask(InternalPlugin.INSTANCE,
+                    new CallbackableChunkGenerationTask<>(world, ck, start, structure -> {
+                        if (remaining.decrementAndGet() == 0) {
+                            postProcessAllChunks(level, structure, boundingBox, r1, r2, seed);
+                        }
+                    }));
+        }
+    }
+
+    private static void postProcessAllChunks(final ChunkManager level, final StructureStart start,
+                                             final BoundingBox boundingBox, final int r1, final int r2, final long seed) {
+        for (int cx = boundingBox.x0 >> 4; cx <= boundingBox.x1 >> 4; cx++) {
+            for (int cz = boundingBox.z0 >> 4; cz <= boundingBox.z1 >> 4; cz++) {
+                final NukkitRandom rand = new NukkitRandom((long) cx * r1 ^ (long) cz * r2 ^ seed);
+                final int x = cx << 4;
+                final int z = cz << 4;
+                start.postProcess(level, rand, new BoundingBox(x, z, x + 15, z + 15), cx, cz);
             }
         }
     }

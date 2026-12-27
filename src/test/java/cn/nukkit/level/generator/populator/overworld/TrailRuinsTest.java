@@ -148,6 +148,8 @@ class TrailRuinsTest {
         assertFalse(PopulatorTrailRuins.isTrailRuinsBiome(EnumBiome.PLAINS.id));
         assertFalse(PopulatorTrailRuins.isTrailRuinsBiome(EnumBiome.DESERT.id));
         assertFalse(PopulatorTrailRuins.isTrailRuinsBiome(EnumBiome.OCEAN.id));
+        assertFalse(PopulatorTrailRuins.isTrailRuinsBiome(256 + EnumBiome.TAIGA.id));
+        assertFalse(PopulatorTrailRuins.isTrailRuinsBiome(EnumBiome.JUNGLE.id - 256));
     }
 
     @Test

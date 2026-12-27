@@ -2332,6 +2332,9 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
      * @return 是否支持 whether supported
      */
     public boolean isSupportedOn(GameVersion version) {
+        if (version.getProtocol() < ProtocolInfo.v1_2_13 && this.getId() < 0) {
+            return false;
+        }
         if (version.getProtocol() < ProtocolInfo.v1_2_0 && !isLegacy113ItemId(this.getId())) {
             return false;
         }

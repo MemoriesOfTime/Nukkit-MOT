@@ -7,6 +7,7 @@ import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockEntityHolder;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.blockentity.BlockEntity;
+import cn.nukkit.blockentity.BlockEntityDecoratedPot;
 import cn.nukkit.blockentity.PersistentDataContainerBlockEntity;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.level.ChunkManager;
@@ -53,6 +54,8 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
     private transient volatile WeakReference<BaseFullChunk> lookupReference;
 
     protected Long2ObjectNonBlockingMap<BlockEntity> tiles;
+
+    private transient boolean hasDecoratedPots;
 
     protected Long2ObjectNonBlockingMap<BlockEntity> tileList;
 
@@ -224,6 +227,7 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
         this.entities = null;
         this.pickupEntityIndex = null;
         this.tiles = null;
+        this.hasDecoratedPots = false;
         this.tileList = null;
         this.blockEntitiesBySection = null;
 
@@ -809,6 +813,9 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
             this.tileList = new Long2ObjectNonBlockingMap<>();
         }
         this.tiles.put(blockEntity.getId(), blockEntity);
+        if (blockEntity instanceof BlockEntityDecoratedPot) {
+            this.hasDecoratedPots = true;
+        }
         int y = blockEntity.getFloorY() - this.getProvider().getMinBlockY();
         int index = ((blockEntity.getFloorZ() & 0x0f) << 16) | ((blockEntity.getFloorX() & 0x0f) << 12) | y;
         if (this.unknownTiles != null) {
@@ -1059,7 +1066,7 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
         if (provider == null) {
             return true;
         }
-        if (save && this.changes.get() != 0) {
+        if (save && this.hasChanged()) {
             provider.saveChunk(this.x, this.z);
         }
         if (safe) {
@@ -1105,7 +1112,13 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
 
     @Override
     public byte[] getBiomeIdArray() {
-        return this.biomes;
+        if (!this.has3dBiomes()) return this.biomes;
+        byte[] surface = new byte[256];
+        for (int i = 0; i < surface.length; i++) {
+            int id = getBiomeId(i >> 4, i & 15);
+            surface[i] = id >= 0 && id <= 255 ? (byte) id : 0;
+        }
+        return surface;
     }
 
     @Override
@@ -1120,6 +1133,14 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
     }
 
     public long getChanges() {
+        // 旧插件可跨存盘周期持有并修改物品，复用异步写入快照前也要检查。
+        if (hasDecoratedPots && tiles != null) {
+            for (BlockEntity tile : tiles.values()) {
+                if (tile instanceof BlockEntityDecoratedPot pot && pot.chunk == this && pot.getInventory().pollLegacyItemChange()) {
+                    setChanged();
+                }
+            }
+        }
         return changes.get();
     }
 
@@ -1214,7 +1235,7 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
 
     @Override
     public boolean hasChanged() {
-        return this.changes.get() != 0;
+        return this.getChanges() != 0;
     }
 
     @Override
