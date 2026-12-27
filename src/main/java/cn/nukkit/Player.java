@@ -4337,11 +4337,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 this.spawnToAll();
             }
 
-            // 先结算上一刻的移动消耗，效果到期前也必须计入最后一刻。
-            // Settle the previous movement and count the last tick of effects before they expire.
-            PlayerFood food = this.getFoodData();
-            if (food != null) {
-                food.update(tickDiff);
+            if (!this.tickFood(tickDiff)) {
+                return false;
             }
 
             // handleMovement 会清空输入。落地前的下降帧不能消耗新获得的反弹速度。
@@ -4448,6 +4445,22 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
         this.removeExpiredShapes();
 
+        return true;
+    }
+
+    private boolean tickFood(int tickDiff) {
+        PlayerFood food = this.getFoodData();
+        if (food == null) return true;
+
+        // 迷之炖菜的饱和效果要在饥饿值结算前生效，否则实体更新会先扣掉一刻。
+        // Finish stew before hunger updates so the entity tick cannot spend its first saturation tick early.
+        if (this.inventory != null && this.isUsingItem() && this.inventory.getItemInHandFast() instanceof ItemSuspiciousStew) {
+            this.processAutoCompletion();
+            if (!this.isConnected() || !this.isAlive()) return false;
+        }
+        // 先结算上一刻的移动消耗，效果到期前也必须计入最后一刻。
+        // Settle the previous movement and count the last tick of effects before they expire.
+        food.update(tickDiff);
         return true;
     }
 
@@ -4689,7 +4702,11 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 hasUpdated = true;
             }
 
-            hasUpdated |= this.spearCharge == null ? this.processAutoCompletion() : this.tickSpearCharge();
+            if (this.spearCharge != null) {
+                hasUpdated |= this.tickSpearCharge();
+            } else if (!(this.inventory.getItemInHandFast() instanceof ItemSuspiciousStew)) {
+                hasUpdated |= this.processAutoCompletion();
+            }
         } else {
             if (noShieldTicks > 0) {
                 noShieldTicks -= tickDiff;
@@ -4992,7 +5009,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             }
         }
         this.setUsingItem(false);
-        if (!heldItem.onUse(this, ticksUsed)) {
+        if (!heldItem.onUse(this, ticksUsed) && this.inventory != null) {
             this.inventory.sendContents(this);
         }
         return true;
