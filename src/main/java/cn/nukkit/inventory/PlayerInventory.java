@@ -11,12 +11,7 @@ import cn.nukkit.event.entity.EntityArmorChangeEvent;
 import cn.nukkit.event.entity.EntityInventoryChangeEvent;
 import cn.nukkit.event.player.PlayerItemHeldEvent;
 import cn.nukkit.event.player.PlayerOffhandInventoryChangeEvent;
-import cn.nukkit.item.Item;
-import cn.nukkit.item.ItemBlock;
-import cn.nukkit.item.ItemCrossbow;
-import cn.nukkit.item.ItemDurable;
-import cn.nukkit.item.ItemMap;
-import cn.nukkit.item.ItemSpear;
+import cn.nukkit.item.*;
 import cn.nukkit.network.process.UsingItemReceive;
 import cn.nukkit.network.protocol.*;
 import cn.nukkit.network.protocol.types.ContainerIds;
@@ -30,12 +25,15 @@ import org.jetbrains.annotations.ApiStatus;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Objects;
+import java.util.function.BooleanSupplier;
 
 /**
  * @author MagicDroidX
  * Nukkit Project
  */
 public class PlayerInventory extends BaseInventory {
+
+    private boolean exchangingHeldItem;
 
     protected int itemInHandIndex = 0;
     private long heldItemRevision;
@@ -311,6 +309,105 @@ public class PlayerInventory extends BaseInventory {
     @ApiStatus.Internal
     public boolean setItemInHandIfUnchanged(Item item, long revision) {
         return this.heldItemRevision == revision && this.setItem(this.itemInHandIndex, item, true, revision);
+    }
+
+    /**
+     * 两个槽位都通过事件检查后才写入。创造模式保留手持物，空结果表示只消耗输入。
+     * <p>
+     * Commit both slots only after event approval. Creative keeps the input, and a null result gives no output.
+     */
+    @ApiStatus.Internal
+    public boolean exchangeItemInHand(Item expected, Item result, BooleanSupplier stillValid) {
+        if (this.exchangingHeldItem || stillValid == null || !stillValid.getAsBoolean()) return false;
+        return this.commitHeldExchange(expected, result, stillValid);
+    }
+
+    @ApiStatus.Internal
+    public boolean consumeStew(Item stew, long revision, BooleanSupplier eat) {
+        if (revision != this.heldItemRevision || !(this.getHolder() instanceof Player player) || eat == null) return false;
+        return this.commitHeldExchange(stew, player.isCreative() ? null : new ItemBowl(), eat);
+    }
+
+    private boolean commitHeldExchange(Item expected, Item result, BooleanSupplier beforeCommit) {
+        if (this.exchangingHeldItem || !(this.getHolder() instanceof Player player)
+                || !canExchange(player) || expected == null || expected.isNull()) {
+            return false;
+        }
+        int hand = this.getHeldItemIndex();
+        int size = this.getSize();
+        long revision = this.heldItemRevision;
+        if (hand < 0 || hand >= size) return false;
+        Item held = this.getItem(hand);
+        if (!matchesHeldStack(expected, held)) return false;
+
+        var level = player.getLevel();
+        var version = player.getGameVersion();
+        int mode = player.getGamemode();
+        boolean consume = !player.isCreative();
+        int output;
+        if (result != null) {
+            if (result.isNull() || result.getCount() != 1 || !result.isSupportedOn(version)) return false;
+            output = consume && held.getCount() == 1 ? hand : this.firstEmpty(result);
+            // firstEmpty also searches armor slots.
+            if (output < 0 || output >= size) return false;
+        } else {
+            output = -1;
+        }
+
+        boolean separateOutput = output >= 0 && output != hand;
+        this.exchangingHeldItem = true;
+        try {
+            Item remaining = null;
+            if (consume && output != hand) {
+                remaining = held.decrement(1);
+                Item approved = this.approveExchangeSlot(hand, remaining);
+                if (approved == null || !remaining.equalsExact(approved)) return false;
+            }
+            Item replacement = null;
+            if (result != null) {
+                if (size != this.getSize() || (separateOutput && !this.getItemFast(output).isNull())) return false;
+                replacement = this.approveExchangeSlot(output, result);
+                if (!preservesStack(result, replacement) || !replacement.isSupportedOn(version)) return false;
+                replacement = replacement.clone();
+            }
+            // 食物回调可拒绝进食，也可能通过其他事件更换手持物。
+            // A food callback can reject consumption or trigger other events that change the hand.
+            BooleanSupplier unchanged = () -> canExchange(player) && player.getLevel() == level
+                    && player.getGamemode() == mode && version.equals(player.getGameVersion())
+                    && size == this.getSize() && revision == this.heldItemRevision && hand == this.getHeldItemIndex()
+                    && matchesHeldStack(held, this.getItemFast(hand))
+                    && (!separateOutput || this.getItemFast(output).isNull());
+            if (!unchanged.getAsBoolean() || !beforeCommit.getAsBoolean() || !unchanged.getAsBoolean()) return false;
+
+            // Slot notifications can synchronously call plugins. Publish both changes first.
+            if (remaining != null) {
+                if (remaining.isNull()) this.slots.remove(hand);
+                else this.slots.put(hand, remaining);
+            }
+            if (replacement != null) this.slots.put(output, replacement.autoAssignStackNetworkId());
+            if (consume) this.onSlotChange(hand, held, true);
+            if (separateOutput) this.onSlotChange(output, Item.AIR_ITEM, true);
+            return true;
+        } finally {
+            this.exchangingHeldItem = false;
+        }
+    }
+
+    private boolean canExchange(Player player) {
+        return !player.closed && player.isConnected() && player.isAlive()
+                && !player.isSpectator() && player.getInventory() == this;
+    }
+
+    private static boolean matchesHeldStack(Item expected, Item current) {
+        return (!expected.isUsingStackNetId() || expected.getStackNetId() == current.getStackNetId())
+                && expected.equalsExact(current);
+    }
+
+    private Item approveExchangeSlot(int slot, Item proposed) {
+        EntityInventoryChangeEvent event = new EntityInventoryChangeEvent(
+                this.getHolder(), this.getItem(slot), proposed.clone(), slot);
+        Server.getInstance().getPluginManager().callEvent(event);
+        return event.isCancelled() ? null : event.getNewItem();
     }
 
     public int getHeldItemSlot() {

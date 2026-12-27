@@ -36,6 +36,8 @@ class ConfigCommentsTest {
         assertFalse(yaml.contains("requires client support"), "chunk cache English fallback should not leak through");
         assertTrue(yaml.contains("启用玩家移动碰撞校验"));
         assertTrue(yaml.contains("movement-collision-check: true"), "collision gate defaults on in generated config");
+        assertTrue(yaml.contains("允许玩家重新编辑告示牌"));
+        assertTrue(yaml.contains("vanilla-sign-behavior: false"));
     }
 
     @Test
@@ -50,13 +52,31 @@ class ConfigCommentsTest {
         assertTrue(yaml.contains("Enable player movement collision checks"));
     }
 
-    private String saveWithComments(String lang) throws IOException {
-        Path file = tempDir.resolve("nukkit-mot-" + lang + ".yml");
-        ServerConfig config = ConfigManager.create(ServerConfig.class, (it) -> it.configure(opt -> {
+    @Test
+    void existingConfigsKeepLegacySignBehaviorUntilExplicitlyEnabled() throws IOException {
+        Path file = tempDir.resolve("nukkit-mot.yml");
+        Files.writeString(file, "game-feature-settings:\n  vanilla-armor-reduction: false\n");
+        ServerConfig config = createConfig(file);
+        config.load(true);
+        assertFalse(config.gameFeatureSettings().vanillaSignBehavior());
+        assertFalse(config.gameFeatureSettings().vanillaArmorReduction());
+
+        Files.writeString(file, "game-feature-settings:\n  vanilla-sign-behavior: true\n");
+        config.load(true);
+        assertTrue(config.gameFeatureSettings().vanillaSignBehavior());
+    }
+
+    private ServerConfig createConfig(Path file) {
+        return ConfigManager.create(ServerConfig.class, (it) -> it.configure(opt -> {
             opt.configurer(new YamlSnakeYamlConfigurer());
             opt.bindFile(file.toFile());
             opt.removeOrphans(true);
         }));
+    }
+
+    private String saveWithComments(String lang) throws IOException {
+        Path file = tempDir.resolve("nukkit-mot-" + lang + ".yml");
+        ServerConfig config = createConfig(file);
         ConfigComments.apply(config, lang);
         config.save();
         return Files.readString(file, StandardCharsets.UTF_8);

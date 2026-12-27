@@ -1,12 +1,20 @@
 package cn.nukkit.block;
 
 import cn.nukkit.Player;
+import cn.nukkit.blockentity.BlockEntityHopper;
 import cn.nukkit.event.block.ComposterEmptyEvent;
 import cn.nukkit.event.block.ComposterFillEvent;
+import cn.nukkit.inventory.HopperInventory;
+import cn.nukkit.inventory.Inventory;
 import cn.nukkit.item.*;
+import cn.nukkit.level.Level;
+import cn.nukkit.level.Position;
 import cn.nukkit.level.Sound;
+import cn.nukkit.level.particle.BoneMealParticle;
+import cn.nukkit.math.BlockFace;
 import cn.nukkit.utils.DyeColor;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 
 import javax.annotation.Nonnull;
@@ -95,10 +103,31 @@ public class BlockComposter extends BlockSolidMeta implements ItemID {
     }
 
     public boolean incrementLevel() {
-        int damage = this.getDamage() + 1;
-        this.setDamage(damage);
-        this.level.setBlock(this, this, true, true);
-        return damage == 8;
+        return getDamage() < 8 && changeLevel(getDamage() + 1) && isFull();
+    }
+
+    @Override
+    public int onUpdate(int type) {
+        if (getDamage() != 7) {
+            return 0;
+        }
+        if (type == Level.BLOCK_UPDATE_NORMAL) {
+            scheduleMaturation();
+            return type;
+        }
+        if (type == Level.BLOCK_UPDATE_SCHEDULED && incrementLevel()) {
+            level.addSound(add(0.5, 0.5, 0.5), Sound.BLOCK_COMPOSTER_READY);
+            return type;
+        }
+        return 0;
+    }
+
+    void scheduleMaturation() {
+        // 旧存档里的第七层可能没有计划刻，Level 会保留已安排的到期时间。
+        // Older worlds may lack a tick at level seven. Level keeps the original deadline if one exists.
+        if (getDamage() == 7) {
+            level.scheduleUpdate(this, 20);
+        }
     }
 
     public boolean isFull() {
@@ -111,48 +140,91 @@ public class BlockComposter extends BlockSolidMeta implements ItemID {
 
     @Override
     public boolean onActivate(@Nonnull Item item, Player player) {
-        if (item.getCount() <= 0 || item.getId() == Item.AIR) {
-            return false;
-        }
-
-        if (this.isFull()) {
+        if (isFull()) {
             empty(item, player);
             return true;
         }
-
         int chance = getChance(item);
-        if (chance <= 0) {
+        if (item.isNull() || chance <= 0) {
             return false;
         }
+        if (getDamage() == 7) {
+            scheduleMaturation();
+            return true;
+        }
+        return addItem(item, player, chance);
+    }
 
-        return this.addItem(item, player, chance);
+    private ComposterFillEvent prepareFill(Item item, Player player, int chance) {
+        boolean success = isEmpty() || ThreadLocalRandom.current().nextInt(100) < chance;
+        ComposterFillEvent event = new ComposterFillEvent(clone(), player, item, chance, success);
+        level.getServer().getPluginManager().callEvent(event);
+        return event;
     }
 
     public boolean addItem(@NotNull Item item, Player player, int chance) {
-        boolean success = ThreadLocalRandom.current().nextInt(100) < chance;
-        ComposterFillEvent event = new ComposterFillEvent(this, player, item, chance, success);
-        this.level.getServer().getPluginManager().callEvent(event);
-
-        if (event.isCancelled()) {
+        if (getDamage() >= 7 || chance <= 0 || item.isNull()) {
             return false;
         }
-
-        if (player != null) {
-            if (player.isSurvival()) {
-                item.setCount(item.getCount() - 1);
-            }
+        int previous = getDamage();
+        var inventory = player == null ? null : player.getInventory();
+        long revision = inventory == null ? 0 : inventory.getHeldItemRevision();
+        ComposterFillEvent event = prepareFill(item.clone(), player, chance);
+        if (event.isCancelled() || previous != getDamage() || !isCurrent()) {
+            return false;
         }
-
-        if (event.isSuccess()) {
-            if (this.incrementLevel()) {
-                level.addSound(this.add(0.5, 0.5, 0.5), Sound.BLOCK_COMPOSTER_READY);
-            } else {
-                level.addSound(this.add(0.5, 0.5, 0.5), Sound.BLOCK_COMPOSTER_FILL_SUCCESS);
-            }
-        } else {
-            level.addSound(this.add(0.5, 0.5, 0.5), Sound.BLOCK_COMPOSTER_FILL);
+        if (inventory != null && (inventory != player.getInventory() || revision != inventory.getHeldItemRevision())) {
+            return false;
         }
+        boolean success = event.isSuccess();
+        if (success && !changeLevel(previous + 1)) {
+            return false;
+        }
+        if (player != null && (player.isSurvival() || player.isAdventure())) {
+            item.setCount(item.getCount() - 1);
+        }
+        playFillSound(success);
         return true;
+    }
+
+    @ApiStatus.Internal
+    public boolean fillFromHopper(BlockEntityHopper hopper) {
+        if (getDamage() >= 7) {
+            scheduleMaturation();
+            return false;
+        }
+        HopperInventory inventory = hopper.getInventory();
+        for (int slot = 0; slot < inventory.getSize(); slot++) {
+            Item stack = inventory.getItem(slot);
+            int chance = getChance(stack);
+            if (stack.isNull() || chance <= 0) {
+                continue;
+            }
+            Item one = stack.clone();
+            one.setCount(1);
+            ComposterFillEvent event = prepareFill(one, null, chance);
+            if (event.isCancelled()) {
+                hopper.requestTransferRetry();
+                continue;
+            }
+            boolean success = event.isSuccess();
+            HopperSlot change = new HopperSlot(inventory, slot, stack.decrement(1));
+            if (!canTransfer(hopper, inventory) || !stack.equalsExact(inventory.getItemFast(slot))
+                    || !change.transfer(hopper, this, getDamage() + (success ? 1 : 0))) {
+                hopper.requestTransferRetry();
+                return false;
+            }
+            playFillSound(success);
+            return true;
+        }
+        return false;
+    }
+
+    private void playFillSound(boolean success) {
+        if (success) {
+            level.addParticle(new BoneMealParticle(this));
+        }
+        level.addSound(add(0.5, 0.5, 0.5), success ? Sound.BLOCK_COMPOSTER_FILL_SUCCESS : Sound.BLOCK_COMPOSTER_FILL);
     }
 
     public Item empty() {
@@ -163,22 +235,116 @@ public class BlockComposter extends BlockSolidMeta implements ItemID {
         return this.empty(null, player);
     }
 
+    ComposterEmptyEvent prepareEmpty(Item item, Player player) {
+        ComposterEmptyEvent event = new ComposterEmptyEvent(clone(), player, item, new ItemDye(DyeColor.WHITE), 0);
+        this.level.getServer().getPluginManager().callEvent(event);
+        return event;
+    }
+
     public Item empty(Item item, Player player) {
         if (!isFull()) {
             return null;
         }
-        ComposterEmptyEvent event = new ComposterEmptyEvent(this, player, item, new ItemDye(DyeColor.WHITE), 0);
-        this.level.getServer().getPluginManager().callEvent(event);
-        if (!event.isCancelled()) {
-            this.setDamage(event.getNewLevel());
-            this.level.setBlock(this, this, true, true);
-            if (item != null) {
-                this.level.dropItem(add(0.5, 0.85, 0.5), event.getDrop());
-            }
-            this.level.addSound(add(0.5 , 0.5, 0.5), Sound.BLOCK_COMPOSTER_EMPTY);
-            return event.getDrop();
+        ComposterEmptyEvent event = prepareEmpty(item, player);
+        int next = event.getNewLevel();
+        if (event.isCancelled() || !isFull() || !isCurrent() || next == 8 || !changeLevel(next)) {
+            return null;
         }
-        return null;
+        if (item != null) {
+            level.dropItem(add(0.5, 1.01, 0.5), event.getDrop());
+        }
+        level.addSound(add(0.5, 0.5, 0.5), Sound.BLOCK_COMPOSTER_EMPTY);
+        return event.getDrop();
+    }
+
+    boolean canTransfer(BlockHopper.IHopper hopper, Inventory inventory) {
+        if (inventory.getHolder() != hopper || hopper.getInventory() != inventory || BlockHopper.isUnavailable(inventory)) {
+            return false;
+        }
+        Position pos = hopper.getPosition();
+        if (level == null || layer != 0 || pos.level != level || pos.getFloorX() != x || pos.getFloorZ() != z
+                || pos.getFloorY() != y + (isFull() ? -1 : 1)) {
+            return false;
+        }
+        if (hopper instanceof BlockEntityHopper tile && level.getChunkIfLoaded(getChunkX(), getChunkZ()) != tile.chunk) {
+            return false;
+        }
+        return (isFull() || (level.getBlockDataAt(pos.getFloorX(), pos.getFloorY(), pos.getFloorZ()) & 7) == 0)
+                && isCurrent();
+    }
+
+    private boolean isCurrent() {
+        return level.getBlock(this, false).getFullId() == getFullId();
+    }
+
+    record HopperSlot(Inventory inventory, int index, Item item) {
+        boolean transfer(BlockHopper.IHopper actor, BlockComposter composter, int next) {
+            // setItem 会把超量部分转移到其他槽位，无法只回滚本槽。
+            if (!item.isNull() && item.getCount() > Math.min(item.getMaxStackSize(), inventory.getMaxStackSize())) {
+                return false;
+            }
+            Item before = inventory.getItem(index);
+            boolean written = false;
+            boolean valid = false;
+            try {
+                written = inventory instanceof HopperInventory hopper
+                        ? hopper.stageComposterItem(index, item.clone())
+                        : inventory.setItem(index, item.clone(), false);
+                valid = written && matchesItem() && composter.canTransfer(actor, inventory);
+                return valid && (next == composter.getDamage() || composter.changeLevel(next));
+            } finally {
+                if (valid && composter.getDamage() == next) {
+                    inventory.onSlotChange(index, before, true);
+                } else if (written || matchesItem()) {
+                    restore(before);
+                }
+            }
+        }
+
+        private void restore(Item before) {
+            // 尚未通知观察者，setItemForce 也会触发比较器。
+            if (inventory instanceof HopperInventory hopper) {
+                if (before.isNull()) {
+                    hopper.slots.remove(index);
+                } else {
+                    hopper.slots.put(index, before);
+                }
+            } else {
+                inventory.setItemForce(index, before);
+            }
+        }
+
+        private boolean matchesItem() {
+            Item actual = inventory.getItemFast(index);
+            return item.isNull() ? actual.isNull() : item.equalsExact(actual);
+        }
+    }
+
+    private boolean changeLevel(int next) {
+        BlockComposter changed = new BlockComposter(next);
+        boolean accepted = false;
+        try {
+            accepted = level.setBlock(this, changed, true, true);
+            return accepted;
+        } finally {
+            // Level 只在区块接受写入后才给新方块赋予世界，后续通知抛错也不能退回原料。
+            // Level binds a fresh block after the chunk write. A later notification failure must not refund it.
+            if (accepted || changed.level == level) {
+                levelChanged(next);
+            }
+        }
+    }
+
+    private void levelChanged(int next) {
+        boolean wasFull = isFull();
+        setDamage(next);
+        scheduleMaturation();
+        if (isFull() || wasFull) {
+            BlockFace face = isFull() ? BlockFace.DOWN : BlockFace.UP;
+            if (level.getBlockEntityIfLoaded(getSideVec(face)) instanceof BlockEntityHopper hopper && !hopper.closed) {
+                hopper.scheduleUpdate();
+            }
+        }
     }
 
     public static void registerItem(int chance, int itemId) {

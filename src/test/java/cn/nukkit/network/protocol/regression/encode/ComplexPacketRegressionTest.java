@@ -91,6 +91,22 @@ public class ComplexPacketRegressionTest extends AbstractPacketRegressionTest {
 
     // ==================== MobEffectPacket ====================
 
+    @ParameterizedTest(name = "Infinite effect duration v{0}")
+    @MethodSource("versionsFrom332")
+    void infiniteEffectDuration(int protocolVersion) {
+        var packet = new MobEffectPacket();
+        packet.protocol = protocolVersion;
+        packet.gameVersion = cn.nukkit.GameVersion.byProtocol(protocolVersion, false);
+        packet.eventId = MobEffectPacket.EVENT_ADD;
+        packet.effectId = cn.nukkit.potion.Effect.NIGHT_VISION;
+        packet.duration = -1;
+        packet.encode();
+
+        var decoded = crossDecode(packet, org.cloudburstmc.protocol.bedrock.packet.MobEffectPacket.class);
+        assertEquals(protocolVersion < ProtocolInfo.v1_21_40 ? Integer.MAX_VALUE : -1, decoded.getDuration());
+        assertEquals(-1, packet.duration);
+    }
+
     @ParameterizedTest(name = "MobEffectPacket v{0} (<662)")
     @MethodSource("versionsPre662")
     void testMobEffectPacketPre662(int protocolVersion) {

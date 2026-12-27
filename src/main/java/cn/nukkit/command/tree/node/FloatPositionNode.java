@@ -11,7 +11,11 @@ public class FloatPositionNode extends PositionNode {
     private static final Pattern FLOAT_POS_PATTERN = Pattern.compile("[~^]?[-+]?\\d+(?:\\.\\d+)?|[~^]");
 
     public FloatPositionNode() {
-        super(FLOAT_POS_PATTERN);
+        this(false);
+    }
+
+    public FloatPositionNode(boolean centerHorizontalIntegers) {
+        super(FLOAT_POS_PATTERN, centerHorizontalIntegers);
     }
 
 }

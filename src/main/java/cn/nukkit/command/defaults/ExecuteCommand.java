@@ -7,6 +7,7 @@ import cn.nukkit.command.CommandSender;
 import cn.nukkit.command.ExecutorCommandSender;
 import cn.nukkit.command.data.*;
 import cn.nukkit.command.tree.ParamList;
+import cn.nukkit.command.tree.node.FloatPositionNode;
 import cn.nukkit.command.utils.CommandLogger;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.level.Level;
@@ -18,10 +19,9 @@ import cn.nukkit.scoreboard.scorer.IScorer;
 import cn.nukkit.scoreboard.scorer.PlayerScorer;
 import cn.nukkit.utils.Utils;
 
-import java.util.*;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
-import java.util.stream.Collectors;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 import static cn.nukkit.utils.Utils.getLevelBlocks;
 
@@ -31,8 +31,6 @@ import static cn.nukkit.utils.Utils.getLevelBlocks;
 public class ExecuteCommand extends VanillaCommand {
 
     protected static final String SCORE_SCOPE_SEPARATOR = "..";
-
-    private static final Pattern ERROR_COMMAND_NAME = Pattern.compile("(?<=run\\s).*?(?=\\s|$)");
 
     public ExecuteCommand(String name) {
         super(name, "commands.execute.description", "commands.execute.usage");
@@ -89,7 +87,7 @@ public class ExecuteCommand extends VanillaCommand {
         });
         this.addCommandParameters("positioned", new CommandParameter[]{
                 CommandParameter.newEnum("subcommand", false, new CommandEnum("Option_Positioned", "positioned")),
-                CommandParameter.newType("position", CommandParamType.POSITION),
+                CommandParameter.newType("position", CommandParamType.POSITION, new FloatPositionNode(true)),
                 GenericParameter.CHAINED_COMMAND.get(false)
         });
         this.addCommandParameters("positioned as", new CommandParameter[]{
@@ -171,7 +169,11 @@ public class ExecuteCommand extends VanillaCommand {
             case "run" -> {
                 String command = list.getResult(1);
                 if (command.isBlank()) return 0;
-                return sender.getServer().dispatchCommand(sender, command) ? 1 : 0;
+                if (sender.getServer().dispatchCommand(sender, command)) return 1;
+                if (sender instanceof ExecutorCommandSender) {
+                    log.addError("commands.execute.failed", command.split(" ", 2)[0], sender.getName()).output();
+                }
+                return 0;
             }
             case "as" -> {
                 List<Entity> executors = list.getResult(1);
@@ -180,22 +182,11 @@ public class ExecuteCommand extends VanillaCommand {
                     return 0;
                 }
                 String chainCommand = list.getResult(2);
+                Location origin = sender.getLocation();
                 for (Entity executor : executors) {
-                    ExecutorCommandSender executorCommandSender = new ExecutorCommandSender(sender, executor, executor.getLocation());
-                    int n = executorCommandSender.getServer().dispatchCommand(executorCommandSender, chainCommand) ? 1 : 0;
-                    if (n == 0) {
-                        var names = new ArrayList<String>();
-                        Matcher match = ERROR_COMMAND_NAME.matcher(chainCommand);
-                        while (match.find()) {
-                            names.add(match.group());
-                        }
-                        Collections.reverse(names);
-                        for (var name : names) {
-                            log.addError("commands.execute.failed", name, executor.getName());
-                        }
-                    } else num += n;
+                    var as = new ExecutorCommandSender(sender, executor, origin);
+                    if (sender.getServer().dispatchCommand(as, chainCommand)) num++;
                 }
-                log.output();
                 return num;
             }
             case "at" -> {
@@ -212,16 +203,7 @@ public class ExecuteCommand extends VanillaCommand {
                 return num;
             }
             case "in" -> {
-                String levelName = list.getResult(1);
-                Level level = Server.getInstance().getLevelByName(levelName);
-                if (level == null) {
-                    return 0;
-                }
-                String chainCommand = list.getResult(2);
-                Location location = sender.getLocation();
-                location.setLevel(level);
-                ExecutorCommandSender executorCommandSender = new ExecutorCommandSender(sender, sender.asEntity(), location);
-                return executorCommandSender.getServer().dispatchCommand(executorCommandSender, chainCommand) ? 1 : 0;
+                return executeIn(sender, list, log);
             }
             case "facing" -> {
                 Vector3 pos = list.getResult(1);
@@ -353,7 +335,7 @@ public class ExecuteCommand extends VanillaCommand {
                     log.addSuccess("commands.execute.trueCondition").output();
                     return 1;
                 } else {
-                    log.addError("commands.execute.falseCondition", isIF, "block");
+                    log.addError("commands.execute.falseCondition", isIF, "block").output();
                     return 0;
                 }
             }
@@ -376,7 +358,7 @@ public class ExecuteCommand extends VanillaCommand {
                     log.addSuccess("commands.execute.trueCondition").output();
                     return 1;
                 } else {
-                    log.addError("commands.execute.falseCondition", isIF, "block");
+                    log.addError("commands.execute.falseCondition", isIF, "block").output();
                     return 0;
                 }
             }
@@ -473,7 +455,7 @@ public class ExecuteCommand extends VanillaCommand {
                     log.addSuccess("commands.execute.trueConditionWithCount", String.valueOf(count)).output();
                     return count;
                 } else {
-                    log.addError("commands.execute.falseConditionWithCount", isIF, "blocks", String.valueOf(count));
+                    log.addError("commands.execute.falseConditionWithCount", isIF, "blocks", String.valueOf(count)).output();
                     return 0;
                 }
             }
@@ -490,150 +472,118 @@ public class ExecuteCommand extends VanillaCommand {
                     log.addSuccess("commands.execute.trueCondition").output();
                     return 1;
                 } else {
-                    log.addError("commands.execute.falseCondition", isIF, "entity");
+                    log.addError("commands.execute.falseCondition", isIF, "entity").output();
                     return 0;
                 }
             }
-            case "if-unless-score" -> {
-                boolean matched;
-                String isIF = list.getResult(0);
-                boolean shouldMatch = isIF.equals("if");
-                var manager = Server.getInstance().getScoreboardManager();
-
-                List<Entity> targets = list.getResult(2);
-                Set<IScorer> targetScorers = targets.stream().filter(Objects::nonNull).map(t -> t instanceof Player ? new PlayerScorer((Player) t) : new EntityScorer(t)).collect(Collectors.toSet());
-                if (targetScorers.size() > 1) {
-                    log.addTooManyTargets().output();
-                    return 0;
-                }
-                if (targetScorers.isEmpty()) {
-                    log.addNoTargetMatch().output();
-                    return 0;
-                }
-                IScorer targetScorer = targetScorers.iterator().next();
-
-                String targetObjectiveName = list.getResult(3);
-                if (!manager.containScoreboard(targetObjectiveName)) {
-                    log.addError("commands.scoreboard.objectiveNotFound", targetObjectiveName).output();
-                    return 0;
-                }
-                var targetScoreboard = manager.getScoreboards().get(targetObjectiveName);
-
-                String operation = list.getResult(4);
-                List<Entity> scorers = list.getResult(5);
-                Set<IScorer> selectorScorers = scorers.stream().filter(Objects::nonNull).map(t -> t instanceof Player ? new PlayerScorer((Player) t) : new EntityScorer(t)).collect(Collectors.toSet());
-                if (selectorScorers.size() > 1) {
-                    log.addTooManyTargets().output();
-                    return 0;
-                }
-                if (selectorScorers.isEmpty()) {
-                    log.addNoTargetMatch().output();
-                    return 0;
-                }
-                IScorer sourceScorer = selectorScorers.iterator().next();
-
-                String sourceObjectiveName = list.getResult(6);
-                if (!manager.containScoreboard(sourceObjectiveName)) {
-                    log.addError("commands.scoreboard.objectiveNotFound", sourceObjectiveName).output();
-                    return 0;
-                }
-                var sourceScoreboard = manager.getScoreboards().get(targetObjectiveName);
-
-                if (!sourceScoreboard.getLines().containsKey(sourceScorer)) {
-                    log.addError("commands.scoreboard.players.operation.notFound", sourceObjectiveName, sourceScorer.getName()).output();
-                    return 0;
-                }
-
-                int targetScore = targetScoreboard.getLines().get(targetScorer).getScore();
-                int sourceScore = sourceScoreboard.getLines().get(sourceScorer).getScore();
-
-                matched = switch (operation) {
-                    case "<" -> targetScore < sourceScore;
-                    case "<=" -> targetScore <= sourceScore;
-                    case "=" -> targetScore == sourceScore;
-                    case ">=" -> targetScore >= sourceScore;
-                    case ">" -> targetScore > sourceScore;
-                    default -> false;
-                };
-
-                boolean condition = (matched && shouldMatch) || (!matched && !shouldMatch);
-                if (list.hasResult(7) && condition) {
-                    String chainCommand = list.getResult(7);
-                    return sender.getServer().dispatchCommand(sender, chainCommand) ? 1 : 0;
-                } else if (condition) {
-                    log.addSuccess("commands.execute.trueCondition").output();
-                    return 1;
-                } else {
-                    log.addError("commands.execute.falseCondition", isIF, "score");
-                    return 0;
-                }
-            }
-            case "if-unless-score-matches" -> {
-                boolean matched;
-                String isIF = list.getResult(0);
-                boolean shouldMatch = isIF.equals("if");
-                var manager = Server.getInstance().getScoreboardManager();
-
-                List<Entity> targets = list.getResult(2);
-                Set<IScorer> targetScorers = targets.stream().filter(Objects::nonNull).map(t -> t instanceof Player ? new PlayerScorer((Player) t) : new EntityScorer(t)).collect(Collectors.toSet());
-                if (targetScorers.size() > 1) {
-                    log.addTooManyTargets().output();
-                    return 0;
-                }
-                if (targetScorers.isEmpty()) {
-                    log.addNoTargetMatch().output();
-                    return 0;
-                }
-                IScorer targetScorer = targetScorers.iterator().next();
-
-                String targetObjectiveName = list.getResult(3);
-                if (!manager.containScoreboard(targetObjectiveName)) {
-                    log.addError("commands.scoreboard.objectiveNotFound", targetObjectiveName).output();
-                    return 0;
-                }
-                var targetScoreboard = manager.getScoreboards().get(targetObjectiveName);
-
-                int targetScore = targetScoreboard.getLines().get(targetScorer).getScore();
-                String range = list.getResult(5);
-                if (range.equals(SCORE_SCOPE_SEPARATOR)) {
-                    log.addSyntaxErrors(5).output();
-                    return 0;
-                }
-                if (range.contains(SCORE_SCOPE_SEPARATOR)) {
-                    //条件为一个区间
-                    int min = Integer.MIN_VALUE;
-                    int max = Integer.MAX_VALUE;
-                    var splittedScoreScope = Utils.fastSplit(SCORE_SCOPE_SEPARATOR, range, 2);
-                    String min_str = splittedScoreScope.get(0);
-                    if (!min_str.isEmpty()) {
-                        min = Integer.parseInt(min_str);
-                    }
-                    String max_str = splittedScoreScope.get(1);
-                    if (!max_str.isEmpty()) {
-                        max = Integer.parseInt(max_str);
-                    }
-                    matched = targetScore >= min && targetScore <= max;
-                } else {
-                    //条件为单个数字
-                    int score = Integer.parseInt(range);
-                    matched = targetScore == score;
-                }
-
-                boolean condition = (matched && shouldMatch) || (!matched && !shouldMatch);
-                if (list.hasResult(6) && condition) {
-                    String chainCommand = list.getResult(6);
-                    return sender.getServer().dispatchCommand(sender, chainCommand) ? 1 : 0;
-                } else if (condition) {
-                    log.addSuccess("commands.execute.trueCondition").output();
-                    return 1;
-                } else {
-                    log.addError("commands.execute.falseCondition", isIF, "score");
-                    return 0;
-                }
+            case "if-unless-score", "if-unless-score-matches" -> {
+                return executeScore(sender, list, log);
             }
             default -> {
                 return 0;
             }
         }
+    }
+
+    private static int executeIn(CommandSender sender, ParamList list, CommandLogger log) {
+        Location location = sender.getLocation();
+        Server server = sender.getServer();
+        String name = list.getResult(1);
+        Level origin = location.level;
+        Level destination = switch (name.toLowerCase(Locale.ROOT)) {
+            case "overworld" -> server.getDefaultLevel();
+            case "nether" -> origin.getDimension() == Level.DIMENSION_NETHER
+                    ? origin : server.getNetherWorld(origin.getFolderName());
+            default -> server.getLevelByName(name);
+        };
+        if (destination == null) {
+            log.addSyntaxErrors(1).output();
+            return 0;
+        }
+
+        boolean fromNether = origin.getDimension() == Level.DIMENSION_NETHER;
+        boolean toNether = destination.getDimension() == Level.DIMENSION_NETHER;
+        if (fromNether != toNether) {
+            double scale = toNether ? 0.125 : 8;
+            location.x *= scale;
+            location.z *= scale;
+        }
+        location.setLevel(destination);
+        var executor = new ExecutorCommandSender(sender, sender.asEntity(), location);
+        return server.dispatchCommand(executor, list.getResult(2)) ? 1 : 0;
+    }
+
+    private static int executeScore(CommandSender sender, ParamList list, CommandLogger log) {
+        String condition = list.getResult(0);
+        String operation = list.getResult(4);
+        boolean range = operation.equals("matches");
+        List<Entity> targets = list.getResult(2);
+        List<Entity> sources = range ? List.of() : list.getResult(5);
+        if (targets.size() > 1 || sources.size() > 1) {
+            log.addTooManyTargets().output();
+            return 0;
+        }
+
+        Integer left = getScore(targets, list.getResult(3), log);
+        boolean matched;
+        if (range) {
+            try {
+                matched = matchesRange(left, list.getResult(5));
+            } catch (NumberFormatException invalidRange) {
+                log.addSyntaxErrors(5).output();
+                return 0;
+            }
+        } else {
+            Integer right = getScore(sources, list.getResult(6), log);
+            matched = left != null && right != null && switch (operation) {
+                case "<" -> left < right;
+                case "<=" -> left <= right;
+                case "=" -> left.equals(right);
+                case ">=" -> left >= right;
+                case ">" -> left > right;
+                default -> false;
+            };
+        }
+
+        if (matched != condition.equals("if")) {
+            log.addError("commands.execute.falseCondition", condition, "score").output();
+            return 0;
+        }
+        int chain = range ? 6 : 7;
+        if (list.hasResult(chain)) {
+            return sender.getServer().dispatchCommand(sender, list.getResult(chain)) ? 1 : 0;
+        }
+        log.addSuccess("commands.execute.trueCondition").output();
+        return 1;
+    }
+
+    private static Integer getScore(List<Entity> targets, String objective, CommandLogger log) {
+        if (targets.isEmpty()) {
+            log.addNoTargetMatch().output();
+            return null;
+        }
+        var board = Server.getInstance().getScoreboardManager().getScoreboard(objective);
+        if (board == null) {
+            log.addError("commands.execute.ifUnlessScore.objectiveNotFound", objective).output();
+            return null;
+        }
+        Entity entity = targets.get(0);
+        IScorer scorer = entity instanceof Player player ? new PlayerScorer(player) : new EntityScorer(entity);
+        var line = board.getLine(scorer);
+        return line == null ? null : line.getScore();
+    }
+
+    private static boolean matchesRange(Integer score, String range) {
+        boolean negated = range.startsWith("!");
+        String value = negated ? range.substring(1) : range;
+        if (value.isEmpty() || value.equals(SCORE_SCOPE_SEPARATOR) || value.contains("+")) {
+            throw new NumberFormatException(range);
+        }
+        var bounds = Utils.fastSplit(SCORE_SCOPE_SEPARATOR, value, 2);
+        String lower = bounds.get(0);
+        String upper = bounds.size() == 1 ? lower : bounds.get(1);
+        int min = lower.isEmpty() ? Integer.MIN_VALUE : Integer.parseInt(lower);
+        int max = upper.isEmpty() ? Integer.MAX_VALUE : Integer.parseInt(upper);
+        return score != null && ((score >= min && score <= max) != negated);
     }
 }

@@ -3339,6 +3339,22 @@ public class Level implements ChunkManager, Metadatable {
      */
     private static final double FAST_BREAK_PROGRESS_TOLERANCE = 0.65d;
 
+    private static boolean matchesAdventureBlock(Item item, String key, Block target) {
+        if (!(item.getNamedTagEntry(key) instanceof ListTag<?> blocks)) return false;
+        var palette = GlobalBlockPalette.getPaletteByProtocol(GameVersion.getFeatureVersion());
+        CompoundTag state = palette.getBlockStateTag(target.getFullId());
+        for (Tag tag : blocks.getAll()) {
+            if (!(tag instanceof StringTag entry)) continue;
+            String id = entry.data.indexOf(':') < 0 ? "minecraft:" + entry.data : entry.data;
+            if (state != null && id.equals(state.getString("name"))) return true;
+            // 兼容插件和旧存档写入的未扁平化标识符。
+            // Plugins and older saves can still use legacy identifiers.
+            int legacyId = RuntimeItems.getLegacyIdFromLegacyString(id);
+            if (legacyId != -1 && legacyId == target.getItemId()) return true;
+        }
+        return false;
+    }
+
     public Item useBreakOn(Vector3 vector) {
         return this.useBreakOn(vector, null);
     }
@@ -3370,23 +3386,8 @@ public class Level implements ChunkManager, Metadatable {
         boolean isSilkTouch = item.hasEnchantment(Enchantment.ID_SILK_TOUCH);
 
         if (player != null) {
-            if (player.getGamemode() == Player.ADVENTURE) {
-                Tag tag = item.getNamedTagEntry("CanDestroy");
-                boolean canBreak = false;
-                if (tag instanceof ListTag) {
-                    for (Tag v : ((ListTag<? extends Tag>) tag).getAll()) {
-                        if (v instanceof StringTag) {
-                            Item entry = Item.fromString(((StringTag) v).data);
-                            if (entry.getId() > 0 && entry.getBlockUnsafe() != null && entry.getBlockUnsafe().getId() == target.getId()) {
-                                canBreak = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-                if (!canBreak) {
-                    return null;
-                }
+            if (player.getGamemode() == Player.ADVENTURE && !matchesAdventureBlock(item, "CanDestroy", target)) {
+                return null;
             }
 
             // 校验只用最快合法客户端的下限：位置惩罚在客户端逐刻生效，服务端却按完成时刻回溯整体时长。
@@ -3670,23 +3671,8 @@ public class Level implements ChunkManager, Metadatable {
 
         if (player != null) {
             BlockPlaceEvent event = new BlockPlaceEvent(player, hand, block, target, item);
-            if (player.getGamemode() == Player.ADVENTURE) {
-                Tag tag = item.getNamedTagEntry("CanPlaceOn");
-                boolean canPlace = false;
-                if (tag instanceof ListTag) {
-                    for (Tag v : ((ListTag<Tag>) tag).getAll()) {
-                        if (v instanceof StringTag) {
-                            Item entry = Item.fromString(((StringTag) v).data);
-                            if (entry.getId() > 0 && entry.getBlockUnsafe() != null && entry.getBlockUnsafe().getId() == target.getId()) {
-                                canPlace = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-                if (!canPlace) {
-                    event.setCancelled();
-                }
+            if (player.getGamemode() == Player.ADVENTURE && !matchesAdventureBlock(item, "CanPlaceOn", target)) {
+                event.setCancelled();
             }
 
             if (!player.isOp() && isInSpawnRadius(target)) {

@@ -2966,9 +2966,11 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
         if (newSettings == null) {
             newSettings = this.adventureSettings.clone(this);
-            newSettings.set(Type.WORLD_IMMUTABLE, (gamemode & 0x02) > 0);
-            newSettings.set(Type.MINE, (gamemode & 0x02) <= 0);
-            newSettings.set(Type.BUILD, (gamemode & 0x02) <= 0);
+            // 冒险模式仍需基础权限，客户端才会按 CanDestroy 和 CanPlaceOn 判断具体方块。
+            // Adventure needs the base grants before the client checks CanDestroy and CanPlaceOn.
+            newSettings.set(Type.WORLD_IMMUTABLE, gamemode == SPECTATOR);
+            newSettings.set(Type.MINE, gamemode != SPECTATOR);
+            newSettings.set(Type.BUILD, gamemode != SPECTATOR);
             newSettings.set(Type.NO_PVM, gamemode == SPECTATOR);
             newSettings.set(Type.ALLOW_FLIGHT, (gamemode & 0x01) > 0);
             newSettings.set(Type.NO_CLIP, gamemode == SPECTATOR);
@@ -3170,6 +3172,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 List<Item> drops = new ArrayList<>(this.inventory.getContents().values());
                 drops.addAll(this.offhandInventory.getContents().values());
                 drops.addAll(this.playerUIInventory.getContents().values());
+                drops.removeIf(Item::isKeepOnDeath);
                 return drops.toArray(Item.EMPTY_ARRAY);
             }
             return Item.EMPTY_ARRAY;
@@ -4133,11 +4136,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 this.spawnToAll();
             }
 
-            // 先结算上一刻的移动消耗，效果到期前也必须计入最后一刻。
-            // Settle the previous movement and count the last tick of effects before they expire.
-            PlayerFood food = this.getFoodData();
-            if (food != null) {
-                food.update(tickDiff);
+            if (!this.tickFood(tickDiff)) {
+                return false;
             }
 
             // handleMovement 会清空输入。落地前的下降帧不能消耗新获得的反弹速度。
@@ -4244,6 +4244,22 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
         this.removeExpiredShapes();
 
+        return true;
+    }
+
+    private boolean tickFood(int tickDiff) {
+        PlayerFood food = this.getFoodData();
+        if (food == null) return true;
+
+        // 迷之炖菜的饱和效果要在饥饿值结算前生效，否则实体更新会先扣掉一刻。
+        // Finish stew before hunger updates so the entity tick cannot spend its first saturation tick early.
+        if (this.inventory != null && this.isUsingItem() && this.inventory.getItemInHandFast() instanceof ItemSuspiciousStew) {
+            this.processAutoCompletion();
+            if (!this.isConnected() || !this.isAlive()) return false;
+        }
+        // 先结算上一刻的移动消耗，效果到期前也必须计入最后一刻。
+        // Settle the previous movement and count the last tick of effects before they expire.
+        food.update(tickDiff);
         return true;
     }
 
@@ -4485,7 +4501,11 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 hasUpdated = true;
             }
 
-            hasUpdated |= this.spearCharge == null ? this.processAutoCompletion() : this.tickSpearCharge();
+            if (this.spearCharge != null) {
+                hasUpdated |= this.tickSpearCharge();
+            } else if (!(this.inventory.getItemInHandFast() instanceof ItemSuspiciousStew)) {
+                hasUpdated |= this.processAutoCompletion();
+            }
         } else {
             if (noShieldTicks > 0) {
                 noShieldTicks -= tickDiff;
@@ -4788,7 +4808,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             }
         }
         this.setUsingItem(false);
-        if (!heldItem.onUse(this, ticksUsed)) {
+        if (!heldItem.onUse(this, ticksUsed) && this.inventory != null) {
             this.inventory.sendContents(this);
         }
         return true;
@@ -5178,9 +5198,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         }
 
         this.adventureSettings = new AdventureSettings(this)
-                .set(Type.WORLD_IMMUTABLE, isAdventure() || isSpectator())
-                .set(Type.MINE, !isAdventure() && !isSpectator())
-                .set(Type.BUILD, !isAdventure() && !isSpectator())
+                .set(Type.WORLD_IMMUTABLE, isSpectator())
+                .set(Type.MINE, !isSpectator())
+                .set(Type.BUILD, !isSpectator())
                 .set(Type.NO_PVM, this.isSpectator())
                 .set(Type.AUTO_JUMP, true)
                 .set(Type.ALLOW_FLIGHT, isCreative() || isSpectator())
@@ -8929,6 +8949,13 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         return LangCode.valueOf(this.getLoginChainData().getLanguageCode());
     }
 
+    private static void clearInventoryOnDeath(Inventory inventory) {
+        if (inventory == null) return;
+        inventory.getContents().forEach((slot, item) -> {
+            if (!item.isKeepOnDeath()) inventory.clear(slot);
+        });
+    }
+
     @Override
     public void kill() {
         if (!this.spawned) {
@@ -9093,15 +9120,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                     }
                 }
 
-                if (this.inventory != null) {
-                    this.inventory.clearAll();
-                }
-
-                // Offhand inventory is already cleared in inventory.clearAll()
-
-                if (this.playerUIInventory != null) {
-                    this.playerUIInventory.clearAll();
-                }
+                clearInventoryOnDeath(this.inventory);
+                clearInventoryOnDeath(this.offhandInventory);
+                clearInventoryOnDeath(this.playerUIInventory);
             } else {
                 // 发包给客户端清除不死图腾，防止影响自杀等操作
                 if (Entity.isTotem(this.getOffhandInventory().getItemFast(0))) {

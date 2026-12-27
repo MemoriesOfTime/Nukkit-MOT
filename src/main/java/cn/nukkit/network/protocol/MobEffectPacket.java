@@ -48,7 +48,9 @@ public class MobEffectPacket extends DataPacket {
         this.putVarInt(this.effectId);
         this.putVarInt(this.amplifier);
         this.putBoolean(this.particles);
-        this.putVarInt(this.duration);
+        // 只对不支持无限时长的客户端替换显示值，服务端仍保留 -1。
+        // Only the displayed duration is capped for clients without the infinite sentinel.
+        this.putVarInt(this.duration == -1 && protocol < ProtocolInfo.v1_21_40 ? Integer.MAX_VALUE : this.duration);
         if (this.protocol >= ProtocolInfo.v1_21_40) {
             this.putUnsignedVarLong(this.tick);
         } else if (this.protocol >= ProtocolInfo.v1_20_70) {
