@@ -14,11 +14,14 @@ import cn.nukkit.inventory.PlayerUIInventory;
 import cn.nukkit.inventory.transaction.data.UseItemOnEntityData;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.food.Food;
+import cn.nukkit.item.food.FoodEffectiveInBow;
+import cn.nukkit.item.food.FoodNormal;
 import cn.nukkit.level.GameRules;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.vibration.VibrationManager;
+import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.network.SourceInterface;
@@ -60,6 +63,7 @@ class PlayerMooshroomInteractionTest {
         FullChunk chunk = mock(FullChunk.class);
         LevelProvider provider = mock(LevelProvider.class);
         when(chunk.getProvider()).thenReturn(provider);
+        when(level.getProvider()).thenReturn(provider);
         when(provider.getLevel()).thenReturn(level);
         cow = new EntityMooshroom(chunk, Entity.getDefaultNBT(new Vector3(0.5, 64, 0.5)).putInt("Variant", 1));
         when(level.getEntity(cow.getId())).thenReturn(cow);
@@ -80,6 +84,24 @@ class PlayerMooshroomInteractionTest {
         interact(player);
 
         assertEquals(2, player.getInventory().getItemInHand().getCount());
+        assertEquals(-1, cow.getDataPropertyInt(Entity.DATA_MARK_VARIANT));
+    }
+
+    @Test
+    void disconnectDuringFlowerInteractionLeavesCowAndInventoryUntouched() {
+        TestPlayer player = player(GameVersion.V1_26_70.getProtocol(), Player.SURVIVAL);
+        PlayerInventory inventory = player.getInventory();
+        Item poppy = Item.fromString("minecraft:poppy");
+        inventory.setItemInHand(poppy);
+        doAnswer(call -> {
+            player.connected = false;
+            player.close();
+            return null;
+        }).when(plugins).callEvent(any(PlayerInteractEntityEvent.class));
+
+        interact(player);
+
+        assertTrue(poppy.equalsExact(inventory.getItemInHand()));
         assertEquals(-1, cow.getDataPropertyInt(Entity.DATA_MARK_VARIANT));
     }
 
@@ -150,6 +172,108 @@ class PlayerMooshroomInteractionTest {
         assertTrue(stew.equalsExact(player.getInventory().getItemInHand()));
         assertFalse(player.getInventory().contains(Item.get(Item.BOWL)));
         assertFalse(player.hasEffect(Effect.NIGHT_VISION));
+        assertEquals(8, player.getFoodData().getLevel());
+    }
+
+    @Test
+    void rejectingReplacementFoodKeepsStew() {
+        assertRejectedFood(new FoodNormal(1, 0) {
+            @Override
+            protected boolean onEatenBy(Player player) {
+                return false;
+            }
+        });
+    }
+
+    @Test
+    void rejectingBowlSubclassKeepsStew() {
+        assertRejectedFood(new FoodEffectiveInBow(1, 0) {
+            @Override
+            protected boolean onEatenBy(Player player) {
+                return false;
+            }
+        });
+    }
+
+    private void assertRejectedFood(Food replacement) {
+        TestPlayer player = eatingPlayer(Player.SURVIVAL, 8);
+        PlayerInventory inventory = player.getInventory();
+        inventory.setItemInHand(Item.get(Item.SUSPICIOUS_STEW));
+        Item stew = inventory.getItemInHand();
+        doAnswer(call -> {
+            call.getArgument(0, PlayerEatFoodEvent.class).setFood(replacement);
+            return null;
+        }).when(plugins).callEvent(any(PlayerEatFoodEvent.class));
+
+        assertFalse(stew.onUse(player, 32));
+        assertTrue(stew.equalsExact(inventory.getItemInHand()));
+        assertFalse(inventory.contains(Item.get(Item.BOWL)));
+        assertEquals(8, player.getFoodData().getLevel());
+        assertFalse(player.hasEffect(Effect.NIGHT_VISION));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"5,true", "6,true", "5,false", "6,false"})
+    void saturationTicksSixTimesOnBothCompletionPaths(int meta, boolean automatic) {
+        TestPlayer player = eatingPlayer(Player.SURVIVAL, 0);
+        player.setFoodEnabled(true);
+        player.temporalVector = new Vector3();
+        player.boundingBox = new SimpleAxisAlignedBB(0.2, 64, 0.2, 0.8, 65.8, 0.8);
+        player.onGround = true;
+        when(level.getBlock(any(Vector3.class))).thenReturn(cn.nukkit.block.Block.get(Item.AIR));
+        player.getInventory().setItemInHand(Item.get(Item.SUSPICIOUS_STEW, meta, 1));
+        when(MockServer.get().getTick()).thenReturn(100);
+        player.lastUpdate = 131;
+        if (automatic) {
+            player.setUsingItem(true);
+        } else {
+            assertTrue(player.getInventory().getItemInHand().onUse(player, 32));
+        }
+        for (int tick = 132; tick <= 137; tick++) {
+            when(MockServer.get().getTick()).thenReturn(tick);
+            player.onUpdate(tick);
+            assertEquals(7 + tick - 132, player.getFoodData().getLevel());
+        }
+        assertFalse(player.hasEffect(Effect.SATURATION));
+        assertEquals(Item.BOWL, player.getInventory().getItemInHand().getId());
+    }
+
+    @Test
+    void regularSoupReplacementLeavesTheBowlToTheStewExchange() {
+        TestPlayer player = eatingPlayer(Player.SURVIVAL, 8);
+        PlayerInventory inventory = player.getInventory();
+        inventory.setItemInHand(Item.get(Item.SUSPICIOUS_STEW));
+        doAnswer(call -> {
+            call.getArgument(0, PlayerEatFoodEvent.class).setFood(Food.mushroom_stew);
+            return null;
+        }).when(plugins).callEvent(any(PlayerEatFoodEvent.class));
+
+        assertTrue(inventory.getItemInHand().onUse(player, 32));
+        assertEquals(14, player.getFoodData().getLevel());
+        assertEquals(Item.BOWL, inventory.getItemInHand().getId());
+        assertEquals(1, inventory.getContents().size());
+        assertFalse(player.hasEffect(Effect.NIGHT_VISION));
+    }
+
+    @Test
+    void foodCallbackCannotOverwriteAnItemItPutInHand() {
+        TestPlayer player = eatingPlayer(Player.SURVIVAL, 8);
+        PlayerInventory inventory = player.getInventory();
+        inventory.setItemInHand(Item.get(Item.SUSPICIOUS_STEW));
+        Food replacement = new FoodEffectiveInBow(1, 0) {
+            @Override
+            protected boolean onEatenBy(Player player) {
+                return player.getInventory().setItemInHand(Item.get(Item.DIAMOND));
+            }
+        };
+        doAnswer(call -> {
+            call.getArgument(0, PlayerEatFoodEvent.class).setFood(replacement);
+            return null;
+        }).when(plugins).callEvent(any(PlayerEatFoodEvent.class));
+
+        assertFalse(inventory.getItemInHand().onUse(player, 32));
+        assertEquals(Item.DIAMOND, inventory.getItemInHand().getId());
+        assertFalse(inventory.contains(Item.get(Item.BOWL)));
         assertEquals(8, player.getFoodData().getLevel());
     }
 

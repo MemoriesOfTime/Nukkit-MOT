@@ -4,6 +4,7 @@ import cn.nukkit.Player;
 import cn.nukkit.block.Block;
 import cn.nukkit.event.player.PlayerEatFoodEvent;
 import cn.nukkit.item.Item;
+import cn.nukkit.item.ItemBowl;
 import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.plugin.Plugin;
 import cn.nukkit.potion.Effect;
@@ -183,7 +184,15 @@ public abstract class Food {
 
     public final boolean eatenBy(Player player) {
         Food food = this.requestEating(player);
-        return food != null && food.onEatenBy(player);
+        if (food == null || !food.onEatenBy(player)) return false;
+        // 手持迷之炖菜由背包交换返还碗，直接调用 eatenBy 时仍保留原有行为。
+        // Held stew returns its bowl through the inventory exchange. Direct calls retain their original behavior.
+        if (food instanceof FoodEffectiveInBow) {
+            player.getInventory().addItem(new ItemBowl());
+        } else if (food instanceof FoodInBowl) {
+            player.getInventory().setItemInHand(new ItemBowl());
+        }
+        return true;
     }
 
     final Food requestEating(Player player) {

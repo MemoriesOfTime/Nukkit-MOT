@@ -174,7 +174,9 @@ public class EntityMooshroom extends EntityWalkingAnimal {
     }
 
     private boolean exchange(Player player, Item item, Item result) {
-        if (this.closed || !this.isAlive() || player.getLevel() != this.level) {
+        var inventory = player.getInventory();
+        if (this.closed || !this.isAlive() || player.getLevel() != this.level
+                || !player.isConnected() || inventory == null) {
             return false;
         }
         boolean brown = this.isBrown();
@@ -182,7 +184,7 @@ public class EntityMooshroom extends EntityWalkingAnimal {
         var originalLevel = this.level;
         this.interacting = true;
         try {
-            return player.getInventory().exchangeItemInHand(item, result,
+            return inventory.exchangeItemInHand(item, result,
                     () -> !this.closed && this.isAlive() && !this.isBaby()
                             && this.level == originalLevel && player.getLevel() == originalLevel
                             && this.isBrown() == brown && this.getStewEffect() == effect);

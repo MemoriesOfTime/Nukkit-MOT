@@ -318,8 +318,19 @@ public class PlayerInventory extends BaseInventory {
      */
     @ApiStatus.Internal
     public boolean exchangeItemInHand(Item expected, Item result, BooleanSupplier stillValid) {
+        if (this.exchangingHeldItem || stillValid == null || !stillValid.getAsBoolean()) return false;
+        return this.commitHeldExchange(expected, result, stillValid);
+    }
+
+    @ApiStatus.Internal
+    public boolean consumeStew(Item stew, long revision, BooleanSupplier eat) {
+        if (revision != this.heldItemRevision || !(this.getHolder() instanceof Player player) || eat == null) return false;
+        return this.commitHeldExchange(stew, player.isCreative() ? null : new ItemBowl(), eat);
+    }
+
+    private boolean commitHeldExchange(Item expected, Item result, BooleanSupplier beforeCommit) {
         if (this.exchangingHeldItem || !(this.getHolder() instanceof Player player)
-                || !canExchange(player) || expected == null || expected.isNull() || stillValid == null) {
+                || !canExchange(player) || expected == null || expected.isNull()) {
             return false;
         }
         int hand = this.getHeldItemIndex();
@@ -333,18 +344,19 @@ public class PlayerInventory extends BaseInventory {
         var version = player.getGameVersion();
         int mode = player.getGamemode();
         boolean consume = !player.isCreative();
-        int output = -1;
+        int output;
         if (result != null) {
             if (result.isNull() || result.getCount() != 1 || !result.isSupportedOn(version)) return false;
             output = consume && held.getCount() == 1 ? hand : this.firstEmpty(result);
             // firstEmpty also searches armor slots.
             if (output < 0 || output >= size) return false;
+        } else {
+            output = -1;
         }
 
         boolean separateOutput = output >= 0 && output != hand;
         this.exchangingHeldItem = true;
         try {
-            if (!stillValid.getAsBoolean()) return false;
             Item remaining = null;
             if (consume && output != hand) {
                 remaining = held.decrement(1);
@@ -358,13 +370,14 @@ public class PlayerInventory extends BaseInventory {
                 if (!preservesStack(result, replacement) || !replacement.isSupportedOn(version)) return false;
                 replacement = replacement.clone();
             }
-            if (!stillValid.getAsBoolean() || !canExchange(player) || player.getLevel() != level
-                    || player.getGamemode() != mode || !version.equals(player.getGameVersion())
-                    || size != this.getSize() || revision != this.heldItemRevision || hand != this.getHeldItemIndex()
-                    || !matchesHeldStack(held, this.getItemFast(hand))
-                    || (separateOutput && !this.getItemFast(output).isNull())) {
-                return false;
-            }
+            // 食物回调可拒绝进食，也可能通过其他事件更换手持物。
+            // A food callback can reject consumption or trigger other events that change the hand.
+            BooleanSupplier unchanged = () -> canExchange(player) && player.getLevel() == level
+                    && player.getGamemode() == mode && version.equals(player.getGameVersion())
+                    && size == this.getSize() && revision == this.heldItemRevision && hand == this.getHeldItemIndex()
+                    && matchesHeldStack(held, this.getItemFast(hand))
+                    && (!separateOutput || this.getItemFast(output).isNull());
+            if (!unchanged.getAsBoolean() || !beforeCommit.getAsBoolean() || !unchanged.getAsBoolean()) return false;
 
             // Slot notifications can synchronously call plugins. Publish both changes first.
             if (remaining != null) {
