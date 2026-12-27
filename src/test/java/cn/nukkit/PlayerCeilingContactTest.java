@@ -6,8 +6,8 @@ import cn.nukkit.block.BlockLeaves;
 import cn.nukkit.block.BlockStone;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.level.Level;
-import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.math.Vector3f;
@@ -30,9 +30,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.stream.Stream;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.*;
 
 /** Regression for legal sprint-jumps rejected by float-only ceiling contact. */
 class PlayerCeilingContactTest {
@@ -83,11 +81,17 @@ class PlayerCeilingContactTest {
     @MethodSource("contactCycles")
     void repeatedCeilingContactsDoNotAccumulateCorrections(int protocol, int floor, boolean stone) {
         TestPlayer player = createPlayer(level(corridor(floor, true, stone, 20)), protocol, 1, floor);
+        // 三帧正常输入在三刻后一起到达。固定时钟会把全部 48 帧压进同一刻。
+        // Each batch arrives after three ticks. A frozen clock would put all 48 frames in one tick.
+        int[] serverTick = {1000};
+        Mockito.when(player.getServer().getTick()).thenAnswer(call -> serverTick[0]);
         double feetAtCeiling = (double) (floor + 2) - player.getHeight();
         for (int cycle = 0; cycle < 8; cycle++) {
             queueThreeSteps(player, player.x + 1.05, feetAtCeiling, 0.5);
+            serverTick[0] += 3;
             assertAccepted(player, processQueued(player));
             queueThreeSteps(player, player.x + 1.05, feetAtCeiling - 0.05, 0.5);
+            serverTick[0] += 3;
             assertAccepted(player, processQueued(player));
             assertEquals(feetAtCeiling - 0.05, player.y, 0.00002,
                     "Repeated contact must not accumulate vertical displacement");

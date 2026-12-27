@@ -203,6 +203,18 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     public static final float DEFAULT_SPEED = 0.1f;
     public static final float MAXIMUM_SPEED = 0.5f;
+    // 疾跑跳的均速约为 0.35 格/刻，起跳单帧可超过 0.6 格。
+    // Sprint jumps average about 0.35 blocks/tick but a takeoff frame can exceed 0.6.
+    private static final double HORIZONTAL_SPEED_PER_TICK = 0.4;
+    private static final double ICE_SPEED_PER_TICK = 1.2;
+    private static final double HORIZONTAL_BURST = 1.2;
+    private static final int HORIZONTAL_CATCH_UP_TICKS = 8;
+    private static final int HORIZONTAL_CARRY_TICKS = 3;
+    private static final int MAX_MOVEMENT_PATH_STEPS = 12;
+    private static final double NORMAL_JUMP_HEIGHT = 1.26;
+    private static final double HORIZONTAL_DRAG = 0.91;
+    private static final int IMPULSE_LATENCY_TICKS = 3;
+    private static final int IMPULSE_EXPIRY_TICKS = 40;
     private static final double MOVEMENT_COLLISION_TOLERANCE = 0.1;
     private static final double LOW_PROFILE_HEIGHT = 0.6;
     private static final double STANDING_HEIGHT = 1.8;
@@ -273,6 +285,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     private Vector3 pendingLanding;
     private int pendingLandingStep;
     private int pendingMovementSteps;
+    private List<Vector3> pendingMovementPath;
     private boolean irregularMovementInput;
     private long lastClientMovementTick;
     private int lastFlightSampleTick = -1;
@@ -463,6 +476,13 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     protected Color locatorBarColor;
 
     protected boolean checkMovement = true;
+    private long lastHorizontalTime;
+    private int lastHorizontalTick;
+    private long pendingInputTime;
+    private double horizontalExcess;
+    private int horizontalCarryStartTick;
+    private Vector3 horizontalImpulse;
+    private int horizontalImpulseTick;
     private int movementBlockedSinceTick = -1;
 
     private PermissibleBase perm;
@@ -3372,12 +3392,15 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     /** Two pose-independent bands tolerate client/server stance disagreement and foot contact. */
-    private boolean isMovementBlocked(double dx, double dy, double dz) {
+    private boolean isMovementBlocked(Vector3 target) {
         if (this.isSpectator() || this.noClip || this.riding != null
                 || !this.server.getServerConfig().playerSettings().movementCollisionCheck()) {
             return false;
         }
 
+        double dx = target.x - this.x;
+        double dy = target.y - this.y;
+        double dz = target.z - this.z;
         AxisAlignedBB box = this.boundingBox.getOffsetBoundingBox(dx, dy, dz);
         double scale = Math.min(1, this.getScale());
         double tolerance = this.movementCollisionTolerance(box);
@@ -3385,16 +3408,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         double fromFeet = this.boundingBox.getMinY();
         double feet = box.getMinY();
         double coreTop = (LOW_PROFILE_HEIGHT - MOVEMENT_COLLISION_TOLERANCE) * scale;
-        probe.setMinY(feet + MOVEMENT_COLLISION_TOLERANCE * scale);
-        probe.setMaxY(feet + coreTop);
         double step = this.getStepHeight() * scale;
-        if (this.collidesWithSolid(probe, null)) {
-            probe.setMinY(feet + step);
-            probe.setMaxY(feet + STANDING_HEIGHT * scale - step);
-            if (this.collidesWithSolid(probe, null)) {
-                return true;
-            }
-        }
+        if (this.blocksBothPoses(probe, feet, null)) return true;
+        if (this.crossesWall(this, target, probe) && !this.hasClearMovementPath(target)) return true;
 
         // Merged long steps do not describe a single vertical path. Allow either ordering of
         // short horizontal/vertical motion, including jumping onto blocks and leaving overhangs.
@@ -3421,6 +3437,64 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 || this.collidesWithSolid(probe.getOffsetBoundingBox(-dx, 0, -dz), occupied);
     }
 
+    private boolean blocksBothPoses(AxisAlignedBB probe, double feet, AxisAlignedBB occupied) {
+        double scale = Math.min(1, this.getScale());
+        probe.setMinY(feet + MOVEMENT_COLLISION_TOLERANCE * scale);
+        probe.setMaxY(feet + (LOW_PROFILE_HEIGHT - MOVEMENT_COLLISION_TOLERANCE) * scale);
+        if (!this.collidesWithSolid(probe, occupied)) return false;
+        double step = this.getStepHeight() * scale;
+        probe.setMinY(feet + step);
+        probe.setMaxY(feet + STANDING_HEIGHT * scale - step);
+        return this.collidesWithSolid(probe, occupied);
+    }
+
+    private boolean crossesWall(Vector3 from, Vector3 to, AxisAlignedBB box) {
+        double dx = to.x - from.x;
+        double dz = to.z - from.z;
+        double width = box.getMaxX() - box.getMinX();
+        if (dx * dx + dz * dz <= width * width) return false;
+
+        // 在较高的脚底高度检查，允许上台阶和走下边缘。仅用外接矩形排除空路径，避免误挡斜向移动。
+        // Sweep at the higher foot level for steps and ledges. The enclosing box alone would cut off diagonal paths.
+        AxisAlignedBB probe = box.clone();
+        double scale = Math.min(1, this.getScale());
+        double feet = Math.max(from.y, to.y);
+        probe.setMinY(feet + MOVEMENT_COLLISION_TOLERANCE * scale);
+        probe.setMaxY(feet + (LOW_PROFILE_HEIGHT - MOVEMENT_COLLISION_TOLERANCE) * scale);
+        double span = Math.max(Math.abs(dx), Math.abs(dz));
+        if (span <= 10 && !this.level.hasCollision(this, probe.addCoord(-dx, 0, -dz), false)) return false;
+
+        AxisAlignedBB occupied = probe.getOffsetBoundingBox(-dx, 0, -dz);
+        occupied.setMaxY(feet + (STANDING_HEIGHT - this.getStepHeight()) * scale);
+        int steps = Math.min(64, (int) Math.ceil(span / Math.min(0.25, width)));
+        for (int i = 1; i < steps; i++) {
+            probe.offset(-dx / steps, 0, -dz / steps);
+            if (this.blocksBothPoses(probe, feet, occupied)) return true;
+        }
+        return false;
+    }
+
+    private boolean hasClearMovementPath(Vector3 target) {
+        // 合包的直线可能切过墙角或跳过的方块。仅在直线被挡时复查至多一次普通跳跃的短路径。
+        // A merged chord may cut a corner or a jump. Only replay a short path of at most one jump when blocked.
+        int size = this.pendingMovementPath == null ? 0 : this.pendingMovementPath.size();
+        if (size == 0 || size >= MAX_MOVEMENT_PATH_STEPS) return false;
+        double remaining = Math.hypot(target.x - this.x, target.z - this.z) + HORIZONTAL_BURST;
+        double ceiling = Math.max(this.y, target.y) + NORMAL_JUMP_HEIGHT;
+        Vector3 previous = this;
+        for (int i = 0; i <= size; i++) {
+            Vector3 point = i == size ? target : this.pendingMovementPath.get(i);
+            remaining -= Math.hypot(point.x - previous.x, point.z - previous.z);
+            if (remaining < 0 || point.y > ceiling || Math.abs(point.y - previous.y) > this.getStepHeight()) return false;
+            AxisAlignedBB box = this.boundingBox.getOffsetBoundingBox(point.x - this.x, point.y - this.y, point.z - this.z);
+            double tolerance = this.movementCollisionTolerance(box);
+            AxisAlignedBB probe = box.shrink(tolerance, 0, tolerance);
+            if (this.blocksBothPoses(probe, point.y, null) || this.crossesWall(previous, point, probe)) return false;
+            previous = point;
+        }
+        return true;
+    }
+
     private double movementCollisionTolerance(AxisAlignedBB box) {
         float coordinate = (float) Math.max(Math.max(Math.abs(box.getMinX()), Math.abs(box.getMaxX())),
                 Math.max(Math.abs(box.getMinZ()), Math.abs(box.getMaxZ())));
@@ -3442,7 +3516,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         }).isEmpty();
     }
 
-    private void groundBlockedMovement() {
+    private void groundBlockedMovement(Vector3 target) {
         double tolerance = this.movementCollisionTolerance(this.boundingBox);
         AxisAlignedBB feet = this.boundingBox.shrink(tolerance, 0, tolerance);
         double feetY = feet.getMinY();
@@ -3450,6 +3524,17 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         feet.setMinY(feetY - 0.75);
         // Keep the exposed-top rule: body contact with a stacked wall cannot ground a player.
         this.onGround = CollisionHelper.hasExposedBlockSupport(this.level, this, feet);
+        if (target.y < this.y && this.onGround && this.movementBlockedSinceTick == this.server.getTick()) {
+            // 跨区块时客户端可能还没收到地面。首次受阻时仅补发脚边一层，避免反复下沉和回拉。
+            // A client may be missing the floor across a chunk boundary. Refresh one layer once before correcting.
+            double floor = Math.floor(Math.max(feet.getMinY(), target.y) + 1.0E-4);
+            AxisAlignedBB surface = new SimpleAxisAlignedBB(target.x - 1, floor, target.z - 1,
+                    target.x + 1, floor + 1, target.z + 1);
+            List<Block> blocks = CollisionHelper.getCollisionBlocks(this.level, surface, this, false, false);
+            if (!blocks.isEmpty()) {
+                this.level.sendBlocks(this, blocks.toArray(Block[]::new), UpdateBlockPacket.FLAG_ALL);
+            }
+        }
         this.isCollided = this.onGround;
         this.updateFallState(this.onGround);
     }
@@ -3466,7 +3551,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         double lift = top - feet.getMinY();
         // 重同步必须接受门禁允许的姿态，不能用完整站立盒再次拒绝低顶棚。
         // Resync must accept every pose admitted by the movement gate, including under low ceilings.
-        if (lift <= 0 || this.isMovementBlocked(0, lift, 0)) {
+        if (lift <= 0 || this.isMovementBlocked(pos.add(0, lift, 0))) {
             return pos;
         }
         return new Location(pos.x, pos.y + lift, pos.z, pos.yaw, pos.pitch, pos.headYaw, pos.level);
@@ -3518,20 +3603,124 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         }
     }
 
-    protected void handleMovement(Vector3 clientPos, int tickDiff) {
-        // 旧版跳跃动作和坐标分包发送，可能跨过一次服务端更新。
-        // Legacy jump actions and positions can arrive one server tick apart.
-        boolean jumpInput = this.pendingJumpTick != -1 && this.server.getTick() - this.pendingJumpTick <= 1;
-        this.pendingJumpTick = -1;
-        if (!this.isAlive() || !this.spawned || this.teleportPosition != null || this.isSleeping()) {
-            return;
-        }
+    private boolean checksHorizontalSpeed() {
+        return this.checkMovement && !this.isSpectator() && !this.noClip && this.riding == null
+                && this.riptideTicks <= 0 && !this.isGliding() && !this.getAllowFlight();
+    }
 
-        // When the player moves, set dirty nearby entities to check the target
-        if (!this.isSpectator() && !this.isCreative()) {
-            if (clientPos.distanceSquared(this.temporalVector.setComponents(this.lastX, this.lastY, this.lastZ)) > 1.0) {
-                this.level.setDirtyNearby(this);
+    private double horizontalTravelExcess(double dx, double dz, double receiptTicks) {
+        if (this.isCreative() || !this.checksHorizontalSpeed()) return 0;
+
+        // 按服务端时间补回延迟合包的距离。卡顿时客户端仍以 20 Hz 移动，客户端时钟和包数不增加额度。
+        // Clients keep moving at 20 Hz through stalls. Only server time replenishes travel, never packet count.
+        int tick = this.server.getTick();
+        int ticks = tick - this.lastHorizontalTick;
+        double gap = Math.max(ticks, receiptTicks);
+        double elapsed = this.lastHorizontalTime == 0 ? HORIZONTAL_CATCH_UP_TICKS : Math.min(HORIZONTAL_CATCH_UP_TICKS, gap);
+        double distance = this.unassistedDistance(dx, dz, elapsed);
+        // 基础上限已包含疾跑跳，不能再叠加一次疾跑修饰符。
+        // The base limit already includes sprint jumps, so do not count the sprint modifier twice.
+        double speed = this.speedToSend;
+        EntityMovementSpeedModifier sprint = this.getMovementSpeedModifiers().get(EntityMovementSpeedModifier.SPRINTING);
+        if (sprint != null && sprint.isSend() && sprint.getOperation() == EntityMovementSpeedModifier.Operation.MULTIPLY
+                && sprint.getValue() > 1) {
+            speed /= sprint.getValue();
+        }
+        speed = Math.max(this.getWalkSpeed(), speed);
+        double multiplier = Double.isFinite(speed) ? Math.max(1, speed / DEFAULT_SPEED) : 1;
+        double allowed = HORIZONTAL_SPEED_PER_TICK * multiplier * elapsed;
+        if (distance > allowed && this.onSlipperySurface()) {
+            allowed = Math.max(allowed, ICE_SPEED_PER_TICK * elapsed);
+        }
+        // 积压的输入可能分多批到达。后续慢速移动不能增加剩余额度或延长有效期。
+        // Delayed inputs can arrive in several batches. Slower steps must not increase or renew the remaining credit.
+        double carry = 0;
+        if (this.lastHorizontalTime != 0 && ticks > 1 && ticks <= HORIZONTAL_CATCH_UP_TICKS) {
+            this.horizontalCarryStartTick = tick;
+            carry = HORIZONTAL_SPEED_PER_TICK * (ticks - 1);
+        } else if (ticks == 1 && tick - this.horizontalCarryStartTick < HORIZONTAL_CARRY_TICKS) {
+            carry = Math.max(0, -this.horizontalExcess);
+        }
+        return Math.max(-carry, this.horizontalExcess + distance - allowed);
+    }
+
+    private void recordHorizontalSample(long time, double excess) {
+        this.pendingInputTime = 0;
+        this.lastHorizontalTick = this.server.getTick();
+        this.lastHorizontalTime = time;
+        this.horizontalExcess = excess > HORIZONTAL_BURST ? 0 : excess;
+    }
+
+    private boolean onSlipperySurface() {
+        AxisAlignedBB feet = this.clientFeet(this);
+        feet.setMinY(this.y - this.getStepHeight());
+        return !CollisionHelper.getCollisionBlocks(this.level, feet, this, true, false,
+                block -> block.getFrictionFactor() >= 0.9).isEmpty();
+    }
+
+    private double unassistedDistance(double dx, double dz, double elapsed) {
+        int age = this.server.getTick() - this.horizontalImpulseTick;
+        if (age > IMPULSE_EXPIRY_TICKS) this.horizontalImpulse = null;
+        if (this.horizontalImpulse != null) {
+            // 仅扣除沿服务端冲量方向的位移。合包时累加空气阻力衰减后的速度，留出几刻网络延迟。
+            // Only discount motion along the sent impulse. Sum air drag over a batch and allow delivery latency.
+            double steps = Math.min(elapsed, age + 1);
+            double decay = Math.pow(HORIZONTAL_DRAG, Math.max(0, age - steps - IMPULSE_LATENCY_TICKS));
+            double travel = decay * (1 - Math.pow(HORIZONTAL_DRAG, steps)) / (1 - HORIZONTAL_DRAG);
+            Vector3 impulse = this.horizontalImpulse;
+            double along = (dx * impulse.x + dz * impulse.z) / impulse.lengthSquared();
+            double used = Math.max(0, Math.min(along, travel));
+            dx -= impulse.x * used;
+            dz -= impulse.z * used;
+        }
+        return Math.sqrt(dx * dx + dz * dz);
+    }
+
+    private void handleBlockedMovement(Location from, Vector3 target, int tickDiff) {
+        int tick = this.server.getTick();
+        if (this.movementBlockedSinceTick < 0) this.movementBlockedSinceTick = tick;
+        int held = tick - this.movementBlockedSinceTick;
+        Vector3 delta = target.subtract(this);
+        // 等待补发的地面时服务端坐标未变，水平距离包含受阻期间的多刻移动。
+        // The held position stays fixed while the floor update is in flight, so travel spans multiple ticks.
+        boolean landing = this.onGround && delta.y < -MOVEMENT_COLLISION_TOLERANCE;
+        if (landing) {
+            tickDiff = Math.max(tickDiff, Math.min(held + 1, HORIZONTAL_CATCH_UP_TICKS));
+        }
+        double distanceSquared = delta.lengthSquared();
+        boolean stuck = distanceSquared > MOVEMENT_DESYNC_STUCK_SQUARED && held >= MOVEMENT_DESYNC_TICKS;
+        boolean fast = delta.horizontalDistanceSquared() > MAXIMUM_SPEED * (double) tickDiff * tickDiff && this.checksHorizontalSpeed();
+        if (fast || stuck || distanceSquared > MOVEMENT_DESYNC_LIMIT_SQUARED) {
+            this.movementBlockedSinceTick = -1;
+            from.setComponents(this.x, this.y, this.z);
+            Location correction = this.liftOntoSupport(from);
+            // 补发地面后仍卡住时，只修正服务端自身的脚底重叠，绝不采纳受阻的坐标。
+            // If the floor refresh did not free the player, lift our own overlapping feet without accepting the blocked move.
+            boolean lift = landing && stuck && distanceSquared <= 1 && correction.y > this.y;
+            if (lift || this.shouldRevertInvalidMove()) {
+                this.updateMovementGround(delta.y);
+                this.firstMove = false;
+                this.revertMovement(correction);
+                return;
             }
+        }
+        this.groundBlockedMovement(target);
+        this.handleStationaryInput();
+    }
+
+    private boolean shouldRevertInvalidMove() {
+        PlayerInvalidMoveEvent event = new PlayerInvalidMoveEvent(this, true);
+        this.server.getPluginManager().callEvent(event);
+        return !event.isCancelled() && event.isRevert();
+    }
+
+    protected void handleMovement(Vector3 clientPos, int tickDiff) {
+        boolean jumpInput = this.consumeJumpInput(tickDiff);
+        if (!this.isAlive() || !this.spawned || this.teleportPosition != null || this.isSleeping()) return;
+
+        if (!this.isSpectator() && !this.isCreative()
+                && clientPos.distanceSquared(this.temporalVector.setComponents(this.lastX, this.lastY, this.lastZ)) > 1.0) {
+            this.level.setDirtyNearby(this);
         }
 
         double distanceSquared = clientPos.distanceSquared(this);
@@ -3542,267 +3731,197 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         }
 
         double tickDiffSq = (double) tickDiff * tickDiff;
-        boolean revert = false;
-
-        // Extreme distance check
-        double extremeDistanceLimitSquared = movementSanityLimitSquared(225);
-        if (distanceSquared / tickDiffSq > extremeDistanceLimitSquared
-                && !this.allowsVerticalMovement(clientPos, this.pendingMovementSteps)) {
-            revert = true;
-            server.getLogger().debug(username + ": distanceSquared=" + distanceSquared + " > "
-                    + extremeDistanceLimitSquared + " * tickDiffSq=" + (extremeDistanceLimitSquared * tickDiffSq));
-        } else {
-            // Chunk generation check
-            if (this.chunk == null || !this.chunk.isGenerated()) {
-                BaseFullChunk chunk = this.level.getChunk(clientPos.getChunkX(), clientPos.getChunkZ(), false);
-                if (chunk == null || !chunk.isGenerated()) {
-                    revert = true;
-                    this.nextChunkOrderRun = 0;
-                } else {
-                    if (this.chunk != null) {
-                        this.chunk.removeEntity(this);
-                    }
-                    this.chunk = chunk;
-                }
-            }
+        Location from = new Location(this.lastX, this.lastY, this.lastZ, this.lastYaw, this.lastPitch, this.level);
+        if (!this.canProcessMovement(clientPos, distanceSquared, tickDiffSq)) {
+            this.revertMovement(from);
+            return;
         }
 
-        Vector3 correctedClientPos = this.correctDeniedCreativeBreakMovement(clientPos);
-        boolean correctedDeniedCreativeBreak = correctedClientPos.y - clientPos.y
-                > CREATIVE_BREAK_CORRECTION_TOLERANCE;
-        clientPos = correctedClientPos;
-
-        double dx = clientPos.x - this.x;
-        double dy = clientPos.y - this.y;
-        double dz = clientPos.z - this.z;
-        Vector3 origin = this.pendingLanding == null ? this : this.pendingLanding;
-        double rise = clientPos.y - origin.y;
-        double boostSpeed = rise > 1.0E-4 && this.effectAscentVelocity == 0 ? this.launchSpeedLimit(origin) : 0;
-        boolean takeoff = boostSpeed > 0 || (rise > 1.0E-4 && jumpInput && this.hasFootSupport(origin));
-
-        // fastMove collision resolution + speed check on server correction amount (EC pattern)
-        boolean blocked = false;
-        if (!revert) {
-            blocked = this.isMovementBlocked(dx, dy, dz);
-            if (!blocked) {
-                this.movementBlockedSinceTick = -1;
-                this.fastMove(dx, dy, dz);
-            }
-
-            // Calculate server correction amount (how much fastMove deviated from client position)
-            double diffX = this.x - clientPos.x;
-            double diffY = this.y - clientPos.y;
-            double diffZ = this.z - clientPos.z;
-
-            if (diffX != 0 || diffY != 0 || diffZ != 0) {
-                // Check correction amount, not raw client movement delta
-                if (this.checkMovement && this.riptideTicks <= 0 && this.riding == null && !this.isGliding() && !this.getAllowFlight()) {
-                    double diffHorizontalSqr = (diffX * diffX + diffZ * diffZ) / tickDiffSq;
-                    if (diffHorizontalSqr > MAXIMUM_SPEED) {
-                        PlayerInvalidMoveEvent ev;
-                        this.getServer().getPluginManager().callEvent(ev = new PlayerInvalidMoveEvent(this, true));
-                        if (!ev.isCancelled()) {
-                            revert = ev.isRevert();
-                            if (revert) {
-                                server.getLogger().debug(username + ": diffHSpeed=" + diffHorizontalSqr + " > MAXIMUM_SPEED=" + MAXIMUM_SPEED);
-                            }
-                        }
-                    }
-                }
-
-                if (!blocked) {
-                    // Accept client position (revert flag handles correction at end).
-                    this.x = clientPos.x;
-                    this.y = clientPos.y;
-                    this.z = clientPos.z;
-                    this.recalculateBoundingBox(false);
-                    this.checkChunks();
-                } else if (!revert) {
-                    int tick = this.server.getTick();
-                    if (this.movementBlockedSinceTick < 0) {
-                        this.movementBlockedSinceTick = tick;
-                    }
-                    boolean stuck = distanceSquared > MOVEMENT_DESYNC_STUCK_SQUARED
-                            && tick - this.movementBlockedSinceTick >= MOVEMENT_DESYNC_TICKS;
-                    if (distanceSquared > MOVEMENT_DESYNC_LIMIT_SQUARED || stuck) {
-                        PlayerInvalidMoveEvent ev = new PlayerInvalidMoveEvent(this, true);
-                        this.getServer().getPluginManager().callEvent(ev);
-                        revert = !ev.isCancelled() && ev.isRevert();
-                        this.movementBlockedSinceTick = -1;
-                        if (revert) {
-                            server.getLogger().debug(username + ": blocked position diverged, distanceSquared=" + distanceSquared);
-                        }
-                    }
-                    if (!revert) {
-                        this.groundBlockedMovement();
-                        this.handleStationaryInput();
-                        return;
-                    }
-                }
-            }
-
-            // Ground check
-            if (!this.isSpectator() && (!this.onGround || dy != 0)) {
-                AxisAlignedBB bb = this.boundingBox.clone();
-                // Only exposed faces below the feet support a player; wall/head contacts do not.
-                bb.setMaxY(bb.getMinY() + 1.0E-4);
-                bb.setMinY(bb.getMinY() - 0.75);
-
-                // Hack: fix fall damage from walls while falling
-                if (Math.abs(dy) > 0.01) {
-                    bb.setMinX(bb.getMinX() + 0.1);
-                    bb.setMaxX(bb.getMaxX() - 0.1);
-                    bb.setMinZ(bb.getMinZ() + 0.1);
-                    bb.setMaxZ(bb.getMaxZ() - 0.1);
-                }
-
-                this.onGround = CollisionHelper.hasExposedBlockSupport(this.level, this, bb);
-            }
-
-            this.isCollided = this.onGround;
-            this.updateFallState(this.onGround);
-            this.checkSwimmingState();
+        Vector3 target = this.correctDeniedCreativeBreakMovement(clientPos);
+        if (this.isMovementBlocked(target)) {
+            this.handleBlockedMovement(from, target, tickDiff);
+            return;
         }
 
-        Location from = new Location(
-                this.lastX,
-                this.lastY,
-                this.lastZ,
-                this.lastYaw,
-                this.lastPitch,
-                this.level);
-        Location to = this.getLocation();
-
-        if (!revert && !this.firstMove) {
-            PlayerMoveEvent moveEvent = new PlayerMoveEvent(this, from, to);
-            this.server.getPluginManager().callEvent(moveEvent);
-
-            if (!(revert = moveEvent.isCancelled())) {
-                // 甜浆果丛伤害逻辑
-                if (this.canBeDamagedBySweetBerryBush()) {
-                    this.attack(new EntityDamageEvent(this, DamageCause.CONTACT, 1));
-                    this.lastSweetBerryBushDamageTick = this.server.getTick();
-                }
-
-                this.lastX = to.x;
-                this.lastY = to.y;
-                this.lastZ = to.z;
-
-                this.lastYaw = to.yaw;
-                this.lastPitch = to.pitch;
-
-                this.blocksAround = null;
-                this.collisionBlocks = null;
-
-                if (this.isGliding()) {
-                    this.tryEmitMovementVibration(VibrationType.ELYTRA_GLIDE);
-                } else if (this.isSwimming()) {
-                    if (!this.isSneaking()) {
-                        this.tryEmitMovementVibration(VibrationType.SWIM);
-                    }
-                } else if (this.isInsideOfWater() && !this.isSneaking()) {
-                    // Vanilla SWIM fires only when the entity actually swims, not when idling in
-                    // water. Require a real position change this movement packet so standing still
-                    // in water does not spam a swim vibration every block boundary.
-                    if (from.distanceSquared(to) > 1.0E-8) {
-                        this.tryEmitMovementVibration(VibrationType.SWIM);
-                    }
-                } else if (this.isOnGround()) {
-                    if (!this.isSneaking()) {
-                        this.tryEmitMovementVibration(VibrationType.STEP);
-                    }
-                }
-
-                if (!to.equals(moveEvent.getTo())) { // If plugins modify the destination
-                    this.teleport(moveEvent.getTo(), null);
-                } else {
-                    //1.7.0-
-                    this.addMovement(this.x, this.y, this.z, this.yaw, this.pitch, this.headYaw,
-                            this.legacyMovementViewers());
-                    //1.7.0+
-                    this.broadcastMovement();
-                }
-            }
-        } else if (!revert) {
-            this.lastX = to.x;
-            this.lastY = to.y;
-            this.lastZ = to.z;
-
-            this.lastYaw = to.yaw;
-            this.lastPitch = to.pitch;
-
+        double dx = target.x - this.x;
+        double dy = target.y - this.y;
+        double dz = target.z - this.z;
+        double horizontalSquared = dx * dx + dz * dz;
+        long now = this.pendingInputTime == 0 ? System.nanoTime() : this.pendingInputTime;
+        double receiptTicks = this.lastHorizontalTime == 0 ? 0 : (now - this.lastHorizontalTime) / 50_000_000d;
+        double excess = this.horizontalTravelExcess(dx, dz, receiptTicks);
+        if (excess > HORIZONTAL_BURST && this.shouldRevertInvalidMove()) {
+            log.debug("{}: rejected movement, excess={}, distanceSquared={}", this.username, excess, distanceSquared);
+            // 首次移动前 lastXYZ 可能还未初始化，回到当前服务端坐标。
+            // Before the first accepted move lastXYZ may be unseeded. Use the authoritative position.
+            from.setComponents(this.x, this.y, this.z);
             this.firstMove = false;
+            this.revertMovement(from);
+            return;
         }
 
-        // Unified revert handling (EC pattern: MODE_NORMAL for softer correction)
-        if (revert) {
-            this.movementBlockedSinceTick = -1;
-            if (blocked) {
-                // This input never changed the authoritative position; lastXYZ may be unseeded.
-                from = this.liftOntoSupport(new Location(this.x, this.y, this.z, from.yaw, from.pitch, this.level));
-                this.firstMove = false;
-            }
-            this.x = from.x;
-            this.y = from.y;
-            this.z = from.z;
-            this.recalculateBoundingBox(false);
+        Vector3 origin = this.pendingLanding == null ? this : this.pendingLanding;
+        double rise = target.y - origin.y;
+        double boostSpeed = rise > 1.0E-4 && this.effectAscentVelocity == 0 ? this.launchSpeedLimit(origin) : 0;
+        boolean takeoff = boostSpeed > 0 || jumpInput && this.hasJumpSupport(origin, target, receiptTicks);
+        boolean accepted = this.applyClientMovement(target, tickDiffSq, excess > HORIZONTAL_BURST);
+        Location to = this.getLocation();
+        if (!accepted || !this.publishMovement(from, to)) {
+            this.revertMovement(from);
+            return;
+        }
 
-            this.lastX = from.x;
-            this.lastY = from.y;
-            this.lastZ = from.z;
-
-            this.lastYaw = from.yaw;
-            this.lastPitch = from.pitch;
-
-            this.needSendRotation = false;
-            Location correction = from.add(0, 0.00001, 0);
+        this.recordHorizontalSample(now, excess);
+        if (target.y - clientPos.y > CREATIVE_BREAK_CORRECTION_TOLERANCE) {
+            Location correction = this.getLocation().add(0, 0.00001, 0);
             this.sendPosition(correction, MovePlayerPacket.MODE_NORMAL);
             this.forceMovement = correction;
-
-            if (this.speed == null) {
-                this.speed = new Vector3(0, 0, 0);
-            } else {
-                this.speed.setComponents(0, 0, 0);
-            }
         } else {
-            if (correctedDeniedCreativeBreak) {
-                Location correction = this.getLocation().add(0, 0.00001, 0);
-                this.sendPosition(correction, MovePlayerPacket.MODE_NORMAL);
-                this.forceMovement = correction;
-            } else {
-                this.forceMovement = null;
-            }
+            this.forceMovement = null;
+        }
+        this.recordMovementSample(from, to, tickDiff);
+        if (takeoff) this.recordTakeoff(rise, boostSpeed);
+        if (this.riding == null && this.inventory != null) {
+            this.exhaustMovement(horizontalSquared, dy, jumpInput && takeoff);
+            this.handleEnchantmentInMove();
+        }
+        if (this.nextChunkOrderRun > 20) this.nextChunkOrderRun = 20;
+        this.level.antiXrayOnBlockChange(this, this, 2);
+        this.needSendRotation = false;
+        this.resetClientMovement();
+    }
 
-            if (this.speed == null) {
-                speed = new Vector3(from.x - to.x, from.y - to.y, from.z - to.z);
-            } else {
-                this.speed.setComponents(from.x - to.x, from.y - to.y, from.z - to.z);
-            }
-            this.speedSampleTick = this.server.getTick();
-            this.speedSampleTicks = Math.max(1, tickDiff);
+    private boolean consumeJumpInput(int tickDiff) {
+        // 旧版动作与坐标可相隔一刻，合包的跳跃动作可能等到下一次结算。
+        // Legacy actions can precede a position by one tick. Batched jumps can wait until the next settlement.
+        boolean jumpInput = this.pendingJumpTick != -1
+                && this.server.getTick() - this.pendingJumpTick <= Math.max(1, Math.min(MAX_VERTICAL_STEPS, tickDiff));
+        this.pendingJumpTick = -1;
+        return jumpInput;
+    }
 
-            if (takeoff) {
-                this.startAirTicks = Math.max(this.startAirTicks, this.inAirTicks + 5);
-                // 客户端可能把首帧位移截到 16 格，但仍保留完整的起跳速度。
-                // A client can clip the first step at 16 blocks without reducing its launch velocity.
-                this.effectAscentVelocity = rise >= CLIPPED_JUMP_STEP - 1.0E-4 ? boostSpeed : Math.min(rise, boostSpeed);
-                this.resetFlightCheck();
-            }
-            if (this.riding == null && this.inventory != null) {
-                this.exhaustMovement(dx * dx + dz * dz, dy, jumpInput && takeoff);
-                this.handleEnchantmentInMove();
-            }
+    private boolean canProcessMovement(Vector3 target, double distanceSquared, double tickDiffSq) {
+        double limit = this.movementSanityLimitSquared(225);
+        if (distanceSquared / tickDiffSq > limit && !this.allowsVerticalMovement(target, this.pendingMovementSteps)) {
+            log.debug("{}: distanceSquared={} > {}", this.username, distanceSquared, limit * tickDiffSq);
+            return false;
+        }
+        if (this.chunk != null && this.chunk.isGenerated()) return true;
+        BaseFullChunk chunk = this.level.getChunk(target.getChunkX(), target.getChunkZ(), false);
+        if (chunk == null || !chunk.isGenerated()) {
+            this.nextChunkOrderRun = 0;
+            return false;
+        }
+        if (this.chunk != null) this.chunk.removeEntity(this);
+        this.chunk = chunk;
+        return true;
+    }
 
-            if (distanceSquared != 0) {
-                if (this.nextChunkOrderRun > 20) {
-                    this.nextChunkOrderRun = 20;
-                }
-                this.level.antiXrayOnBlockChange(this, this, 2);
+    private boolean applyClientMovement(Vector3 target, double tickDiffSq, boolean speedApproved) {
+        this.movementBlockedSinceTick = -1;
+        double dy = target.y - this.y;
+        this.fastMove(target.x - this.x, dy, target.z - this.z);
+
+        double diffX = this.x - target.x;
+        double diffZ = this.z - target.z;
+        if (diffX != 0 || this.y != target.y || diffZ != 0) {
+            // 同一次移动只发一次事件，保留插件对超速回拉的决定。
+            // Preserve a plugin's speed decision instead of firing twice for the same move.
+            double correction = (diffX * diffX + diffZ * diffZ) / tickDiffSq;
+            if (!speedApproved && correction > MAXIMUM_SPEED && this.checksHorizontalSpeed() && this.shouldRevertInvalidMove()) {
+                log.debug("{}: diffHSpeed={} > MAXIMUM_SPEED={}", this.username, correction, MAXIMUM_SPEED);
+                return false;
             }
+            this.setComponents(target);
+            this.recalculateBoundingBox(false);
+            this.checkChunks();
+        }
+        this.updateMovementGround(dy);
+        return true;
+    }
+
+    private void updateMovementGround(double dy) {
+        if (!this.isSpectator() && (!this.onGround || dy != 0)) {
+            // Only exposed faces below the feet support a player; wall/head contacts do not.
+            AxisAlignedBB bb = this.boundingBox.clone();
+            bb.setMaxY(bb.getMinY() + 1.0E-4);
+            bb.setMinY(bb.getMinY() - 0.75);
+            if (Math.abs(dy) > 0.01) {
+                bb = bb.shrink(0.1, 0, 0.1);
+            }
+            this.onGround = CollisionHelper.hasExposedBlockSupport(this.level, this, bb);
+        }
+        this.isCollided = this.onGround;
+        this.updateFallState(this.onGround);
+        this.checkSwimmingState();
+    }
+
+    private boolean publishMovement(Location from, Location to) {
+        if (this.firstMove) {
+            this.setLastLocation(to);
+            this.firstMove = false;
+            return true;
         }
 
-        this.needSendRotation = false; // Sent with movement
+        PlayerMoveEvent moveEvent = new PlayerMoveEvent(this, from, to);
+        this.server.getPluginManager().callEvent(moveEvent);
+        if (moveEvent.isCancelled()) return false;
+
+        if (this.canBeDamagedBySweetBerryBush()) {
+            this.attack(new EntityDamageEvent(this, DamageCause.CONTACT, 1));
+            this.lastSweetBerryBushDamageTick = this.server.getTick();
+        }
+        this.setLastLocation(to);
+        this.blocksAround = null;
+        this.collisionBlocks = null;
+
+        if (this.isGliding()) {
+            this.tryEmitMovementVibration(VibrationType.ELYTRA_GLIDE);
+        } else if (this.isSwimming()) {
+            if (!this.isSneaking()) this.tryEmitMovementVibration(VibrationType.SWIM);
+        } else if (this.isInsideOfWater() && !this.isSneaking()) {
+            // Vanilla SWIM fires only for actual travel in water.
+            if (from.distanceSquared(to) > 1.0E-8) this.tryEmitMovementVibration(VibrationType.SWIM);
+        } else if (this.isOnGround() && !this.isSneaking()) {
+            this.tryEmitMovementVibration(VibrationType.STEP);
+        }
+
+        if (!to.equals(moveEvent.getTo())) {
+            this.teleport(moveEvent.getTo(), null);
+        } else {
+            this.addMovement(this.x, this.y, this.z, this.yaw, this.pitch, this.headYaw, this.legacyMovementViewers());
+            this.broadcastMovement();
+        }
+        return true;
+    }
+
+    private void revertMovement(Location from) {
+        this.movementBlockedSinceTick = -1;
+        this.setComponents(from);
+        this.recalculateBoundingBox(false);
+        this.setLastLocation(from);
+        this.needSendRotation = false;
+        Location correction = from.add(0, 0.00001, 0);
+        this.sendPosition(correction, MovePlayerPacket.MODE_NORMAL);
+        this.forceMovement = correction;
+        if (this.speed == null) this.speed = new Vector3();
+        else this.speed.setComponents(0, 0, 0);
         this.resetClientMovement();
+    }
+
+    private void recordMovementSample(Location from, Location to, int tickDiff) {
+        if (this.speed == null) this.speed = new Vector3();
+        this.speed.setComponents(from.x - to.x, from.y - to.y, from.z - to.z);
+        this.speedSampleTick = this.server.getTick();
+        this.speedSampleTicks = Math.max(1, tickDiff);
+    }
+
+    private void recordTakeoff(double rise, double boostSpeed) {
+        this.startAirTicks = Math.max(this.startAirTicks, this.inAirTicks + 5);
+        // 客户端可能把首帧位移截到 16 格，但仍保留完整的起跳速度。
+        // A client can clip the first step at 16 blocks without reducing its launch velocity.
+        this.effectAscentVelocity = rise >= CLIPPED_JUMP_STEP - 1.0E-4 ? boostSpeed : Math.min(rise, boostSpeed);
+        this.resetFlightCheck();
     }
 
     protected void handleEnchantmentInMove() {
@@ -3890,6 +4009,25 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 ? 1 : this.pendingMovementSteps + 1;
     }
 
+    private boolean hasJumpSupport(Vector3 origin, Vector3 target, double receiptTicks) {
+        if (target.y - origin.y > 1.0E-4 && this.hasFootSupport(origin)) return true;
+
+        // 主线程卡顿后，落地和再次起跳可能紧随上一批结算。收包间隔能反映实际经过的时间。
+        // A landing and takeoff may settle one tick after a stall. The server's receipt gap still spans the jump.
+        int size = this.pendingMovementPath == null ? 0 : this.pendingMovementPath.size();
+        double elapsed = Math.max(this.server.getTick() - this.speedSampleTick, receiptTicks);
+        if (size < 2 || size >= MAX_MOVEMENT_PATH_STEPS || size > elapsed) return false;
+        Vector3 lowest = this;
+        Vector3 previous = this;
+        for (Vector3 point : this.pendingMovementPath) {
+            if (point.distanceSquared(previous) > 1) return false;
+            if (point.y < lowest.y) lowest = point;
+            previous = point;
+        }
+        return lowest != this && target.distanceSquared(previous) <= 1 && target.y - lowest.y > 1.0E-4
+                && Math.max(target.y, this.y) - lowest.y <= NORMAL_JUMP_HEIGHT && this.hasFootSupport(lowest);
+    }
+
     private void rememberPendingLanding() {
         // 落地与反弹可能在同一批。仅保留与上一段下降相符的低点，起跳时再验证支撑面。
         // A batch may include both landing and rebound. Keep a reachable low point and verify support at launch.
@@ -3906,6 +4044,13 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     private void recordMovementInput(long clientTick) {
+        // 主线程可能在收包后、结算前卡顿。此时积压的输入会在下一次收包才到达。
+        // A stall after receipt delays settlement. The queued frames only arrive in the next input pass.
+        this.pendingInputTime = System.nanoTime();
+        if (this.newPosition != null) {
+            if (this.pendingMovementPath == null) this.pendingMovementPath = new ArrayList<>(MAX_MOVEMENT_PATH_STEPS);
+            if (this.pendingMovementPath.size() < MAX_MOVEMENT_PATH_STEPS) this.pendingMovementPath.add(this.newPosition);
+        }
         this.rememberPendingLanding();
         // 旧协议没有输入时钟。客户端时钟只能标记缺帧，不能决定宽限时长。
         // Legacy inputs have no clock. Client ticks can flag gaps but never grant extra time.
@@ -3916,10 +4061,17 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     private void clearMovementInputs() {
+        // 坐标没变的输入可能跳过 handleMovement，仍需结算时间，避免站立积攒位移。
+        // Unchanged coordinates can skip handleMovement. Settle their time too so idling cannot bank travel.
+        if (this.pendingInputTime != 0 && (this.newPosition == null || this.newPosition.equals(this))) {
+            this.recordHorizontalSample(this.pendingInputTime, Math.max(0, this.horizontalExcess - HORIZONTAL_SPEED_PER_TICK));
+        }
         this.newPosition = null;
+        this.pendingInputTime = 0;
         this.pendingLanding = null;
         this.pendingLandingStep = 0;
         this.pendingMovementSteps = 0;
+        if (this.pendingMovementPath != null) this.pendingMovementPath.clear();
         this.irregularMovementInput = false;
     }
 
@@ -3979,7 +4131,11 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         pk.motionX = (float) motion.x;
         pk.motionY = (float) motion.y;
         pk.motionZ = (float) motion.z;
-        return this.dataPacket(pk);
+        if (!this.dataPacket(pk)) return false;
+        this.horizontalImpulse = Float.isFinite(pk.motionX) && Float.isFinite(pk.motionZ)
+                && (pk.motionX != 0 || pk.motionZ != 0) ? new Vector3(pk.motionX, 0, pk.motionZ) : null;
+        this.horizontalImpulseTick = this.server.getTick();
+        return true;
     }
 
     /**
@@ -4264,6 +4420,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     private boolean isGroundedForFlight(int movementSteps) {
+        // 摔落检测的 0.75 格容差会提前结束滑翔，把落地前的惯性误判为步行超速。
+        // The fall check's 0.75-block tolerance would end a glide early and count its last frames as walking.
+        if (this.isGliding()) return this.onGround && this.hasFootSupport(this);
         if (!this.onGround || !this.checkMovement || this.server.getAllowFlight() || this.getAllowFlight()) {
             return this.onGround;
         }
@@ -4409,11 +4568,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     private boolean correctFlight(double expectedVelocity) {
-        PlayerInvalidMoveEvent event = new PlayerInvalidMoveEvent(this, true);
-        this.server.getPluginManager().callEvent(event);
-        if (event.isCancelled() || !event.isRevert()) {
-            return false;
-        }
+        if (!this.shouldRevertInvalidMove()) return false;
         // 插件可以分别取消移动纠正、冲量或发包。只有实际下发才能开始等待回传。
         // A plugin can veto the correction, motion or packet before it reaches the client.
         Vector3 motion = new Vector3(0, expectedVelocity, 0);
@@ -9673,6 +9828,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
         this.spawnToAll();
         this.teleportPosition = null;
+        this.recordHorizontalSample(System.nanoTime(), 0);
+        this.horizontalImpulse = null;
         this.awaitingWorldLanding = false;
         return true;
     }
