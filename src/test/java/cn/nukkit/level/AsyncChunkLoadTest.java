@@ -1,8 +1,10 @@
 package cn.nukkit.level;
 
 import cn.nukkit.MockServer;
+import cn.nukkit.Player;
 import cn.nukkit.Server;
 import cn.nukkit.event.level.ChunkLoadEvent;
+import cn.nukkit.lang.BaseLang;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
@@ -11,6 +13,7 @@ import cn.nukkit.level.generator.PopChunkManager;
 import cn.nukkit.level.generator.populator.overworld.PopulatorTrialChambers;
 import cn.nukkit.level.generator.populator.type.PopulatorJigsawStructure;
 import cn.nukkit.math.NukkitRandom;
+import cn.nukkit.network.SourceInterface;
 import cn.nukkit.plugin.InternalPlugin;
 import cn.nukkit.plugin.PluginManager;
 import cn.nukkit.scheduler.ServerScheduler;
@@ -22,11 +25,16 @@ import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import java.lang.reflect.Field;
+import java.net.InetSocketAddress;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -420,6 +428,119 @@ public class AsyncChunkLoadTest {
 
         Mockito.verify(this.provider, Mockito.never()).readChunkOffThread(3, 5);
         Assertions.assertEquals(1, level.completedChunkLoads.size());
+    }
+
+    @Test
+    void switchingWorldsBeforePrefetchStartsSkipsTheReadAndMount() throws Exception {
+        List<Runnable> tasks = new ArrayList<>();
+        Level level = newLevel(capturingExecutor(tasks));
+        BaseFullChunk chunk = newChunk();
+        Mockito.when(provider.readChunkOffThread(4, 5)).thenReturn(chunk);
+        PrefetchPlayer player = new PrefetchPlayer(level);
+        player.queueAndSend(1);
+        Assertions.assertEquals(1, tasks.size());
+        Assertions.assertFalse(level.isChunkInUse(4, 5));
+        Assertions.assertFalse(player.usedChunks.containsKey(Level.chunkHash(4, 5)));
+
+        player.leaveWorld();
+        tasks.get(0).run();
+        level.mountChunk(level.completedChunkLoads.remove());
+
+        Mockito.verify(provider, Mockito.never()).readChunkOffThread(4, 5);
+        Mockito.verify(pluginManager, Mockito.never()).callEvent(Mockito.any(ChunkLoadEvent.class));
+        Mockito.verify(chunk, Mockito.never()).initChunk();
+    }
+
+    @Test
+    void disconnectAfterPrefetchReadDropsTheDecodedChunk() throws Exception {
+        Level level = newLevel(MoreExecutors.newDirectExecutorService());
+        BaseFullChunk chunk = newChunk();
+        Mockito.when(provider.readChunkOffThread(4, 5)).thenReturn(chunk);
+        Field players = Server.class.getDeclaredField("playerList");
+        players.setAccessible(true);
+        players.set(server, new HashMap<>());
+        Mockito.when(server.getLanguage()).thenReturn(Mockito.mock(BaseLang.class));
+        PrefetchPlayer player = new PrefetchPlayer(level);
+        Mockito.doNothing().when(level).removeEntity(player);
+        player.queueAndSend(1);
+        Mockito.verify(provider).readChunkOffThread(4, 5);
+
+        player.close("", "disconnect", false);
+        level.mountChunk(level.completedChunkLoads.remove());
+
+        Mockito.verify(provider, Mockito.never()).putChunkIfAbsent(4, 5, chunk);
+        Mockito.verify(pluginManager, Mockito.never()).callEvent(Mockito.any(ChunkLoadEvent.class));
+        Mockito.verify(chunk, Mockito.never()).initChunk();
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void leavingBeforeOrAfterLoaderRegistrationKeepsAnotherPlayersPrefetch(int ticks) throws Exception {
+        List<Runnable> tasks = new ArrayList<>();
+        Level level = newLevel(capturingExecutor(tasks));
+        BaseFullChunk chunk = newChunk();
+        Mockito.when(provider.readChunkOffThread(4, 5)).thenReturn(chunk);
+        Mockito.doReturn(true).when(level).unloadChunkRequest(4, 5, true);
+        PrefetchPlayer first = new PrefetchPlayer(level);
+        PrefetchPlayer second = new PrefetchPlayer(level);
+        second.queueAndSend(1);
+        first.queueAndSend(ticks);
+        Assertions.assertEquals(ticks == 2, level.isChunkInUse(4, 5));
+        Assertions.assertEquals(1, tasks.size());
+
+        first.leaveWorld();
+        tasks.get(0).run();
+        level.mountChunk(level.completedChunkLoads.remove());
+
+        Mockito.verify(provider).readChunkOffThread(4, 5);
+        Mockito.verify(provider).putChunkIfAbsent(4, 5, chunk);
+        Mockito.verify(chunk).initChunk();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void cancellingPrefetchKeepsAnUnregisteredNeighbourRead(boolean prefetchFirst) throws Exception {
+        Level level = newLevel(MoreExecutors.newDirectExecutorService());
+        BaseFullChunk chunk = newChunk();
+        Mockito.when(provider.readChunkOffThread(4, 5)).thenReturn(chunk);
+        PrefetchPlayer player = new PrefetchPlayer(level);
+        if (prefetchFirst) player.queueAndSend(1);
+        Assertions.assertTrue(level.requestChunkLoadAsync(4, 5));
+        if (!prefetchFirst) player.queueAndSend(1);
+
+        player.leaveWorld();
+        level.mountChunk(level.completedChunkLoads.remove());
+
+        Mockito.verify(provider).readChunkOffThread(4, 5);
+        Mockito.verify(provider).putChunkIfAbsent(4, 5, chunk);
+    }
+
+    private static final class PrefetchPlayer extends Player {
+        PrefetchPlayer(Level level) {
+            super(Mockito.mock(SourceInterface.class), 1L, new InetSocketAddress("127.0.0.1", 19132));
+            this.level = level;
+            this.server = level.getServer();
+            server.chunksPerTick = 1;
+            server.spawnThreshold = 56;
+            BaseFullChunk ready = Mockito.mock(BaseFullChunk.class);
+            Mockito.when(ready.isPopulated()).thenReturn(true);
+            Mockito.doReturn(ready).when(level).getChunkIfLoaded(3, 5);
+            Mockito.doReturn(true).when(level).populateChunk(3, 5);
+            Mockito.doNothing().when(level).requestChunk(3, 5, this);
+            Mockito.doReturn(true).when(level).unloadChunkRequest(3, 5, true);
+            Mockito.doReturn(Map.of()).when(level).getChunkEntities(3, 5, false);
+        }
+
+        void queueAndSend(int ticks) {
+            loadQueue.add(Level.chunkHash(3, 5));
+            loadQueue.add(Level.chunkHash(4, 5));
+            for (int tick = 0; tick < ticks; tick++) sendNextChunk();
+        }
+
+        void leaveWorld() {
+            preSwitchLevel();
+            level = Mockito.mock(Level.class);
+        }
     }
 
     @Test

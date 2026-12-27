@@ -1563,6 +1563,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     private void unloadChunks(boolean online) {
         ++this.chunkDeliveryEpoch;
+        if (this.level != null) this.level.cancelChunkPrefetches(this);
         this.chunkPublisherUpdatePending = false;
         this.pendingChunkRetries.clear();
         this.pendingWorldPosition = null;
@@ -2026,6 +2027,18 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         return Math.max(0, Math.min(CHUNK_ORDER_INTERVAL, (int) Math.ceil(ping / 50.0)));
     }
 
+    // 只预读下一批中心列。加载器注册、填充和请求事件仍按原队列顺序执行。
+    // Only prefetch the next batch of centers. Loader registration, population and events stay in queue order.
+    private void prefetchChunks(LongIterator iter, int budget) {
+        while (budget > 0 && iter.hasNext()) {
+            long index = iter.nextLong();
+            if (this.chunkTransfer != null && this.chunkTransfer.awaitingClear(index)) continue;
+            --budget;
+            if (this.level.getChunkIfLoaded(Level.getHashX(index), Level.getHashZ(index)) == null
+                    && !this.level.requestChunkLoadAsync(index, this)) break;
+        }
+    }
+
     protected void sendNextChunk() {
         if (!this.connected) {
             return;
@@ -2036,25 +2049,29 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         long sourceEpoch = this.chunkDeliveryEpoch;
         long sourceOrderEpoch = this.chunkOrderEpoch;
 
-        int count = 0;
+        // 首次出生未确认和连切期间，旧世界的整列突发会挡住下一张地图的落点。
+        // A burst before spawn confirmation or during rapid switches can block the next landing.
+        int sendsLeft = server.chunksPerTick;
+        if (this.resumeWorldViewTick != 0 || waitingForSpawn) sendsLeft = Math.min(1, sendsLeft);
         boolean asyncLoad = !loadQueue.isEmpty() && sourceLevel.isAsyncChunkLoadEnabled();
+        int readsLeft = sendsLeft;
         LongIterator iter = loadQueue.longIterator();
-        while (iter.hasNext() && count < server.chunksPerTick) {
-            // 首次出生未确认和连切期间，旧世界的整列突发会挡住下一张地图的落点。
-            // A burst before spawn confirmation or during rapid switches can block the next landing.
-            if (count > 0 && (this.resumeWorldViewTick != 0 || waitingForSpawn)) break;
+        while (iter.hasNext() && sendsLeft > 0 && readsLeft > 0) {
             long index = iter.nextLong();
             if (this.chunkTransfer != null && this.chunkTransfer.awaitingClear(index)) continue;
             int chunkX = Level.getHashX(index);
             int chunkZ = Level.getHashZ(index);
-            ++count;
 
             boolean ready;
             try {
                 this.usedChunks.put(index, Boolean.FALSE);
                 sourceLevel.registerChunkLoader(this, chunkX, chunkZ, false);
-                if (asyncLoad && !this.hasChunkPopulationInputs(chunkX, chunkZ)) continue;
+                if (asyncLoad && !this.hasChunkPopulationInputs(chunkX, chunkZ)) {
+                    --readsLeft;
+                    continue;
+                }
 
+                --sendsLeft;
                 ready = sourceLevel.populateChunk(chunkX, chunkZ)
                         && !PopulatorJigsawStructure.isPending(sourceLevel, chunkX, chunkZ);
                 // 同步加载触发的插件事件可能已重建队列。
@@ -2073,6 +2090,14 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             }
             if (!this.requestChunkIfAllowed(index, sourceEpoch, sourceOrderEpoch)) {
                 return;
+            }
+        }
+
+        if (asyncLoad && sendsLeft == 0) {
+            try {
+                this.prefetchChunks(iter, readsLeft);
+            } catch (RuntimeException ex) {
+                server.getLogger().logException(ex);
             }
         }
 

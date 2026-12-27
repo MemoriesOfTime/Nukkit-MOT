@@ -574,6 +574,10 @@ public class Level implements ChunkManager, Metadatable {
         volatile BaseFullChunk chunk;
         volatile Throwable failure;
         volatile boolean invalidated;
+        // 主线程维护预读者。填充所需的邻区即使没有加载器也要保留。
+        // The main thread tracks prefetchers. Population neighbours can be needed even without a loader.
+        Set<Player> prefetchers;
+        boolean prefetchOnly;
 
         PendingChunkLoad(int x, int z, long hash, LevelProvider provider) {
             this.x = x;
@@ -1385,7 +1389,7 @@ public class Level implements ChunkManager, Metadatable {
                 if (chunkLoadersIndex.isEmpty()) {
                     this.chunkLoaders.remove(index);
                     this.playerLoaders.remove(index);
-                    this.invalidatePendingChunkLoad(index);
+                    this.releaseLastChunkLoader(index, oldLoader);
                     this.unloadChunkRequest(chunkX, chunkZ, true);
                 } else {
                     Map<Integer, Player> playerLoadersIndex = this.playerLoaders.get(index);
@@ -6005,57 +6009,88 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     /**
-     * 提交异步区块读取(玩家发送路径专用);读取+解码在异步线程,挂载在主线程 doTick 中完成。
-     * 返回 false 表示未受理(不支持/executor 已关/本世界在飞上限已满),调用方应回退同步路径;true 表示已在加载或已加载。
+     * 异步读取和解码，主线程挂载。返回 false 时玩家发送队列应稍后重试。
      * <p>
-     * Submits an async chunk read (player chunk-sending path); read+decode off-thread, mounting in doTick.
-     * Returns false if rejected (unsupported/executor down/per-level in-flight cap reached) so the caller
-     * falls back to the sync path; true if pending or already loaded.
+     * Reads and decodes off-thread, then mounts on the main thread. On rejection the player queue retries later.
      */
     public boolean requestChunkLoadAsync(int x, int z) {
+        return this.requestChunkLoadAsync(chunkHash(x, z), null);
+    }
+
+    /** 预读可在玩家离开时撤销，普通读取传 null。 / Pass null for a regular read that outlives prefetchers. */
+    @ApiStatus.Internal
+    public boolean requestChunkLoadAsync(long index, @Nullable Player prefetcher) {
         LevelProvider levelProvider = this.getProvider();
         if (this.chunkLoadsClosing || levelProvider == null || !this.isAsyncChunkLoadEnabled()) {
             return false;
         }
 
-        long index = Level.chunkHash(x, z);
         if (levelProvider.isChunkLoaded(index)) {
             return true;
         }
 
-        return this.pendingChunkLoads.computeIfAbsent(index, hash -> {
-            // 共享池的每世界背压:满额回退同步路径,防单世界灌满
-            // Per-level backpressure on the shared pool: fall back to the sync path when full
+        PendingChunkLoad load = this.pendingChunkLoads.computeIfAbsent(index, hash -> {
             if (!this.asyncChunkLoadSlots.tryAcquire()) {
                 return null;
             }
-            PendingChunkLoad pending = new PendingChunkLoad(x, z, hash, levelProvider);
+            PendingChunkLoad pending = new PendingChunkLoad(getHashX(hash), getHashZ(hash), hash, levelProvider);
+            pending.prefetchOnly = prefetcher != null;
             try {
-                this.asyncChunkLoadExecutor.execute(() -> {
-                    this.runningAsyncChunkLoads.incrementAndGet();
-                    try {
-                        if (this.chunkLoadsClosing || pending.invalidated) {
-                            return;
-                        }
-                        pending.chunk = levelProvider.readChunkOffThread(x, z);
-                    } catch (Throwable t) {
-                        pending.failure = t;
-                        this.server.getLogger().error("Failed to read chunk " + x + ", " + z + " asynchronously in level " + getFolderName(), t);
-                        if (t instanceof Error error) {
-                            throw error;
-                        }
-                    } finally {
-                        this.completedChunkLoads.add(pending);
-                        this.asyncChunkLoadSlots.release();
-                        this.runningAsyncChunkLoads.decrementAndGet();
-                    }
-                });
+                this.asyncChunkLoadExecutor.execute(() -> this.readPendingChunk(pending));
             } catch (RejectedExecutionException e) {
                 this.asyncChunkLoadSlots.release();
                 return null;
             }
             return pending;
-        }) != null;
+        });
+        if (load == null) return false;
+        if (prefetcher == null) {
+            load.prefetchOnly = false;
+        } else {
+            if (load.prefetchers == null) load.prefetchers = new ReferenceArraySet<>();
+            load.prefetchers.add(prefetcher);
+        }
+        return true;
+    }
+
+    private void readPendingChunk(PendingChunkLoad pending) {
+        this.runningAsyncChunkLoads.incrementAndGet();
+        try {
+            if (this.chunkLoadsClosing || pending.invalidated) return;
+            pending.chunk = pending.provider.readChunkOffThread(pending.x, pending.z);
+        } catch (Throwable t) {
+            pending.failure = t;
+            this.server.getLogger().error("Failed to read chunk " + pending.x + ", " + pending.z
+                    + " asynchronously in level " + getFolderName(), t);
+            if (t instanceof Error error) throw error;
+        } finally {
+            this.completedChunkLoads.add(pending);
+            this.asyncChunkLoadSlots.release();
+            this.runningAsyncChunkLoads.decrementAndGet();
+        }
+    }
+
+    private void releaseLastChunkLoader(long index, ChunkLoader loader) {
+        PendingChunkLoad pending = this.pendingChunkLoads.get(index);
+        if (pending == null) return;
+        if (pending.prefetchers != null) pending.prefetchers.remove(loader);
+        if (pending.prefetchers == null || pending.prefetchers.isEmpty()) {
+            pending.invalidated = true;
+        } else {
+            pending.prefetchOnly = true;
+        }
+    }
+
+    @ApiStatus.Internal
+    public void cancelChunkPrefetches(Player player) {
+        if (this.asyncChunkLoadExecutor == null) return;
+        for (PendingChunkLoad pending : this.pendingChunkLoads.values()) {
+            Set<Player> owners = pending.prefetchers;
+            if (owners != null && owners.remove(player) && owners.isEmpty()
+                    && pending.prefetchOnly && !this.isChunkInUse(pending.hash)) {
+                pending.invalidated = true;
+            }
+        }
     }
 
     void invalidatePendingChunkLoad(long hash) {
