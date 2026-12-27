@@ -5,25 +5,27 @@ import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.blockentity.BlockEntityDecoratedPot;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.projectile.EntityProjectile;
+import cn.nukkit.event.entity.EntityBlockChangeEvent;
+import cn.nukkit.inventory.ContainerInventory;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemBlock;
 import cn.nukkit.item.enchantment.Enchantment;
+import cn.nukkit.level.GameRule;
 import cn.nukkit.level.particle.GenericParticle;
 import cn.nukkit.level.particle.Particle;
+import cn.nukkit.level.vibration.VibrationEvent;
+import cn.nukkit.level.vibration.VibrationType;
 import cn.nukkit.math.BlockFace;
 import cn.nukkit.nbt.tag.CompoundTag;
+import cn.nukkit.nbt.tag.ListTag;
 import cn.nukkit.nbt.tag.StringTag;
-import cn.nukkit.nbt.tag.Tag;
 import cn.nukkit.network.protocol.LevelSoundEventPacket;
+import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.utils.Faceable;
-import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
-
 
 public class BlockDecoratedPot extends BlockTransparentMeta implements Faceable, BlockEntityHolder<BlockEntityDecoratedPot> {
 
@@ -70,24 +72,53 @@ public class BlockDecoratedPot extends BlockTransparentMeta implements Faceable,
     }
 
     @Override
+    public double getMinX() {
+        return x + 1 / 16d;
+    }
+
+    @Override
+    public double getMaxX() {
+        return x + 15 / 16d;
+    }
+
+    @Override
+    public double getMinZ() {
+        return z + 1 / 16d;
+    }
+
+    @Override
+    public double getMaxZ() {
+        return z + 15 / 16d;
+    }
+
+    @Override
+    public WaterloggingType getWaterloggingType() {
+        return WaterloggingType.WHEN_PLACED_IN_WATER;
+    }
+
+    @Override
+    public boolean breaksWhenMoved() {
+        return true;
+    }
+
+    @Override
+    public boolean sticksToPiston() {
+        return false;
+    }
+
+    // 插件标签可随陶罐往返，但容器内容、位置和临时状态不能从物品恢复。
+    private static CompoundTag portableData(CompoundTag tag) {
+        return tag.copy().remove("id").remove("x").remove("y").remove("z").remove("isMovable")
+                .remove("item").remove("Items").remove("animation");
+    }
+
+    @Override
     public boolean place(@NotNull Item item, @NotNull Block block, @NotNull Block target, @NotNull BlockFace face, double fx, double fy, double fz, @Nullable Player player) {
-        CompoundTag nbt = new CompoundTag();
-
-        nbt.putString("id", BlockEntity.DECORATED_POT);
-        nbt.putByte("isMovable", 1);
-
-        if (item.getNamedTag() != null) {
-            Map<String, Tag> customData = item.getNamedTag().getTags();
-            for (Map.Entry<String, Tag> tag : customData.entrySet()) {
-                nbt.put(tag.getKey(), tag.getValue());
-            }
+        CompoundTag nbt = portableData(item.getOrCreateNamedTag());
+        if (item.hasCustomName()) {
+            nbt.putString("CustomName", item.getCustomName());
         }
-
-        nbt.putInt("x", (int) this.x);
-        nbt.putInt("y", (int) this.y);
-        nbt.putInt("z", (int) this.y);
-
-        this.setBlockFace(player.getDirection().getOpposite());
+        setBlockFace(player == null ? BlockFace.SOUTH : player.getDirection().getOpposite());
         return BlockEntityHolder.setBlockAndCreateEntity(this, true, true, nbt) != null;
     }
 
@@ -98,30 +129,49 @@ public class BlockDecoratedPot extends BlockTransparentMeta implements Faceable,
 
     @Override
     public boolean onActivate(Item item, Player player) {
-        BlockEntityDecoratedPot pot = this.getOrCreateBlockEntity();
-        Item potItem = pot.getItem();
-        if ((potItem.getId() == Block.AIR || potItem.equals(item)) && potItem.getCount() < potItem.getMaxStackSize() && item.getCount() > 0) {
-            item.count--;
-            if (potItem.getId() == Block.AIR) {
-                potItem = item.clone();
-                potItem.setCount(1);
-            } else {
-                potItem.setCount(potItem.getCount() + 1);
-            }
-            pot.setItem(potItem);
-
+        if (player == null || player.isSpectator() || player.protocol < ProtocolInfo.v1_20_50) {
+            return false;
+        }
+        BlockEntityDecoratedPot pot = getOrCreateBlockEntity();
+        if (insertOne(pot, item, player)) {
+            Item stored = pot.getInventory().getItemFast(0);
             pot.playInsertAnimation();
-            level.addLevelSoundEvent(
-                    this,
-                    LevelSoundEventPacket.SOUND_DECORATED_POT_INSERT,
-                    698 + potItem.getCount() * 8 //抓包BDS，从689开始，每增加一个数量 数据+8 实现音调变化
-            );
-            level.addParticle(new GenericParticle(this.add(0.5, 1.25, 0.5), (Particle.TYPE_DUST_PLUME)));
+            level.addLevelSoundEvent(this, LevelSoundEventPacket.SOUND_DECORATED_POT_INSERT,
+                    700 + 500 * stored.getCount() / stored.getMaxStackSize());
+            level.addParticle(new GenericParticle(add(0.5, 1.25, 0.5), Particle.TYPE_DUST_PLUME));
         } else {
             pot.playInsertFailAnimation();
             level.addLevelSoundEvent(this, LevelSoundEventPacket.SOUND_DECORATED_POT_INSERT_FAILED);
         }
+        level.getVibrationManager().callVibrationEvent(new VibrationEvent(player, add(0.5), VibrationType.BLOCK_CHANGE));
         return true;
+    }
+
+    private static boolean insertOne(BlockEntityDecoratedPot pot, Item item, Player player) {
+        if (item.isNull() || item.getItemLockMode() != Item.ItemLockMode.NONE) {
+            return false;
+        }
+        Item one = item.clone();
+        one.setCount(1);
+        one.setStackNetId(0);
+        if (pot.getInventory().addItem(one).length != 0) {
+            return false;
+        }
+        if (!player.isCreative()) {
+            item.count--;
+        }
+        return true;
+    }
+
+    @Override
+    public boolean hasComparatorInputOverride() {
+        return true;
+    }
+
+    @Override
+    public int getComparatorInputOverride() {
+        BlockEntityDecoratedPot pot = level == null ? null : getBlockEntity();
+        return pot == null ? 0 : ContainerInventory.calculateRedstone(pot.getInventory());
     }
 
     @Override
@@ -131,53 +181,64 @@ public class BlockDecoratedPot extends BlockTransparentMeta implements Faceable,
 
     @Override
     public void onEntityCollide(Entity entity) {
-        if (entity instanceof EntityProjectile) {
-            entity.close();
-            this.level.useBreakOn(this);
+        if (!(entity instanceof EntityProjectile) || entity.closed
+                || !level.getGameRules().getBoolean(GameRule.PROJECTILES_CAN_BREAK_BLOCKS)) {
+            return;
+        }
+        EntityBlockChangeEvent event = new EntityBlockChangeEvent(entity, this, Block.get(AIR));
+        level.getServer().getPluginManager().callEvent(event);
+        if (!event.isCancelled() && level.getBlock(this).getId() == DECORATED_POT) {
+            // useBreakOn 按工具选择掉落，空手会回收完整陶罐。
+            level.useBreakOn(this, Item.get(Item.WOODEN_PICKAXE), null, true);
         }
     }
 
     @Override
     public Item toItem() {
-        Item drop = new ItemBlock(this, 0);
-
-        if (this.level == null) {
+        Item drop = new ItemBlock(Block.get(DECORATED_POT), 0);
+        BlockEntityDecoratedPot pot = level == null ? null : getBlockEntity();
+        if (pot == null) {
             return drop;
         }
-
-        Optional.ofNullable(getBlockEntity())
-                .map(BlockEntityDecoratedPot::getCleanedNBT)
-                .filter(nbt -> nbt.getList("sherds", StringTag.class).getAll().stream()
-                        .anyMatch(sherd -> !sherd.parseValue().equals("minecraft:brick")))
-                .ifPresent(nbt -> {
-                    nbt.remove("isMovable");
-                    nbt.remove("item");
-                    drop.setCompoundTag(nbt);
-                });
-
+        CompoundTag data = portableData(pot.namedTag).remove("CustomName");
+        ListTag<StringTag> sides = data.getList("sherds", StringTag.class);
+        if (sides.getAll().stream().allMatch(side -> "minecraft:brick".equals(side.data))) {
+            data.remove("sherds");
+        }
+        drop.setNamedTag(data);
+        if (pot.namedTag.containsString("CustomName")) {
+            drop.setCustomName(pot.namedTag.getString("CustomName"));
+        }
         return drop;
+    }
+
+    // 在此处理精准采集，Level 的通用精准采集分支会绕过创造模式的掉落检查。
+    private static boolean shatters(Item item) {
+        return item != null && !item.isNull() && !item.hasEnchantment(Enchantment.ID_SILK_TOUCH)
+                && (item.isPickaxe() || item.isAxe() || item.isShovel() || item.isHoe() || item.isSword() || item.isMace());
     }
 
     @Override
     public Item[] getDrops(Item item) {
-        if (item.hasEnchantment(Enchantment.ID_SILK_TOUCH)) {
-            return new Item[]{this.toItem()};
+        if (!shatters(item)) {
+            return new Item[]{toItem()};
         }
+        BlockEntityDecoratedPot pot = level == null ? null : getBlockEntity();
+        if (pot == null) {
+            return new Item[]{Item.get(Item.BRICK, 0, 4)};
+        }
+        return pot.namedTag.getList("sherds", StringTag.class).getAll().stream()
+                .map(side -> Item.fromString(side.data)).toArray(Item[]::new);
+    }
 
-        ObjectArrayList<Item> drops = new ObjectArrayList<>(4);
-
-        Optional.ofNullable(getBlockEntity())
-                .map(BlockEntityDecoratedPot::getCleanedNBT)
-                .ifPresent(nbt -> {
-                    nbt.getList("sherds", StringTag.class).getAll().forEach(sherd -> {
-                        Item drop = Item.fromString(sherd.parseValue());
-                        if (drop.getId() != Item.AIR) {
-                            drops.add(drop);
-                        }
-                    });
-                });
-
-        return drops.toArray(Item.EMPTY_ARRAY);
+    @Override
+    public boolean onBreak(Item item) {
+        if (!super.onBreak(item)) {
+            return false;
+        }
+        level.addLevelSoundEvent(this, shatters(item) ? LevelSoundEventPacket.SOUND_SHATTER_DECORATED_POT
+                : LevelSoundEventPacket.SOUND_BREAK_DECORATED_POD);
+        return true;
     }
 
     @Override

@@ -50,6 +50,7 @@ public class EntityThrownTrident extends EntitySlenderProjectile {
     private int riptideLevel;
     private int impalingLevel;
     private boolean didHit;
+    private boolean hitBlock;
 
     @Override
     public int getNetworkId() {
@@ -301,6 +302,7 @@ public class EntityThrownTrident extends EntitySlenderProjectile {
         }
         super.onHitGround(vector3);
         this.setStuckToBlockPos(new BlockVector3(vector3.getFloorX(), vector3.getFloorY(), vector3.getFloorZ()));
+        this.hitBlock = true;
         if (this.canReturnToShooter()) {
             this.getLevel().addLevelSoundEvent(this, LevelSoundEventPacket.SOUND_ITEM_TRIDENT_RETURN);
             this.noClip = true;
@@ -426,7 +428,8 @@ public class EntityThrownTrident extends EntitySlenderProjectile {
             return false;
         }
 
-        if (this.getCollisionPos().equals(defaultCollisionPos) && this.getStuckToBlockPos().equals(defaultStuckToBlockPos)) {
+        // 原点也是合法命中位置。hadCollision 在事件取消时也会置位，击碎陶罐后还会被清除。
+        if (!hitBlock && this.getCollisionPos().equals(defaultCollisionPos) && this.getStuckToBlockPos().equals(defaultStuckToBlockPos)) {
             return false;
         }
 

@@ -16,12 +16,16 @@ import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.vibration.VibrationEvent;
 import cn.nukkit.level.vibration.VibrationType;
 import cn.nukkit.math.AxisAlignedBB;
+import cn.nukkit.math.BlockFace;
 import cn.nukkit.math.NukkitMath;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
+import cn.nukkit.utils.CollisionHelper;
 import lombok.Getter;
 import org.apache.commons.math3.util.FastMath;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
@@ -30,8 +34,6 @@ import java.util.concurrent.ThreadLocalRandom;
  */
 @Getter
 public abstract class EntityProjectile extends Entity {
-
-    private static final Entity[] NO_COLLISION_CANDIDATES = new Entity[0];
 
     public static final int DATA_SHOOTER_ID = 17;
 
@@ -44,6 +46,8 @@ public abstract class EntityProjectile extends Entity {
     private boolean shootVibrationSent = false;
     @Getter(lombok.AccessLevel.NONE)
     private MovingObjectPosition entityCollision;
+    @Getter(lombok.AccessLevel.NONE)
+    private MovingObjectPosition blockCollision;
 
     protected Vector3 getEntityImpactPosition(Entity entity) {
         return this.entityCollision != null && this.entityCollision.entityHit == entity
@@ -169,62 +173,31 @@ public abstract class EntityProjectile extends Entity {
         boolean hasUpdate = this.entityBaseTick(tickDiff);
 
         if (this.isAlive()) {
-            MovingObjectPosition movingObjectPosition = null;
-
             if (!this.isCollided) {
                 this.updateMotion();
             }
 
-            Vector3 moveVector = new Vector3(this.x + this.motionX, this.y + this.motionY, this.z + this.motionZ);
-
-            // calculateIntercept cannot hit anything on a zero-length segment. Keep ticking
-            // physics and block contacts, but do not visit every entity in nearby chunks.
-            Entity[] list = this.motionX == 0 && this.motionY == 0 && this.motionZ == 0
-                    ? NO_COLLISION_CANDIDATES
-                    : this.getLevel().getCollidingEntities(this.boundingBox.addCoord(this.motionX, this.motionY, this.motionZ).expand(1, 1, 1), this);
-
-            double nearDistance = Integer.MAX_VALUE;
-            Entity nearEntity = null;
-            Vector3 nearHitVector = null;
-
-            for (Entity entity : list) {
-                if (/*!entity.canCollideWith(this) || */(entity == this.shootingEntity && this.age < 5) || (entity instanceof Player player && player.getGamemode() == Player.SPECTATOR)) {
-                    continue;
+            MovingObjectPosition entityHit = firstEntityContact();
+            MovingObjectPosition obstruction = entityHit != null && usesStraightFlight()
+                    ? firstBlockContact(motionX, motionY, motionZ) : null;
+            if (obstruction != null && distanceSquared(obstruction.hitVector) <= distanceSquared(entityHit.hitVector)) {
+                stopAtBlock(obstruction, motionY);
+            } else {
+                if (entityHit != null) {
+                    dispatchEntityCollision(entityHit);
+                    hasUpdate = true;
                 }
-
-                AxisAlignedBB axisalignedbb = entity.boundingBox.grow(0.3, 0.3, 0.3);
-                MovingObjectPosition ob = axisalignedbb.calculateIntercept(this, moveVector);
-
-                if (ob == null) {
-                    continue;
-                }
-
-                double distance = this.distanceSquared(ob.hitVector);
-
-                if (distance < nearDistance) {
-                    nearDistance = distance;
-                    nearEntity = entity;
-                    nearHitVector = ob.hitVector;
-                }
-            }
-
-            if (nearEntity != null) {
-                movingObjectPosition = MovingObjectPosition.fromEntity(nearEntity);
-                movingObjectPosition.hitVector = nearHitVector;
-            }
-
-            if (movingObjectPosition != null && movingObjectPosition.entityHit != null) {
-                this.dispatchEntityCollision(movingObjectPosition);
-                hasUpdate = true;
                 if (this.closed) {
                     return false;
                 }
+                this.move(this.motionX, this.motionY, this.motionZ);
             }
 
-            this.move(this.motionX, this.motionY, this.motionZ);
-
-            if (this.isCollided && !this.hadCollision) { //collide with block
-                ProjectileHitEvent hitEvent = new ProjectileHitEvent(this, MovingObjectPosition.fromBlock(this.getFloorX(), this.getFloorY(), this.getFloorZ(), -1, this));
+            if (this.isCollided && !this.hadCollision) {
+                MovingObjectPosition hit = blockCollision != null ? blockCollision
+                        : MovingObjectPosition.fromBlock(getFloorX(), getFloorY(), getFloorZ(), -1, this);
+                Vector3 contact = new Vector3(hit.blockX, hit.blockY, hit.blockZ);
+                ProjectileHitEvent hitEvent = new ProjectileHitEvent(this, hit);
                 this.server.getPluginManager().callEvent(hitEvent);
                 if (!hitEvent.isCancelled()) {
                     this.hadCollision = true;
@@ -232,14 +205,17 @@ public abstract class EntityProjectile extends Entity {
                     this.level.getVibrationManager().callVibrationEvent(new VibrationEvent(this.shootingEntity, new Vector3(this.x, this.y, this.z), VibrationType.PROJECTILE_LAND));
                     this.shootVibrationSent = true;
 
-                    this.motionX = 0;
-                    this.motionY = 0;
-                    this.motionZ = 0;
+                    this.motionX = this.motionY = this.motionZ = 0;
 
+                    // 冰球等弹射物会在 onHit 中关闭自身。
+                    this.onHitGround(contact);
                     this.onHit();
-                    this.onHitGround(moveVector);
 
                     return true;
+                }
+                if (blockCollision != null && !resumeAfterCancelledHit()) {
+                    this.close();
+                    return false;
                 }
             } else if (!this.isCollided && this.hadCollision) {
                 this.hadCollision = false;
@@ -261,6 +237,136 @@ public abstract class EntityProjectile extends Entity {
         }
 
         return hasUpdate;
+    }
+
+    private boolean resumeAfterCancelledHit() {
+        // 仍朝接触面飞行会重复命中。插件可能已清除碰撞或将弹射物反弹出去。
+        BlockFace face = blockCollision.getFaceHit();
+        if (isCollided && (face == null || getMotion().dot(face.getUnitVector()) < 0)) {
+            return false;
+        }
+        blockCollision = null;
+        isCollided = isCollidedVertically = isCollidedHorizontally = onGround = false;
+        return true;
+    }
+
+    private MovingObjectPosition firstEntityContact() {
+        if (motionX == 0 && motionY == 0 && motionZ == 0) {
+            return null;
+        }
+        Vector3 end = new Vector3(x + motionX, y + motionY, z + motionZ);
+        AxisAlignedBB swept = boundingBox.addCoord(motionX, motionY, motionZ).expand(1, 1, 1);
+        double nearest = Double.POSITIVE_INFINITY;
+        MovingObjectPosition hit = null;
+        for (Entity entity : getLevel().getCollidingEntities(swept, this)) {
+            if ((entity == shootingEntity && age < 5) || (entity instanceof Player player && player.getGamemode() == Player.SPECTATOR)) {
+                continue;
+            }
+            MovingObjectPosition intercept = entity.boundingBox.grow(0.3, 0.3, 0.3).calculateIntercept(this, end);
+            if (intercept == null) {
+                continue;
+            }
+            double distance = distanceSquared(intercept.hitVector);
+            if (distance < nearest) {
+                nearest = distance;
+                hit = MovingObjectPosition.fromEntity(entity);
+                hit.hitVector = intercept.hitVector;
+            }
+        }
+        return hit;
+    }
+
+    private boolean usesStraightFlight() {
+        // 末影之眼接触障碍后仍需沿未受阻的方向飞向要塞。
+        return !(this instanceof EntityEnderEye) && !noClip && !keepMovement;
+    }
+
+    @Override
+    public boolean move(double dx, double dy, double dz) {
+        blockCollision = null;
+        if (!usesStraightFlight() || (dx == 0 && dy == 0 && dz == 0)) {
+            return super.move(dx, dy, dz);
+        }
+        // 通用移动按轴截断，斜射时可能滑到相邻方块或穿过拐角。弹射物沿直线停在首次接触处。
+        MovingObjectPosition hit = firstBlockContact(dx, dy, dz);
+        if (hit != null) {
+            return stopAtBlock(hit, dy);
+        }
+        isCollided = isCollidedVertically = isCollidedHorizontally = onGround = false;
+        return setPosition(new Vector3(x + dx, y + dy, z + dz));
+    }
+
+    private boolean stopAtBlock(MovingObjectPosition hit, double dy) {
+        blockCollision = hit;
+        isCollided = true;
+        isCollidedVertically = hit.sideHit == 0 || hit.sideHit == 1;
+        isCollidedHorizontally = !isCollidedVertically;
+        onGround = isCollidedVertically && dy < 0;
+        return setPosition(hit.hitVector);
+    }
+
+    private MovingObjectPosition firstBlockContact(double dx, double dy, double dz) {
+        AxisAlignedBB swept = boundingBox.addCoord(dx, dy, dz);
+        List<Block> blocks = CollisionHelper.getCollisionBlocks(level, swept, this, false);
+        if (blocks.isEmpty()) {
+            return null;
+        }
+        Vector3 motion = new Vector3(dx, dy, dz);
+        MovingObjectPosition nearest = null;
+        List<AxisAlignedBB> parts = new ArrayList<>();
+        for (Block block : blocks) {
+            if (block.canPassThrough() || (block.getId() == Block.BARRIER && canPassThroughBarrier())) {
+                continue;
+            }
+            parts.clear();
+            block.addCollisionBoxesToList(swept, parts);
+            for (AxisAlignedBB part : parts) {
+                MovingObjectPosition hit = blockContact(block, part, motion);
+                if (hit != null && (nearest == null || distanceSquared(hit.hitVector) < distanceSquared(nearest.hitVector))) {
+                    nearest = hit;
+                }
+            }
+        }
+        return nearest;
+    }
+
+    // 擦边和抛物线顶点的单轴位移可能很小，通用射线检测会将它当作零。取三轴重叠时间的交集。
+    private MovingObjectPosition blockContact(Block block, AxisAlignedBB part, Vector3 motion) {
+        double minX = part.getMinX() - boundingBox.getMaxX();
+        double maxX = part.getMaxX() - boundingBox.getMinX();
+        double minY = part.getMinY() - boundingBox.getMaxY();
+        double maxY = part.getMaxY() - boundingBox.getMinY();
+        double minZ = part.getMinZ() - boundingBox.getMaxZ();
+        double maxZ = part.getMaxZ() - boundingBox.getMinZ();
+        double tx = entryTime(minX, maxX, motion.x);
+        double ty = entryTime(minY, maxY, motion.y);
+        double tz = entryTime(minZ, maxZ, motion.z);
+        double enter = Math.max(tx, Math.max(ty, tz));
+        if (enter < 0 || enter > 1 || enter > exitTime(minX, maxX, motion.x)
+                || enter > exitTime(minY, maxY, motion.y) || enter > exitTime(minZ, maxZ, motion.z)) {
+            return null;
+        }
+        BlockFace face;
+        if (enter == tx) {
+            face = motion.x > 0 ? BlockFace.WEST : BlockFace.EAST;
+        } else if (enter == ty) {
+            face = motion.y > 0 ? BlockFace.DOWN : BlockFace.UP;
+        } else {
+            face = motion.z > 0 ? BlockFace.NORTH : BlockFace.SOUTH;
+        }
+        Vector3 hit = new Vector3(x + motion.x * enter, y + motion.y * enter, z + motion.z * enter);
+        return MovingObjectPosition.fromBlock(block.getFloorX(), block.getFloorY(), block.getFloorZ(), face, hit);
+    }
+
+    private static double entryTime(double min, double max, double speed) {
+        if (speed == 0) {
+            return min < 0 && max > 0 ? Double.NEGATIVE_INFINITY : Double.POSITIVE_INFINITY;
+        }
+        return (speed > 0 ? min : max) / speed;
+    }
+
+    private static double exitTime(double min, double max, double speed) {
+        return speed == 0 ? Double.POSITIVE_INFINITY : (speed > 0 ? max : min) / speed;
     }
 
     protected void updateMotion() {

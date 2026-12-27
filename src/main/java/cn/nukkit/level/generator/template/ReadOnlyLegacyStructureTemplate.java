@@ -182,6 +182,7 @@ public class ReadOnlyLegacyStructureTemplate extends AbstractLegacyStructureTemp
 
             if (entry.getId() != BlockID.STRUCTURE_BLOCK) {
                 chunk.setBlock(vec.x & 0xf, vec.y, vec.z & 0xf, entry.getId(), entry.getMeta());
+                settings.recordBlock(vec, entry.getId());
             } else if (!isIgnoreAir) {
                 chunk.setBlock(vec.x & 0xf, vec.y, vec.z & 0xf, BlockID.AIR);
             }

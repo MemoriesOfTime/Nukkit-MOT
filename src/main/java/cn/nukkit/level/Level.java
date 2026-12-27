@@ -31,10 +31,7 @@ import cn.nukkit.event.level.*;
 import cn.nukkit.event.player.PlayerInteractEvent;
 import cn.nukkit.event.player.PlayerInteractEvent.Action;
 import cn.nukkit.event.weather.LightningStrikeEvent;
-import cn.nukkit.item.Item;
-import cn.nukkit.item.ItemBlock;
-import cn.nukkit.item.ItemBucket;
-import cn.nukkit.item.ItemID;
+import cn.nukkit.item.*;
 import cn.nukkit.item.enchantment.Enchantment;
 import cn.nukkit.level.biome.Biome;
 import cn.nukkit.level.format.*;
@@ -3555,9 +3552,9 @@ public class Level implements ChunkManager, Metadatable {
         }
 
         if (player != null) {
-            boolean harvesting = target instanceof BlockBeehive hive && hive.isFull()
-                    && (item.getId() == ItemID.GLASS_BOTTLE || item.getId() == ItemID.SHEARS);
-            long heldRevision = harvesting ? player.getInventory().getHeldItemRevision() : 0;
+            boolean checkHeldItem = item instanceof ItemBrush || (target instanceof BlockBeehive hive && hive.isFull()
+                    && (item.getId() == ItemID.GLASS_BOTTLE || item.getId() == ItemID.SHEARS));
+            long heldRevision = checkHeldItem ? player.getInventory().getHeldItemRevision() : 0;
             PlayerInteractEvent ev = new PlayerInteractEvent(player, item, target, face, Action.RIGHT_CLICK_BLOCK);
 
             if (player.getGamemode() > Player.ADVENTURE) {
@@ -3574,7 +3571,7 @@ public class Level implements ChunkManager, Metadatable {
                 if (target.onTouch(vector, item, face, fx, fy, fz, player, ev.getAction()) != 0) {
                     return item;
                 }
-                if (harvesting && heldRevision != player.getInventory().getHeldItemRevision()) {
+                if (checkHeldItem && heldRevision != player.getInventory().getHeldItemRevision()) {
                     return null;
                 }
 

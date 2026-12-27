@@ -6931,9 +6931,16 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             this.tryStartUsingHeldItem(this.inventory.getItemInHand());
         }
         if (authUse != null && authUse.transactionType == InventoryTransactionPacket.TYPE_USE_ITEM
-                && authUse.transactionData instanceof UseItemData use
-                && use.actionType == InventoryTransactionPacket.USE_ITEM_ACTION_CLICK_AIR) {
-            this.handleHoldToUseClick(use, CrossbowInput.Source.AUTH_INPUT);
+                && authUse.transactionData instanceof UseItemData use) {
+            if (use.actionType == InventoryTransactionPacket.USE_ITEM_ACTION_CLICK_AIR) {
+                this.handleHoldToUseClick(use, CrossbowInput.Source.AUTH_INPUT);
+            } else if (use.actionType == InventoryTransactionPacket.USE_ITEM_ACTION_CLICK_BLOCK
+                    && held instanceof ItemBrush && use.hotbarSlot == this.inventory.getHeldItemIndex()
+                    && authUse.actions.length == 0 && this.spawned && this.isAlive()
+                    && !(isSpectator() && server.useClientSpectator) && !isStaleBrushContinuation(use, false)) {
+                // 内嵌刷取没有库存动作，不能触发旧交易的全背包重同步。
+                handleBlockClick(use, false);
+            }
         }
         if (start && !this.isJavaClient() && this.spawned && this.isAlive() && this.startAction < 0) {
             Item current = this.inventory.getItemInHand();
@@ -6963,6 +6970,112 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         return true;
     }
 
+    private boolean isStaleBrushContinuation(UseItemData use, boolean heldSlotChanged) {
+        if (use.actionType != InventoryTransactionPacket.USE_ITEM_ACTION_CLICK_BLOCK
+                || !use.hasTriggerType || use.triggerType != UseItemData.TRIGGER_SIMULATION_TICK) {
+            return false;
+        }
+        // 必须在 equipItem 前判断，迟到的续用包不能重新选中已切走的刷子。
+        if (heldSlotChanged) {
+            return use.itemInHand instanceof ItemBrush || inventory.getUnclonedItem(use.hotbarSlot) instanceof ItemBrush;
+        }
+        return inventory.getItemInHandFast() instanceof ItemBrush && !isUsingItem();
+    }
+
+    private boolean prepareBlockInteraction(BlockVector3 pos, boolean heldSlotChanged) {
+        long now = System.currentTimeMillis();
+        boolean repeated = !server.doNotLimitInteractions && lastRightClickPos != null
+                && now - lastRightClickTime < 100 && pos.distanceSquared(lastRightClickPos) < 0.00001;
+        lastRightClickPos = pos;
+        lastRightClickTime = now;
+        if (repeated && isSpectator() && !server.useClientSpectator) {
+            return false;
+        }
+        Item held = inventory.getItemInHandFast();
+        // 可疑方块按游戏刻共享刷取冷却。高频续用包不应一直刷新通用限速窗口而无法推进。
+        if (!heldSlotChanged && held instanceof ItemBrush) {
+            return !repeated || level.getBlock(pos.x, pos.y, pos.z, false) instanceof BlockBrushable;
+        }
+        if (repeated && held.getBlockId() == BlockID.AIR) {
+            return false;
+        }
+        if (UsingItemReceive.shouldKeepUsingOnClickBlock(this.isJavaClient(), this.isUsingItem(),
+                UsingItemReceive.isHoldToUseItem(held), heldSlotChanged)) {
+            return false;
+        }
+        this.setUsingItem(false);
+        return true;
+    }
+
+    private void updateHeldItemAfterBlockUse(Item before, Item after, long revision) {
+        if (before.getId() != after.getId() && after.getId() != Item.AIR) {
+            server.getLogger().debug("Tried to set item " + after.getId() + " but " + this.username + " had item " + before.getId() + " in their hand slot");
+        } else if (before instanceof ItemBrush) {
+            if (!inventory.setItemInHandIfUnchanged(after, revision)) {
+                this.needSendHeldItem = true;
+            }
+        } else {
+            inventory.setItemInHand(after);
+        }
+        inventory.sendHeldItem(this.getViewers().values());
+    }
+
+    private void handleBlockClick(UseItemData use, boolean heldSlotChanged) {
+        Level clickLevel = level;
+        BlockVector3 pos = use.blockPos;
+        if (!prepareBlockInteraction(pos, heldSlotChanged)) {
+            return;
+        }
+        if (distance(pos.asVector3()) <= (isCreative() ? 13 : 7) && tryUseItemOnBlock(use)) {
+            return;
+        }
+        if (level != clickLevel || pos.distanceSquared(this) > 10000) {
+            return;
+        }
+
+        Block target = level.getBlock(pos.asVector3());
+        Block adjacent = target.getSide(use.face);
+        if (!sendRefusedBlockLayers(clickLevel, target) || !sendRefusedBlockLayers(clickLevel, adjacent)
+                || level != clickLevel) {
+            return;
+        }
+        if (target instanceof BlockDoor door && (door.getDamage() & 0x08) > 0) {
+            Block part = target.down();
+            if (part.getId() == target.getId() && !sendRefusedBlockLayers(clickLevel, part)) {
+                return;
+            }
+        }
+        resendRefusedBlockActors(clickLevel, pos.asVector3(), pos.getSide(use.face).asVector3());
+    }
+
+    private boolean tryUseItemOnBlock(UseItemData use) {
+        Item held = inventory.getItemInHand();
+        boolean consume = !isCreative() && !(isSpectator() && !server.useClientSpectator);
+        // 客户端预测整栈消耗时可能上报空气。
+        if (consume && !held.equals(use.itemInHand) && !UsingItemReceive.isPredictedFullConsumption(held, use.itemInHand)) {
+            needSendHeldItem = true;
+            return false;
+        }
+
+        Item before = consume ? held.clone() : null;
+        long revision = inventory.getHeldItemRevision();
+        Item result = level.useItemOn(use.blockPos.asVector3(), held, use.face,
+                use.clickPos.x, use.clickPos.y, use.clickPos.z, this);
+        if (!consume) {
+            return result != null;
+        }
+        if (result == null) {
+            needSendHeldItem = true;
+            return false;
+        }
+        if (!result.equalsExact(before)) {
+            updateHeldItemAfterBlockUse(before, result, revision);
+        } else if (!before.equalsExact(use.itemInHand)) {
+            needSendHeldItem = true;
+        }
+        return true;
+    }
+
     public void handleInventoryTransactionPacket(InventoryTransactionPacket transactionPacket) {
         if (!this.spawned || !this.isAlive()) {
             log.debug("Player {} sent inventory transaction packet while not spawned or not alive", this.username);
@@ -6982,7 +7095,6 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         Level level = this.level;
         Server server = this.server;
         BlockFace face;
-        Block block;
         Item item;
 
         // Nasty hack because the client won't change the right packet in survival when creating netherite stuff,
@@ -7313,7 +7425,6 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
         boolean resyncInventoryAfterLegacyTransaction = false;
         try {
-            transactionSwitch:
             switch (transactionPacket.transactionType) {
                 case InventoryTransactionPacket.TYPE_NORMAL:
                     if (this.isInventorySAIGateActive()) {
@@ -7356,99 +7467,16 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                     }
 
                     boolean heldSlotChanged = inventory.getHeldItemIndex() != useItemData.hotbarSlot;
+                    if (isStaleBrushContinuation(useItemData, heldSlotChanged)) {
+                        return;
+                    }
                     if (heldSlotChanged) {
                         inventory.equipItem(useItemData.hotbarSlot);
                     }
 
                     switch (useItemData.actionType) {
                         case InventoryTransactionPacket.USE_ITEM_ACTION_CLICK_BLOCK:
-                            Level clickLevel = this.level;
-                            boolean spamming = !server.doNotLimitInteractions
-                                    && lastRightClickPos != null
-                                    && System.currentTimeMillis() - lastRightClickTime < 100.0
-                                    && blockVector.distanceSquared(lastRightClickPos) < 0.00001;
-
-                            lastRightClickPos = blockVector;
-                            lastRightClickTime = System.currentTimeMillis();
-
-                            if (spamming && ((this.isSpectator() && !this.server.useClientSpectator)
-                                    || this.getInventory().getItemInHandFast().getBlockId() == BlockID.AIR)) {
-                                return;
-                            }
-
-                            Item clickBlockHeld = this.inventory.getItemInHand();
-                            if (UsingItemReceive.shouldKeepUsingOnClickBlock(
-                                    this.isJavaClient(),
-                                    this.isUsingItem(),
-                                    UsingItemReceive.isHoldToUseItem(clickBlockHeld),
-                                    heldSlotChanged)) {
-                                return;
-                            }
-                            this.setUsingItem(false);
-
-                            if (!(this.distance(blockVector.asVector3()) > (this.isCreative() ? 13 : 7))) {
-                                if (this.isCreative() || (this.isSpectator() && !this.server.useClientSpectator)) {
-                                    if (this.level.useItemOn(blockVector.asVector3(), inventory.getItemInHand(), face, useItemData.clickPos.x, useItemData.clickPos.y, useItemData.clickPos.z, this) != null) {
-                                        break transactionSwitch;
-                                    }
-                                } else {
-                                    Item serverItem = inventory.getItemInHand();
-                                    Item clientItem = useItemData.itemInHand;
-
-                                    // 客户端预测整栈消耗时可能上报空气；方块自身能否激活（如末影之眼）与物品能否激活无关。
-                                    // A predicted full consumption may report air here; the block's own activation
-                                    // (e.g. the ender eye) does not depend on the item being activatable.
-                                    boolean canProceed = serverItem.equals(clientItem)
-                                            || UsingItemReceive.isPredictedFullConsumption(serverItem, clientItem);
-
-                                    if (canProceed) {
-                                        Item i = serverItem;
-                                        Item oldItem = i.clone();
-                                        if ((i = this.level.useItemOn(blockVector.asVector3(), i, face, useItemData.clickPos.x, useItemData.clickPos.y, useItemData.clickPos.z, this)) != null) {
-                                            boolean itemChanged = !i.equals(oldItem) || i.getCount() != oldItem.getCount();
-                                            if (itemChanged) {
-                                                if (oldItem.getId() == i.getId() || i.getId() == 0) {
-                                                    inventory.setItemInHand(i);
-                                                } else {
-                                                    server.getLogger().debug("Tried to set item " + i.getId() + " but " + this.username + " had item " + oldItem.getId() + " in their hand slot");
-                                                }
-                                                inventory.sendHeldItem(this.getViewers().values());
-                                            } else if (!oldItem.equalsExact(useItemData.itemInHand)) {
-                                                this.needSendHeldItem = true;
-                                            }
-                                            break transactionSwitch;
-                                        } else {
-                                            this.needSendHeldItem = true;
-                                        }
-                                    } else {
-                                        this.needSendHeldItem = true;
-                                    }
-                                }
-                            }
-
-                            if (this.level != clickLevel || blockVector.distanceSquared(this) > 10000) {
-                                break;
-                            }
-
-                            Block target = this.level.getBlock(blockVector.asVector3());
-                            block = target.getSide(face);
-
-                            if (!this.sendRefusedBlockLayers(clickLevel, target)
-                                    || !this.sendRefusedBlockLayers(clickLevel, block)
-                                    || this.level != clickLevel) {
-                                break;
-                            }
-
-                            if (target instanceof BlockDoor door && (door.getDamage() & 0x08) > 0) {
-                                Block part = target.down();
-                                if (part.getId() == target.getId()) {
-                                    target = part;
-                                    if (!this.sendRefusedBlockLayers(clickLevel, target)) {
-                                        break;
-                                    }
-                                }
-                            }
-                            this.resendRefusedBlockActors(clickLevel, blockVector.asVector3(), blockVector.getSide(face).asVector3());
+                            handleBlockClick(useItemData, heldSlotChanged);
                             break;
                         case InventoryTransactionPacket.USE_ITEM_ACTION_BREAK_BLOCK:
                             if (!this.spawned || !this.isAlive()) {

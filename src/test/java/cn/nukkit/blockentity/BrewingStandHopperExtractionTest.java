@@ -182,6 +182,8 @@ class BrewingStandHopperExtractionTest {
         Vector3 above = position.up();
         BlockEntityHopper hopper = new BlockEntityHopper(chunk, tag(BlockEntity.HOPPER, position));
         BlockEntityBrewingStand stand = new BlockEntityBrewingStand(chunk, tag(BlockEntity.BREWING_STAND, above));
+        when(chunk.getTile(8, 64, 8)).thenReturn(hopper);
+        when(chunk.getTile(8, 65, 8)).thenReturn(stand);
         when(level.getBlock(any(Vector3.class))).thenReturn(Block.get(Block.BREWING_STAND_BLOCK));
         when(level.getBlockEntity(any(Vector3.class))).thenAnswer(invocation -> {
             Vector3 requested = invocation.getArgument(0);
