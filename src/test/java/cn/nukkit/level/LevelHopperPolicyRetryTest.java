@@ -113,6 +113,7 @@ public class LevelHopperPolicyRetryTest {
     void deniedUpperSourceDoesNotBlockAllowedPushOfOwnedItems() throws Exception {
         try (Fixture f = fixture()) {
             BlockEntityChest destination = new BlockEntityChest(f.hopper.chunk, tag(BlockEntity.CHEST, 63));
+            when(f.hopper.chunk.getTile(8, 63, 8)).thenReturn(destination);
             when(f.level.getBlockEntity(any(Vector3.class))).thenAnswer(call -> {
                 int y = ((Vector3) call.getArgument(0)).getFloorY();
                 return y == 65 ? f.chest : y == 63 ? destination : null;
@@ -164,6 +165,7 @@ public class LevelHopperPolicyRetryTest {
         try (Fixture f = fixture()) {
             f.chest.getInventory().clearAll();
             BlockEntityChest destination = new BlockEntityChest(f.hopper.chunk, tag(BlockEntity.CHEST, 63));
+            when(f.hopper.chunk.getTile(8, 63, 8)).thenReturn(destination);
             when(f.level.getBlockEntity(any(Vector3.class))).thenAnswer(call -> {
                 int y = ((Vector3) call.getArgument(0)).getFloorY();
                 return y == 65 ? f.chest : y == 63 ? destination : null;
@@ -262,6 +264,8 @@ public class LevelHopperPolicyRetryTest {
                 .thenAnswer(call -> (int) call.getArgument(2) == 64 ? Block.HOPPER_BLOCK : Block.CHEST);
         BlockEntityHopper hopper = new BlockEntityHopper(chunk, tag(BlockEntity.HOPPER, 64));
         BlockEntityChest chest = new BlockEntityChest(chunk, tag(BlockEntity.CHEST, 65));
+        when(chunk.getTile(8, 64, 8)).thenReturn(hopper);
+        when(chunk.getTile(8, 65, 8)).thenReturn(chest);
         when(level.getBlockEntity(any(Vector3.class)))
                 .thenAnswer(call -> ((Vector3) call.getArgument(0)).getFloorY() == 65 ? chest : null);
         when(level.getBlockEntityIfLoaded(any(FullChunk.class), any(Vector3.class)))

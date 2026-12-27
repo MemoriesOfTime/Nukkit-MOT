@@ -8,6 +8,7 @@ import cn.nukkit.event.inventory.EnchantItemEvent;
 import cn.nukkit.event.inventory.SmithingTableEvent;
 import cn.nukkit.event.inventory.StonecutterItemEvent;
 import cn.nukkit.inventory.*;
+import cn.nukkit.inventory.special.DecoratedPotRecipe;
 import cn.nukkit.inventory.special.FireworkRecipe;
 import cn.nukkit.inventory.special.RepairItemRecipe;
 import cn.nukkit.inventory.transaction.CraftingTransaction;
@@ -108,7 +109,13 @@ public class CraftRecipeActionProcessor implements ItemStackRequestActionProcess
         }
 
         Item recipeResult = recipe.getResult();
-        if (recipe instanceof UserDataShapelessRecipe) {
+        if (DecoratedPotRecipe.isBaseRecipe(recipe)) {
+            List<Item> consumed = collectGridConsumes(player, context);
+            if (consumed == null || !DecoratedPotRecipe.matchesGrid(getActiveCraftingGrid(player), recipeResult)
+                    || consumed.stream().anyMatch(item -> item.getCount() != times)) {
+                return context.error();
+            }
+        } else if (recipe instanceof UserDataShapelessRecipe) {
             List<Item> consumed = collectGridConsumes(player, context);
             if (consumed == null) {
                 return context.error();
@@ -287,12 +294,23 @@ public class CraftRecipeActionProcessor implements ItemStackRequestActionProcess
                 return context.error();
             }
         }
-        if (consumed.isEmpty() || !recipe.canExecute(player, reported.clone(), CraftRecipeAutoProcessor.cloneItems(consumed))) {
+        if (recipe instanceof DecoratedPotRecipe) {
+            CraftingGrid grid = getActiveCraftingGrid(player);
+            if (reported.getCount() != 1 || grid.getSize() != 9) {
+                return context.error();
+            }
+            if (autoInputs != null) {
+                // 配方书可从任意多个背包格扣料，相同材料合并后再生成配方。
+                consumed = snapshot.getInputList();
+            } else if (!DecoratedPotRecipe.matchesGrid(grid, reported) || consumed.stream().anyMatch(item -> item.getCount() != times)) {
+                return context.error();
+            }
+        } else if (consumed.isEmpty() || !recipe.canExecute(player, reported.clone(), CraftRecipeAutoProcessor.cloneItems(consumed))) {
             return context.error();
         }
         // 保留动态配方对整批产量的校验，避免插件收到材料不足的批量请求。
         // Validate the full yield against the same debits before notifying listeners.
-        if (times > 1) {
+        if (times > 1 || recipe instanceof DecoratedPotRecipe) {
             Item batch = reported.clone();
             if (batch.getCount() > batch.getMaxStackSize() / times) {
                 return context.error();
@@ -477,7 +495,7 @@ public class CraftRecipeActionProcessor implements ItemStackRequestActionProcess
         return items;
     }
 
-    private static CraftingGrid getActiveCraftingGrid(Player player) {
+    static CraftingGrid getActiveCraftingGrid(Player player) {
         Inventory top = player.getTopWindow().orElse(null);
         if (top instanceof CraftingGrid openGrid) {
             return openGrid;

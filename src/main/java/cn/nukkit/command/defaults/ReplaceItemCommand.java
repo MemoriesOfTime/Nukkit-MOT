@@ -1,5 +1,6 @@
 package cn.nukkit.command.defaults;
 
+import cn.nukkit.GameVersion;
 import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.blockentity.BlockEntityContainer;
 import cn.nukkit.command.CommandSender;
@@ -16,6 +17,8 @@ import cn.nukkit.entity.passive.EntityHorseBase;
 import cn.nukkit.inventory.Inventory;
 import cn.nukkit.inventory.InventoryHolder;
 import cn.nukkit.item.Item;
+import cn.nukkit.item.RuntimeItems;
+import cn.nukkit.level.GlobalBlockPalette;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.Position;
 import cn.nukkit.math.Vector3;
@@ -27,10 +30,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
+import java.util.*;
 
 /**
  * 基岩版 /replaceitem：把方块容器或实体槽位中的物品替换为指定物品。
@@ -268,7 +268,7 @@ public class ReplaceItemCommand extends VanillaCommand {
                 String.valueOf(replacement.item().getCount()), replacement.item().getDisplayName());
     }
 
-    private static String applyComponents(Item item, String json) {
+    static String applyComponents(Item item, String json) {
         JsonObject components;
         try {
             JsonElement parsed = JsonParser.parseString(json);
@@ -286,9 +286,7 @@ public class ReplaceItemCommand extends VanillaCommand {
                 case "can_place_on" -> applyBlockList(item, component.getValue(), "CanPlaceOn");
                 case "can_destroy" -> applyBlockList(item, component.getValue(), "CanDestroy");
                 case "item_lock" -> applyItemLock(item, component.getValue());
-                // MOT 没有 keep_on_death 模型，写入标签也不会生效，因此明确报错而不是静默丢弃
-                // MOT has no keep_on_death model, so the tag would have no effect; fail loudly instead of dropping it
-                case "keep_on_death" -> "minecraft:keep_on_death is not supported by this server";
+                case "keep_on_death" -> applyKeepOnDeath(item, component.getValue());
                 default -> "unknown component " + key;
             };
             if (error != null) {
@@ -298,29 +296,59 @@ public class ReplaceItemCommand extends VanillaCommand {
         return null;
     }
 
+    private static String applyKeepOnDeath(Item item, JsonElement component) {
+        if (!component.isJsonObject() || component.getAsJsonObject().size() != 0) {
+            return "minecraft:keep_on_death needs an empty object";
+        }
+        item.setNamedTag(item.getOrCreateNamedTag().putBoolean("minecraft:keep_on_death", true));
+        return null;
+    }
+
     private static String applyBlockList(Item item, JsonElement component, String nbtKey) {
         if (!component.isJsonObject()) {
             return nbtKey + " needs an object with a blocks array";
         }
         JsonElement blocks = component.getAsJsonObject().get("blocks");
-        if (blocks == null || !blocks.isJsonArray()) {
-            return nbtKey + " needs an object with a blocks array";
+        if (blocks == null || !blocks.isJsonArray() || blocks.getAsJsonArray().isEmpty()) {
+            return nbtKey + " needs a non-empty blocks array";
         }
-        ListTag<StringTag> list = new ListTag<>(nbtKey);
+        var identifiers = new LinkedHashSet<String>();
         for (JsonElement block : blocks.getAsJsonArray()) {
             if (!block.isJsonPrimitive() || !block.getAsJsonPrimitive().isString()) {
                 return nbtKey + " blocks must be identifiers";
             }
-            String id = block.getAsString();
-            list.add(new StringTag("", id.indexOf(':') < 0 ? "minecraft:" + id : id));
+            String id = block.getAsString().toLowerCase(Locale.ROOT);
+            if (id.indexOf(':') < 0) id = "minecraft:" + id;
+            List<String> variants = blockVariants(id);
+            if (variants.stream().noneMatch(ReplaceItemCommand::isBlockIdentifier)) {
+                return "unknown block " + id;
+            }
+            identifiers.addAll(variants);
         }
-        CompoundTag namedTag = item.getNamedTag();
-        if (namedTag == null) {
-            namedTag = new CompoundTag();
-        }
-        namedTag.put(nbtKey, list);
-        item.setNamedTag(namedTag);
+        ListTag<StringTag> list = new ListTag<>(nbtKey);
+        identifiers.forEach(id -> list.add(new StringTag("", id)));
+        item.setNamedTag(item.getOrCreateNamedTag().putList(list));
         return null;
+    }
+
+    private static List<String> blockVariants(String id) {
+        // 原版将旧名称展开成整组方块，这三组与物品映射不同。
+        // Bedrock expands legacy names to block variants. These three differ from the item mappings.
+        return switch (id) {
+            case "minecraft:brown_mushroom_block" -> List.of(id);
+            case "minecraft:tnt" -> List.of(id, "minecraft:underwater_tnt");
+            case "minecraft:anvil" -> List.of(id, "minecraft:chipped_anvil", "minecraft:damaged_anvil", "minecraft:deprecated_anvil");
+            default -> RuntimeItems.getFlattenedIds(id);
+        };
+    }
+
+    private static boolean isBlockIdentifier(String id) {
+        int legacyId = RuntimeItems.getLegacyIdFromLegacyString(id);
+        if (legacyId != -1 && legacyId <= 255) return true;
+        // 作物等方块与同名物品的 ID 不同，必须按方块调色板查找。
+        // Crops and other blocks can share a name with a different inventory item.
+        var palette = GlobalBlockPalette.getPaletteByProtocol(GameVersion.getFeatureVersion());
+        return palette.getLegacyFullIdWithFallback(new CompoundTag().putString("name", id)) >= 0;
     }
 
     private static String applyItemLock(Item item, JsonElement component) {
@@ -331,10 +359,9 @@ public class ReplaceItemCommand extends VanillaCommand {
         if (mode == null || !mode.isJsonPrimitive()) {
             return "minecraft:item_lock needs a mode";
         }
-        switch (mode.getAsString().toLowerCase(Locale.ROOT)) {
+        switch (mode.getAsString()) {
             case "lock_in_slot" -> item.setItemLockMode(Item.ItemLockMode.LOCK_IN_SLOT);
             case "lock_in_inventory" -> item.setItemLockMode(Item.ItemLockMode.LOCK_IN_INVENTORY);
-            case "none" -> item.setItemLockMode(Item.ItemLockMode.NONE);
             default -> {
                 return "unknown minecraft:item_lock mode " + mode.getAsString();
             }

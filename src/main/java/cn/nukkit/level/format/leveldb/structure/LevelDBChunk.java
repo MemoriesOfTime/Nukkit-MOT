@@ -676,16 +676,8 @@ public class LevelDBChunk extends BaseChunk {
         entityListTag.setAll(entities);
         nbt.putList(entityListTag);
 
-        ArrayList<CompoundTag> tiles = new ArrayList<>();
-        for (BlockEntity blockEntity : this.getBlockEntities().values()) {
-            if (blockEntity.canSaveToStorage()) {
-                blockEntity.saveNBT();
-                tiles.add(blockEntity.namedTag);
-            }
-        }
-        tiles.addAll(this.getUnknownTiles()); // preserve unknown/unconstructable tiles verbatim
         ListTag<CompoundTag> tileListTag = new ListTag<>("TileEntities");
-        tileListTag.setAll(tiles);
+        tileListTag.setAll(getBlockEntityTagsForSave(BlockEntity::canSaveToStorage));
         nbt.putList(tileListTag);
 
         Set<BlockUpdateEntry> entries = this.provider.getLevel().getPendingBlockUpdates(this);

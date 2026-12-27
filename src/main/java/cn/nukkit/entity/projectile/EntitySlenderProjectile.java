@@ -212,8 +212,10 @@ public abstract class EntitySlenderProjectile extends EntityProjectile {
             ProjectileHitEvent hitEvent = new ProjectileHitEvent(this, MovingObjectPosition.fromBlock(block.getFloorX(), block.getFloorY(), block.getFloorZ(), blockFace, this));
             this.server.getPluginManager().callEvent(hitEvent);
             if (!hitEvent.isCancelled()) {
+                // 陶罐等方块会在碰撞回调中消失，下一刻不能继续把弹射物固定在空中。
+                lastHitBlock = block.hasEntityCollision() ? hitEvent.getMovingObjectPosition() : null;
                 this.onHit();
-                this.onHitGround(getPosition().add(dirVector.x, dirVector.y, dirVector.z));
+                this.onHitGround(collisionBlock != null ? collisionBlock : getPosition().add(dirVector));
             }
         }
 
@@ -280,13 +282,14 @@ public abstract class EntitySlenderProjectile extends EntityProjectile {
         this.lastUpdate = currentTick;
 
         if (this.isCollided && this.hadCollision) {
-            if (lastHitBlock != null && lastHitBlock.typeOfHit == 0 && level.getBlock(lastHitBlock.blockX, lastHitBlock.blockY, lastHitBlock.blockZ).getId() == 0) {
-                this.motionY -= this.getGravity();
-                updateRotation();
-                this.move(this.motionX, this.motionY, this.motionZ);
-                this.updateMovement();
+            if (lastHitBlock == null || lastHitBlock.typeOfHit != 0
+                    || !level.getBlock(chunk, lastHitBlock.blockX, lastHitBlock.blockY, lastHitBlock.blockZ, false).canPassThrough()) {
+                return this.entityBaseTick(tickDiff);
             }
-            return this.entityBaseTick(tickDiff);
+            lastHitBlock = null;
+            this.hadCollision = false;
+            this.isCollided = false;
+            this.onGround = false;
         }
 
         boolean hasUpdate = this.entityBaseTick(tickDiff);

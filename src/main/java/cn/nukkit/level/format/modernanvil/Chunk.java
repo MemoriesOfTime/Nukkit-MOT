@@ -1666,15 +1666,7 @@ public class Chunk extends BaseChunk {
         }
 
         ListTag<CompoundTag> tiles = new ListTag<>("TileEntities");
-        for (BlockEntity blockEntity : this.getBlockEntities().values()) {
-            if (!blockEntity.closed) {
-                blockEntity.saveNBT();
-                tiles.add(blockEntity.namedTag);
-            }
-        }
-        for (CompoundTag unknown : this.getUnknownTiles()) {
-            tiles.add(unknown);
-        }
+        tiles.setAll(getBlockEntityTagsForSave(tile -> !tile.closed));
         sidecar.putList(tiles);
     }
 

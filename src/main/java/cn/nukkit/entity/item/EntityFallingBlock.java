@@ -183,33 +183,8 @@ public class EntityFallingBlock extends Entity {
             motionZ *= friction;
             this.aliveTime += tickDiff;
 
-            Vector3 pos = new Vector3(x - 0.5, y, z - 0.5).round();
-            if (shouldDespawn(this.aliveTime, this.onGround, this.getFloorY(), this.level.getDimensionData().getMinHeight(), this.level.getDimensionData().getMaxHeight())) {
-                this.close();
-                if (this.level.getGameRules().getBoolean(GameRule.DO_ENTITY_DROPS)) {
-                    this.level.dropItem(this, Block.get(this.getBlock(), this.getDamage()).toItem());
-                }
+            if (finishWithoutPlacement()) {
                 return true;
-            }
-
-            if (breakOnLava && level.getBlock(pos.subtract(0, 1, 0)) instanceof BlockLava) {
-                this.close();
-                if (this.level.getGameRules().getBoolean(GameRule.DO_ENTITY_DROPS)) {
-                    this.level.dropItem(this, Block.get(this.getBlock(), this.getDamage()).toItem());
-                }
-                level.addParticle(new DestroyBlockParticle(pos, Block.get(this.getBlock(), this.getDamage())));
-                return true;
-            }
-
-            if (!this.onGround && this.motionY >= 0) {
-                Block below = this.level.getBlock(this.getFloorX(), this.getFloorY() - 1, this.getFloorZ());
-                if (!below.canPassThrough()) {
-                    this.close();
-                    if (this.level.getGameRules().getBoolean(GameRule.DO_ENTITY_DROPS)) {
-                        this.level.dropItem(this, Block.get(this.getBlock(), this.getDamage()).toItem());
-                    }
-                    return true;
-                }
             }
 
             if (this.onGround) {
@@ -284,6 +259,43 @@ public class EntityFallingBlock extends Entity {
         }
 
         return hasUpdate || !this.onGround || Math.abs(motionX) > 0.00001 || Math.abs(motionY) > 0.00001 || Math.abs(motionZ) > 0.00001;
+    }
+
+    private boolean finishWithoutPlacement() {
+        var dimension = level.getDimensionData();
+        if (shouldDespawn(aliveTime, onGround, getFloorY(), dimension.getMinHeight(), dimension.getMaxHeight())) {
+            closeAndDrop();
+            return true;
+        }
+        if (breakOnLava) {
+            Vector3 pos = new Vector3(x - 0.5, y, z - 0.5).round();
+            if (level.getBlock(pos.subtract(0, 1, 0)) instanceof BlockLava) {
+                closeAndDrop();
+                level.addParticle(new DestroyBlockParticle(pos, Block.get(getBlock(), getDamage())));
+                return true;
+            }
+        }
+        if (onGround && isBrushable()) {
+            close();
+            level.addParticle(new DestroyBlockParticle(this, Block.get(getBlock(), getDamage())));
+            return true;
+        }
+        if (!onGround && motionY >= 0 && !level.getBlock(getFloorX(), getFloorY() - 1, getFloorZ()).canPassThrough()) {
+            closeAndDrop();
+            return true;
+        }
+        return false;
+    }
+
+    private boolean isBrushable() {
+        return getBlock() == BlockID.SUSPICIOUS_SAND || getBlock() == BlockID.SUSPICIOUS_GRAVEL;
+    }
+
+    private void closeAndDrop() {
+        close();
+        if (!isBrushable() && level != null && level.getGameRules().getBoolean(GameRule.DO_ENTITY_DROPS)) {
+            level.dropItem(this, Block.get(getBlock(), getDamage()).toItem());
+        }
     }
 
     private void settleBlock(Vector3 position, Block block) {
@@ -374,10 +386,7 @@ public class EntityFallingBlock extends Entity {
     }
 
     protected boolean dropDueToRepeatedOverlapRelocation() {
-        this.close();
-        if (this.level != null && this.level.getGameRules().getBoolean(GameRule.DO_ENTITY_DROPS)) {
-            this.level.dropItem(this, Block.get(this.getBlock(), this.getDamage()).toItem());
-        }
+        closeAndDrop();
         return false;
     }
 

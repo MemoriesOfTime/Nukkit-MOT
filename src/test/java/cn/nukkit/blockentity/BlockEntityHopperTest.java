@@ -18,6 +18,9 @@ import cn.nukkit.nbt.tag.ListTag;
 import cn.nukkit.plugin.PluginManager;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.lang.reflect.Field;
@@ -90,6 +93,7 @@ public class BlockEntityHopperTest {
                 .putList(new ListTag<CompoundTag>("Items"));
 
         BlockEntityHopper hopper = new BlockEntityHopper(chunk, nbt);
+        lenient().when(chunk.getTile(0, 64, 0)).thenReturn(hopper);
         // Ready for immediate transfer
         hopper.transferCooldown = 0;
 
@@ -101,6 +105,8 @@ public class BlockEntityHopperTest {
      */
     private static BlockEntityFurnace createMockFurnace() {
         BlockEntityFurnace furnace = mock(BlockEntityFurnace.class);
+        furnace.chunk = mock(FullChunk.class);
+        lenient().when(furnace.chunk.getTile(0, 0, 0)).thenReturn(furnace);
         FurnaceInventory furnaceInv = new FurnaceInventory(furnace);
         when(furnace.getInventory()).thenReturn(furnaceInv);
         return furnace;
@@ -111,6 +117,8 @@ public class BlockEntityHopperTest {
      */
     private static BlockEntityChest createMockChest() {
         BlockEntityChest chest = mock(BlockEntityChest.class);
+        chest.chunk = mock(FullChunk.class);
+        lenient().when(chest.chunk.getTile(0, 0, 0)).thenReturn(chest);
         ChestInventory chestInv = new ChestInventory(chest);
         when(chest.getInventory()).thenReturn(chestInv);
         return chest;
@@ -390,6 +398,74 @@ public class BlockEntityHopperTest {
             assertEquals(ItemID.IRON_INGOT, hopperItem.getId());
             assertEquals(1, hopperItem.getCount());
             assertEquals(4, furnace.getInventory().getResult().getCount());
+        }
+
+        @Test
+        void furnaceWithoutResultKeepsFuelAndIngredients() {
+            var hopper = createHopper().hopper;
+            var furnace = createMockFurnace();
+            var inventory = furnace.getInventory();
+            inventory.setSmelting(Item.get(Block.IRON_ORE));
+            inventory.setFuel(Item.get(ItemID.COAL));
+
+            assertFalse(hopper.pullItems(furnace, null));
+            assertTrue(hopper.getInventory().isEmpty());
+            assertTrue(Item.get(Block.IRON_ORE).equalsExact(inventory.getSmelting()));
+            assertTrue(Item.get(ItemID.COAL).equalsExact(inventory.getFuel()));
+            verify(pluginManagerMock, never()).callEvent(any(InventoryMoveItemEvent.class));
+        }
+
+        @ParameterizedTest
+        @CsvSource({"0,2", "63,2", "0,0", "0,1"})
+        void furnaceTransferDebitsExactlyWhatTheHopperReceives(int initial, int eventCount) {
+            var hopper = createHopper().hopper;
+            var furnace = createMockFurnace();
+            furnace.getInventory().setResult(Item.get(ItemID.IRON_INGOT, 0, 3));
+            var target = hopper.getInventory();
+            if (initial > 0) {
+                target.setItem(0, Item.get(ItemID.IRON_INGOT, 0, initial));
+                for (int slot = 1; slot < target.getSize(); slot++) {
+                    target.setItem(slot, Item.get(ItemID.COAL, 0, 64));
+                }
+            }
+            doAnswer(call -> {
+                call.<InventoryMoveItemEvent>getArgument(0).getItem().setCount(eventCount);
+                return null;
+            }).when(pluginManagerMock).callEvent(any(InventoryMoveItemEvent.class));
+
+            assertEquals(eventCount > 0, hopper.pullItems(furnace, null));
+
+            verify(pluginManagerMock).callEvent(any(InventoryMoveItemEvent.class));
+            assertEquals(eventCount > 0 ? 2 : 3, furnace.getInventory().getResult().getCount());
+            assertEquals(eventCount > 0 ? initial + 1 : initial, target.getItem(0).getCount());
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"cancel", "take", "replace"})
+        void furnaceTransferRespectsCancellationAndResultChanges(String action) {
+            var hopper = createHopper().hopper;
+            var furnace = createMockFurnace();
+            Item stack = Item.get(ItemID.IRON_INGOT, 0, 3);
+            furnace.getInventory().setResult(stack);
+            doAnswer(call -> {
+                switch (action) {
+                    case "cancel" -> call.<InventoryMoveItemEvent>getArgument(0).setCancelled();
+                    case "take" -> furnace.getInventory().clear(2);
+                    case "replace" -> furnace.getInventory().setResult(Item.get(ItemID.GOLD_INGOT));
+                }
+                return null;
+            }).when(pluginManagerMock).callEvent(any(InventoryMoveItemEvent.class));
+
+            assertFalse(hopper.pullItems(furnace, null));
+
+            verify(pluginManagerMock).callEvent(any(InventoryMoveItemEvent.class));
+            assertTrue(hopper.getInventory().isEmpty());
+            Item result = furnace.getInventory().getResult();
+            switch (action) {
+                case "cancel" -> assertTrue(stack.equalsExact(result));
+                case "take" -> assertTrue(result.isNull());
+                case "replace" -> assertTrue(Item.get(ItemID.GOLD_INGOT).equalsExact(result));
+            }
         }
 
         @Test

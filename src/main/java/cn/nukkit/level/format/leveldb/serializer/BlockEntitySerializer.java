@@ -14,7 +14,6 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteOrder;
-import java.util.Collection;
 import java.util.List;
 
 public class BlockEntitySerializer {
@@ -40,26 +39,16 @@ public class BlockEntitySerializer {
 
     public static void saveBlockEntities(WriteBatch db, LevelDBChunk chunk) {
         byte[] key = LevelDBKey.BLOCK_ENTITIES.getKey(chunk.getX(), chunk.getZ(), chunk.getProvider().getLevel().getDimension());
-        Collection<CompoundTag> unknownTiles = chunk.getUnknownTiles();
-        if (chunk.getBlockEntities().isEmpty() && unknownTiles.isEmpty()) {
+        List<CompoundTag> tags = chunk.getBlockEntityTagsForSave(BlockEntity::canSaveToStorage);
+        if (tags.isEmpty()) {
             db.delete(key);
             return;
         }
 
-        Collection<BlockEntity> entities = chunk.getBlockEntities().values();
-
         byte[] value;
         try (ByteArrayOutputStream stream = new ByteArrayOutputStream()) {
-            for (BlockEntity blockEntity : entities) {
-                if (blockEntity.canSaveToStorage()) {
-                    blockEntity.saveNBT();
-                    NBTIO.write(blockEntity.namedTag, stream, ByteOrder.LITTLE_ENDIAN);
-                }
-            }
-            // Round-trip tiles that could not be constructed (unknown/modded types) verbatim so
-            // their data is preserved instead of being deleted on save.
-            for (CompoundTag unknown : unknownTiles) {
-                NBTIO.write(unknown, stream, ByteOrder.LITTLE_ENDIAN);
+            for (CompoundTag tag : tags) {
+                NBTIO.write(tag, stream, ByteOrder.LITTLE_ENDIAN);
             }
             value = stream.toByteArray();
         } catch (IOException e) {

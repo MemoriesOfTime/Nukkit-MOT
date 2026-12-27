@@ -3,11 +3,16 @@ package cn.nukkit.level.generator.structure;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.level.ChunkManager;
+import cn.nukkit.level.generator.loot.ArchaeologyLoot;
 import cn.nukkit.level.generator.loot.DesertPyramidChest;
+import cn.nukkit.math.BlockFace;
 import cn.nukkit.math.BlockVector3;
 import cn.nukkit.math.NukkitRandom;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.ListTag;
+
+import java.util.ArrayList;
+import java.util.List;
 
 public class DesertPyramid extends ScatteredStructurePiece {
     public DesertPyramid(final BlockVector3 pos) {
@@ -17,6 +22,14 @@ public class DesertPyramid extends ScatteredStructurePiece {
     @Override
     public void generate(final ChunkManager level, final NukkitRandom random) {
         final StructureBuilder builder = new StructureBuilder(level, this);
+        buildShell(builder);
+        buildHall(builder);
+        buildTrap(builder, random);
+        // 在宝箱之后抽取考古位置，保留旧种子的宝箱内容。
+        buildCellar(level, builder, random);
+    }
+
+    private static void buildShell(StructureBuilder builder) {
         for (int x = 0; x < 21; x++) {
             for (int z = 0; z < 21; z++) {
                 builder.setBlockDownward(new BlockVector3(x, 13, z), BlockID.SANDSTONE);
@@ -92,6 +105,9 @@ public class DesertPyramid extends ScatteredStructurePiece {
             builder.fill(new BlockVector3(i * 20, 25, 1), new BlockVector3(i * 20, 25, 3), BlockID.STAINED_HARDENED_CLAY, 1);
             builder.fill(new BlockVector3(i * 20, 26, 1), new BlockVector3(i * 20, 26, 3), BlockID.SANDSTONE, 2);
         }
+    }
+
+    private static void buildHall(StructureBuilder builder) {
         // front entrance
         builder.fill(new BlockVector3(8, 18, 1), new BlockVector3(12, 22, 4), BlockID.SANDSTONE, 0, BlockID.AIR, 0);
         builder.fill(new BlockVector3(9, 19, 0), new BlockVector3(11, 21, 4), BlockID.AIR);
@@ -153,7 +169,9 @@ public class DesertPyramid extends ScatteredStructurePiece {
         builder.fill(new BlockVector3(12, 18, 10), new BlockVector3(13, 18, 10), BlockID.STAINED_HARDENED_CLAY, 1);
         builder.fill(new BlockVector3(10, 18, 12), new BlockVector3(10, 18, 13), BlockID.STAINED_HARDENED_CLAY, 1);
         builder.fill(new BlockVector3(7, 18, 10), new BlockVector3(8, 18, 10), BlockID.STAINED_HARDENED_CLAY, 1);
-        // trap chamber
+    }
+
+    private static void buildTrap(StructureBuilder builder, NukkitRandom random) {
         builder.fill(new BlockVector3(8, 0, 8), new BlockVector3(12, 3, 12), BlockID.SANDSTONE, 2);
         builder.fill(new BlockVector3(8, 4, 8), new BlockVector3(12, 4, 12), BlockID.SANDSTONE, 1);
         builder.fill(new BlockVector3(8, 5, 8), new BlockVector3(12, 5, 12), BlockID.SANDSTONE, 2);
@@ -191,5 +209,64 @@ public class DesertPyramid extends ScatteredStructurePiece {
         final ListTag<CompoundTag> chestE = new ListTag<>("Items");
         DesertPyramidChest.get().create(chestE, random);
         builder.setTile(new BlockVector3(12, 3, 10), BlockEntity.CHEST, new CompoundTag().putList(chestE));
+    }
+
+    private void buildCellar(ChunkManager level, StructureBuilder builder, NukkitRandom random) {
+        BlockVector3 floor = new BlockVector3(16, 14, 13);
+        buildCellarStairs(builder, random);
+        List<BlockVector3> sand = fillCellar(builder, floor);
+        for (int x = -2; x <= 2; x++) {
+            for (int z = -2; z <= 2; z++) {
+                builder.setBlock(floor.add(x, 4, z), random.nextBoundedInt(100) < 33 ? BlockID.SANDSTONE : BlockID.SAND);
+            }
+        }
+        random.shuffle(sand);
+        int count = random.nextRange(5, 7);
+        // 塌顶另有一个必出的可疑沙子，不占房间内部的名额。
+        sand.add(0, floor.add(random.nextRange(-2, 2), 4, random.nextRange(-2, 2)));
+        for (BlockVector3 local : sand.subList(0, count + 1)) {
+            BlockVector3 pos = boundingBox.getMin().add(local);
+            ArchaeologyLoot.DESERT_PYRAMID.place(level.getChunk(pos.x >> 4, pos.z >> 4), pos, random);
+        }
+    }
+
+    private static void buildCellarStairs(StructureBuilder builder, NukkitRandom random) {
+        for (int step = 0; step < 3; step++) {
+            builder.setBlock(new BlockVector3(13 + step, 17 - step, 17), BlockID.SANDSTONE_STAIRS, 1);
+        }
+        builder.fill(new BlockVector3(12, 18, 17), new BlockVector3(16, 18, 17), BlockID.SAND);
+        builder.setBlock(new BlockVector3(14, 17, 17), BlockID.SAND);
+        builder.setBlock(new BlockVector3(random.nextBoolean() ? 15 : 16, 17, 17), BlockID.SAND);
+        builder.setBlock(new BlockVector3(15, 16, 17), BlockID.SAND);
+        builder.setBlock(new BlockVector3(16, 15, 17), BlockID.SAND);
+    }
+
+    private static List<BlockVector3> fillCellar(StructureBuilder builder, BlockVector3 floor) {
+        List<BlockVector3> sand = new ArrayList<>(84);
+        for (int y = 1; y <= 3; y++) {
+            builder.fill(floor.add(-3, y, -3), floor.add(3, y, 3), BlockID.SANDSTONE, y == 2 ? 1 : 2);
+            for (int x = -2; x <= 2; x++) {
+                for (int z = -2; z <= 2; z++) {
+                    sand.add(floor.add(x, y, z));
+                }
+            }
+        }
+        builder.setBlock(floor, BlockID.STAINED_HARDENED_CLAY, 11);
+        for (BlockFace face : BlockFace.Plane.HORIZONTAL) {
+            BlockVector3 niche = floor.getSide(face, 3);
+            builder.setBlock(floor.getSide(face).getSide(face.rotateY()), BlockID.STAINED_HARDENED_CLAY, 1);
+            builder.setBlock(floor.getSide(face, 2), BlockID.STAINED_HARDENED_CLAY, 1);
+            builder.setBlock(niche, BlockID.STAINED_HARDENED_CLAY, 1);
+            sand.add(niche.up());
+            sand.add(niche.up(2));
+            if (face != BlockFace.SOUTH) {
+                builder.setBlock(niche.getSide(face).up(), BlockID.SANDSTONE, 2);
+                builder.setBlock(niche.getSide(face).up(2), BlockID.SANDSTONE, 1);
+            }
+        }
+        for (BlockVector3 pos : sand) {
+            builder.setBlock(pos, BlockID.SAND);
+        }
+        return sand;
     }
 }

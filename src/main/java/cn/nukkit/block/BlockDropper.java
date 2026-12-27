@@ -158,7 +158,7 @@ public class BlockDropper extends BlockSolidMeta implements Faceable, BlockEntit
     public void dispense() {
         BlockEntity blockEntity = this.level.getBlockEntity(this);
 
-        if (!(blockEntity instanceof BlockEntityDropper)) {
+        if (!(blockEntity instanceof BlockEntityDropper dropper)) {
             return;
         }
 
@@ -166,7 +166,7 @@ public class BlockDropper extends BlockSolidMeta implements Faceable, BlockEntit
         int slot = -1;
         Item target = null;
 
-        Inventory inv = ((BlockEntityDropper) blockEntity).getInventory();
+        Inventory inv = dropper.getInventory();
         for (Map.Entry<Integer, Item> entry : inv.getContents().entrySet()) {
             Item item = entry.getValue();
 
@@ -176,61 +176,39 @@ public class BlockDropper extends BlockSolidMeta implements Faceable, BlockEntit
             }
         }
 
-        if (target != null) {
-            target = target.clone();
+        if (target == null) {
+            return;
+        }
 
-            // Same question as the dispenser above: the dropper hands an item to whatever stands
-            // in front of it, and no player event is fired for that.
-            BlockFace dropperFace = this.getBlockFace();
-            BlockDispenseEvent dispenseEvent =
-                    new BlockDispenseEvent(
-                            this, dropperFace, this.getSide(dropperFace), target.clone());
-            this.level.getServer().getPluginManager().callEvent(dispenseEvent);
+        target = target.clone();
+        BlockFace face = this.getBlockFace();
+        Block front = this.getSide(face);
+        var dispenseEvent = new BlockDispenseEvent(this, face, front, target.clone());
+        this.level.getServer().getPluginManager().callEvent(dispenseEvent);
+        if (dispenseEvent.isCancelled() || BlockHopper.isUnavailable(inv) || !target.equalsExact(inv.getItem(slot))) {
+            return;
+        }
 
-            if (dispenseEvent.isCancelled()) {
-                return;
+        BlockEntity destination = this.level.getBlockEntityIfLoaded(front);
+        if (destination instanceof InventoryHolder holder) {
+            Inventory to = holder.getInventory();
+            Item one = target.clone();
+            one.setCount(1);
+            if (to.canAddItem(one)) {
+                var move = new InventoryMoveItemEvent(inv, to, dropper, one, InventoryMoveItemEvent.Action.SLOT_CHANGE);
+                if (BlockHopper.moveOne(move, slot, target)) {
+                    return;
+                }
+                // 回调中失效的传输不能再从旧物品堆弹出一件。
+                if (BlockHopper.isUnavailable(inv) || BlockHopper.isUnavailable(to) || !target.equalsExact(inv.getItem(slot))) {
+                    return;
+                }
             }
+        }
 
-            // 优先推入相邻容器；失败则弹入世界（原版 dropper 行为）
-            if (!this.dispenseToContainer((BlockEntityDropper) blockEntity, target)) {
-                this.drop(target);
-            }
-
-            target.count--;
-            inv.setItem(slot, target);
+        if (!(front instanceof BlockDecoratedPot) && inv.setItem(slot, target.decrement(1))) {
+            this.drop(target);
         }
-    }
-
-    /**
-     * 尝试将 1 个单位的物品插入朝向相邻的容器。不修改源物品数量。
-     *
-     * @return true 表示已插入容器；false 表示相邻方块非容器或已拒收
-     */
-    private boolean dispenseToContainer(BlockEntityDropper dropper, Item item) {
-        BlockEntity be = this.level.getBlockEntityIfLoaded(this.getSide(this.getBlockFace()));
-        if (!(be instanceof InventoryHolder)) {
-            return false;
-        }
-        Inventory target = ((InventoryHolder) be).getInventory();
-        Item one = item.clone();
-        one.setCount(1);
-        if (!target.canAddItem(one)) {
-            return false;
-        }
-        // 与 BlockHopper 一致：插入前触发 InventoryMoveItemEvent，允许插件拦截/修改 dropper→container 自动传输
-        InventoryMoveItemEvent ev = new InventoryMoveItemEvent(
-                dropper.getInventory(),
-                target,
-                dropper,
-                one,
-                InventoryMoveItemEvent.Action.SLOT_CHANGE
-        );
-        ev.call();
-        if (ev.isCancelled()) {
-            return false;
-        }
-        target.addItem(one);
-        return true;
     }
 
     public void drop(Item item) {

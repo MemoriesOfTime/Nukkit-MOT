@@ -111,7 +111,7 @@ public abstract class ItemTool extends Item implements ItemDurable {
         return true;
     }
 
-    private boolean isDurable() {
+    final boolean isDurable() {
         if (!hasEnchantments()) {
             return false;
         }

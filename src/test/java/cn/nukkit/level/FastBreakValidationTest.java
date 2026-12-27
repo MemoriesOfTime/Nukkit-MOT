@@ -9,6 +9,9 @@ import cn.nukkit.item.enchantment.Enchantment;
 import cn.nukkit.level.vibration.VibrationManager;
 import cn.nukkit.math.BlockFace;
 import cn.nukkit.math.Vector3;
+import cn.nukkit.nbt.tag.CompoundTag;
+import cn.nukkit.nbt.tag.ListTag;
+import cn.nukkit.nbt.tag.StringTag;
 import cn.nukkit.network.SourceInterface;
 import cn.nukkit.network.protocol.DataPacket;
 import cn.nukkit.potion.Effect;
@@ -38,6 +41,21 @@ class FastBreakValidationTest {
 
     @Nested
     class RealUseBreakOnPath {
+
+        @Test
+        void adventureRulesUseBlockNamesIncludingModernIdsAndLogVariants() {
+            Player player = survivalPlayer(false);
+            player.gamemode = Player.ADVENTURE;
+            Item tool = Item.get(Item.DIAMOND_PICKAXE);
+            tool.setNamedTag(new CompoundTag().putList(new ListTag<StringTag>("CanDestroy")
+                    .add(new StringTag("", "minecraft:copper_block"))
+                    .add(new StringTag("", "minecraft:oak_log"))));
+            Vector3 pos = new Vector3(0, 64, 0);
+            assertNull(levelWith(Block.get(Block.LOG, 2)).useBreakOn(pos, BlockFace.UP, tool, player, true));
+            assertNotNull(levelWith(Block.get(Block.LOG, 4)).useBreakOn(pos, BlockFace.UP, tool, player, true));
+            player.lastBreak = -1;
+            assertNotNull(levelWith(Block.get(Block.COPPER_BLOCK)).useBreakOn(pos, BlockFace.UP, tool, player, true));
+        }
 
         @Test
         void instaBreakOfCommonBlocksIsRejected() {
