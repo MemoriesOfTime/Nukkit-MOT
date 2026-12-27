@@ -2966,9 +2966,11 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
         if (newSettings == null) {
             newSettings = this.adventureSettings.clone(this);
-            newSettings.set(Type.WORLD_IMMUTABLE, (gamemode & 0x02) > 0);
-            newSettings.set(Type.MINE, (gamemode & 0x02) <= 0);
-            newSettings.set(Type.BUILD, (gamemode & 0x02) <= 0);
+            // 冒险模式仍需基础权限，客户端才会按 CanDestroy 和 CanPlaceOn 判断具体方块。
+            // Adventure needs the base grants before the client checks CanDestroy and CanPlaceOn.
+            newSettings.set(Type.WORLD_IMMUTABLE, gamemode == SPECTATOR);
+            newSettings.set(Type.MINE, gamemode != SPECTATOR);
+            newSettings.set(Type.BUILD, gamemode != SPECTATOR);
             newSettings.set(Type.NO_PVM, gamemode == SPECTATOR);
             newSettings.set(Type.ALLOW_FLIGHT, (gamemode & 0x01) > 0);
             newSettings.set(Type.NO_CLIP, gamemode == SPECTATOR);
@@ -3170,6 +3172,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 List<Item> drops = new ArrayList<>(this.inventory.getContents().values());
                 drops.addAll(this.offhandInventory.getContents().values());
                 drops.addAll(this.playerUIInventory.getContents().values());
+                drops.removeIf(Item::isKeepOnDeath);
                 return drops.toArray(Item.EMPTY_ARRAY);
             }
             return Item.EMPTY_ARRAY;
@@ -5178,9 +5181,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         }
 
         this.adventureSettings = new AdventureSettings(this)
-                .set(Type.WORLD_IMMUTABLE, isAdventure() || isSpectator())
-                .set(Type.MINE, !isAdventure() && !isSpectator())
-                .set(Type.BUILD, !isAdventure() && !isSpectator())
+                .set(Type.WORLD_IMMUTABLE, isSpectator())
+                .set(Type.MINE, !isSpectator())
+                .set(Type.BUILD, !isSpectator())
                 .set(Type.NO_PVM, this.isSpectator())
                 .set(Type.AUTO_JUMP, true)
                 .set(Type.ALLOW_FLIGHT, isCreative() || isSpectator())
@@ -8929,6 +8932,13 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         return LangCode.valueOf(this.getLoginChainData().getLanguageCode());
     }
 
+    private static void clearInventoryOnDeath(Inventory inventory) {
+        if (inventory == null) return;
+        inventory.getContents().forEach((slot, item) -> {
+            if (!item.isKeepOnDeath()) inventory.clear(slot);
+        });
+    }
+
     @Override
     public void kill() {
         if (!this.spawned) {
@@ -9093,15 +9103,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                     }
                 }
 
-                if (this.inventory != null) {
-                    this.inventory.clearAll();
-                }
-
-                // Offhand inventory is already cleared in inventory.clearAll()
-
-                if (this.playerUIInventory != null) {
-                    this.playerUIInventory.clearAll();
-                }
+                clearInventoryOnDeath(this.inventory);
+                clearInventoryOnDeath(this.offhandInventory);
+                clearInventoryOnDeath(this.playerUIInventory);
             } else {
                 // 发包给客户端清除不死图腾，防止影响自杀等操作
                 if (Entity.isTotem(this.getOffhandInventory().getItemFast(0))) {

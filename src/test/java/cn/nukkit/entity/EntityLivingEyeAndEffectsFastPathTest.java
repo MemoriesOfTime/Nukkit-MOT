@@ -6,6 +6,7 @@ import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockLayer;
 import cn.nukkit.block.BlockMagma;
 import cn.nukkit.block.custom.CustomBlockManager;
+import cn.nukkit.event.entity.EntityPotionEffectEvent;
 import cn.nukkit.level.DimensionData;
 import cn.nukkit.level.GameRules;
 import cn.nukkit.level.Level;
@@ -50,6 +51,64 @@ class EntityLivingEyeAndEffectsFastPathTest {
     @AfterAll
     static void cleanup() {
         MockServer.reset();
+    }
+
+    @Test
+    void infiniteEffectSurvivesTicksAndReloadUntilClearedOrReplacedByAStrongerEffect() {
+        Fixture fixture = new Fixture();
+        PlainLiving actor = fixture.actor;
+        actor.addEffect(Effect.getEffect(Effect.NIGHT_VISION).setDuration(400));
+        actor.addEffect(Effect.getEffect(Effect.NIGHT_VISION).setDuration(-1));
+        actor.addEffect(Effect.getEffect(Effect.NIGHT_VISION).setDuration(800));
+        actor.entityBaseTick(20);
+        assertEquals(-1, actor.getEffect(Effect.NIGHT_VISION).getDuration());
+        actor.saveNBT();
+        PlainLiving restored = new PlainLiving(fixture.chunk, actor.namedTag.clone());
+        restored.entityBaseTick(5);
+        assertEquals(-1, restored.getEffect(Effect.NIGHT_VISION).getDuration());
+        restored.addEffect(Effect.getEffect(Effect.NIGHT_VISION).setDuration(2).setAmplifier(1));
+        assertEquals(2, restored.getEffect(Effect.NIGHT_VISION).getDuration());
+        restored.entityBaseTick(3);
+        assertFalse(restored.hasEffect(Effect.NIGHT_VISION));
+        restored.addEffect(Effect.getEffect(Effect.NIGHT_VISION).setDuration(-1));
+        restored.removeEffect(Effect.NIGHT_VISION);
+        assertFalse(restored.hasEffect(Effect.NIGHT_VISION));
+    }
+
+    @Test
+    void commandsCanChangeParticlesWithoutReplacingOrRefillingTheStrongerEffect() {
+        PlainLiving actor = new Fixture().actor;
+        var command = EntityPotionEffectEvent.Cause.COMMAND;
+        actor.addEffect(Effect.getEffect(Effect.NIGHT_VISION).setDuration(-1).setAmplifier(1), command);
+        actor.addEffect(Effect.getEffect(Effect.NIGHT_VISION).setDuration(600).setAmplifier(1).setVisible(false), command);
+        Effect nightVision = actor.getEffect(Effect.NIGHT_VISION);
+        assertTrue(nightVision.isInfinite());
+        assertFalse(nightVision.isVisible());
+        actor.addEffect(Effect.getEffect(Effect.NIGHT_VISION).setDuration(-1), command);
+        assertTrue(actor.getEffect(Effect.NIGHT_VISION).isVisible());
+        assertEquals(1, actor.getEffect(Effect.NIGHT_VISION).getAmplifier());
+
+        actor.addEffect(Effect.getEffect(Effect.ABSORPTION).setDuration(400).setAmplifier(2), command);
+        actor.setAbsorption(1);
+        actor.addEffect(Effect.getEffect(Effect.ABSORPTION).setDuration(-1).setVisible(false), command);
+        Effect absorption = actor.getEffect(Effect.ABSORPTION);
+        assertFalse(absorption.isVisible());
+        assertEquals(400, absorption.getDuration());
+        assertEquals(2, absorption.getAmplifier());
+        assertEquals(1, actor.getAbsorption());
+    }
+
+    @Test
+    void infiniteEffectsStillApplyAtTheirNormalInterval() {
+        PlainLiving actor = new Fixture().actor;
+        Effect wither = spy(Effect.getEffect(Effect.WITHER).setDuration(-1).setAmplifier(1));
+        doNothing().when(wither).applyEffect(actor);
+        actor.addEffect(wither);
+        for (int tick = 0; tick < 60; tick++) {
+            actor.entityBaseTick(1);
+        }
+        verify(wither, times(3)).applyEffect(actor);
+        assertEquals(-1, wither.getDuration());
     }
 
     @Test
