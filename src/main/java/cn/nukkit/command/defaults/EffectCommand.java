@@ -54,7 +54,8 @@ public class EffectCommand extends VanillaCommand {
         });
         this.commandParameters.put("clear", new CommandParameter[]{
                 CommandParameter.newType("player", CommandParamType.TARGET),
-                CommandParameter.newEnum("clear", new CommandEnum("ClearEffects", "clear"))
+                CommandParameter.newEnum("clear", new CommandEnum("ClearEffects", "clear")),
+                CommandParameter.newEnum("effect", true, CommandEnum.ENUM_EFFECT)
         });
         this.enableParamTree();
     }
@@ -68,7 +69,8 @@ public class EffectCommand extends VanillaCommand {
             log.addNoTargetMatch().output();
             return 0;
         }
-        if (result.getKey().equals("clear")) {
+        boolean clear = result.getKey().equals("clear");
+        if (clear && !list.hasResult(2)) {
             int success = 0;
             for (Entity entity : entities) {
                 if (entity.getEffects().isEmpty()) {
@@ -85,36 +87,40 @@ public class EffectCommand extends VanillaCommand {
             return success;
         }
 
-        Object key = list.getResult(1);
+        Object key = list.getResult(clear ? 2 : 1);
         Effect effect = key instanceof Integer id ? Effect.getEffect(id) : Effect.getEffectByName((String) key);
         if (effect == null) {
             log.addError("commands.effect.notFound", String.valueOf(key)).output();
             return 0;
         }
-        if (!configureEffect(effect, list, log)) return 0;
+        if (!clear && !configureEffect(effect, list, log)) return 0;
 
-        int success = 0;
-        for (Entity entity : entities) {
-            if (effect.getDuration() == 0) {
+        if (clear || effect.getDuration() == 0) {
+            int success = 0;
+            for (Entity entity : entities) {
                 if (!entity.hasEffect(effect.getId())) {
-                    log.addError("commands.effect.failure.notActive", effect.getName(), entity.getName()).output();
+                    log.addError("commands.effect.failure.notActive", effect.getName(), entity.getName());
                     continue;
                 }
-                entity.removeEffect(effect.getId());
-                log.addSuccess("commands.effect.success.removed", effect.getName(), entity.getName()).output();
-            } else {
-                entity.addEffect(effect.clone(), EntityPotionEffectEvent.Cause.COMMAND);
-                String amplifier = String.valueOf(effect.getAmplifier());
-                if (effect.isInfinite()) {
-                    log.addSuccess("%commands.effect.success.infinite", effect.getName(), amplifier, entity.getName()).output(true);
-                } else {
-                    log.addSuccess("%commands.effect.success", effect.getName(), amplifier, entity.getName(),
-                            String.valueOf(effect.getDuration() / 20)).output(true);
-                }
+                entity.removeEffect(effect.getId(), EntityPotionEffectEvent.Cause.COMMAND);
+                log.addSuccess("commands.effect.success.removed", effect.getName(), entity.getName());
+                success++;
             }
-            success++;
+            log.successCount(success).output();
+            return success;
         }
-        return success;
+
+        for (Entity entity : entities) {
+            entity.addEffect(effect.clone(), EntityPotionEffectEvent.Cause.COMMAND);
+            String amplifier = String.valueOf(effect.getAmplifier());
+            if (effect.isInfinite()) {
+                log.addSuccess("%commands.effect.success.infinite", effect.getName(), amplifier, entity.getName()).output(true);
+            } else {
+                log.addSuccess("%commands.effect.success", effect.getName(), amplifier, entity.getName(),
+                        String.valueOf(effect.getDuration() / 20)).output(true);
+            }
+        }
+        return entities.size();
     }
 
     private static boolean configureEffect(Effect effect, ParamList list, CommandLogger log) {
