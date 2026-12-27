@@ -456,9 +456,7 @@ public class AsyncChunkLoadTest {
         Level level = newLevel(MoreExecutors.newDirectExecutorService());
         BaseFullChunk chunk = newChunk();
         Mockito.when(provider.readChunkOffThread(4, 5)).thenReturn(chunk);
-        Field players = Server.class.getDeclaredField("playerList");
-        players.setAccessible(true);
-        players.set(server, new HashMap<>());
+        setFieldOn(server, "playerList", new HashMap<>());
         Mockito.when(server.getLanguage()).thenReturn(Mockito.mock(BaseLang.class));
         PrefetchPlayer player = new PrefetchPlayer(level);
         Mockito.doNothing().when(level).removeEntity(player);
