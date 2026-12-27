@@ -1525,19 +1525,25 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     public void unloadChunk(int x, int z, Level level) {
-        level = level == null ? this.level : level;
+        long index = Level.chunkHash(x, z);
+        if (this.releaseChunkSubscription(level == null ? this.level : level, index) && this.loadQueue.remove(index)) {
+            this.chunkOrderDirty = true;
+        }
+    }
+
+    private boolean releaseChunkSubscription(Level level, long index) {
+        int x = Level.getHashX(index);
+        int z = Level.getHashZ(index);
         Level sourceLevel = this.level;
         long sourceEpoch = this.chunkDeliveryEpoch;
         long sourceOrderEpoch = this.chunkOrderEpoch;
-        long index = Level.chunkHash(x, z);
         if (this.usedChunks.containsKey(index)) {
             // Only live entities have viewers; abandoning a chunk must not reload it from storage.
             for (Entity entity : level.getChunkEntities(x, z, false).values()) {
-                if (entity != this) {
-                    entity.despawnFrom(this);
-                    if (this.level != sourceLevel || this.chunkDeliveryEpoch != sourceEpoch
-                            || this.chunkOrderEpoch != sourceOrderEpoch) return;
-                }
+                if (entity == this) continue;
+                entity.despawnFrom(this);
+                if (this.level != sourceLevel || this.chunkDeliveryEpoch != sourceEpoch
+                        || this.chunkOrderEpoch != sourceOrderEpoch) return false;
             }
 
             if (this.spawned && this.subChunkRequestState != null && PlayerChunkTransfer.clearsOverlappingColumns(this.gameVersion)) {
@@ -1549,9 +1555,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         }
         if (this.subChunkRequestState != null) this.subChunkRequestState.forgetColumn(index);
         level.unregisterChunkLoader(this, x, z);
-        if (this.loadQueue.remove(index)) {
-            this.chunkOrderDirty = true;
-        }
+        return true;
     }
 
     private PlayerChunkTransfer getOrCreateChunkTransfer() {
@@ -10491,9 +10495,12 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         long index = Level.chunkHash(chunk.getX(), chunk.getZ());
         // 已下发的列重载期间仍可被请求。Keep the column in view while the client is pulling its replacement.
         boolean reloading = this.subChunkRequestState != null && this.subChunkRequestState.invalidateColumn(index);
-        Boolean previous = reloading ? this.usedChunks.replace(index, Boolean.FALSE) : this.usedChunks.remove(index);
-        if (previous != null) {
-            this.chunkOrderDirty = true;
+        if (reloading) {
+            if (this.usedChunks.replace(index, Boolean.FALSE) != null) this.chunkOrderDirty = true;
+        } else if (this.usedChunks.containsKey(index)) {
+            // 首包失效时同步注销旧订阅，保留填充队列中的位置以便下一轮重试。
+            // Retire the invalid first send and its loader without losing its place in the population queue.
+            this.releaseChunkSubscription(this.level, index);
         }
     }
 
