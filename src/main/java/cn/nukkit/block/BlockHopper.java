@@ -17,6 +17,7 @@ import cn.nukkit.item.ItemHopper;
 import cn.nukkit.item.ItemTool;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.Position;
+import cn.nukkit.level.Sound;
 import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
 import cn.nukkit.math.SimpleAxisAlignedBB;
@@ -363,7 +364,7 @@ public class BlockHopper extends BlockTransparentMeta implements Faceable, Block
 
             // 先写可取消的矿车槽位。回调可能取走源物品，不能用旧快照覆盖它的操作。
             if (to.getHolder() instanceof Entity) {
-                int target = findMinecartSlot(to, one);
+                int target = findTransferSlot(to, one);
                 if (target < 0) {
                     return false;
                 }
@@ -406,7 +407,7 @@ public class BlockHopper extends BlockTransparentMeta implements Faceable, Block
             inventory.sendSlot(slot, inventory.getViewers());
         }
 
-        private static int findMinecartSlot(Inventory to, Item one) {
+        private static int findTransferSlot(Inventory to, Item one) {
             int limit = Math.min(one.getMaxStackSize(), to.getMaxStackSize());
             for (int i = 0; i < to.getSize(); i++) {
                 Item stored = to.getItemFast(i);
@@ -442,30 +443,49 @@ public class BlockHopper extends BlockTransparentMeta implements Faceable, Block
                         return true;
                     }
                 }
-            } else {
-                if (block instanceof BlockComposter composter) {
-                    if (!composter.isFull()) {
-                        return false;
-                    }
-                    Item item = composter.empty();
-                    if (item == null || item.isNull()) {
-                        return false;
-                    }
-                    Item itemToAdd = item.clone();
-                    itemToAdd.setCount(1);
-                    if (!inventory.canAddItem(itemToAdd)) {
-                        return false;
-                    }
-                    InventoryMoveItemEvent ev = new InventoryMoveItemEvent(null, inventory, this, item, InventoryMoveItemEvent.Action.PICKUP);
-                    ev.call();
-                    if (ev.isCancelled()) {
-                        return false;
-                    }
-                    Item[] items = inventory.addItem(itemToAdd);
-                    return items.length < 1;
-                }
+            } else if (block instanceof BlockComposter composter) {
+                composter.scheduleMaturation();
+                return composter.isFull() && pullCompost(composter, inventory);
             }
             return false;
+        }
+
+        private boolean pullCompost(BlockComposter composter, Inventory inventory) {
+            var empty = composter.prepareEmpty(null, null);
+            int next = empty.getNewLevel();
+            Item drop = empty.getDrop();
+            if (empty.isCancelled() || next == 8 || drop.isNull()) {
+                requestTransferRetry();
+                return false;
+            }
+            if (!composter.canTransfer(this, inventory)) {
+                return false;
+            }
+            drop.setCount(1);
+            if (!inventory.canAddItem(drop)) {
+                return false;
+            }
+            var move = new InventoryMoveItemEvent(null, inventory, this, drop, InventoryMoveItemEvent.Action.PICKUP);
+            move.call();
+            if (move.isCancelled() || move.getItem() == null || move.getItem().isNull()) {
+                requestTransferRetry();
+                return false;
+            }
+            Item one = move.getItem().clone();
+            one.setCount(1);
+            int slot = findTransferSlot(inventory, one);
+            if (slot < 0 || !inventory.canAddItem(one) || !composter.canTransfer(this, inventory)) {
+                requestTransferRetry();
+                return false;
+            }
+            Item before = inventory.getItem(slot);
+            var change = new BlockComposter.HopperSlot(inventory, slot, before.isNull() ? one : before.increment(1));
+            if (!change.transfer(this, composter, next)) {
+                requestTransferRetry();
+                return false;
+            }
+            composter.level.addSound(composter.add(0.5, 0.5, 0.5), Sound.BLOCK_COMPOSTER_EMPTY);
+            return true;
         }
 
         default boolean pickupItems(AxisAlignedBB pickupArea) {

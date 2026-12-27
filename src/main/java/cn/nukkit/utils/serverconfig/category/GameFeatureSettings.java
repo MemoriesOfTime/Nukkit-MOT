@@ -98,4 +98,8 @@ public class GameFeatureSettings extends OkaeriConfig {
     @Comment("Apply vanilla armor knockback resistance (each netherite piece resists 10% of incoming knockback). Set false for legacy full-strength knockback")
     @CustomKey("vanilla-knockback-resistance")
     private boolean vanillaKnockbackResistance = true;
+
+    @Comment("Allow players to reopen signs, dye either side, and apply or remove wax. When disabled, players can still write on placement and dye the front")
+    @CustomKey("vanilla-sign-behavior")
+    private boolean vanillaSignBehavior = false;
 }

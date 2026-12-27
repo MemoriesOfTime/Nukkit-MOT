@@ -2378,6 +2378,10 @@ public class Item implements Cloneable, BlockID, ItemID, ItemNamespaceId, Protoc
         return RuntimeItems.getMapping(protocolId).isRegistered(itemId, this.getDamage());
     }
 
+    public boolean isKeepOnDeath() {
+        return getNamedTagEntry("minecraft:keep_on_death") instanceof ByteTag keep && keep.data != 0;
+    }
+
     /**
      * 设置物品锁定在玩家的物品栏的模式
      * @param mode lock mode

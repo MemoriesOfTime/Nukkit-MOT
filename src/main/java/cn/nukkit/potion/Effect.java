@@ -138,6 +138,8 @@ public class Effect implements Cloneable {
 
     protected int duration;
 
+    private int infiniteTicks;
+
     protected int amplifier = 0;
 
     protected int color;
@@ -176,6 +178,25 @@ public class Effect implements Cloneable {
         return duration;
     }
 
+    public boolean isInfinite() {
+        return duration == -1;
+    }
+
+    /**
+     * 无限效果保留原版时长 -1，单独计时以触发周期效果。返回效果是否仍有效。
+     * <p>
+     * Infinite effects keep the vanilla duration of -1 and use a separate clock. Returns whether the effect is still active.
+     */
+    public boolean tick(Entity entity, int tickDiff) {
+        if (canTick()) applyEffect(entity);
+        if (isInfinite()) {
+            infiniteTicks += tickDiff;
+            return true;
+        }
+        setDuration(Math.max(0, getDuration() - tickDiff));
+        return getDuration() > 0;
+    }
+
     public boolean isVisible() {
         return show;
     }
@@ -208,22 +229,23 @@ public class Effect implements Cloneable {
     }
 
     public boolean canTick() {
+        int ticks = isInfinite() ? infiniteTicks : duration;
         int interval;
         switch (this.id) {
             case Effect.POISON:
             case Effect.FATAL_POISON:
                 if ((interval = (25 >> this.amplifier)) > 0) {
-                    return (this.duration % interval) == 0;
+                    return (ticks % interval) == 0;
                 }
                 return true;
             case Effect.WITHER:
                 if ((interval = (40 >> this.amplifier)) > 0) {
-                    return (this.duration % interval) == 0;
+                    return (ticks % interval) == 0;
                 }
                 return true;
             case Effect.REGENERATION:
                 if ((interval = (50 >> this.amplifier)) > 0) {
-                    return (this.duration % interval) == 0;
+                    return (ticks % interval) == 0;
                 }
                 return true;
         }
@@ -270,6 +292,24 @@ public class Effect implements Cloneable {
         this.color = ((r & 0xff) << 16) + ((g & 0xff) << 8) + (b & 0xff);
     }
 
+    /**
+     * 基岩版移除效果时也会发送当前等级、粒子标志和剩余时长。
+     * <p>
+     * Bedrock includes the current amplifier, particle flag and remaining duration even on removal.
+     */
+    public void sendTo(Player player, long entityId, int eventId) {
+        if (!player.canReceiveEffectPacket(getId())) return;
+        MobEffectPacket pk = new MobEffectPacket();
+        pk.eid = entityId;
+        pk.eventId = eventId;
+        pk.effectId = getId();
+        pk.amplifier = getAmplifier();
+        pk.particles = isVisible();
+        pk.duration = getDuration();
+        pk.tick = player.getServer().getTick();
+        player.dataPacket(pk);
+    }
+
     public void add(Entity entity) {
         Effect oldEffect = entity.getEffect(getId());
 
@@ -278,22 +318,7 @@ public class Effect implements Cloneable {
 
         if (entity instanceof EntityLiving entityLiving) {
             if (entity instanceof Player player) {
-                if (player.canReceiveEffectPacket(this.getId())) {
-                    MobEffectPacket pk = new MobEffectPacket();
-                    pk.eid = entity.getId();
-                    pk.effectId = this.getId();
-                    pk.amplifier = this.getAmplifier();
-                    pk.particles = this.isVisible();
-                    pk.duration = this.getDuration();
-                    pk.tick = player.getServer().getTick();
-                    if (oldEffect != null) {
-                        pk.eventId = MobEffectPacket.EVENT_MODIFY;
-                    } else {
-                        pk.eventId = MobEffectPacket.EVENT_ADD;
-                    }
-
-                    player.dataPacket(pk);
-                }
+                sendTo(player, entity.getId(), oldEffect == null ? MobEffectPacket.EVENT_ADD : MobEffectPacket.EVENT_MODIFY);
             }
 
             if (this.id == Effect.SPEED) {
@@ -329,15 +354,7 @@ public class Effect implements Cloneable {
 
         if (entity instanceof EntityLiving entityLiving) {
             if (entityLiving instanceof Player player) {
-                if (player.canReceiveEffectPacket(this.getId())) {
-                    MobEffectPacket pk = new MobEffectPacket();
-                    pk.eid = player.getId();
-                    pk.effectId = this.getId();
-                    pk.eventId = MobEffectPacket.EVENT_REMOVE;
-                    pk.tick = player.getServer().getTick();
-
-                    player.dataPacket(pk);
-                }
+                sendTo(player, player.getId(), MobEffectPacket.EVENT_REMOVE);
             }
             if (this.id == Effect.SPEED) {
                 entityLiving.removeMovementSpeedModifier(EntityMovementSpeedModifier.EFFECT_SPEED);

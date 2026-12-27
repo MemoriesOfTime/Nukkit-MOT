@@ -70,6 +70,13 @@ public class GiveCommand extends VanillaCommand {
             int damage = list.getResult(3);
             item.setDamage(damage);
         }
+        if (list.hasResult(4)) {
+            String error = ReplaceItemCommand.applyComponents(item, list.getResult(4));
+            if (error != null) {
+                log.addError("commands.give.tagError", error).output();
+                return 0;
+            }
+        }
 
         for (Player player : players) {
             Item[] returns = player.getInventory().addItem(item.clone());

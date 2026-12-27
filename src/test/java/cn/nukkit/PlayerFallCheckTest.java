@@ -404,6 +404,40 @@ class PlayerFallCheckTest {
         }
 
         @Test
+        void landingAndTakeoffQueuedWhileThePreviousFrameWaitsForSettlement() throws InterruptedException {
+            player.gameVersion = GameVersion.V1_21_130_NETEASE;
+            player.protocol = player.gameVersion.getProtocol();
+            player.place(-0.30624, FLOOR + 1.25221, 0.5);
+            player.inAirTicks = 40;
+            player.onGround = false;
+            for (int x = 4; x <= 7; x++) putBlock(new BlockStone(), x, FLOOR - 1);
+
+            // 网易端实测。上一帧收包后主线程停顿 360 毫秒，积压七帧在下一刻才收到。
+            // NetEase trace. The main thread stalled for 360 ms after receipt, then drained seven frames one tick later.
+            player.input(0.02104, FLOOR + 1.17677, null);
+            Thread.sleep(360);
+            player.onUpdate(++TICK[0]);
+            player.input(0.34436, FLOOR + 1.02443, null);
+            player.input(0.66406, FLOOR + 0.79675, null);
+            player.input(0.98047, FLOOR + 0.49521, null);
+            player.input(1.29388, FLOOR + 0.12131, null);
+            player.input(1.60457, FLOOR, null);
+            player.input(2.21469, FLOOR + 0.42, AuthInputAction.START_JUMPING);
+            player.input(2.5733, FLOOR + 0.75321, null);
+            player.onUpdate(++TICK[0]);
+            assertEquals(2.5733, player.x, 0.0001);
+
+            double[] heights = {1.00135, 1.16612, 1.2492, 1.25221, 1.17677, 1.02443, 0.79675, 0.49521, 0.12131, 0};
+            for (int i = 0; i < heights.length; i++) {
+                player.input(2.5733 + (i + 1) * 0.33, FLOOR + heights[i], null);
+                player.onUpdate(TICK[0] += i == 0 ? 7 : 1);
+            }
+            assertEquals(FLOOR, player.y, 0.0001);
+            assertNoCorrection();
+            Mockito.verify(plugins, Mockito.never()).callEvent(Mockito.any(PlayerInvalidMoveEvent.class));
+        }
+
+        @Test
         void airborneLowPointsCannotRenewJumpGrace() {
             player.place(0.5, FLOOR + 3, 0.5);
             player.onGround = false;
@@ -412,6 +446,21 @@ class PlayerFallCheckTest {
                 player.onUpdate(++TICK[0]);
                 player.input(0.5, FLOOR + 2.85, null);
                 player.input(0.5, FLOOR + 3, AuthInputAction.START_JUMPING);
+                player.onUpdate(++TICK[0]);
+            }
+            assertCorrectedAndKicked();
+        }
+
+        @Test
+        void oneTickCannotContainRepeatedLandingsFromAHover() {
+            player.place(0.5, FLOOR + 1, 0.5);
+            player.onGround = false;
+            for (int i = 0; i < 210 && kick == null; i++) {
+                double x = 0.5 + (i % 2) * 0.1;
+                for (int step = 1; step <= 4; step++) player.input(x, FLOOR + 1 - step * 0.25, null);
+                player.input(x, FLOOR + 0.42, AuthInputAction.START_JUMPING);
+                player.input(x, FLOOR + 0.753, null);
+                player.input(x, FLOOR + 1, null);
                 player.onUpdate(++TICK[0]);
             }
             assertCorrectedAndKicked();
