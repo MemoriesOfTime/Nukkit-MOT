@@ -121,6 +121,7 @@ public class PlayerAuthInputPacket extends DataPacket {
 
     @Override
     public void decode() {
+        this.blockActionDataExplicitNull = false;
         if (this.blockActionData != null) {
             this.blockActionData.clear();
         }
@@ -135,6 +136,9 @@ public class PlayerAuthInputPacket extends DataPacket {
 
         boolean v2168 = this.protocol >= ProtocolInfo.v1_26_40;
         boolean v2192 = this.protocol >= ProtocolInfo.v1_26_50_27;
+        Set<AuthInputAction> flags = this.inputData instanceof EnumSet<?>
+                ? this.inputData : EnumSet.noneOf(AuthInputAction.class);
+        flags.clear();
         if (v2168) {
             if (!v2192) {
                 this.getBoolean(); // v2168~v2169 外层 true，丢弃；v2192 起移除 / outer true, discarded; removed in v2192
@@ -143,7 +147,7 @@ public class PlayerAuthInputPacket extends DataPacket {
             for (int i = 0; i < Math.min(count, 256); i++) {
                 int ordinal = this.getVarInt();
                 if (ordinal >= 0 && ordinal < AuthInputAction.size()) {
-                    this.inputData.add(AuthInputAction.from(ordinal));
+                    flags.add(AuthInputAction.from(ordinal));
                 }
             }
         } else {
@@ -160,9 +164,13 @@ public class PlayerAuthInputPacket extends DataPacket {
                     offset = -netEaseExtraInputFlags;
                 }
                 if ((inputData & (1L << i)) != 0) {
-                    this.inputData.add(AuthInputAction.from(i + offset));
+                    flags.add(AuthInputAction.from(i + offset));
                 }
             }
+        }
+
+        if (flags != this.inputData && !flags.equals(this.inputData)) {
+            this.updatePluginInputData(flags);
         }
 
         this.inputMode = InputMode.fromOrdinal((int) this.getUnsignedVarInt(), this.protocol);
@@ -254,6 +262,16 @@ public class PlayerAuthInputPacket extends DataPacket {
             this.readyPosDeltaDirty = this.getBoolean();
             this.onGround = this.getBoolean();
             this.resetPosition = (byte) this.getByte();
+        }
+    }
+
+    private void updatePluginInputData(Set<AuthInputAction> flags) {
+        // Preserve the caller's set when writable. Some empty sets allow clear() but reject addAll().
+        try {
+            this.inputData.clear();
+            this.inputData.addAll(flags);
+        } catch (UnsupportedOperationException readOnly) {
+            this.inputData = flags;
         }
     }
 
@@ -350,22 +368,25 @@ public class PlayerAuthInputPacket extends DataPacket {
     }
 
     private void addDecodedBlockAction(PlayerBlockActionData action) {
-        var actions = this.ensureBlockActionData();
-        if (actions != null) {
-            this.ensureDecodedBlockActions().add(action);
-            actions.put(action.getAction(), action);
-        }
+        this.ensureDecodedBlockActions().add(action);
+        this.ensureBlockActionData().put(action.getAction(), action);
     }
 
     public boolean hasBlockActionData() {
-        return this.blockActionData != null && !this.blockActionData.isEmpty();
+        // Subclasses may expose their own map through the getter.
+        var actions = getClass() == PlayerAuthInputPacket.class ? this.blockActionData : getBlockActionData();
+        return actions != null && !actions.isEmpty();
     }
 
     public Map<PlayerActionType, PlayerBlockActionData> getBlockActionData() {
         return this.ensureBlockActionData();
     }
 
-    /** Replacing the legacy map explicitly also replaces the decoded action sequence. */
+    /**
+     * 替换映射会清除已解码的动作序列。传入 null 只屏蔽当前帧的动作。
+     * <p>
+     * Replacing the map clears the decoded sequence. A null map suppresses actions for this frame only.
+     */
     public void setBlockActionData(Map<PlayerActionType, PlayerBlockActionData> actions) {
         if (this.decodedBlockActions != null) {
             this.decodedBlockActions.clear();

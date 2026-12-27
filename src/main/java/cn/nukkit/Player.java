@@ -6090,8 +6090,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 // hidden on the client without ever asking the level to break or restore them.
                 // Only map-only packets need the ordering repair; decoded actions have wire order.
                 List<PlayerBlockActionData> blockActions = authPacket.getDecodedBlockActions();
-                if (blockActions.isEmpty() && (authPacket.getClass() != PlayerAuthInputPacket.class
-                        || authPacket.hasBlockActionData())) {
+                if (blockActions.isEmpty() && authPacket.hasBlockActionData()) {
                     var legacyActions = authPacket.getBlockActionData();
                     if (legacyActions != null) {
                         blockActions = orderBlockActions(legacyActions.values());

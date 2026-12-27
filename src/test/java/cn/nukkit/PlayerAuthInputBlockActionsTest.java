@@ -40,6 +40,7 @@ import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
@@ -119,6 +120,26 @@ class PlayerAuthInputBlockActionsTest extends AbstractPacketRegressionTest {
         assertEquals(List.of("break:1", "start:2"), harness.trace);
         assertEquals(List.of(1), harness.restored);
         harness.assertRestoredLayers(List.of(1));
+    }
+
+    @Test
+    void subclassActionsAreVisibleToThePresenceCheckAndPlayer() {
+        Harness harness = new Harness(844, -1);
+        var actions = new EnumMap<PlayerActionType, PlayerBlockActionData>(PlayerActionType.class);
+        var packet = new PlayerAuthInputPacket() {
+            @Override
+            public Map<PlayerActionType, PlayerBlockActionData> getBlockActionData() {
+                return actions;
+            }
+        };
+        packet.setPosition(new cn.nukkit.math.Vector3f(0, 65.62f, 0));
+        assertFalse(packet.hasBlockActionData());
+        actions.put(PlayerActionType.PREDICT_DESTROY_BLOCK,
+                new PlayerBlockActionData(PlayerActionType.PREDICT_DESTROY_BLOCK, new BlockVector3(1, 64, 0), 1));
+        assertTrue(packet.hasBlockActionData());
+
+        harness.player.handleDataPacket(packet);
+        assertEquals(List.of(1), harness.breaks);
     }
 
     @ParameterizedTest(name = "decoded snapshot v{0}")
