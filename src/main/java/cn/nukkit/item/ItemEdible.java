@@ -3,6 +3,7 @@ package cn.nukkit.item;
 import cn.nukkit.Player;
 import cn.nukkit.event.player.PlayerItemConsumeEvent;
 import cn.nukkit.item.food.Food;
+import cn.nukkit.item.food.FoodEffectiveInBow;
 import cn.nukkit.level.Sound;
 import cn.nukkit.math.Vector3;
 
@@ -48,6 +49,9 @@ public abstract class ItemEdible extends Item {
             }
         }
 
+        FoodEffectiveInBow stew = this instanceof ItemSuspiciousStew && food instanceof FoodEffectiveInBow bowl ? bowl : null;
+        var inventory = player.getInventory();
+        long revision = stew == null ? 0 : inventory.getHeldItemRevision();
         PlayerItemConsumeEvent consumeEvent = new PlayerItemConsumeEvent(player, this);
 
         player.getServer().getPluginManager().callEvent(consumeEvent);
@@ -55,13 +59,14 @@ public abstract class ItemEdible extends Item {
             return false; // Inventory#sendContents is called in Player
         }
 
-        if (food != null && !food.eatenBy(player)) {
-            return false;
-        }
-
         if (food != null) {
+            if (stew != null) {
+                if (player.getInventory() != inventory || !stew.eatFromHand(player, this, revision)) return false;
+            } else if (!food.eatenBy(player)) {
+                return false;
+            }
             player.getLevel().addSoundToViewers(player, Sound.RANDOM_BURP);
-            if (!player.isCreative() && !player.isSpectator()) {
+            if (stew == null && !player.isCreative() && !player.isSpectator()) {
                 --this.count;
                 player.getInventory().setItemInHand(this);
             }

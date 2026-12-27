@@ -8,6 +8,7 @@ import cn.nukkit.entity.data.IntEntityData;
 import cn.nukkit.event.entity.EntityInventoryChangeEvent;
 import cn.nukkit.inventory.PlayerInventory;
 import cn.nukkit.item.Item;
+import cn.nukkit.item.ItemSuspiciousStew;
 import cn.nukkit.level.GameRules;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.FullChunk;
@@ -236,6 +237,36 @@ class EntityMooshroomStewTest {
     @ValueSource(ints = {-2, 13, Integer.MAX_VALUE})
     void invalidSavedMarkIsDiscarded(int meta) {
         assertEquals(-1, mark(new EntityMooshroom(chunk, nbt(1, meta))));
+    }
+
+    @Test
+    void nonIntegerMarkLoadsAsOrdinaryStew() {
+        cow = new EntityMooshroom(chunk, nbt(1, null).putString("MarkVariant", "bad"));
+        assertTrue(cow.isBrown());
+        assertEquals(-1, mark(cow));
+        hand(Item.get(Item.BOWL));
+        interact();
+        assertEquals(Item.MUSHROOM_STEW, inventory.getItemInHand().getId());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void listenerCannotReplacePoppyStewWithUnsupportedWildcard(int bowls) {
+        setMark(0);
+        hand(Item.get(Item.BOWL, 0, bowls));
+        doAnswer(invocation -> {
+            EntityInventoryChangeEvent change = invocation.getArgument(0);
+            if (change.getNewItem().getId() == Item.SUSPICIOUS_STEW) {
+                change.setNewItem(new ItemSuspiciousStew((Integer) null));
+            }
+            return null;
+        }).when(plugins).callEvent(any(EntityInventoryChangeEvent.class));
+
+        interact();
+
+        assertEquals(bowls, count(Item.BOWL, 0));
+        assertEquals(0, count(Item.SUSPICIOUS_STEW, 0));
+        assertEquals(0, mark(cow));
     }
 
     @Test

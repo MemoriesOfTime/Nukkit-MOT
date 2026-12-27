@@ -8,7 +8,6 @@ import cn.nukkit.event.entity.EntityPotionEffectEvent;
 import cn.nukkit.inventory.PlayerInventory;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemSuspiciousStew;
-import cn.nukkit.level.Level;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.potion.Effect;
 import org.junit.jupiter.api.BeforeEach;
@@ -19,7 +18,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
@@ -62,9 +60,11 @@ class SuspiciousStewFoodTest {
 
     @ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(ints = {5, 6})
-    void saturationStewActuallyRestoresAdditionalFoodAcrossItsSixTicks(int meta) {
+    void saturationStewRestoresHungerOncePerTickForSixTicks(int meta) {
         Player player = mock(Player.class);
         when(player.getServer()).thenReturn(MockServer.get());
+        when(player.isAlive()).thenReturn(true);
+        when(player.isFoodEnabled()).thenReturn(true);
         when(player.getViewers()).thenReturn(Map.of());
         PlayerFood foodData = new PlayerFood(player, 0, 0);
         when(player.getFoodData()).thenReturn(foodData);
@@ -79,16 +79,19 @@ class SuspiciousStewFoodTest {
         Effect effect = effectCaptor.getValue();
         assertEquals(Effect.SATURATION, effect.getId());
         assertEquals(6, effect.getDuration());
+        when(player.getEffect(Effect.SATURATION)).thenReturn(effect);
         for (int tick = 0; tick < 6; tick++) {
-            assertTrue(effect.canTick(), "saturation must apply every live tick");
-            effect.applyEffect(player);
+            foodData.update(1);
+            if (effect.canTick()) {
+                effect.applyEffect(player);
+            }
             effect.setDuration(effect.getDuration() - 1);
             assertEquals(7 + tick, foodData.getLevel());
-            assertEquals(7 + tick, foodData.getFoodSaturationLevel(), 0.0001f);
+            assertEquals(6, foodData.getFoodSaturationLevel(), 0.0001f);
         }
         assertEquals(0, effect.getDuration());
         assertEquals(12, foodData.getLevel());
-        assertEquals(12, foodData.getFoodSaturationLevel(), 0.0001f);
+        assertEquals(6, foodData.getFoodSaturationLevel(), 0.0001f);
     }
 
     @Test

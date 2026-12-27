@@ -6,7 +6,6 @@ import cn.nukkit.block.BlockID;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.data.IntEntityData;
 import cn.nukkit.item.Item;
-import cn.nukkit.item.ItemBlock;
 import cn.nukkit.level.Sound;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.particle.ItemBreakParticle;
@@ -61,7 +60,7 @@ public class EntityMooshroom extends EntityWalkingAnimal {
         if (this.namedTag.contains("Variant")) {
             this.setBrown(this.namedTag.getInt("Variant") == 1);
         }
-        int savedEffect = this.namedTag.contains("MarkVariant") ? this.namedTag.getInt("MarkVariant") : NO_STEW_EFFECT;
+        int savedEffect = this.namedTag.containsInt("MarkVariant") ? this.namedTag.getInt("MarkVariant") : NO_STEW_EFFECT;
         this.setStewEffect(this.isBrown() && savedEffect >= 0 && savedEffect <= MAX_STEW_EFFECT
                 ? savedEffect : NO_STEW_EFFECT);
     }
@@ -184,7 +183,6 @@ public class EntityMooshroom extends EntityWalkingAnimal {
         this.interacting = true;
         try {
             return player.getInventory().exchangeItemInHand(item, result,
-                    player.isSurvival() || player.isAdventure(),
                     () -> !this.closed && this.isAlive() && !this.isBaby()
                             && this.level == originalLevel && player.getLevel() == originalLevel
                             && this.isBrown() == brown && this.getStewEffect() == effect);
@@ -194,7 +192,7 @@ public class EntityMooshroom extends EntityWalkingAnimal {
     }
 
     private static int flowerStewEffect(Item item) {
-        int blockId = item instanceof ItemBlock ? item.getBlock().getId() : item.getId();
+        int blockId = item.getBlockId();
         if (blockId == BlockID.FLOWER) {
             return switch (item.getDamage()) {
                 case BlockFlower.TYPE_POPPY -> 0;

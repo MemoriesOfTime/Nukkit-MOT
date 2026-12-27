@@ -3,16 +3,22 @@ package cn.nukkit;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.data.IntEntityData;
 import cn.nukkit.entity.passive.EntityMooshroom;
+import cn.nukkit.event.Cancellable;
+import cn.nukkit.event.entity.EntityInventoryChangeEvent;
+import cn.nukkit.event.player.PlayerEatFoodEvent;
 import cn.nukkit.event.player.PlayerInteractEntityEvent;
+import cn.nukkit.event.player.PlayerItemConsumeEvent;
 import cn.nukkit.inventory.PlayerInventory;
 import cn.nukkit.inventory.PlayerOffhandInventory;
 import cn.nukkit.inventory.PlayerUIInventory;
 import cn.nukkit.inventory.transaction.data.UseItemOnEntityData;
 import cn.nukkit.item.Item;
+import cn.nukkit.item.food.Food;
 import cn.nukkit.level.GameRules;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.LevelProvider;
+import cn.nukkit.level.vibration.VibrationManager;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.network.SourceInterface;
@@ -20,7 +26,9 @@ import cn.nukkit.network.protocol.DataPacket;
 import cn.nukkit.network.protocol.InventoryTransactionPacket;
 import cn.nukkit.network.protocol.types.NetworkInventoryAction;
 import cn.nukkit.network.session.NetworkPlayerSession;
+import cn.nukkit.potion.Effect;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -73,6 +81,123 @@ class PlayerMooshroomInteractionTest {
 
         assertEquals(2, player.getInventory().getItemInHand().getCount());
         assertEquals(-1, cow.getDataPropertyInt(Entity.DATA_MARK_VARIANT));
+    }
+
+    @Test
+    void undamagedCrossbowIsNotMistakenForWitherRose() {
+        TestPlayer player = player(GameVersion.V1_26_50.getProtocol(), Player.SURVIVAL);
+        Item crossbow = Item.get(Item.CROSSBOW, 0, 1);
+        player.getInventory().setItemInHand(crossbow);
+
+        interact(player);
+
+        assertTrue(crossbow.equalsExact(player.getInventory().getItemInHand()));
+        assertEquals(-1, cow.getDataPropertyInt(Entity.DATA_MARK_VARIANT));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0,20,true", "2,8,true", "0,8,false"})
+    void drinkingMilkedStewReturnsOneBowlInHand(int mode, int hunger, boolean full) {
+        TestPlayer player = eatingPlayer(mode, hunger);
+        PlayerInventory inventory = player.getInventory();
+        if (full) {
+            for (int i = 1; i < inventory.getSize(); i++) {
+                inventory.setItemForce(i, Item.get(Item.STONE, 0, 64));
+            }
+        }
+        inventory.setItemInHand(Item.fromString("minecraft:dandelion"));
+        interact(player);
+        inventory.setItemInHand(Item.get(Item.BOWL));
+        interact(player);
+        Item stew = inventory.getItemInHand();
+        assertEquals(Item.SUSPICIOUS_STEW, stew.getId());
+        assertEquals(5, stew.getDamage());
+        assertTrue(stew.onClickAir(player, new Vector3()));
+        assertFalse(stew.onUse(player, 31));
+        assertTrue(stew.onUse(player, 32));
+        assertEquals(Item.BOWL, inventory.getItemInHand().getId());
+        assertEquals(1, inventory.getContents().values().stream()
+                .filter(item -> item.getId() == Item.BOWL).mapToInt(Item::getCount).sum());
+        assertEquals(Math.min(20, hunger + 6), player.getFoodData().getLevel());
+        assertTrue(player.hasEffect(Effect.SATURATION));
+    }
+
+    @Test
+    void creativeEatingKeepsStewWithoutAddingBowls() {
+        TestPlayer player = eatingPlayer(Player.CREATIVE, 20);
+        Item stew = Item.get(Item.SUSPICIOUS_STEW, 0, 1);
+        player.getInventory().setItemInHand(stew);
+        assertTrue(player.getInventory().getItemInHand().onUse(player, 32));
+        assertTrue(stew.equalsExact(player.getInventory().getItemInHand()));
+        assertFalse(player.getInventory().contains(Item.get(Item.BOWL)));
+        assertTrue(player.hasEffect(Effect.NIGHT_VISION));
+    }
+
+    @ParameterizedTest
+    @ValueSource(classes = {PlayerItemConsumeEvent.class, PlayerEatFoodEvent.class, EntityInventoryChangeEvent.class})
+    void cancelledStewConsumptionKeepsStewAndAppliesNothing(Class<? extends Cancellable> cancelledEvent) {
+        TestPlayer player = eatingPlayer(Player.SURVIVAL, 8);
+        Item stew = Item.get(Item.SUSPICIOUS_STEW, 0, 1);
+        player.getInventory().setItemInHand(stew);
+        doAnswer(call -> {
+            if (cancelledEvent.isInstance(call.getArgument(0))) {
+                cancelledEvent.cast(call.getArgument(0)).setCancelled();
+            }
+            return null;
+        }).when(plugins).callEvent(any());
+
+        assertFalse(player.getInventory().getItemInHand().onUse(player, 32));
+        assertTrue(stew.equalsExact(player.getInventory().getItemInHand()));
+        assertFalse(player.getInventory().contains(Item.get(Item.BOWL)));
+        assertFalse(player.hasEffect(Effect.NIGHT_VISION));
+        assertEquals(8, player.getFoodData().getLevel());
+    }
+
+    @Test
+    void replacingStewEffectAppliesSelectedFoodAndReturnsOnlyOneBowl() {
+        TestPlayer player = eatingPlayer(Player.SURVIVAL, 8);
+        PlayerInventory inventory = player.getInventory();
+        inventory.setItemInHand(Item.get(Item.SUSPICIOUS_STEW, 0, 1));
+        doAnswer(call -> {
+            call.getArgument(0, PlayerEatFoodEvent.class).setFood(Food.suspicious_stew_jump);
+            return null;
+        }).when(plugins).callEvent(any(PlayerEatFoodEvent.class));
+
+        assertTrue(inventory.getItemInHand().onUse(player, 32));
+        assertTrue(player.hasEffect(Effect.JUMP));
+        assertFalse(player.hasEffect(Effect.NIGHT_VISION));
+        assertEquals(14, player.getFoodData().getLevel());
+        assertEquals(Item.BOWL, inventory.getItemInHand().getId());
+        assertEquals(1, inventory.getItemInHand().getCount());
+        assertEquals(1, inventory.getContents().size());
+        verify(plugins).callEvent(any(PlayerEatFoodEvent.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(classes = {PlayerItemConsumeEvent.class, PlayerEatFoodEvent.class})
+    void replacingStewDuringConsumptionDoesNotConsumeIdenticalReplacement(Class<?> eventType) {
+        TestPlayer player = eatingPlayer(Player.SURVIVAL, 8);
+        PlayerInventory inventory = player.getInventory();
+        Item stew = Item.get(Item.SUSPICIOUS_STEW, 0, 1);
+        inventory.setItemInHand(stew);
+        doAnswer(call -> {
+            if (eventType.isInstance(call.getArgument(0))) inventory.setItemForce(0, stew);
+            return null;
+        }).when(plugins).callEvent(any());
+
+        assertFalse(stew.onUse(player, 32));
+        assertTrue(stew.equalsExact(inventory.getItemInHand()));
+        assertFalse(inventory.contains(Item.get(Item.BOWL)));
+        assertFalse(player.hasEffect(Effect.NIGHT_VISION));
+        assertEquals(8, player.getFoodData().getLevel());
+    }
+
+    private TestPlayer eatingPlayer(int mode, int hunger) {
+        Effect.init();
+        when(level.getVibrationManager()).thenReturn(mock(VibrationManager.class));
+        TestPlayer player = player(GameVersion.V1_26_50.getProtocol(), mode);
+        player.foodData = new PlayerFood(player, hunger, 0);
+        return player;
     }
 
     @ParameterizedTest

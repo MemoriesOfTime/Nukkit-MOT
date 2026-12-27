@@ -182,10 +182,14 @@ public abstract class Food {
     protected IntSupplier eatingTickSupplier;
 
     public final boolean eatenBy(Player player) {
+        Food food = this.requestEating(player);
+        return food != null && food.onEatenBy(player);
+    }
+
+    final Food requestEating(Player player) {
         PlayerEatFoodEvent event = new PlayerEatFoodEvent(player, this);
         player.getServer().getPluginManager().callEvent(event);
-        if (event.isCancelled()) return false;
-        return event.getFood().onEatenBy(player);
+        return event.isCancelled() ? null : event.getFood();
     }
 
     protected boolean onEatenBy(Player player) {

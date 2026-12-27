@@ -1,7 +1,7 @@
 package cn.nukkit.inventory;
 
-import cn.nukkit.MockServer;
 import cn.nukkit.GameVersion;
+import cn.nukkit.MockServer;
 import cn.nukkit.Player;
 import cn.nukkit.event.entity.EntityInventoryChangeEvent;
 import cn.nukkit.item.Item;
@@ -50,7 +50,7 @@ class PlayerInventoryHeldExchangeTest {
     void singleBowlConvertsInPlaceEvenWithNoOtherSpace() {
         fill();
         hand(1);
-        assertTrue(exchange(true));
+        assertTrue(exchange());
         assertItem(0, Item.SUSPICIOUS_STEW, 9, 1);
         assertEquals(1, count(Item.SUSPICIOUS_STEW));
     }
@@ -58,7 +58,7 @@ class PlayerInventoryHeldExchangeTest {
     @Test
     void stackConsumesOneAndIssuesOneInSeparateFreeSlot() {
         hand(2);
-        assertTrue(exchange(true));
+        assertTrue(exchange());
         assertItem(0, Item.BOWL, 0, 1);
         assertEquals(1, count(Item.SUSPICIOUS_STEW));
     }
@@ -67,7 +67,7 @@ class PlayerInventoryHeldExchangeTest {
     void fullInventoryRejectsStackConversionWithoutDroppingOrConsuming() {
         fill();
         hand(2);
-        assertFalse(exchange(true));
+        assertFalse(exchange());
         assertItem(0, Item.BOWL, 0, 2);
         assertEquals(0, count(Item.SUSPICIOUS_STEW));
         assertArmorEmpty();
@@ -79,12 +79,12 @@ class PlayerInventoryHeldExchangeTest {
         when(player.getGamemode()).thenReturn(Player.CREATIVE);
         when(player.isCreative()).thenReturn(true);
         hand(1);
-        assertTrue(exchange(false));
+        assertTrue(exchange());
         assertItem(0, Item.BOWL, 0, 1);
         assertEquals(1, count(Item.SUSPICIOUS_STEW));
         fill();
         hand(1);
-        assertFalse(exchange(false));
+        assertFalse(exchange());
         assertItem(0, Item.BOWL, 0, 1);
         assertArmorEmpty();
     }
@@ -94,7 +94,7 @@ class PlayerInventoryHeldExchangeTest {
     void flowerConsumptionNeedsNoOutputSlot(int count) {
         fill();
         inventory.setItemInHand(Item.get(Item.DANDELION, 0, count));
-        assertTrue(inventory.exchangeItemInHand(inventory.getItemInHand(), null, true, () -> true));
+        assertTrue(inventory.exchangeItemInHand(inventory.getItemInHand(), null, () -> true));
         assertEquals(count - 1, inventory.getItemInHand().getCount());
         assertEquals(0, count(Item.SUSPICIOUS_STEW));
     }
@@ -104,11 +104,11 @@ class PlayerInventoryHeldExchangeTest {
         hand(2);
         Item stale = inventory.getItemInHand();
         inventory.setItemInHand(Item.get(Item.BOWL, 0, 3));
-        assertFalse(inventory.exchangeItemInHand(stale, stew(), true, () -> true));
+        assertFalse(inventory.exchangeItemInHand(stale, stew(), () -> true));
         assertItem(0, Item.BOWL, 0, 3);
         stale = inventory.getItemInHand();
         inventory.setItemInHand(inventory.getItemInHand().setNamedTag(new CompoundTag().putString("owner", "changed")));
-        assertFalse(inventory.exchangeItemInHand(stale, stew(), true, () -> true));
+        assertFalse(inventory.exchangeItemInHand(stale, stew(), () -> true));
         assertEquals("changed", inventory.getItemInHand().getNamedTag().getString("owner"));
     }
 
@@ -119,7 +119,7 @@ class PlayerInventoryHeldExchangeTest {
         listen(event -> {
             if (event.getSlot() == cancelledSlot) event.setCancelled();
         });
-        assertFalse(exchange(true));
+        assertFalse(exchange());
         assertItem(0, Item.BOWL, 0, 2);
         assertEquals(0, count(Item.SUSPICIOUS_STEW));
     }
@@ -138,7 +138,7 @@ class PlayerInventoryHeldExchangeTest {
                 }
             }
         });
-        assertFalse(exchange(true));
+        assertFalse(exchange());
         assertItem(0, Item.BOWL, 0, 2);
         assertEquals(0, count(Item.SUSPICIOUS_STEW));
         assertEquals(0, count(Item.DIAMOND));
@@ -154,7 +154,7 @@ class PlayerInventoryHeldExchangeTest {
                 event.setNewItem(changed);
             }
         });
-        assertFalse(exchange(true));
+        assertFalse(exchange());
         assertItem(0, Item.BOWL, 0, 2);
         assertEquals(0, count(Item.SUSPICIOUS_STEW));
     }
@@ -168,7 +168,7 @@ class PlayerInventoryHeldExchangeTest {
                         .setNamedTag(new CompoundTag().putString("origin", "plugin")));
             }
         });
-        assertTrue(exchange(true));
+        assertTrue(exchange());
         assertItem(0, Item.BOWL, 0, 1);
         assertEquals("plugin", inventory.getItem(1).getNamedTag().getString("origin"));
     }
@@ -177,8 +177,70 @@ class PlayerInventoryHeldExchangeTest {
     void switchingHeldSlotDuringEventAbortsWithoutMutatingOldHand() {
         hand(2);
         listen(event -> inventory.setHeldItemIndex(1, false));
-        assertFalse(exchange(true));
+        assertFalse(exchange());
         assertItem(0, Item.BOWL, 0, 2);
+        assertEquals(0, count(Item.SUSPICIOUS_STEW));
+    }
+
+    @Test
+    void staleStackIdRejectsIdenticalBowlBeforeEvents() {
+        hand(1);
+        Item stale = inventory.getItemInHand();
+        hand(1);
+        assertNotEquals(stale.getStackNetId(), inventory.getItemInHand().getStackNetId());
+        clearInvocations(plugins);
+
+        assertFalse(inventory.exchangeItemInHand(stale, stew(), () -> true));
+        verify(plugins, never()).callEvent(any());
+        assertItem(0, Item.BOWL, 0, 1);
+    }
+
+    @Test
+    void changingStackIdInPlaceAbortsEvenWithoutSlotNotification() {
+        hand(1);
+        listen(event -> inventory.getItemInHandFast().autoAssignStackNetworkId());
+
+        assertFalse(exchange());
+        assertItem(0, Item.BOWL, 0, 1);
+        assertEquals(0, count(Item.SUSPICIOUS_STEW));
+    }
+
+    @Test
+    void replacingHandWithEqualStackPreservesNewStackIdentity() {
+        hand(2);
+        Item replacement = Item.get(Item.BOWL, 0, 2).autoAssignStackNetworkId();
+        listen(event -> inventory.setItemForce(0, replacement));
+
+        assertFalse(exchange());
+        assertItem(0, Item.BOWL, 0, 2);
+        assertEquals(replacement.getStackNetId(), inventory.getItemInHand().getStackNetId());
+        assertEquals(0, count(Item.SUSPICIOUS_STEW));
+    }
+
+    @Test
+    void shrinkingInventoryCannotTurnOutputSlotIntoArmorSlot() {
+        fill();
+        hand(2);
+        int lastSlot = inventory.getSize() - 1;
+        inventory.clear(lastSlot);
+        listen(event -> {
+            if (event.getSlot() == lastSlot) inventory.setSize(lastSlot);
+        });
+
+        assertFalse(exchange());
+        assertEquals(lastSlot, inventory.getSize());
+        assertItem(0, Item.BOWL, 0, 2);
+        assertArmorEmpty();
+        assertEquals(0, count(Item.SUSPICIOUS_STEW));
+    }
+
+    @Test
+    void deathDuringPreflightAbortsEvenWithKeepInventory() {
+        hand(1);
+        listen(event -> when(player.isAlive()).thenReturn(false));
+
+        assertFalse(exchange());
+        assertItem(0, Item.BOWL, 0, 1);
         assertEquals(0, count(Item.SUSPICIOUS_STEW));
     }
 
@@ -186,7 +248,7 @@ class PlayerInventoryHeldExchangeTest {
     void switchingGameModeDuringEventAborts() {
         hand(2);
         listen(event -> when(player.getGamemode()).thenReturn(Player.CREATIVE));
-        assertFalse(exchange(true));
+        assertFalse(exchange());
         assertItem(0, Item.BOWL, 0, 2);
     }
 
@@ -198,7 +260,7 @@ class PlayerInventoryHeldExchangeTest {
             player.level = destination;
             when(player.getLevel()).thenReturn(destination);
         });
-        assertFalse(exchange(true));
+        assertFalse(exchange());
         assertItem(0, Item.BOWL, 0, 2);
     }
 
@@ -207,7 +269,7 @@ class PlayerInventoryHeldExchangeTest {
         hand(2);
         AtomicBoolean valid = new AtomicBoolean(true);
         listen(event -> valid.set(false));
-        assertFalse(inventory.exchangeItemInHand(inventory.getItemInHand(), stew(), true, valid::get));
+        assertFalse(inventory.exchangeItemInHand(inventory.getItemInHand(), stew(), valid::get));
         assertItem(0, Item.BOWL, 0, 2);
         assertEquals(0, count(Item.SUSPICIOUS_STEW));
     }
@@ -217,9 +279,9 @@ class PlayerInventoryHeldExchangeTest {
         hand(3);
         AtomicBoolean attempted = new AtomicBoolean();
         listen(event -> {
-            if (attempted.compareAndSet(false, true)) assertFalse(exchange(true));
+            if (attempted.compareAndSet(false, true)) assertFalse(exchange());
         });
-        assertTrue(exchange(true));
+        assertTrue(exchange());
         assertTrue(attempted.get());
         assertItem(0, Item.BOWL, 0, 2);
         assertEquals(1, count(Item.SUSPICIOUS_STEW));
@@ -234,7 +296,7 @@ class PlayerInventoryHeldExchangeTest {
                 inventory.setItem(1, Item.get(Item.DIAMOND, 0, 1), false);
             }
         });
-        assertFalse(exchange(true));
+        assertFalse(exchange());
         assertItem(0, Item.BOWL, 0, 2);
         assertItem(1, Item.DIAMOND, 0, 1);
         assertEquals(0, count(Item.SUSPICIOUS_STEW));
@@ -244,7 +306,7 @@ class PlayerInventoryHeldExchangeTest {
     void initialFalsePredicateDispatchesNoInventoryEvents() {
         hand(2);
         clearInvocations(MockServer.get().getPluginManager());
-        assertFalse(inventory.exchangeItemInHand(inventory.getItemInHand(), stew(), true, () -> false));
+        assertFalse(inventory.exchangeItemInHand(inventory.getItemInHand(), stew(), () -> false));
         verify(MockServer.get().getPluginManager(), never()).callEvent(any());
         assertItem(0, Item.BOWL, 0, 2);
     }
@@ -253,7 +315,7 @@ class PlayerInventoryHeldExchangeTest {
     void protocolChangeDuringEventAborts() {
         hand(2);
         listen(event -> when(player.getGameVersion()).thenReturn(GameVersion.V1_20_0));
-        assertFalse(exchange(true));
+        assertFalse(exchange());
         assertItem(0, Item.BOWL, 0, 2);
         assertEquals(0, count(Item.SUSPICIOUS_STEW));
     }
@@ -267,7 +329,7 @@ class PlayerInventoryHeldExchangeTest {
                 inventory.setItemInHand(Item.get(Item.DIAMOND, 0, 3));
             }
         });
-        assertFalse(exchange(true));
+        assertFalse(exchange());
         assertItem(0, Item.DIAMOND, 0, 3);
         assertEquals(0, count(Item.SUSPICIOUS_STEW));
     }
@@ -279,7 +341,7 @@ class PlayerInventoryHeldExchangeTest {
             player.closed = true;
             when(player.isConnected()).thenReturn(false);
         });
-        assertFalse(exchange(true));
+        assertFalse(exchange());
         assertItem(0, Item.BOWL, 0, 2);
         assertEquals(0, count(Item.SUSPICIOUS_STEW));
     }
@@ -289,14 +351,14 @@ class PlayerInventoryHeldExchangeTest {
         hand(2);
         PlayerInventory replacement = new PlayerInventory(player);
         listen(event -> when(player.getInventory()).thenReturn(replacement));
-        assertFalse(exchange(true));
+        assertFalse(exchange());
         assertItem(0, Item.BOWL, 0, 2);
         assertTrue(replacement.getContents().isEmpty());
         assertEquals(0, count(Item.SUSPICIOUS_STEW));
     }
 
-    private boolean exchange(boolean consume) {
-        return inventory.exchangeItemInHand(inventory.getItemInHand(), stew(), consume, () -> true);
+    private boolean exchange() {
+        return inventory.exchangeItemInHand(inventory.getItemInHand(), stew(), () -> true);
     }
 
     private static Item stew() {
