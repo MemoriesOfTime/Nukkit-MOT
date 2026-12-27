@@ -1,23 +1,23 @@
 package cn.nukkit.entity.projectile;
 
 import cn.nukkit.Player;
-import cn.nukkit.Server;
 import cn.nukkit.block.Block;
 import cn.nukkit.entity.Entity;
+import cn.nukkit.entity.mob.EntityEndermite;
 import cn.nukkit.event.entity.CreatureSpawnEvent;
 import cn.nukkit.event.entity.EntityDamageByEntityEvent;
 import cn.nukkit.event.entity.EntityDamageEvent;
 import cn.nukkit.event.player.PlayerTeleportEvent.TeleportCause;
-import cn.nukkit.level.Level;
 import cn.nukkit.level.Position;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.math.AxisAlignedBB;
-import cn.nukkit.math.NukkitMath;
 import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.network.protocol.LevelEventPacket;
+import cn.nukkit.utils.CollisionHelper;
 import cn.nukkit.utils.Utils;
+import org.jetbrains.annotations.Nullable;
 
 public class EntityEnderPearl extends EntityProjectile {
 
@@ -59,6 +59,10 @@ public class EntityEnderPearl extends EntityProjectile {
 
     public EntityEnderPearl(FullChunk chunk, CompoundTag nbt, Entity shootingEntity) {
         super(chunk, nbt, shootingEntity);
+        // 首次碰撞可能早于第一次 updateMovement()。
+        this.lastX = this.x;
+        this.lastY = this.y;
+        this.lastZ = this.z;
     }
 
     @Override
@@ -79,28 +83,9 @@ public class EntityEnderPearl extends EntityProjectile {
 
             this.close();
 
-            if (!portal) {
-                teleport();
-
-                if (Server.getInstance().mobsFromBlocks) {
-                    if (Utils.rand(1, 20) == 5) {
-                        Position spawnPos = add(0.5, 1, 0.5);
-
-                        CreatureSpawnEvent ev = new CreatureSpawnEvent(NETWORK_ID, spawnPos, CreatureSpawnEvent.SpawnReason.ENDER_PEARL, this.shootingEntity);
-                        level.getServer().getPluginManager().callEvent(ev);
-
-                        if (ev.isCancelled()) {
-                            return false;
-                        }
-
-                        Entity entity = Entity.createEntity("Endermite", spawnPos);
-                        if (entity != null) {
-                            entity.spawnToAll();
-                        }
-                    }
-                }
+            if (!portal && teleport()) {
+                trySpawnEndermite();
             }
-
             return false;
         }
 
@@ -110,7 +95,24 @@ public class EntityEnderPearl extends EntityProjectile {
 
         return super.onUpdate(currentTick);
     }
-    
+
+    private void trySpawnEndermite() {
+        if (!this.server.mobsFromBlocks || Utils.rand(1, 20) != 5) {
+            return;
+        }
+        Position spawnPos = add(0.5, 1, 0.5);
+        CreatureSpawnEvent ev = new CreatureSpawnEvent(EntityEndermite.NETWORK_ID, spawnPos,
+                CreatureSpawnEvent.SpawnReason.ENDER_PEARL, this.shootingEntity);
+        level.getServer().getPluginManager().callEvent(ev);
+        if (ev.isCancelled()) {
+            return;
+        }
+        Entity entity = Entity.createEntity("Endermite", spawnPos);
+        if (entity != null) {
+            entity.spawnToAll();
+        }
+    }
+
     @Override
     public void onCollideWithEntity(Entity entity) {
         if (this.shootingEntity instanceof Player) {
@@ -120,113 +122,81 @@ public class EntityEnderPearl extends EntityProjectile {
         super.onCollideWithEntity(entity);
     }
 
-    private void teleport() {
+    private boolean teleport() {
         if (!this.level.equals(this.shootingEntity.getLevel())) {
-            return;
+            return false;
         }
 
-        this.level.addLevelEvent(this.shootingEntity.add(0.5, 0.5, 0.5), LevelEventPacket.EVENT_SOUND_ENDERMAN_TELEPORT);
+        Vector3 destination = resolveTeleportDestination();
+        if (destination == null) {
+            return false;
+        }
+        Vector3 origin = this.shootingEntity.add(0.5, 0.5, 0.5);
+        if (!this.shootingEntity.teleport(destination, TeleportCause.ENDER_PEARL)) {
+            return false;
+        }
 
-        this.shootingEntity.teleport(resolveTeleportDestination(), TeleportCause.ENDER_PEARL);
-
+        this.level.addLevelEvent(origin, LevelEventPacket.EVENT_SOUND_ENDERMAN_TELEPORT);
         int gamemode = ((Player) this.shootingEntity).getGamemode();
-        if (gamemode == 0 || gamemode == 2) {
+        if (gamemode == Player.SURVIVAL || gamemode == Player.ADVENTURE) {
             this.shootingEntity.attack(new EntityDamageByEntityEvent(this, shootingEntity, EntityDamageEvent.DamageCause.FALL, 5f, 0f));
         }
 
         this.level.addLevelEvent(this, LevelEventPacket.EVENT_PARTICLE_ENDERMAN_TELEPORT);
         this.level.addLevelEvent(this.shootingEntity.add(0.5, 0.5, 0.5), LevelEventPacket.EVENT_SOUND_ENDERMAN_TELEPORT);
+        return true;
     }
 
+    @Nullable
     Vector3 resolveTeleportDestination() {
-        double destX = NukkitMath.floorDouble(this.x) + 0.5;
-        double destY = this.y;
-        double destZ = NukkitMath.floorDouble(this.z) + 0.5;
-        if (this.level != null && this.shootingEntity != null) {
-            double playerHeight = this.shootingEntity.getHeight();
-            double halfWidth = this.shootingEntity.getWidth() * 0.5;
-            if (playerHeight > 0 && halfWidth > 0) {
-                destY = adjustForCeiling(this.level, destX, destY, destZ, halfWidth, playerHeight);
-                if (hasCollision(this.level, destX, destY, destZ, halfWidth, playerHeight)) {
-                    double prevY = adjustForCeiling(this.level, this.lastX, this.lastY, this.lastZ, halfWidth, playerHeight);
-                    if (!hasCollision(this.level, this.lastX, prevY, this.lastZ, halfWidth, playerHeight)) {
-                        return new Vector3(this.lastX, prevY, this.lastZ);
-                    }
-                    double dx = this.shootingEntity.x - destX;
-                    double dz = this.shootingEntity.z - destZ;
-                    double horiz = Math.hypot(dx, dz);
-                    if (horiz > 1e-4) {
-                        double stepX = destX + (dx / horiz) * Math.min(1.0, horiz);
-                        double stepZ = destZ + (dz / horiz) * Math.min(1.0, horiz);
-                        double stepY = adjustForCeiling(this.level, stepX, destY, stepZ, halfWidth, playerHeight);
-                        if (!hasCollision(this.level, stepX, stepY, stepZ, halfWidth, playerHeight)) {
-                            return new Vector3(stepX, stepY, stepZ);
-                        }
-                    }
-                }
-            }
+        float scale = this.shootingEntity.getScale();
+        double radius = this.shootingEntity.getWidth() * scale / 2d;
+        // Player.teleport 在到达后会清除游泳和爬行姿态。
+        boolean standsUp = this.shootingEntity.isSwimming() || this.shootingEntity.isCrawling();
+        double height = (standsUp ? 1.8f : this.shootingEntity.getHeight()) * scale;
+        Vector3 impact = new Vector3(getFloorX() + 0.5, this.y, getFloorZ() + 0.5);
+        if (adjustForCeiling(impact, radius, height)) {
+            return impact;
         }
-        return new Vector3(destX, destY, destZ);
+
+        Vector3 previous = new Vector3(this.lastX, this.lastY, this.lastZ);
+        if (adjustForCeiling(previous, radius, height)) {
+            return previous;
+        }
+
+        double dx = this.shootingEntity.x - impact.x;
+        double dz = this.shootingEntity.z - impact.z;
+        double distance = Math.hypot(dx, dz);
+        if (distance < 1e-4) {
+            return null;
+        }
+        double divisor = Math.max(1, distance);
+        Vector3 step = impact.add(dx / divisor, 0, dz / divisor);
+        return adjustForCeiling(step, radius, height) ? step : null;
     }
 
-    private static boolean hasCollision(Level level, double x, double y, double z,
-            double halfWidth, double playerHeight) {
-        double eps = 1e-4;
-        Block[] collisions = level.getCollisionBlocks(new SimpleAxisAlignedBB(
-                x - halfWidth, y + eps, z - halfWidth,
-                x + halfWidth, y + playerHeight - eps, z + halfWidth), false);
-        return collisions != null && collisions.length > 0;
-    }
-
-    static double adjustForCeiling(Level level, double destX, double destY, double destZ,
-            double halfWidth, double playerHeight) {
-        double eps = 1e-4;
-        AxisAlignedBB initialBox = new SimpleAxisAlignedBB(
-                destX - halfWidth, destY + eps, destZ - halfWidth,
-                destX + halfWidth, destY + playerHeight - eps, destZ + halfWidth);
-        Block[] initialCollisions = level.getCollisionBlocks(initialBox, false);
-        if (initialCollisions == null || initialCollisions.length == 0) {
-            return destY;
-        }
-        double lowestCeilingY = Double.POSITIVE_INFINITY;
-        for (Block block : initialCollisions) {
-            if (block == null) {
-                continue;
-            }
-            AxisAlignedBB bb = block.getBoundingBox();
-            double blockMinY = bb != null ? bb.getMinY() : block.getFloorY();
-            if (blockMinY > destY && blockMinY < lowestCeilingY) {
-                lowestCeilingY = blockMinY;
+    /**
+     * 一次检查整个下移范围。净空不足时保留地面高度，供水平回退使用。
+     * <p>
+     * Scan the full downward range once. In a tight gap, keep floor height for the horizontal fallback.
+     */
+    boolean adjustForCeiling(Vector3 position, double radius, double height) {
+        // 栅栏等碰撞箱可以高出所在方块半格。
+        AxisAlignedBB probe = new SimpleAxisAlignedBB(
+                position.x - radius, position.y - height - 0.5, position.z - radius,
+                position.x + radius, position.y + height, position.z + radius);
+        double floor = Double.NEGATIVE_INFINITY;
+        double ceiling = Double.POSITIVE_INFINITY;
+        for (AxisAlignedBB box : CollisionHelper.getCollisionCubes(this.level, this.shootingEntity, probe)) {
+            if (box.getMaxY() <= position.y + 1e-4) {
+                floor = Math.max(floor, box.getMaxY());
+            } else if (box.getMinY() > position.y) {
+                ceiling = Math.min(ceiling, box.getMinY());
+            } else {
+                return false;
             }
         }
-        if (!Double.isFinite(lowestCeilingY)) {
-            return destY;
-        }
-        double loweredY = lowestCeilingY - playerHeight;
-        if (loweredY >= destY) {
-            return destY;
-        }
-        AxisAlignedBB loweredBox = new SimpleAxisAlignedBB(
-                destX - halfWidth, loweredY + eps, destZ - halfWidth,
-                destX + halfWidth, loweredY + playerHeight - eps, destZ + halfWidth);
-        Block[] loweredCollisions = level.getCollisionBlocks(loweredBox, false);
-        if (loweredCollisions != null && loweredCollisions.length > 0) {
-            double highestFloorY = Double.NEGATIVE_INFINITY;
-            for (Block block : loweredCollisions) {
-                if (block == null) {
-                    continue;
-                }
-                AxisAlignedBB bb = block.getBoundingBox();
-                double blockMaxY = bb != null ? bb.getMaxY() : block.getFloorY() + 1.0;
-                if (blockMaxY <= destY + eps && blockMaxY < lowestCeilingY && blockMaxY > highestFloorY) {
-                    highestFloorY = blockMaxY;
-                }
-            }
-            if (Double.isFinite(highestFloorY) && highestFloorY < destY) {
-                return highestFloorY;
-            }
-            return destY;
-        }
-        return loweredY;
+        position.y = Math.max(floor, Math.min(position.y, ceiling - height));
+        return position.y + height <= ceiling + 1e-4;
     }
 }

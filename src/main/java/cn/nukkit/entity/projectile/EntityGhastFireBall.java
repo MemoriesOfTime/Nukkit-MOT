@@ -1,6 +1,7 @@
 package cn.nukkit.entity.projectile;
 
 import cn.nukkit.Player;
+import cn.nukkit.entity.BaseEntity;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.EntityExplosive;
 import cn.nukkit.event.entity.*;
@@ -8,6 +9,7 @@ import cn.nukkit.level.GameRule;
 import cn.nukkit.level.MovingObjectPosition;
 import cn.nukkit.level.WeakExplosion;
 import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
 
 public class EntityGhastFireBall extends EntityProjectile implements EntityExplosive {
@@ -86,6 +88,12 @@ public class EntityGhastFireBall extends EntityProjectile implements EntityExplo
     }
 
     @Override
+    public boolean move(double dx, double dy, double dz) {
+        // EntityProjectile still calls move after dispatching an entity hit.
+        return !this.impactAccepted && super.move(dx, dy, dz);
+    }
+
+    @Override
     public void onCollideWithEntity(Entity entity) {
         if (this.closed || this.impactAccepted || this.isCollided || this.hadCollision || this.resolvingImpact) {
             return;
@@ -101,20 +109,23 @@ public class EntityGhastFireBall extends EntityProjectile implements EntityExplo
             // Seal this physical source before damage/combustion listeners can reenter it.
             this.impactAccepted = true;
             this.isCollided = true;
-            float damage = this.getResultDamage();
-            EntityDamageEvent ev;
-            if (this.shootingEntity == null) {
-                ev = new EntityDamageByEntityEvent(this, entity, EntityDamageEvent.DamageCause.PROJECTILE, damage);
-            } else {
-                ev = new EntityDamageByChildEntityEvent(this.shootingEntity, this, entity, EntityDamageEvent.DamageCause.PROJECTILE, damage);
+            this.hadCollision = true;
+            EntityDamageByEntityEvent ev = this.createProjectileDamageEvent(entity, this.getResultDamage());
+            Vector3 impact = ev.getHitPosition();
+            if (impact != null) {
+                this.setPosition(impact);
             }
+            this.motionX = this.motionY = this.motionZ = 0;
 
-            if (entity.attack(ev)) {
-                EntityCombustByEntityEvent combustEvent = new EntityCombustByEntityEvent(this, entity, 5);
-                this.server.getPluginManager().callEvent(combustEvent);
-                if (!combustEvent.isCancelled()) {
-                    entity.setOnFire(combustEvent.getDuration());
-                }
+            // BaseEntity 在无敌帧内拒绝伤害时也可能返回 true。
+            if (!entity.attack(ev) || ev.isCancelled()
+                    || entity instanceof BaseEntity && entity.getLastDamageCause() != ev) {
+                return;
+            }
+            EntityCombustByEntityEvent combustEvent = new EntityCombustByEntityEvent(this, entity, 5);
+            this.server.getPluginManager().callEvent(combustEvent);
+            if (!combustEvent.isCancelled()) {
+                entity.setOnFire(combustEvent.getDuration());
             }
         } finally {
             this.resolvingImpact = false;
