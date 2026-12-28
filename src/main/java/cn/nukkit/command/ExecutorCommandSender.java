@@ -56,7 +56,7 @@ public class ExecutorCommandSender implements CommandSender {
 
     @Override
     @NotNull public String getName() {
-        return entity.getName();
+        return entity == null ? executor.getName() : entity.getName();
     }
 
     @Override
@@ -66,7 +66,7 @@ public class ExecutorCommandSender implements CommandSender {
 
     @Override
     public boolean isEntity() {
-        return true;
+        return entity != null;
     }
 
     @Override

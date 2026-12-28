@@ -1,7 +1,8 @@
 package cn.nukkit.item.food;
 
 import cn.nukkit.Player;
-import cn.nukkit.item.ItemBowl;
+import cn.nukkit.item.Item;
+import org.jetbrains.annotations.ApiStatus;
 
 public class FoodEffectiveInBow extends FoodEffective {
 
@@ -9,10 +10,10 @@ public class FoodEffectiveInBow extends FoodEffective {
         super(restoreFood, restoreSaturation);
     }
 
-    @Override
-    protected boolean onEatenBy(Player player) {
-        super.onEatenBy(player);
-        player.getInventory().addItem(new ItemBowl());
-        return true;
+    @ApiStatus.Internal
+    public boolean eatFromHand(Player player, Item stew, long revision) {
+        var inventory = player.getInventory();
+        Food food = this.requestEating(player);
+        return food != null && inventory.consumeStew(stew, revision, () -> food.onEatenBy(player));
     }
 }

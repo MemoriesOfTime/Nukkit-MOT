@@ -3,26 +3,35 @@ package cn.nukkit;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.Location;
 import cn.nukkit.level.format.generic.BaseFullChunk;
+import cn.nukkit.network.protocol.PlayStatusPacket;
+import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.plugin.PluginManager;
+import cn.nukkit.utils.MainLogger;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.stream.IntStream;
+
+import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class PlayerChunkReadBackpressureTest {
     private Player player;
     private Level level;
+    private Server server;
     private final long hash = Level.chunkHash(3, 5);
 
     @BeforeEach
     void setUp() throws Exception {
         player = mock(Player.class);
         level = mock(Level.class);
-        Server server = mock(Server.class);
+        server = mock(Server.class);
         server.chunksPerTick = 10;
         when(server.getPluginManager()).thenReturn(mock(PluginManager.class));
         set(cn.nukkit.entity.Entity.class, player, "server", server);
@@ -40,6 +49,119 @@ class PlayerChunkReadBackpressureTest {
         var field = type.getDeclaredField(name);
         field.setAccessible(true);
         field.set(target, value);
+    }
+
+    @Test
+    void coldLoginOverlapsReadsAndSendsInQueueOrder() {
+        server.chunksPerTick = 4;
+        List<Integer> columns = IntStream.range(3, 59).boxed().toList();
+        columns.forEach(x -> player.loadQueue.add(Level.chunkHash(x, 5)));
+        BaseFullChunk chunk = mock(BaseFullChunk.class);
+        when(chunk.isPopulated()).thenReturn(true);
+        Set<Integer> loaded = new HashSet<>(Set.of(3));
+        List<Integer> reads = new ArrayList<>();
+        List<Integer> sent = new ArrayList<>();
+        when(level.getChunkIfLoaded(anyInt(), eq(5))).thenAnswer(call ->
+                loaded.contains(call.<Integer>getArgument(0)) ? chunk : null);
+        when(level.requestChunkLoadAsync(anyInt(), eq(5))).thenAnswer(call -> reads.add(call.getArgument(0)));
+        when(level.requestChunkLoadAsync(anyLong(), same(player))).thenAnswer(call ->
+                reads.add(Level.getHashX(call.getArgument(0))));
+        when(level.populateChunk(anyInt(), eq(5))).thenReturn(true);
+        doAnswer(call -> sent.add(call.getArgument(0))).when(level).requestChunk(anyInt(), eq(5), same(player));
+
+        for (int tick = 0; tick < 15; tick++) {
+            player.sendNextChunk();
+            int end = Math.min(1 + tick * 4, columns.size());
+            assertEquals(columns.subList(0, end), sent, "sent at tick " + tick);
+            assertEquals(columns.subList(end, Math.min(end + 4, columns.size())), reads, "reads at tick " + tick);
+            loaded.addAll(reads);
+            reads.clear();
+        }
+        assertTrue(player.loadQueue.isEmpty());
+    }
+
+    @Test
+    void coldReadDoesNotConsumeAReadyColumnsSendSlot() {
+        server.chunksPerTick = 2;
+        player.loadQueue.add(Level.chunkHash(7, 5));
+        player.loadQueue.add(Level.chunkHash(4, 5));
+        player.loadQueue.add(Level.chunkHash(6, 5));
+        BaseFullChunk chunk = mock(BaseFullChunk.class);
+        when(chunk.isPopulated()).thenReturn(true);
+        when(level.getChunkIfLoaded(anyInt(), eq(5))).thenReturn(chunk);
+        when(level.getChunkIfLoaded(3, 5)).thenReturn(null);
+        when(level.requestChunkLoadAsync(3, 5)).thenReturn(true);
+        when(level.populateChunk(anyInt(), eq(5))).thenReturn(true);
+
+        player.sendNextChunk();
+
+        var order = inOrder(level);
+        order.verify(level).requestChunkLoadAsync(3, 5);
+        order.verify(level).requestChunk(7, 5, player);
+        order.verify(level).requestChunk(4, 5, player);
+        verify(level, never()).requestChunk(6, 5, player);
+        assertEquals(List.of(hash, Level.chunkHash(6, 5)), List.copyOf(player.loadQueue));
+    }
+
+    @Test
+    void rejectedPrefetchStopsAtTheFirstRejectionAndRetriesInOrder() {
+        server.chunksPerTick = 2;
+        for (int x = 4; x <= 7; x++) player.loadQueue.add(Level.chunkHash(x, 5));
+        BaseFullChunk chunk = mock(BaseFullChunk.class);
+        when(chunk.isPopulated()).thenReturn(true);
+        when(level.getChunkIfLoaded(3, 5)).thenReturn(chunk);
+        when(level.getChunkIfLoaded(4, 5)).thenReturn(chunk);
+        when(level.populateChunk(anyInt(), eq(5))).thenReturn(true);
+        long rejected = Level.chunkHash(5, 5);
+        when(level.requestChunkLoadAsync(rejected, player)).thenReturn(false);
+        when(level.requestChunkLoadAsync(5, 5)).thenReturn(true);
+
+        player.sendNextChunk();
+        verify(level).requestChunkLoadAsync(rejected, player);
+        verify(level, never()).requestChunkLoadAsync(Level.chunkHash(6, 5), player);
+        verify(level, never()).requestChunkLoadAsync(5, 5);
+        verify(level, never()).requestChunkLoadAsync(6, 5);
+        verify(level, never()).registerChunkLoader(player, 5, 5, false);
+        assertFalse(player.usedChunks.containsKey(Level.chunkHash(5, 5)));
+        assertEquals(Level.chunkHash(5, 5), player.loadQueue.firstLong());
+
+        player.sendNextChunk();
+        verify(level).requestChunkLoadAsync(rejected, player);
+        verify(level).requestChunkLoadAsync(5, 5);
+        verify(level).requestChunkLoadAsync(6, 5);
+        verify(level, never()).requestChunkLoadAsync(7, 5);
+        verify(level, never()).populateChunk(5, 5);
+        verify(level, times(2)).requestChunk(anyInt(), eq(5), same(player));
+    }
+
+    @Test
+    void prefetchFailureStopsTheBatchButStillConfirmsSpawnAndRetries() throws Exception {
+        server.chunksPerTick = 2;
+        server.spawnThreshold = 1;
+        player.protocol = ProtocolInfo.CURRENT_PROTOCOL;
+        set(Player.class, player, "hasSpawnChunks", false);
+        set(Player.class, player, "chunksSent", 1);
+        MainLogger logger = mock(MainLogger.class);
+        when(server.getLogger()).thenReturn(logger);
+        for (int x = 4; x <= 6; x++) player.loadQueue.add(Level.chunkHash(x, 5));
+        BaseFullChunk ready = mock(BaseFullChunk.class);
+        when(ready.isPopulated()).thenReturn(true);
+        when(level.getChunkIfLoaded(3, 5)).thenReturn(ready);
+        when(level.getChunkIfLoaded(4, 5)).thenReturn(ready);
+        when(level.populateChunk(anyInt(), eq(5))).thenReturn(true);
+        var failure = new IllegalStateException("cache lookup failed");
+        when(level.getChunkIfLoaded(5, 5)).thenThrow(failure).thenReturn(ready);
+
+        player.sendNextChunk();
+
+        verify(logger).logException(failure);
+        verify(player).sendPlayStatus(PlayStatusPacket.PLAYER_SPAWN);
+        verify(level, never()).getChunkIfLoaded(6, 5);
+        assertEquals(List.of(Level.chunkHash(5, 5), Level.chunkHash(6, 5)), List.copyOf(player.loadQueue));
+
+        player.sendNextChunk();
+        verify(level).requestChunk(5, 5, player);
+        verify(player, times(1)).sendPlayStatus(PlayStatusPacket.PLAYER_SPAWN);
     }
 
     @Test

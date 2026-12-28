@@ -5,7 +5,9 @@ package cn.nukkit.inventory;
  */
 public class BigCraftingGrid extends CraftingGrid {
 
+    public static final int UI_OFFSET = 32;
+
     BigCraftingGrid(PlayerUIInventory playerUI) {
-        super(playerUI, 32, 9);
+        super(playerUI, UI_OFFSET, 9);
     }
 }

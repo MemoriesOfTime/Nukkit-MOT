@@ -4,7 +4,6 @@ import cn.nukkit.AdventureSettings;
 import cn.nukkit.GameVersion;
 import cn.nukkit.Player;
 import cn.nukkit.PlayerHandle;
-import cn.nukkit.event.player.PlayerKickEvent;
 import cn.nukkit.event.player.PlayerToggleFlightEvent;
 import cn.nukkit.network.process.DataPacketProcessor;
 import cn.nukkit.network.protocol.DataPacket;
@@ -35,8 +34,8 @@ public class RequestAbilityProcessor_v527 extends DataPacketProcessor<RequestAbi
             return;
         }
 
-        if (!player.getServer().getAllowFlight() && pk.boolValue && !player.getAdventureSettings().get(AdventureSettings.Type.ALLOW_FLIGHT)) {
-            player.kick(PlayerKickEvent.Reason.FLYING_DISABLED, "Flying is not enabled on this server");
+        if (pk.boolValue && !player.getServer().getAllowFlight() && !player.getAllowFlight()) {
+            player.setNeedSendAdventureSettings(true);
             return;
         }
 

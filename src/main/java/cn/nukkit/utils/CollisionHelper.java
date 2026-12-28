@@ -1319,7 +1319,11 @@ public record CollisionHelper(Entity entity, CollisionHelper.ScanCache scanCache
         if (level == null || !isFinite(boundingBox)) return false;
 
         int minX = NukkitMath.floorDouble(boundingBox.getMinX());
-        int minY = NukkitMath.floorDouble(boundingBox.getMinY());
+        // 脚底薄片可能只在栅栏上方的格子内。只扩大查找范围，顶面仍须落在原探测范围内。
+        // A thin foot probe can sit in the cell above a fence. Expand the search, not the accepted tops.
+        double bottom = boundingBox.getMinY();
+        int minY = NukkitMath.floorDouble(boundingBox.getMaxY() - bottom < COLLISION_OVERHANG
+                ? bottom - COLLISION_OVERHANG : bottom);
         int minZ = NukkitMath.floorDouble(boundingBox.getMinZ());
         int maxX = NukkitMath.floorDouble(boundingBox.getMaxX());
         int maxY = NukkitMath.floorDouble(boundingBox.getMaxY());

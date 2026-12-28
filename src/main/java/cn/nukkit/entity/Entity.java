@@ -1130,6 +1130,13 @@ public abstract class Entity extends Location implements Metadatable {
         this.addEffect(effect, EntityPotionEffectEvent.Cause.UNKNOWN);
     }
 
+    private static boolean keepExistingEffect(Effect current, Effect incoming) {
+        if (current.getAmplifier() != incoming.getAmplifier()) {
+            return current.getAmplifier() > incoming.getAmplifier();
+        }
+        return current.isInfinite() || (!incoming.isInfinite() && current.getDuration() >= incoming.getDuration());
+    }
+
     public void addEffect(Effect effect, EntityPotionEffectEvent.Cause cause) {
         if (effect == null || !this.isAlive()) {
             return;
@@ -1137,8 +1144,8 @@ public abstract class Entity extends Location implements Metadatable {
 
         Effect oldEffect = this.effects.get(effect.getId());
 
-        if (oldEffect != null && (oldEffect.getAmplifier() > effect.getAmplifier()
-            || (oldEffect.getAmplifier() == effect.getAmplifier() && oldEffect.getDuration() >= effect.getDuration()))) {
+        boolean keepStrengthAndDuration = oldEffect != null && keepExistingEffect(oldEffect, effect);
+        if (keepStrengthAndDuration && cause != EntityPotionEffectEvent.Cause.COMMAND) {
             // A weaker/shorter absorption effect must not replace the stronger icon or its
             // duration, but consuming the item still replenishes the amount granted by that
             // item. Without this, a normal golden apple eaten while enchanted-apple
@@ -1152,6 +1159,12 @@ public abstract class Entity extends Location implements Metadatable {
                 }
             }
             return;
+        }
+
+        // 原版命令仍会更新粒子显示，但不应重新结算生命提升或伤害吸收。
+        // Bedrock commands still update particles without reapplying health boost or absorption.
+        if (keepStrengthAndDuration) {
+            effect = oldEffect.clone().setVisible(effect.isVisible());
         }
 
         if (cause != null) {
@@ -1173,13 +1186,17 @@ public abstract class Entity extends Location implements Metadatable {
             return;
         }
 
-        effect.add(this);
+        if (!keepStrengthAndDuration) {
+            effect.add(this);
+        } else if (this instanceof Player player) {
+            effect.sendTo(player, this.id, MobEffectPacket.EVENT_MODIFY);
+        }
 
         this.effects.put(effect.getId(), effect);
 
         this.recalculateEffectColor();
 
-        if (effect.getId() == Effect.HEALTH_BOOST) {
+        if (!keepStrengthAndDuration && effect.getId() == Effect.HEALTH_BOOST) {
             this.setHealth(this.health + ((effect.getAmplifier() + 1) << 2));
         }
     }
@@ -1748,19 +1765,7 @@ public abstract class Entity extends Location implements Metadatable {
             return;
         }
         for (Effect effect : this.effects.values()) {
-            if (!player.canReceiveEffectPacket(effect.getId())) {
-                continue;
-            }
-            MobEffectPacket pk = new MobEffectPacket();
-            pk.eid = this.id;
-            pk.effectId = effect.getId();
-            pk.amplifier = effect.getAmplifier();
-            pk.particles = effect.isVisible();
-            pk.duration = effect.getDuration();
-            pk.tick = this.server.getTick();
-            pk.eventId = MobEffectPacket.EVENT_ADD;
-
-            player.dataPacket(pk);
+            effect.sendTo(player, this.id, MobEffectPacket.EVENT_ADD);
         }
     }
 
@@ -2281,12 +2286,7 @@ public abstract class Entity extends Location implements Metadatable {
                     if (snapshot == lease.effects && effect == null) {
                         break;
                     }
-                    if (effect.canTick()) {
-                        effect.applyEffect(this);
-                    }
-                    effect.setDuration(effect.getDuration() - tickDiff);
-
-                    if (effect.getDuration() <= 0) {
+                    if (!effect.tick(this, tickDiff)) {
                         this.removeEffect(effect.getId(), EntityPotionEffectEvent.Cause.EXPIRATION);
                     }
                 }

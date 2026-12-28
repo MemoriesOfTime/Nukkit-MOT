@@ -4,20 +4,29 @@ import cn.nukkit.Server;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.blockentity.BlockEntity;
+import cn.nukkit.blockentity.BlockEntityBrushableBlock;
 import cn.nukkit.level.DimensionData;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.Chunk;
 import cn.nukkit.level.format.ChunkSection;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunkSection;
+import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.utils.BinaryStream;
 import cn.nukkit.utils.ChunkException;
+import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
+import it.unimi.dsi.fastutil.ints.Int2ObjectMaps;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntArrayFIFOQueue;
+import org.jetbrains.annotations.ApiStatus;
 
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
+import java.util.function.Predicate;
 
 /**
  * @author MagicDroidX
@@ -29,6 +38,9 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
     public static final int CONTENT_VERSION = 1;
 
     protected ChunkSection[] sections;
+
+    private record PendingBrushable(int blockId, CompoundTag tag) {}
+    private transient volatile Int2ObjectOpenHashMap<PendingBrushable> pendingBrushables;
 
     /** 发送快照可能已脱离世界。<p>Sending snapshots may outlive their level provider. */
     public DimensionData getChunkDimensionData() {
@@ -49,6 +61,7 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
     @Override
     public BaseChunk clone() {
         BaseChunk chunk = (BaseChunk) super.clone();
+        chunk.pendingBrushables = null;
         if (this.biomes != null) chunk.biomes = this.biomes.clone();
         chunk.heightMap = this.getHeightMapArray().clone();
         if (sections != null && sections[0] != null) {
@@ -66,6 +79,7 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
     @Override
     public BaseChunk cloneForChunkSending() {
         BaseChunk chunk = (BaseChunk) super.cloneForChunkSending();
+        chunk.pendingBrushables = null;
         if (this.biomes != null) chunk.biomes = this.biomes.clone();
         if (this.has3dBiomes() && this.heightMap != null) chunk.heightMap = this.heightMap.clone();
         if (sections != null && sections[0] != null) {
@@ -112,6 +126,9 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
     }
 
     private void removeInvalidTile(int x, int y, int z) {
+        if (pendingBrushables != null) {
+            discardReplacedBrushable(x, y, z);
+        }
         BlockEntity entity = getTile(x, y, z);
         if (entity != null && !entity.isBlockEntityValid()) {
             removeBlockEntity(entity);
@@ -119,6 +136,111 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
         // A retained unknown/modded tile NBT must also be dropped once the block here can no
         // longer host a block entity, otherwise it would be re-written (resurrected) on save.
         removeInvalidUnknownTile(x, y, z);
+    }
+
+    private static int brushableKey(int x, int y, int z) {
+        return (y << 8) | ((z & 15) << 4) | (x & 15);
+    }
+
+    // PopulationTask 会在整次生成期间锁住区块。用现有的 sections 锁，只保护短时的登记和移除。
+    @ApiStatus.Internal
+    public void trackPendingBrushable(CompoundTag tag) {
+        int x = tag.getInt("x") & 15;
+        int y = tag.getInt("y");
+        int z = tag.getInt("z") & 15;
+        synchronized (sections) {
+            if (pendingBrushables == null) {
+                pendingBrushables = new Int2ObjectOpenHashMap<>();
+            }
+            pendingBrushables.put(brushableKey(x, y, z), new PendingBrushable(getBlockId(x, y, z), tag));
+            setChanged();
+        }
+    }
+
+    /**
+     * 保存时合并同一坐标的刷取进度和战利品，不消费主线程的生成任务。
+     * <p>
+     * Merge progress and pending loot at each position without consuming the scheduled spawn.
+     */
+    @ApiStatus.Internal
+    public List<CompoundTag> getBlockEntityTagsForSave(Predicate<BlockEntity> canSave) {
+        var pending = pendingBrushablesForSave();
+        var live = getBlockEntities().values();
+        var unknown = getUnknownTiles();
+        if (pending.isEmpty() && live.isEmpty() && unknown.isEmpty()) {
+            return List.of();
+        }
+        List<CompoundTag> tags = new ArrayList<>(live.size() + unknown.size() + pending.size());
+        for (BlockEntity tile : live) {
+            if (!canSave.test(tile)) {
+                continue;
+            }
+            tile.saveNBT();
+            CompoundTag tag = tile.namedTag;
+            if (!pending.isEmpty()) {
+                CompoundTag loot = pending.remove(brushableKey(tile.getFloorX(), tile.getFloorY(), tile.getFloorZ()));
+                if (loot != null && tile instanceof BlockEntityBrushableBlock brushable) {
+                    tag = tag.copy();
+                    brushable.copyPendingLootTo(tag, loot);
+                }
+            }
+            tags.add(tag);
+        }
+        tags.addAll(pending.values());
+        tags.addAll(unknown);
+        return tags;
+    }
+
+    private Int2ObjectMap<CompoundTag> pendingBrushablesForSave() {
+        if (pendingBrushables == null) {
+            return Int2ObjectMaps.emptyMap();
+        }
+        synchronized (sections) {
+            if (pendingBrushables == null) {
+                return Int2ObjectMaps.emptyMap();
+            }
+            var result = new Int2ObjectOpenHashMap<CompoundTag>(pendingBrushables.size());
+            for (var entry : pendingBrushables.int2ObjectEntrySet()) {
+                CompoundTag tag = entry.getValue().tag();
+                int id = getBlockId(tag.getInt("x") & 15, tag.getInt("y"), tag.getInt("z") & 15);
+                if (id == entry.getValue().blockId() && (id == BlockID.SUSPICIOUS_SAND || id == BlockID.SUSPICIOUS_GRAVEL)) {
+                    result.put(entry.getIntKey(), tag.copy());
+                }
+            }
+            return result;
+        }
+    }
+
+    private void discardReplacedBrushable(int x, int y, int z) {
+        int key = brushableKey(x, y, z);
+        synchronized (sections) {
+            PendingBrushable pending = pendingBrushables == null ? null : pendingBrushables.get(key);
+            // 刷取进度和含水状态变化不能使原战利品失效。
+            if (pending != null && pending.blockId() != getBlockId(x, y, z)) {
+                removePendingBrushable(key);
+            }
+        }
+    }
+
+    @ApiStatus.Internal
+    public boolean takePendingBrushable(CompoundTag tag) {
+        int key = brushableKey(tag.getInt("x"), tag.getInt("y"), tag.getInt("z"));
+        synchronized (sections) {
+            PendingBrushable pending = pendingBrushables == null ? null : pendingBrushables.get(key);
+            // 两次生成可能具有完全相同的 NBT，只有最后一次的任务可消费。
+            if (pending == null || pending.tag() != tag) {
+                return false;
+            }
+            removePendingBrushable(key);
+            return true;
+        }
+    }
+
+    private void removePendingBrushable(int key) {
+        pendingBrushables.remove(key);
+        if (pendingBrushables.isEmpty()) {
+            pendingBrushables = null;
+        }
     }
 
     /**

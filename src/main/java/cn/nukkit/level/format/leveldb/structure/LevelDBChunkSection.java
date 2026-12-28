@@ -696,7 +696,7 @@ public class LevelDBChunkSection implements ChunkSection {
                     continue;
                 }
 
-                if (!storage.isEmpty()) {
+                if (!storage.isAirLayer()) {
                     return false;
                 }
             }
@@ -820,6 +820,11 @@ public class LevelDBChunkSection implements ChunkSection {
             this.readLock.lock();
 
             int layers = this.hasLayer(1) ? 2 : 1;
+            boolean compact = gameVersion.getProtocol() >= ProtocolInfo.v1_18_0;
+            if (compact && layers == 2 && this.storages[1].getClass() == StateBlockStorage.class
+                    && this.storages[1].isAirLayer()) {
+                layers = 1;
+            }
 
             if (gameVersion.getProtocol() >= ProtocolInfo.v1_19_80) {
                 stream.putByte((byte) 9);
@@ -840,7 +845,10 @@ public class LevelDBChunkSection implements ChunkSection {
             }
 
             for (int i = 0; i < layers; i++) {
-                this.storages[i].writeTo(gameVersion, stream, antiXray);
+                StateBlockStorage storage = this.storages[i];
+                if (!compact || !storage.tryWriteSingleton(gameVersion, stream, antiXray)) {
+                    storage.writeTo(gameVersion, stream, antiXray);
+                }
             }
         } finally {
             this.readLock.unlock();
@@ -902,12 +910,10 @@ public class LevelDBChunkSection implements ChunkSection {
                 }
                 dirty |= storage.compress();
 
-                if (checkRemove) {
-                    if (storage.isEmpty() && i > 0) {
-                        this.storages = Arrays.copyOfRange(this.storages, 0, i);
-                    } else {
-                        checkRemove = false;
-                    }
+                if (checkRemove && i > 0 && storage.isAirLayer()) {
+                    this.storages = Arrays.copyOfRange(this.storages, 0, i);
+                } else {
+                    checkRemove = false;
                 }
             }
 

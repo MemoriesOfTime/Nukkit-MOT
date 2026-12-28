@@ -1,16 +1,24 @@
 package cn.nukkit.entity.projectile;
+
 import cn.nukkit.MockServer;
 import cn.nukkit.Server;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.event.Event;
-import cn.nukkit.event.entity.*;
+import cn.nukkit.event.entity.EntityCombustByEntityEvent;
+import cn.nukkit.event.entity.EntityDamageEvent;
+import cn.nukkit.event.entity.ProjectileHitEvent;
 import cn.nukkit.plugin.PluginManager;
-import java.lang.reflect.Field;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.*;
+
+import java.lang.reflect.Field;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.*;
+
 class FireballCombustionEventTest {
  @BeforeAll static void boot(){MockServer.init();}
  private void collide(boolean ghast,boolean cancelHit,boolean acceptDamage,boolean cancelCombust,int duration) throws Exception {
@@ -23,7 +31,7 @@ class FireballCombustionEventTest {
    if(event instanceof EntityCombustByEntityEvent combust){combustion[0]++;assertSame(projectile,combust.getCombuster());assertSame(victim,combust.getEntity());combust.setDuration(duration);if(cancelCombust)combust.setCancelled();}
    return null;
   }).when(plugins).callEvent(any(Event.class));
-  projectile.onCollideWithEntity(victim);boolean accepted=!cancelHit&&(ghast||acceptDamage);
+  projectile.onCollideWithEntity(victim);boolean accepted=!cancelHit&&acceptDamage;
   assertEquals(accepted?1:0,combustion[0]);verify(victim,accepted&&!cancelCombust?times(1):never()).setOnFire(duration);
   if(cancelHit){verify(victim,never()).attack(any(EntityDamageEvent.class));verify(victim,never()).setOnFire(anyInt());}
   if(cancelCombust)verify(victim,never()).setOnFire(anyInt());
@@ -33,4 +41,5 @@ class FireballCombustionEventTest {
  @Test void bothUseListenerDuration() throws Exception{collide(false,false,true,false,9);collide(true,false,true,false,9);}
  @Test void cancelledProjectileHitDoesNotIgnite() throws Exception{collide(false,true,true,false,5);collide(true,true,true,false,5);}
  @Test void rejectedSmallProjectileDamageDoesNotIgnite() throws Exception{collide(false,false,false,false,5);}
+ @Test void rejectedGhastDamageDoesNotIgnite() throws Exception{collide(true,false,false,false,5);}
 }

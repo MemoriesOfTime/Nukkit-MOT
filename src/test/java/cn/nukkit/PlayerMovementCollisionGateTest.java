@@ -8,6 +8,7 @@ import cn.nukkit.event.player.PlayerInvalidMoveEvent;
 import cn.nukkit.event.player.PlayerJumpEvent;
 import cn.nukkit.event.player.PlayerMoveEvent;
 import cn.nukkit.inventory.PlayerInventory;
+import cn.nukkit.item.ItemElytra;
 import cn.nukkit.level.GameRules;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.Location;
@@ -23,11 +24,13 @@ import cn.nukkit.network.protocol.types.AuthInputAction;
 import cn.nukkit.network.session.NetworkPlayerSession;
 import cn.nukkit.plugin.Plugin;
 import cn.nukkit.plugin.PluginManager;
+import cn.nukkit.potion.Effect;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 import java.io.BufferedReader;
@@ -42,8 +45,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Movement collision regression coverage using native handleMovement and real block shapes. */
 class PlayerMovementCollisionGateTest {
-    private static final int FLOOR = 64;
-    private static final int[] TICK = {1000};
+    static final int FLOOR = 64;
+    static final int[] TICK = {1000};
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
@@ -236,6 +239,7 @@ class PlayerMovementCollisionGateTest {
         }
         assertNull(player.forceMovement, "a short rejection sends no correction");
         assertEquals(0, player.selfPositionPackets);
+        Mockito.verify(player.level, Mockito.never()).sendBlocks(Mockito.eq(player), Mockito.any(), Mockito.anyInt());
 
         // Further in, the existing correction-amount speed check (0.707 blocks) takes over.
         player.step(2.5, FLOOR, 0.5);
@@ -268,6 +272,83 @@ class PlayerMovementCollisionGateTest {
     }
 
     @Test
+    void missingFloorIsResentOnceWithoutMovingOrFlaggingThePlayer() {
+        TestPlayer player = player(ground(4));
+        player.place(0.5, FLOOR - 0.32, 0.5);
+        for (int i = 0; i < 5; i++) player.step(0.6, FLOOR - 0.84, 0.5);
+
+        var sent = ArgumentCaptor.forClass(Vector3[].class);
+        Mockito.verify(player.level).sendBlocks(Mockito.eq(player), sent.capture(), Mockito.eq(UpdateBlockPacket.FLAG_ALL));
+        assertEquals(9, sent.getValue().length);
+        for (Vector3 pos : sent.getValue()) {
+            assertEquals(FLOOR - 1, pos.getFloorY());
+            assertEquals(Block.STONE, ((Block) pos).getId());
+        }
+        assertEquals(FLOOR - 0.32, player.y, 1.0E-6);
+        assertEquals(0, player.selfPositionPackets);
+        player.step(0.6, FLOOR, 0.5);
+        assertEquals(FLOOR, player.y);
+        Mockito.verify(player.getServer().getPluginManager(), Mockito.never())
+                .callEvent(Mockito.any(PlayerInvalidMoveEvent.class));
+    }
+
+    @Test
+    void mergedFallRefreshesTheLandingAreaBelowThePreviousPosition() {
+        TestPlayer player = player(ground(4));
+        player.place(0.89, FLOOR + 0.12, 0.5);
+        player.step(1.3, FLOOR - 0.84, 0.5);
+
+        var sent = ArgumentCaptor.forClass(Vector3[].class);
+        Mockito.verify(player.level).sendBlocks(Mockito.eq(player), sent.capture(), Mockito.eq(UpdateBlockPacket.FLAG_ALL));
+        assertEquals(9, sent.getValue().length);
+        for (Vector3 pos : sent.getValue()) {
+            assertEquals(FLOOR - 1, pos.getFloorY());
+            assertTrue(pos.x >= 0 && pos.x <= 2);
+        }
+        assertEquals(0, player.selfPositionPackets);
+    }
+
+    @Test
+    void fallingDuringFloorRefreshDoesNotTurnSeveralStepsIntoOneFastMove() {
+        TestPlayer player = player(ground(4));
+        // 网易低顶疾跑跳。补发地面前后，客户端仍按每刻约 0.287 格向前移动。
+        // NetEase sprint jump under a low ceiling. The client keeps moving 0.287 blocks per tick during a refresh.
+        player.place(0.38963, FLOOR - 0.03362, 0.5);
+        player.step(0.67741, FLOOR - 0.26415, 0.5);
+        TICK[0]++;
+        player.step(1.25177, FLOOR - 0.9451, 0.5);
+        player.step(1.5384, FLOOR - 1, 0.5);
+        assertEquals(0.67741, player.x, 1.0E-6);
+        assertEquals(FLOOR - 0.26415, player.y, 1.0E-6);
+        assertEquals(0, player.selfPositionPackets);
+
+        player.step(2.68825, FLOOR, 0.5);
+        assertEquals(2.68825, player.x, 1.0E-6);
+        assertEquals(FLOOR, player.y);
+        Mockito.verify(player.getServer().getPluginManager(), Mockito.never())
+                .callEvent(Mockito.any(PlayerInvalidMoveEvent.class));
+    }
+
+    @Test
+    void aStaleFloorCanLiftTheServerOutOfItsOwnOverlapWithoutFlaggingThePlayer() {
+        TestPlayer player = player(ground(4));
+        player.place(0.87546, FLOOR - 0.46415, 0.5);
+        for (int i = 0; i < 20; i++) player.step(0.7, FLOOR - 1, 0.5);
+        assertEquals(0, player.selfPositionPackets);
+        player.step(0.7, FLOOR - 1, 0.5);
+
+        assertEquals(0.87546, player.x);
+        assertEquals(FLOOR, player.y);
+        assertEquals(1, player.selfPositionPackets);
+        assertEquals(MovePlayerPacket.MODE_NORMAL, player.lastSendMode);
+        Mockito.verify(player.getServer().getPluginManager(), Mockito.never())
+                .callEvent(Mockito.any(PlayerInvalidMoveEvent.class));
+        player.packetStep(0.87546, FLOOR, 0.5);
+        assertNull(player.forceMovement);
+        assertEquals(1, player.selfPositionPackets);
+    }
+
+    @Test
     void clearlyStuckClientIsResyncedAfterOneSecond() {
         Map<String, Block> blocks = ground(1);
         put(blocks, new BlockStone(), 2, FLOOR, 0);
@@ -281,6 +362,7 @@ class PlayerMovementCollisionGateTest {
         assertEquals(MovePlayerPacket.MODE_NORMAL, player.lastSendMode);
         assertNotNull(player.forceMovement);
         assertEquals(1.7, player.x, 1.0E-6);
+        Mockito.verify(player.getServer().getPluginManager()).callEvent(Mockito.any(PlayerInvalidMoveEvent.class));
     }
 
     @Test
@@ -496,13 +578,15 @@ class PlayerMovementCollisionGateTest {
     }
 
     @Test
-    void blinkToFreeSpaceBehindAWallRemainsOutsideThisFix() {
+    void rejectsMovementToFreeSpaceBehindAWall() {
         Map<String, Block> blocks = ground(1);
         put(blocks, new BlockStone(), 2, FLOOR, 0);
         put(blocks, new BlockStone(), 2, FLOOR + 1, 0);
         TestPlayer player = player(blocks);
         player.step(8.5, FLOOR, 0.5);
-        assertEquals(8.5, player.x, 1.0E-6, "documents the remaining #727 speed gap");
+        assertEquals(0.5, player.x, 1.0E-6);
+        assertNotNull(player.forceMovement);
+        assertEquals(1, player.selfPositionPackets);
     }
 
     private static Stream<Arguments> movementModes() {
@@ -514,6 +598,23 @@ class PlayerMovementCollisionGateTest {
                 Arguments.of(ProtocolInfo.v1_21_2, 1, true),
                 Arguments.of(ProtocolInfo.v1_21_90, 2, false),
                 Arguments.of(ProtocolInfo.v1_26_45, 2, false));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {ProtocolInfo.v1_20_0, ProtocolInfo.v1_26_70})
+    void boostedJumpStillChecksTheWholePathThroughACeiling(int protocol) {
+        Map<String, Block> blocks = ground(1);
+        put(blocks, new BlockStone(), 0, FLOOR + 3, 0);
+        TestPlayer player = player(blocks);
+        player.protocol = protocol;
+        player.gameVersion = GameVersion.byProtocol(protocol, false);
+        MockServer.get().serverAuthoritativeMovementMode = 0;
+        player.getEffects().put(Effect.JUMP, new Effect(Effect.JUMP, "Jump Boost", 34, 255, 76).setAmplifier(255));
+        player.packetStep(0.5, FLOOR + 16, 0.5);
+        assertNotNull(player.lastQueued);
+        assertEquals(FLOOR, player.y);
+        assertEquals(1, player.selfPositionPackets);
+        assertNotNull(player.forceMovement);
     }
 
     @ParameterizedTest
@@ -683,6 +784,83 @@ class PlayerMovementCollisionGateTest {
         assertEquals(FLOOR - 0.8, player.y, 1.0E-6);
     }
 
+    @Test
+    void elytraKeepsGlidingOverTheLastFractionOfABlockUntilTouchdown() {
+        Map<String, Block> blocks = ground(1);
+        for (int x = 4; x <= 12; x++) put(blocks, new BlockStone(), x, FLOOR - 1, 0);
+        TestPlayer player = player(blocks);
+        player.enableFood();
+        player.place(0.5, FLOOR + 0.967, 0.5);
+        player.onGround = false;
+        assertTrue(player.getInventory().setChestplate(new ItemElytra()));
+
+        // 双端实测滑翔末段每刻下降约 0.15 格，仍有约 0.9 格水平速度。
+        // Both clients descend about 0.15 blocks per tick while still gliding forward at about 0.9.
+        double[] heights = {0.8173, 0.66775, 0.5182, 0.3687, 0.2192, 0.0697, 0};
+        for (int i = 0; i < heights.length; i++) {
+            player.input(0.5 + 0.9 * (i + 1), FLOOR + heights[i], i == 0 ? AuthInputAction.START_GLIDING : null);
+            player.onUpdate(++TICK[0]);
+            assertEquals(heights[i] > 0, player.isGliding(), "frame " + i);
+        }
+        assertEquals(6.8, player.x, 0.0001);
+        assertTrue(player.isOnGround());
+        assertEquals(0, player.selfPositionPackets);
+        Mockito.verify(player.getServer().getPluginManager(), Mockito.never())
+                .callEvent(Mockito.any(PlayerInvalidMoveEvent.class));
+
+        player.input(10, FLOOR, null);
+        player.onUpdate(++TICK[0]);
+        assertEquals(6.8, player.x, 0.0001);
+        assertEquals(1, player.selfPositionPackets);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"creative", "flight", "elytra"})
+    void authorizedAirTravelAcceptsMergedInputsAndRestoresSurvivalLimitOnReturn(String mode) {
+        Map<String, Block> blocks = ground(1);
+        for (int x = 4; x <= 11; x++) put(blocks, new BlockStone(), x, FLOOR - 1, 0);
+        TestPlayer player = player(blocks);
+        player.enableFood();
+        player.place(0.5, FLOOR + 3, 0.5);
+        player.onGround = false;
+        boolean glide = mode.equals("elytra");
+        if (glide) {
+            assertTrue(player.getInventory().setChestplate(new ItemElytra()));
+        } else {
+            if (mode.equals("creative")) player.gamemode = Player.CREATIVE;
+            player.setAllowFlight(true);
+        }
+
+        AuthInputAction start = glide ? AuthInputAction.START_GLIDING : AuthInputAction.START_FLYING;
+        for (int frame = 1; frame <= 6; frame++) {
+            player.input(0.5 + frame, FLOOR + 3 - frame * 0.25, frame == 1 ? start : null);
+            if (frame % 3 != 0) continue;
+            assertTrue(player.onUpdate(TICK[0] += 3));
+            assertEquals(0.5 + frame, player.x);
+            assertTrue(glide ? player.isGliding() : player.adventureSettings.get(AdventureSettings.Type.FLYING));
+        }
+
+        player.input(6.75, FLOOR, glide ? AuthInputAction.STOP_GLIDING : AuthInputAction.STOP_FLYING);
+        player.onUpdate(++TICK[0]);
+        assertFalse(player.isGliding());
+        assertFalse(player.adventureSettings.get(AdventureSettings.Type.FLYING));
+        assertTrue(player.isOnGround());
+        player.gamemode = Player.SURVIVAL;
+        player.setAllowFlight(false);
+        player.input(7, FLOOR, null);
+        player.onUpdate(++TICK[0]);
+        assertEquals(7, player.x);
+        assertEquals(0, player.selfPositionPackets);
+        assertEquals(0, player.motionPackets);
+        Mockito.verify(player.getServer().getPluginManager(), Mockito.never())
+                .callEvent(Mockito.any(PlayerInvalidMoveEvent.class));
+
+        player.input(10, FLOOR, null);
+        player.onUpdate(++TICK[0]);
+        assertEquals(7, player.x);
+        assertEquals(1, player.selfPositionPackets);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"gliding", "riptide", "flying"})
     void specialMotionSkipsVerticalPathInferenceButStillChecksDestination(String motion) {
@@ -734,7 +912,7 @@ class PlayerMovementCollisionGateTest {
         return lowest;
     }
 
-    private static Map<String, Block> ground(int thickness) {
+    static Map<String, Block> ground(int thickness) {
         Map<String, Block> blocks = new HashMap<>();
         for (int x = -1; x <= 3; x++) {
             for (int z = -1; z <= 1; z++) {
@@ -751,7 +929,7 @@ class PlayerMovementCollisionGateTest {
         blocks.put(x + ":" + y + ":" + z, block);
     }
 
-    private static TestPlayer player(Map<String, Block> blocks) {
+    static TestPlayer player(Map<String, Block> blocks) {
         MockServer.reset();
         TICK[0] = 1000;
         Level level = Mockito.mock(Level.class);
@@ -824,9 +1002,12 @@ class PlayerMovementCollisionGateTest {
         return player;
     }
 
-    private static final class TestPlayer extends Player {
+    static final class TestPlayer extends Player {
         private int lastSendMode = -1;
-        private int selfPositionPackets;
+        int selfPositionPackets;
+        int abilityPackets;
+        int motionPackets;
+        boolean cancelMotionPacket;
         private double lastCorrectionY = Double.NaN;
         private boolean fallGrounded;
         private boolean inWater;
@@ -852,12 +1033,18 @@ class PlayerMovementCollisionGateTest {
             gameVersion = GameVersion.byProtocol(protocol, false);
         }
 
-        private void foodStep(double distance, double height, AuthInputAction jump) {
+        void input(double x, double y, AuthInputAction action) {
             var packet = new PlayerAuthInputPacket();
+            packet.protocol = protocol;
+            packet.gameVersion = gameVersion;
             packet.setTick(++inputTick);
-            packet.setPosition(new Vector3f((float) (0.5 + distance), (float) (FLOOR + height + getBaseOffset()), 0.5f));
-            if (jump != null) packet.getInputData().add(jump);
+            packet.setPosition(new Vector3f((float) x, (float) (y + getBaseOffset()), 0.5f));
+            if (action != null) packet.getInputData().add(action);
             handleDataPacket(packet);
+        }
+
+        private void foodStep(double distance, double height, AuthInputAction jump) {
+            input(0.5 + distance, FLOOR + height, jump);
             onUpdate(++TICK[0]);
         }
 
@@ -870,7 +1057,7 @@ class PlayerMovementCollisionGateTest {
             return true;
         }
 
-        private void place(double x, double y, double z) {
+        void place(double x, double y, double z) {
             this.x = x;
             this.y = y;
             this.z = z;
@@ -917,6 +1104,11 @@ class PlayerMovementCollisionGateTest {
 
         @Override
         public boolean dataPacket(DataPacket packet) {
+            if (packet instanceof AdventureSettingsPacket || packet instanceof UpdateAbilitiesPacket) abilityPackets++;
+            if (packet instanceof SetEntityMotionPacket) {
+                motionPackets++;
+                return !cancelMotionPacket;
+            }
             return true;
         }
 

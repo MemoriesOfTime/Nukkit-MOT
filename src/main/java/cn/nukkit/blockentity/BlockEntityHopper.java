@@ -218,6 +218,9 @@ public class BlockEntityHopper extends BlockEntitySpawnableContainer implements 
                 }
             }
 
+            if (closed || level == null) {
+                return false;
+            }
             if (!changed && !searchCancelled && !cancelPush) {
                 if (!this.inventory.isEmpty()) {
                     changed = this.pushItemsIntoMinecart() || this.pushItems();
@@ -291,42 +294,17 @@ public class BlockEntityHopper extends BlockEntitySpawnableContainer implements 
     }
 
     public boolean pullItemsFromMinecart() {
-        if (this.inventory.isFull()) {
+        InventoryHolder cart = getMinecartInvPickupFrom();
+        if (cart == null || this.inventory.isFull()) {
             return false;
         }
-
-        if (getMinecartInvPickupFrom() != null) {
-            var inv = getMinecartInvPickupFrom().getInventory();
-
-            for (int i = 0; i < inv.getSize(); i++) {
-                Item item = inv.getItem(i);
-
-                if (!item.isNull()) {
-                    Item itemToAdd = item.clone();
-                    itemToAdd.count = 1;
-                    if (!this.inventory.canAddItem(itemToAdd))
-                        continue;
-
-                    InventoryMoveItemEvent ev = new InventoryMoveItemEvent(inv, this.inventory, this, itemToAdd, InventoryMoveItemEvent.Action.SLOT_CHANGE);
-                    this.server.getPluginManager().callEvent(ev);
-                    if (ev.isCancelled()) {
-                        this.requestTransferRetry();
-                        continue;
-                    }
-
-                    Item[] items = this.inventory.addItem(itemToAdd);
-                    if (items.length >= 1)
-                        continue;
-
-                    item.count--;
-                    inv.setItem(i, item);
-
-                    setMinecartInvPickupFrom(null);
-                    return true;
-                }
+        Inventory source = cart.getInventory();
+        for (int i = 0; i < source.getSize(); i++) {
+            if (transferOne(source, this.inventory, i)) {
+                setMinecartInvPickupFrom(null);
+                return true;
             }
         }
-
         return false;
     }
 
@@ -335,47 +313,17 @@ public class BlockEntityHopper extends BlockEntitySpawnableContainer implements 
     }
 
     public boolean pushItemsIntoMinecart() {
-        if (this.getMinecartInvPushTo() != null) {
-            Inventory holderInventory = this.getMinecartInvPushTo().getInventory();
-
-            if (holderInventory.isFull()) {
-                return false;
-            }
-
-            for (int i = 0; i < this.inventory.getSize(); i++) {
-                Item item = this.inventory.getItem(i);
-
-                if (!item.isNull()) {
-                    Item itemToAdd = item.clone();
-                    itemToAdd.setCount(1);
-
-                    if (!holderInventory.canAddItem(itemToAdd)) {
-                        continue;
-                    }
-
-                    InventoryMoveItemEvent ev = new InventoryMoveItemEvent(this.inventory, holderInventory, this, itemToAdd, InventoryMoveItemEvent.Action.SLOT_CHANGE);
-                    this.server.getPluginManager().callEvent(ev);
-
-                    if (ev.isCancelled()) {
-                        this.requestTransferRetry();
-                        continue;
-                    }
-
-                    Item[] items = holderInventory.addItem(itemToAdd);
-
-                    if (items.length > 0) {
-                        continue;
-                    }
-
-                    item.count--;
-                    this.inventory.setItem(i, item);
-
-                    setMinecartInvPushTo(null);
-                    return true;
-                }
+        InventoryHolder cart = getMinecartInvPushTo();
+        if (cart == null || cart.getInventory().isFull()) {
+            return false;
+        }
+        Inventory target = cart.getInventory();
+        for (int i = 0; i < this.inventory.getSize(); i++) {
+            if (transferOne(this.inventory, target, i)) {
+                setMinecartInvPushTo(null);
+                return true;
             }
         }
-
         return false;
     }
 
@@ -394,29 +342,10 @@ public class BlockEntityHopper extends BlockEntitySpawnableContainer implements 
         Block block = this.level.getBlock(side);
         BlockEntity be = this.level.getBlockEntity(side);
 
-        if ((be instanceof BlockEntityHopper && blockData == 0) || (!(be instanceof InventoryHolder) && !(block instanceof BlockComposter))) {
-            return false;
-        }
-
         if (block instanceof BlockComposter composter) {
-            if (composter.isFull()) {
-                return false;
-            }
-            for (int i = 0; i < inv.getSize(); i++) {
-                Item item = inv.getItem(i);
-                if (!item.isNull()) {
-                    Item itemToAdd = item.clone();
-                    itemToAdd.setCount(1);
-
-                    int chance = BlockComposter.getChance(itemToAdd);
-                    if (chance > 0 && composter.addItem(itemToAdd, null, chance)) {
-                        item.count--;
-                        inv.setItem(i, item);
-                        this.setDirty();
-                        return true;
-                    }
-                }
-            }
+            return blockData == 0 && composter.fillFromHopper(this);
+        }
+        if ((be instanceof BlockEntityHopper && blockData == 0) || !(be instanceof InventoryHolder)) {
             return false;
         }
 
@@ -499,32 +428,7 @@ public class BlockEntityHopper extends BlockEntitySpawnableContainer implements 
             }
 
             for (int i = 0; i < inv.getSize(); i++) {
-                Item item = inv.getItem(i);
-
-                if (!item.isNull()) {
-                    Item itemToAdd = item.clone();
-                    itemToAdd.setCount(1);
-
-                    if (!target.canAddItem(itemToAdd)) {
-                        continue;
-                    }
-
-                    InventoryMoveItemEvent ev = new InventoryMoveItemEvent(inv, target, this, itemToAdd, InventoryMoveItemEvent.Action.SLOT_CHANGE);
-                    this.server.getPluginManager().callEvent(ev);
-
-                    if (ev.isCancelled()) {
-                        this.requestTransferRetry();
-                        continue;
-                    }
-
-                    Item[] items = target.addItem(itemToAdd);
-
-                    if (items.length > 0) {
-                        continue;
-                    }
-
-                    item.count--;
-                    inv.setItem(i, item);
+                if (transferOne(inv, target, i)) {
                     return true;
                 }
             }

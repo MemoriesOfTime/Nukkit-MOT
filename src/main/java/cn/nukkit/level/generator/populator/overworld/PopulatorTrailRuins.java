@@ -3,7 +3,6 @@ package cn.nukkit.level.generator.populator.overworld;
 import cn.nukkit.block.Block;
 import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.level.ChunkManager;
-import cn.nukkit.level.Level;
 import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.generator.loot.TrailRuinsChest;
@@ -71,7 +70,7 @@ public class PopulatorTrailRuins extends PopulatorJigsawStructure {
             return;
         }
         this.whenChunksPopulated(new Start(chunk, randomState), layout.bounds(), world ->
-                spawnBrushables(world, TrailRuinsStructure.place(level, layout)));
+                spawnBrushables(level, TrailRuinsStructure.place(level, layout)));
     }
 
     /**
@@ -91,16 +90,13 @@ public class PopulatorTrailRuins extends PopulatorJigsawStructure {
         return Math.max(level.getMinBlockY() + 1, y - BURIED_DEPTH);
     }
 
-    private static void spawnBrushables(Level world, TrailRuinsStructure.Placement placement) {
-        if (world == null || placement.brushables().isEmpty()) {
-            return;
-        }
+    private static void spawnBrushables(ChunkManager level, TrailRuinsStructure.Placement placement) {
         for (TrailRuinsStructure.Brushable brushable : placement.brushables()) {
             final BlockVector3 pos = brushable.position();
             final CompoundTag nbt = BlockEntity.getDefaultCompound(pos.asVector3(), BlockEntity.BRUSHABLE_BLOCK)
                     .putString("LootTable", TrailRuinsChest.lootTable(brushable.rare()))
                     .putCompound("item", NBTIO.putItemHelper(brushable.item()));
-            BlockActorSpawnTask.place(world, nbt, 2);
+            BlockActorSpawnTask.placeBrushable(level.getChunk(pos.x >> 4, pos.z >> 4), nbt, 2);
         }
     }
 

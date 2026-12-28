@@ -64,6 +64,13 @@ public class EntityEndCrystal extends Entity implements EntityExplosive {
         }
 
         this.fireProof = true;
+        this.setDataFlag(DATA_FLAGS, DATA_FLAG_FIRE_IMMUNE, true);
+        this.extinguish();
+    }
+
+    @Override
+    public void setOnFire(int seconds) {
+        // fireProof 只阻止火焰伤害，仍允许写入燃烧时间。 / fireProof alone still allows fire ticks.
     }
 
     @Override

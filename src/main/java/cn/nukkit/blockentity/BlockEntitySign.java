@@ -5,6 +5,7 @@ import cn.nukkit.block.Block;
 import cn.nukkit.event.block.SignChangeEvent;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.nbt.tag.CompoundTag;
+import cn.nukkit.network.protocol.OpenSignPacket;
 import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.utils.BlockColor;
 import cn.nukkit.utils.DyeColor;
@@ -29,8 +30,13 @@ public class BlockEntitySign extends BlockEntitySpawnable {
     public static final String TAG_WAXED = "IsWaxed";
     public static final String TAG_LOCKED_FOR_EDITING_BY = "LockedForEditingBy";
 
+    public static final int MAX_EDITOR_DISTANCE = 13;
+
     private String[] frontText;
     private String[] backText;
+    /** Which side is currently being edited (only meaningful for >=1.19.80). */
+    private boolean editingFront = true;
+    private String[] textAtOpen;
 
     public BlockEntitySign(FullChunk chunk, CompoundTag nbt) {
         super(chunk, nbt);
@@ -65,7 +71,7 @@ public class BlockEntitySign extends BlockEntitySpawnable {
                     this.backText[i] = "";
             }
         } else {
-            this.backText[0] = "";
+            Arrays.fill(this.backText, "");
             this.namedTag.putCompound(new CompoundTag(TAG_BACK_TEXT).putString(TAG_TEXT_BLOB, String.join("\n", new String[]{""})));
         }
 
@@ -91,6 +97,9 @@ public class BlockEntitySign extends BlockEntitySpawnable {
         }
 
         this.updateLegacyCompoundTag();
+
+        // Runtime entity IDs are reused after a restart, a saved one must not lock the sign
+        this.setEditorEntityRuntimeId(null);
 
         super.initBlockEntity();
     }
@@ -136,8 +145,68 @@ public class BlockEntitySign extends BlockEntitySpawnable {
         super.saveNBT();
         this.namedTag.remove("Creator");
         this.namedTag.putBoolean(TAG_LEGACY_BUG_RESOLVE, true)
-                .putByte(TAG_WAXED, 0)
+                .putBoolean(TAG_WAXED, isWaxed())
                 .putLong(TAG_LOCKED_FOR_EDITING_BY, getEditorEntityRuntimeId());
+    }
+
+    public boolean isWaxed() {
+        return this.namedTag.getBoolean(TAG_WAXED);
+    }
+
+    public void setWaxed(boolean waxed) {
+        this.namedTag.putBoolean(TAG_WAXED, waxed);
+        this.setDirty();
+    }
+
+    private Player getActiveEditor() {
+        long editorId = this.getEditorEntityRuntimeId();
+        if (editorId <= 0L) {
+            return null;
+        }
+        if (this.level.getEntity(editorId) instanceof Player editor && editor.isAlive()
+                && editor.distanceSquared(this) <= MAX_EDITOR_DISTANCE * MAX_EDITOR_DISTANCE) {
+            return editor;
+        }
+        this.setEditorEntityRuntimeId(null);
+        return null;
+    }
+
+    @Override
+    public boolean onUpdate() {
+        // 玩家离开后可能不提交文本，不能等到下次交互才检查距离。
+        return getActiveEditor() != null;
+    }
+
+    public boolean isEditedByOther(Player player) {
+        Player editor = getActiveEditor();
+        // 旧客户端逐字提交，无法判断编辑何时结束。
+        return editor != null && editor != player && editor.protocol >= ProtocolInfo.v1_19_80;
+    }
+
+    /**
+     * 仅未上蜡的告示牌允许编辑。旧客户端在放置时自行打开编辑界面。
+     * <p>
+     * Only unwaxed signs can be edited. Older clients open the editor themselves on placement.
+     */
+    public boolean openEditor(Player player, boolean front) {
+        if (this.closed || this.isWaxed() || !player.isAlive() || isEditedByOther(player)) {
+            return false;
+        }
+
+        this.setEditor(player.getId(), front);
+
+        if (player.protocol >= ProtocolInfo.v1_19_80) {
+            OpenSignPacket packet = new OpenSignPacket();
+            packet.setPosition(this.asBlockVector3());
+            packet.setFrontSide(front);
+            if (!player.dataPacket(this.createSpawnPacket(player.protocol)) || !player.dataPacket(packet)) {
+                this.setEditorEntityRuntimeId(null);
+                this.spawnTo(player);
+                return false;
+            }
+        }
+        this.scheduleUpdate();
+        return true;
     }
 
     @Override
@@ -147,26 +216,36 @@ public class BlockEntitySign extends BlockEntitySpawnable {
     }
 
     /**
-     * 设置编辑此告示牌的玩家的运行时实体 ID。只有此玩家才能编辑告示牌。这用于防止多个玩家同时编辑同一告示牌，并防止玩家编辑他们未放置的告示牌。
+     * 只有当前编辑者可以提交告示牌文本。
      * <p>
-     * Sets the runtime entity ID of the player editing this sign. Only this player will be able to edit the sign.
-     * This is used to prevent multiple players from editing the same sign at the same time, and to prevent players
-     * from editing signs they didn't place.
+     * Only the current editor can submit sign text.
      */
     public long getEditorEntityRuntimeId() {
         return this.namedTag.getLong(TAG_LOCKED_FOR_EDITING_BY);
     }
 
     public void setEditorEntityRuntimeId(Long editorEntityRuntimeId) {
-        this.namedTag.putLong(TAG_LOCKED_FOR_EDITING_BY, editorEntityRuntimeId == null ? -1L : editorEntityRuntimeId);
+        // 旧插件只指定编辑者，始终编辑正面。
+        setEditor(editorEntityRuntimeId == null ? -1L : editorEntityRuntimeId, true);
+    }
+
+    private void setEditor(long editorId, boolean front) {
+        this.namedTag.putLong(TAG_LOCKED_FOR_EDITING_BY, editorId);
+        this.editingFront = front;
+        this.textAtOpen = editorId > 0 ? getText(front).clone() : null;
     }
 
     public boolean setText(String... lines) {
+        return setText(true, lines);
+    }
+
+    public boolean setText(boolean front, String... lines) {
+        String[] target = front ? frontText : backText;
         for (int i = 0; i < 4; i++) {
-            frontText[i] = i < lines.length && lines[i] != null ? lines[i] : "";
+            target[i] = i < lines.length && lines[i] != null ? lines[i] : "";
         }
 
-        this.namedTag.getCompound(TAG_FRONT_TEXT).putString(TAG_TEXT_BLOB, String.join("\n", frontText));
+        this.namedTag.getCompound(front ? TAG_FRONT_TEXT : TAG_BACK_TEXT).putString(TAG_TEXT_BLOB, String.join("\n", target));
         this.spawnToAll();
 
         if (this.chunk != null) {
@@ -177,7 +256,11 @@ public class BlockEntitySign extends BlockEntitySpawnable {
     }
 
     public String[] getText() {
-        return frontText;
+        return this.getText(true);
+    }
+
+    public String[] getText(boolean front) {
+        return front ? frontText : backText;
     }
 
     public BlockColor getColor() {
@@ -230,46 +313,76 @@ public class BlockEntitySign extends BlockEntitySpawnable {
 
     @Override
     public boolean updateCompoundTag(CompoundTag nbt, Player player) {
+        boolean current = getActiveEditor() == player;
+        boolean modern = player.protocol >= ProtocolInfo.v1_19_80;
+        boolean front = !modern || this.editingFront;
+        String[] original = this.textAtOpen;
+        SignChangeEvent event;
+        try {
+            String[] lines = readLines(nbt, player.protocol, front);
+            if (lines == null) {
+                return false;
+            }
+
+            // 关闭界面时客户端也会回传旧文本，不能覆盖插件对同一面的刷新。
+            if (current && modern && !Arrays.equals(original, getText(front))) {
+                return false;
+            }
+            if (player.getRemoveFormat()) {
+                cleanChangedLines(lines, getText(front));
+            }
+
+            boolean editable = current && !this.isWaxed();
+            event = new SignChangeEvent(this.getBlock(), player, lines, front);
+            if (!editable) {
+                event.setCancelled();
+            }
+            this.server.getPluginManager().callEvent(event);
+            if (!editable || event.isCancelled() || this.closed || this.isWaxed()) {
+                return false;
+            }
+            if (original != this.textAtOpen || (modern && !Arrays.equals(original, getText(front)))) {
+                return false;
+            }
+        } finally {
+            // 监听器需要读取编辑者，也可能已开启另一次编辑。旧客户端逐字提交，不能在此解锁。
+            if (current && modern && original == this.textAtOpen) {
+                this.setEditorEntityRuntimeId(null);
+            }
+        }
+        return front ? this.setText(event.getLines()) : this.setText(false, event.getLines());
+    }
+
+    private static String[] readLines(CompoundTag nbt, int protocol, boolean front) {
         String id = nbt.getString("id");
         if (!id.equals(BlockEntity.SIGN) && !id.equals(BlockEntity.HANGING_SIGN)) {
-            return false;
+            return null;
         }
         String[] lines = new String[4];
         Arrays.fill(lines, "");
         String[] splitLines;
-        if (player.protocol >= ProtocolInfo.v1_19_80) { //1.19.80 =+ 开始支持双面文本，这里读取正面文本
-            splitLines = nbt.getCompound(TAG_FRONT_TEXT).getString(TAG_TEXT_BLOB).split("\n", 4);
-        } else if (player.protocol < ProtocolInfo.v1_2_0) {
+        if (protocol >= ProtocolInfo.v1_19_80) {
+            String side = front ? TAG_FRONT_TEXT : TAG_BACK_TEXT;
+            if (!nbt.containsCompound(side) || !nbt.getCompound(side).containsString(TAG_TEXT_BLOB)) {
+                return null;
+            }
+            splitLines = nbt.getCompound(side).getString(TAG_TEXT_BLOB).split("\n", 4);
+        } else if (protocol < ProtocolInfo.v1_2_0) {
             splitLines = readLegacyLines(nbt);
         } else {
             splitLines = nbt.getString(TAG_TEXT_BLOB).split("\n", 4);
         }
-        System.arraycopy(splitLines, 0, lines, 0, splitLines.length);
-
+        System.arraycopy(splitLines, 0, lines, 0, Math.min(splitLines.length, 4));
         sanitizeText(lines);
+        return lines;
+    }
 
-        SignChangeEvent signChangeEvent = new SignChangeEvent(this.getBlock(), player, lines);
-
-        if (this.getEditorEntityRuntimeId() != player.getId()) {
-            signChangeEvent.setCancelled();
-        }
-
-        if (player.getRemoveFormat()) {
-            for (int i = 0; i < lines.length; i++) {
+    private static void cleanChangedLines(String[] lines, String[] previous) {
+        for (int i = 0; i < lines.length; i++) {
+            if (!lines[i].equals(previous[i])) {
                 lines[i] = TextFormat.clean(lines[i]);
             }
         }
-
-        this.server.getPluginManager().callEvent(signChangeEvent);
-
-        if (!signChangeEvent.isCancelled()) {
-            this.setText(signChangeEvent.getLines());
-            //低版本任何改动都会触发updateCompoundTag，暂时不用把他设置为null
-            //this.setEditorEntityRuntimeId(null);
-            return true;
-        }
-
-        return false;
     }
 
     @Override
@@ -291,7 +404,7 @@ public class BlockEntitySign extends BlockEntitySpawnable {
             return tag;
         }
 
-        tag.putByte(TAG_WAXED, 0)
+        tag.putBoolean(TAG_WAXED, isWaxed())
                 .putLong(TAG_LOCKED_FOR_EDITING_BY, getEditorEntityRuntimeId());
 
         if (protocol >= ProtocolInfo.v1_19_80) {

@@ -8,6 +8,7 @@ import cn.nukkit.api.OnlyNetEase;
 import cn.nukkit.block.*;
 import cn.nukkit.block.util.RedstoneToggleHelper;
 import cn.nukkit.blockentity.BlockEntity;
+import cn.nukkit.blockentity.BlockEntityBeehive;
 import cn.nukkit.entity.BaseEntity;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.EntityRideable;
@@ -20,6 +21,7 @@ import cn.nukkit.entity.mob.EntitySnowGolem;
 import cn.nukkit.entity.mob.enderdragon.EnderDragonFight;
 import cn.nukkit.entity.passive.EntityIronGolem;
 import cn.nukkit.entity.projectile.EntityArrow;
+import cn.nukkit.entity.route.FlightNavigation;
 import cn.nukkit.entity.weather.EntityLightning;
 import cn.nukkit.event.block.BlockBreakEvent;
 import cn.nukkit.event.block.BlockPlaceEvent;
@@ -29,10 +31,7 @@ import cn.nukkit.event.level.*;
 import cn.nukkit.event.player.PlayerInteractEvent;
 import cn.nukkit.event.player.PlayerInteractEvent.Action;
 import cn.nukkit.event.weather.LightningStrikeEvent;
-import cn.nukkit.item.Item;
-import cn.nukkit.item.ItemBlock;
-import cn.nukkit.item.ItemBucket;
-import cn.nukkit.item.ItemID;
+import cn.nukkit.item.*;
 import cn.nukkit.item.enchantment.Enchantment;
 import cn.nukkit.level.biome.Biome;
 import cn.nukkit.level.format.*;
@@ -425,6 +424,9 @@ public class Level implements ChunkManager, Metadatable {
     private final Map<GameVersion, LongSet> chunkSendTasks = new ConcurrentHashMap<>();
     private final Map<GameVersion, LongSet> pendingChunkRequests = new ConcurrentHashMap<>();
 
+    @Getter
+    private final FlightNavigation flightNavigation = new FlightNavigation();
+
     private final Cache<Long, Boolean> entityNearbyCacheDirty = Caffeine.newBuilder()
             .maximumSize(512)
             .expireAfterWrite(1, TimeUnit.SECONDS)
@@ -579,6 +581,10 @@ public class Level implements ChunkManager, Metadatable {
         volatile BaseFullChunk chunk;
         volatile Throwable failure;
         volatile boolean invalidated;
+        // 主线程维护预读者。填充所需的邻区即使没有加载器也要保留。
+        // The main thread tracks prefetchers. Population neighbours can be needed even without a loader.
+        Set<Player> prefetchers;
+        boolean prefetchOnly;
 
         PendingChunkLoad(int x, int z, long hash, LevelProvider provider) {
             this.x = x;
@@ -2048,7 +2054,7 @@ public class Level implements ChunkManager, Metadatable {
                     if (chunkLoadersIndex.isEmpty()) {
                         this.chunkLoaders.remove(index, chunkLoadersIndex);
                         this.playerLoaders.remove(index);
-                        this.invalidatePendingChunkLoad(index);
+                        this.releaseLastChunkLoader(index, oldLoader);
                         this.unloadChunkRequest(chunkX, chunkZ, true);
                     } else {
                         Map<Integer, Player> playerLoadersIndex = this.playerLoaders.get(index);
@@ -2176,6 +2182,7 @@ public class Level implements ChunkManager, Metadatable {
         }
 
         this.levelCurrentTick++;
+        this.getFlightNavigation().reset();
 
         if (this.levelCurrentTick % 10 == 0) {
             this.unloadChunks();
@@ -4019,6 +4026,22 @@ public class Level implements ChunkManager, Metadatable {
      */
     private static final double FAST_BREAK_PROGRESS_TOLERANCE = 0.65d;
 
+    private static boolean matchesAdventureBlock(Item item, String key, Block target) {
+        if (!(item.getNamedTagEntry(key) instanceof ListTag<?> blocks)) return false;
+        var palette = GlobalBlockPalette.getPaletteByProtocol(GameVersion.getFeatureVersion());
+        CompoundTag state = palette.getBlockStateTag(target.getFullId());
+        for (Tag tag : blocks.getAll()) {
+            if (!(tag instanceof StringTag entry)) continue;
+            String id = entry.data.indexOf(':') < 0 ? "minecraft:" + entry.data : entry.data;
+            if (state != null && id.equals(state.getString("name"))) return true;
+            // 兼容插件和旧存档写入的未扁平化标识符。
+            // Plugins and older saves can still use legacy identifiers.
+            int legacyId = RuntimeItems.getLegacyIdFromLegacyString(id);
+            if (legacyId != -1 && legacyId == target.getItemId()) return true;
+        }
+        return false;
+    }
+
     public Item useBreakOn(Vector3 vector) {
         return this.useBreakOn(vector, null);
     }
@@ -4050,23 +4073,8 @@ public class Level implements ChunkManager, Metadatable {
         boolean isSilkTouch = item.hasEnchantment(Enchantment.ID_SILK_TOUCH);
 
         if (player != null) {
-            if (player.getGamemode() == Player.ADVENTURE) {
-                Tag tag = item.getNamedTagEntry("CanDestroy");
-                boolean canBreak = false;
-                if (tag instanceof ListTag) {
-                    for (Tag v : ((ListTag<? extends Tag>) tag).getAll()) {
-                        if (v instanceof StringTag) {
-                            Item entry = Item.fromString(((StringTag) v).data);
-                            if (entry.getId() > 0 && entry.getBlockUnsafe() != null && entry.getBlockUnsafe().getId() == target.getId()) {
-                                canBreak = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-                if (!canBreak) {
-                    return null;
-                }
+            if (player.getGamemode() == Player.ADVENTURE && !matchesAdventureBlock(item, "CanDestroy", target)) {
+                return null;
             }
 
             // 校验只用最快合法客户端的下限：位置惩罚在客户端逐刻生效，服务端却按完成时刻回溯整体时长。
@@ -4129,7 +4137,13 @@ public class Level implements ChunkManager, Metadatable {
 
         BlockEntity blockEntity = this.getBlockEntity(target);
         if (blockEntity != null) {
-            blockEntity.onBreak();
+            if (blockEntity instanceof BlockEntityBeehive hive) {
+                if (!isSilkTouch) {
+                    hive.onBreak(player);
+                }
+            } else {
+                blockEntity.onBreak();
+            }
             blockEntity.close();
 
             this.updateComparatorOutputLevel(target);
@@ -4226,6 +4240,9 @@ public class Level implements ChunkManager, Metadatable {
         }
 
         if (player != null) {
+            boolean checkHeldItem = item instanceof ItemBrush || (target instanceof BlockBeehive hive && hive.isFull()
+                    && (item.getId() == ItemID.GLASS_BOTTLE || item.getId() == ItemID.SHEARS));
+            long heldRevision = checkHeldItem ? player.getInventory().getHeldItemRevision() : 0;
             PlayerInteractEvent ev = new PlayerInteractEvent(player, item, target, face, Action.RIGHT_CLICK_BLOCK);
 
             if (player.getGamemode() > Player.ADVENTURE) {
@@ -4241,6 +4258,9 @@ public class Level implements ChunkManager, Metadatable {
             if (!ev.isCancelled()) {
                 if (target.onTouch(vector, item, face, fx, fy, fz, player, ev.getAction()) != 0) {
                     return item;
+                }
+                if (checkHeldItem && heldRevision != player.getInventory().getHeldItemRevision()) {
+                    return null;
                 }
 
                 if ((!player.isSneaking() || player.getInventory().getItemInHand().isNull()) && target.canBeActivated()) {
@@ -4338,23 +4358,8 @@ public class Level implements ChunkManager, Metadatable {
 
         if (player != null) {
             BlockPlaceEvent event = new BlockPlaceEvent(player, hand, block, target, item);
-            if (player.getGamemode() == Player.ADVENTURE) {
-                Tag tag = item.getNamedTagEntry("CanPlaceOn");
-                boolean canPlace = false;
-                if (tag instanceof ListTag) {
-                    for (Tag v : ((ListTag<Tag>) tag).getAll()) {
-                        if (v instanceof StringTag) {
-                            Item entry = Item.fromString(((StringTag) v).data);
-                            if (entry.getId() > 0 && entry.getBlockUnsafe() != null && entry.getBlockUnsafe().getId() == target.getId()) {
-                                canPlace = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-                if (!canPlace) {
-                    event.setCancelled();
-                }
+            if (player.getGamemode() == Player.ADVENTURE && !matchesAdventureBlock(item, "CanPlaceOn", target)) {
+                event.setCancelled();
             }
 
             if (!player.isOp() && isInSpawnRadius(target)) {
@@ -6716,57 +6721,88 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     /**
-     * 提交异步区块读取(玩家发送路径专用);读取+解码在异步线程,挂载在主线程 doTick 中完成。
-     * 返回 false 表示未受理(不支持/executor 已关/本世界在飞上限已满),调用方应回退同步路径;true 表示已在加载或已加载。
+     * 异步读取和解码，主线程挂载。返回 false 时玩家发送队列应稍后重试。
      * <p>
-     * Submits an async chunk read (player chunk-sending path); read+decode off-thread, mounting in doTick.
-     * Returns false if rejected (unsupported/executor down/per-level in-flight cap reached) so the caller
-     * falls back to the sync path; true if pending or already loaded.
+     * Reads and decodes off-thread, then mounts on the main thread. On rejection the player queue retries later.
      */
     public boolean requestChunkLoadAsync(int x, int z) {
+        return this.requestChunkLoadAsync(chunkHash(x, z), null);
+    }
+
+    /** 预读可在玩家离开时撤销，普通读取传 null。 / Pass null for a regular read that outlives prefetchers. */
+    @ApiStatus.Internal
+    public boolean requestChunkLoadAsync(long index, @Nullable Player prefetcher) {
         LevelProvider levelProvider = this.getProvider();
         if (this.chunkLoadsClosing || levelProvider == null || !this.isAsyncChunkLoadEnabled()) {
             return false;
         }
 
-        long index = Level.chunkHash(x, z);
         if (levelProvider.isChunkLoaded(index)) {
             return true;
         }
 
-        return this.pendingChunkLoads.computeIfAbsent(index, hash -> {
-            // 共享池的每世界背压:满额回退同步路径,防单世界灌满
-            // Per-level backpressure on the shared pool: fall back to the sync path when full
+        PendingChunkLoad load = this.pendingChunkLoads.computeIfAbsent(index, hash -> {
             if (!this.asyncChunkLoadSlots.tryAcquire()) {
                 return null;
             }
-            PendingChunkLoad pending = new PendingChunkLoad(x, z, hash, levelProvider);
+            PendingChunkLoad pending = new PendingChunkLoad(getHashX(hash), getHashZ(hash), hash, levelProvider);
+            pending.prefetchOnly = prefetcher != null;
             try {
-                this.asyncChunkLoadExecutor.execute(() -> {
-                    this.runningAsyncChunkLoads.incrementAndGet();
-                    try {
-                        if (this.chunkLoadsClosing || pending.invalidated) {
-                            return;
-                        }
-                        pending.chunk = levelProvider.readChunkOffThread(x, z);
-                    } catch (Throwable t) {
-                        pending.failure = t;
-                        this.server.getLogger().error("Failed to read chunk " + x + ", " + z + " asynchronously in level " + getFolderName(), t);
-                        if (t instanceof Error error) {
-                            throw error;
-                        }
-                    } finally {
-                        this.completedChunkLoads.add(pending);
-                        this.asyncChunkLoadSlots.release();
-                        this.runningAsyncChunkLoads.decrementAndGet();
-                    }
-                });
+                this.asyncChunkLoadExecutor.execute(() -> this.readPendingChunk(pending));
             } catch (RejectedExecutionException e) {
                 this.asyncChunkLoadSlots.release();
                 return null;
             }
             return pending;
-        }) != null;
+        });
+        if (load == null) return false;
+        if (prefetcher == null) {
+            load.prefetchOnly = false;
+        } else {
+            if (load.prefetchers == null) load.prefetchers = new ReferenceArraySet<>();
+            load.prefetchers.add(prefetcher);
+        }
+        return true;
+    }
+
+    private void readPendingChunk(PendingChunkLoad pending) {
+        this.runningAsyncChunkLoads.incrementAndGet();
+        try {
+            if (this.chunkLoadsClosing || pending.invalidated) return;
+            pending.chunk = pending.provider.readChunkOffThread(pending.x, pending.z);
+        } catch (Throwable t) {
+            pending.failure = t;
+            this.server.getLogger().error("Failed to read chunk " + pending.x + ", " + pending.z
+                    + " asynchronously in level " + getFolderName(), t);
+            if (t instanceof Error error) throw error;
+        } finally {
+            this.completedChunkLoads.add(pending);
+            this.asyncChunkLoadSlots.release();
+            this.runningAsyncChunkLoads.decrementAndGet();
+        }
+    }
+
+    private void releaseLastChunkLoader(long index, ChunkLoader loader) {
+        PendingChunkLoad pending = this.pendingChunkLoads.get(index);
+        if (pending == null) return;
+        if (pending.prefetchers != null) pending.prefetchers.remove(loader);
+        if (pending.prefetchers == null || pending.prefetchers.isEmpty()) {
+            pending.invalidated = true;
+        } else {
+            pending.prefetchOnly = true;
+        }
+    }
+
+    @ApiStatus.Internal
+    public void cancelChunkPrefetches(Player player) {
+        if (this.asyncChunkLoadExecutor == null) return;
+        for (PendingChunkLoad pending : this.pendingChunkLoads.values()) {
+            Set<Player> owners = pending.prefetchers;
+            if (owners != null && owners.remove(player) && owners.isEmpty()
+                    && pending.prefetchOnly && !this.isChunkInUse(pending.hash)) {
+                pending.invalidated = true;
+            }
+        }
     }
 
     void invalidatePendingChunkLoad(long hash) {

@@ -19,9 +19,7 @@ import lombok.extern.log4j.Log4j2;
 
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.TreeMap;
+import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
 @Log4j2
@@ -31,6 +29,7 @@ public class RuntimeItems {
     private static final Object2IntMap<String> legacyString2LegacyInt = new Object2IntOpenHashMap<>();
     private static final Int2ObjectMap<String> legacyInt2LegacyString = new Int2ObjectOpenHashMap<>();
     private static final Object2ObjectMap<String, int[]> flattenedId2Legacy = new Object2ObjectOpenHashMap<>();
+    private static final Map<String, List<String>> flattenedIdsByLegacyName = new HashMap<>();
 
     static {
         legacyString2LegacyInt.defaultReturnValue(-1);
@@ -156,6 +155,7 @@ public class RuntimeItems {
 
         for (String legacyName : itemMapping.keySet()) {
             JsonObject convertData = itemMapping.getAsJsonObject(legacyName);
+            List<String> identifiers = new ArrayList<>();
             int protocol = 0;
             try {
                 protocol = convertData.get("protocol").getAsInt();
@@ -167,9 +167,11 @@ public class RuntimeItems {
                     continue;
                 }
                 String identifier = convertData.get(key).getAsString();
+                if (!identifier.isEmpty()) identifiers.add(identifier);
                 int damage = Integer.parseInt(key);
                 mappingEntries.put(identifier, new MappingEntry(legacyName, damage, protocol));
             }
+            flattenedIdsByLegacyName.put(legacyName, List.copyOf(identifiers));
         }
 
         // Register flattened identifiers (e.g., minecraft:oak_log) to legacy ID + damage
@@ -307,6 +309,10 @@ public class RuntimeItems {
      */
     public static int[] getLegacyFromFlattenedId(String identifier) {
         return flattenedId2Legacy.get(identifier);
+    }
+
+    public static List<String> getFlattenedIds(String legacyName) {
+        return flattenedIdsByLegacyName.getOrDefault(legacyName, List.of(legacyName));
     }
 
     /**

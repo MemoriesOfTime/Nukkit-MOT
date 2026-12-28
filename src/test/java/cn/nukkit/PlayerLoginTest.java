@@ -2,28 +2,36 @@ package cn.nukkit;
 
 import cn.nukkit.entity.EntityHuman;
 import cn.nukkit.entity.data.Skin;
+import cn.nukkit.event.player.PlayerAsyncPreLoginEvent;
 import cn.nukkit.lang.TextContainer;
+import cn.nukkit.network.SourceInterface;
 import cn.nukkit.network.encryption.LoginChainVerifier;
+import cn.nukkit.network.encryption.PrepareEncryptionTask;
 import cn.nukkit.network.protocol.*;
 import cn.nukkit.network.session.NetworkPlayerSession;
 import cn.nukkit.network.session.login.NetworkSessionState;
 import cn.nukkit.network.session.login.SessionLoginPhase;
 import cn.nukkit.permission.BanList;
 import cn.nukkit.resourcepacks.ResourcePack;
+import cn.nukkit.scheduler.AsyncPool;
 import cn.nukkit.scheduler.AsyncTask;
+import cn.nukkit.scheduler.ServerScheduler;
 import cn.nukkit.utils.BinaryStream;
 import cn.nukkit.utils.ClientChainData;
 import cn.nukkit.utils.MainLogger;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.net.InetSocketAddress;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -34,6 +42,11 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class PlayerLoginTest {
+    @AfterEach
+    void resetServer() {
+        MockServer.reset();
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {ProtocolInfo.v1_1_0 - 1, 138, 260})
     void unsupportedLoginIsRejectedBeforeCheckingUsernameSpaces(int protocol) throws Exception {
@@ -118,6 +131,54 @@ class PlayerLoginTest {
                 verifier.shutdown();
             }
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void verifiedLoginSubmitsEncryptionBeforeTheNextHeartbeat(boolean poolStopped) {
+        Server server = MockServer.get();
+        ServerScheduler scheduler = mock(ServerScheduler.class);
+        AsyncPool pool = mock(AsyncPool.class);
+        when(server.getScheduler()).thenReturn(scheduler);
+        when(scheduler.getAsyncPool()).thenReturn(pool);
+        if (poolStopped) {
+            doThrow(new RejectedExecutionException()).when(pool).execute(any(PrepareEncryptionTask.class));
+        }
+        Player player = spy(new Player(mock(SourceInterface.class), 1L, new InetSocketAddress("127.0.0.1", 19132)));
+        player.gameVersion = GameVersion.getLastVersion();
+        player.protocol = player.gameVersion.getProtocol();
+        doReturn(true).when(player).isEnableNetworkEncryption();
+        doNothing().when(player).close(anyString(), anyString());
+        ClientChainData verified = mock(ClientChainData.class);
+        when(verified.getUsername()).thenReturn("Steve");
+        when(verified.isXboxAuthed()).thenReturn(true);
+        when(verified.getClientUUID("Steve")).thenReturn(UUID.randomUUID());
+
+        player.continueVerifiedLogin(Skin.NO_PERSONA_SKIN, verified);
+
+        verify(pool).execute(any(PrepareEncryptionTask.class));
+        verify(player, times(poolStopped ? 1 : 0)).close("", "Network Encryption error");
+        verify(player, never()).processPreLogin();
+    }
+
+    @Test
+    void asyncPreLoginRejectionStopsLoginBeforePlayerDataIsProcessed() {
+        Server server = MockServer.get();
+        when(server.getScheduler()).thenReturn(mock(ServerScheduler.class));
+        Player player = spy(new Player(mock(SourceInterface.class), 1L, new InetSocketAddress("127.0.0.1", 19132)));
+        doNothing().when(player).close(anyString(), anyString());
+        var plugins = server.getPluginManager();
+        doAnswer(call -> {
+            call.getArgument(0, PlayerAsyncPreLoginEvent.class).disAllow("Denied");
+            return null;
+        }).when(plugins).callEvent(any(PlayerAsyncPreLoginEvent.class));
+
+        player.processPreLogin();
+        player.preLoginEventTask.onRun();
+        player.preLoginEventTask.onCompletion(server);
+
+        verify(player).close("Denied", "Denied");
+        verify(player, never()).processLogin();
     }
 
     @Test

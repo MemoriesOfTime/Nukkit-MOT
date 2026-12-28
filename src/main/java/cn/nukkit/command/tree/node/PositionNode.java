@@ -14,13 +14,19 @@ import java.util.regex.Pattern;
  */
 public abstract class PositionNode extends ParamNode<Position> {
     private final Pattern pattern;
+    private final boolean centerHorizontalIntegers;
     protected final double[] coordinate = new double[3];
     protected final List<String> TMP = new ArrayList<>();
     private byte relative = 0b0000;
     protected byte index = 0;
 
     public PositionNode(Pattern pattern) {
+        this(pattern, false);
+    }
+
+    protected PositionNode(Pattern pattern, boolean centerHorizontalIntegers) {
         this.pattern = pattern;
+        this.centerHorizontalIntegers = centerHorizontalIntegers;
     }
 
     @Override
@@ -111,7 +117,7 @@ public abstract class PositionNode extends ParamNode<Position> {
                             }
                         }
                     } else {
-                        coordinate[index] = Double.parseDouble(s);
+                        coordinate[index] = parseAbsoluteCoordinate(s);
                     }
                     index++;
                 }
@@ -123,6 +129,13 @@ public abstract class PositionNode extends ParamNode<Position> {
                 this.error();
             }
         }
+    }
+
+    private double parseAbsoluteCoordinate(String value) {
+        double result = Double.parseDouble(value);
+        // positioned 在水平轴上区分方块中心 3 和精确坐标 3.0。
+        // On horizontal axes, positioned distinguishes a block center (3) from an exact coordinate (3.0).
+        return centerHorizontalIntegers && index != 1 && !value.contains(".") ? result + 0.5 : result;
     }
 
     @Override

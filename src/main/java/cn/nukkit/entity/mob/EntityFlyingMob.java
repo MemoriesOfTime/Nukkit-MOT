@@ -3,6 +3,7 @@ package cn.nukkit.entity.mob;
 import cn.nukkit.Server;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.EntityFlying;
+import cn.nukkit.entity.passive.EntityAnimal;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
@@ -150,7 +151,7 @@ public abstract class EntityFlyingMob extends EntityFlying implements EntityMob 
 
     @Override
     public boolean onUpdate(int currentTick) {
-        if (this.server.getDifficulty() < 1) {
+        if (this.server.getDifficulty() < 1 && !(this instanceof EntityAnimal)) {
             this.close();
             return false;
         }

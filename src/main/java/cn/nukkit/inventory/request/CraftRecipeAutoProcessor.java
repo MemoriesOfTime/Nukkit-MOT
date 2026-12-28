@@ -2,6 +2,7 @@ package cn.nukkit.inventory.request;
 
 import cn.nukkit.Player;
 import cn.nukkit.inventory.*;
+import cn.nukkit.inventory.special.DecoratedPotRecipe;
 import cn.nukkit.inventory.special.RepairItemRecipe;
 import cn.nukkit.inventory.transaction.ItemStackRequestCraftingTransaction;
 import cn.nukkit.item.Item;
@@ -44,6 +45,9 @@ public class CraftRecipeAutoProcessor implements ItemStackRequestActionProcessor
         if (recipe == null) {
             return context.error();
         }
+        if (DecoratedPotRecipe.isBaseRecipe(recipe) && CraftRecipeActionProcessor.getActiveCraftingGrid(player).getSize() != 9) {
+            return context.error();
+        }
 
         List<ItemDescriptorWithCount> ingredients = action.getIngredients();
         if (ingredients == null) {
@@ -82,7 +86,8 @@ public class CraftRecipeAutoProcessor implements ItemStackRequestActionProcessor
         }
 
         long requiredActions = ingredients.stream().filter(item -> item != null && item.getCount() > 0).count();
-        if (consumeActions.size() < requiredActions) {
+        boolean pot = recipe instanceof DecoratedPotRecipe;
+        if (!pot && consumeActions.size() < requiredActions) {
             log.warn("{}: auto-craft consume action count mismatch. expected={} actual={}",
                     player.getName(), requiredActions, consumeActions.size());
             return context.error();
@@ -91,7 +96,7 @@ public class CraftRecipeAutoProcessor implements ItemStackRequestActionProcessor
             return context.error();
         }
         if (!validateConsumePlan(ingredients, consumedItems, 1)
-                && (!(recipe instanceof CraftingRecipe) || times <= 1
+                && (!(recipe instanceof CraftingRecipe || pot) || times <= 1
                 || !validateConsumePlan(ingredients, consumedItems, times))) {
             return context.error();
         }

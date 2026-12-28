@@ -1,22 +1,32 @@
 package cn.nukkit.blockentity;
 
+import cn.nukkit.Player;
 import cn.nukkit.Server;
 import cn.nukkit.block.Block;
+import cn.nukkit.block.BlockCommandBlock;
+import cn.nukkit.item.Item;
 import cn.nukkit.level.GameRule;
 import cn.nukkit.level.GameRules;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.LevelProvider;
+import cn.nukkit.math.BlockFace;
+import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.CompoundTag;
+import cn.nukkit.network.protocol.BlockEntityDataPacket;
 import cn.nukkit.plugin.PluginManager;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 
+import java.io.IOException;
 import java.lang.reflect.Field;
+import java.nio.ByteOrder;
 import java.util.Collections;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.*;
@@ -109,6 +119,63 @@ public class BlockEntityCommandBlockSaveTest {
         block.execute(0);
         verify(serverMock).dispatchCommand(block, "say hello");
         assertEquals(command, block.getCommand());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void runningChainOnlySendsLatestOutputWhenEditorOpens(boolean auto) throws IOException {
+        Level level = newMockLevel();
+        FullChunk chunk = newMockChunk(level);
+        var repeating = (BlockCommandBlock) Block.get(Block.REPEATING_COMMAND_BLOCK, 0, level, 0, 64, 0);
+        repeating.setBlockFace(BlockFace.EAST);
+        var chain = (BlockCommandBlock) Block.get(Block.CHAIN_COMMAND_BLOCK, 0, level, 1, 64, 0);
+        when(level.getBlock(repeating)).thenReturn(repeating);
+        when(level.getBlock(chain)).thenReturn(chain);
+        when(level.getGameRules().getInteger(GameRule.MAX_COMMAND_CHAIN_LENGTH)).thenReturn(1);
+
+        var first = new BlockEntityCommandBlock(chunk, baseNbt());
+        first.setAuto(auto);
+        first.setPowered(!auto);
+        first.setExecutingOnFirstTick(true);
+        first.setCommand("time query");
+        var next = new BlockEntityCommandBlock(chunk, baseNbt().putInt("x", 1));
+        next.setAuto(true);
+        next.setCommand("time query");
+        when(level.getBlockEntity(chain)).thenReturn(next);
+        when(serverMock.dispatchCommand(any(BlockEntityCommandBlock.class), eq("time query"))).thenAnswer(call -> {
+            BlockEntityCommandBlock sender = call.getArgument(0);
+            sender.sendMessage("Tick " + level.getCurrentTick());
+            return true;
+        });
+
+        Player player = mock(Player.class);
+        player.spawned = true;
+        when(player.isCreative()).thenReturn(true);
+        when(player.isOp()).thenReturn(true);
+        when(player.addWindow(next.getInventory())).thenAnswer(call -> {
+            next.getInventory().onOpen(player);
+            return 1;
+        });
+        when(level.getChunkPlayers(0, 0)).thenReturn(Map.of(1, player));
+        when(level.getCurrentTick()).thenReturn(10L);
+        first.onUpdate();
+        when(level.getCurrentTick()).thenReturn(11L);
+        first.onUpdate();
+
+        verify(serverMock, times(2)).dispatchCommand(first, "time query");
+        verify(serverMock, times(2)).dispatchCommand(next, "time query");
+        verify(player, never()).dataPacket(any(BlockEntityDataPacket.class));
+
+        chain.onActivate(Item.AIR_ITEM, player);
+        when(level.getCurrentTick()).thenReturn(12L);
+        first.onUpdate();
+        assertEquals(12L, next.getLastExecution());
+
+        var packet = ArgumentCaptor.forClass(BlockEntityDataPacket.class);
+        verify(player).dataPacket(packet.capture());
+        var data = NBTIO.read(packet.getValue().namedTag, ByteOrder.LITTLE_ENDIAN, true);
+        assertEquals("time query", data.getString(ICommandBlock.TAG_COMMAND));
+        assertEquals("Tick 11", data.getString(ICommandBlock.TAG_LAST_OUTPUT));
     }
 
     @Test

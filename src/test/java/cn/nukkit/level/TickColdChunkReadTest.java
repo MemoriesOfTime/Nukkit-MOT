@@ -7,6 +7,7 @@ import cn.nukkit.Server;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockLayer;
 import cn.nukkit.entity.Entity;
+import cn.nukkit.entity.route.FlightNavigation;
 import cn.nukkit.event.block.BlockUpdateEvent;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseFullChunk;
@@ -71,6 +72,7 @@ class TickColdChunkReadTest {
         Fixture(Level actual) throws Exception {
             this.level = actual;
             set(level, "server", server);
+            doReturn(new FlightNavigation()).when(level).getFlightNavigation();
             set(level, "provider", provider);
             set(level, "loaders", loaders);
             set(level, "chunkTickList", tickList);

@@ -11,6 +11,9 @@ import cn.nukkit.item.ItemBookWritten;
 import cn.nukkit.item.enchantment.Enchantment;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.Position;
+import cn.nukkit.nbt.tag.CompoundTag;
+import cn.nukkit.nbt.tag.ListTag;
+import cn.nukkit.nbt.tag.StringTag;
 import cn.nukkit.network.protocol.types.NetworkInventoryAction;
 import cn.nukkit.plugin.PluginManager;
 import cn.nukkit.scheduler.ServerScheduler;
@@ -18,7 +21,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 import java.util.ArrayList;
@@ -100,6 +105,66 @@ class EventAuthoredLegacyTransactionTest {
 
         assertTrue(transaction.execute());
         assertDelivered(0);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"small,false", "small,true", "corner,false", "swapped,true", "uneven,false", "valid,false", "valid,true", "ui,true"})
+    void legacyPotBatchRequiresFourMatchingWorkbenchDebits(String layout, boolean decorated) {
+        Mockito.when(MockServer.get().getCraftingManager()).thenReturn(new CraftingManager());
+        Mockito.when(player.isCreative()).thenReturn(false);
+        Mockito.when(player.isSurvival()).thenReturn(true);
+        boolean small = layout.equals("small");
+        player.craftingType = small ? Player.CRAFTING_SMALL : Player.CRAFTING_BIG;
+        CraftingGrid grid = small ? ui.getCraftingGrid() : ui.getBigCraftingGrid();
+        Mockito.when(player.getCraftingGrid()).thenReturn(grid);
+        int[] slots = switch (layout) {
+            case "small" -> new int[]{0, 1, 2, 3};
+            case "corner" -> new int[]{0, 3, 5, 7};
+            case "swapped" -> new int[]{3, 1, 5, 7};
+            default -> new int[]{1, 3, 5, 7};
+        };
+        List<InventoryAction> actions = new ArrayList<>();
+        var sides = new ListTag<StringTag>("sherds");
+        for (int slot : slots) {
+            Item input = decorated && sides.size() == 0 ? Item.fromString("minecraft:heart_pottery_sherd") : Item.get(Item.BRICK);
+            sides.add(new StringTag("", input.getNamespaceId()));
+            int count = layout.equals("uneven") ? (slot == 1 ? 5 : 1) : 2;
+            boolean uiSlots = layout.equals("ui");
+            input.setCount(uiSlots ? count : count + 1);
+            grid.setItem(slot, input, false);
+            if (uiSlots) {
+                actions.add(new SlotChangeAction(ui, BigCraftingGrid.UI_OFFSET + slot, input, Item.AIR_ITEM));
+                actions.add(new CraftingTransferMaterialAction(Item.AIR_ITEM, input, slot));
+                continue;
+            }
+            Item remainder = input.clone();
+            remainder.setCount(1);
+            actions.add(new SlotChangeAction(grid, slot, input, remainder));
+            actions.add(new CraftingTransferMaterialAction(input, remainder, slot));
+        }
+        Item output = Item.fromString("minecraft:decorated_pot");
+        output.setCount(2);
+        if (decorated) {
+            output.setNamedTag(new CompoundTag().putList(sides));
+        }
+        actions.add(new CraftingTakeResultAction(output, Item.AIR_ITEM));
+        actions.add(new SlotChangeAction(inventory, 0, Item.AIR_ITEM, output));
+        var transaction = new CraftingTransaction(player, actions);
+        boolean valid = layout.equals("valid") || layout.equals("ui");
+        assertEquals(valid, transaction.execute());
+        if (valid) {
+            var event = ArgumentCaptor.forClass(CraftItemEvent.class);
+            Mockito.verify(pluginManager).callEvent(event.capture());
+            assertEquals(2, event.getValue().getRepetitions());
+            assertEquals(2, inventory.getItem(0).getCount());
+            for (int slot : slots) {
+                assertEquals(layout.equals("ui") ? 0 : 1, grid.getItem(slot).getCount());
+            }
+        } else {
+            Mockito.verify(pluginManager, Mockito.never()).callEvent(Mockito.any(CraftItemEvent.class));
+            assertTrue(inventory.getItem(0).isNull());
+            assertEquals(12, grid.getContents().values().stream().mapToInt(Item::getCount).sum());
+        }
     }
 
     @ParameterizedTest
