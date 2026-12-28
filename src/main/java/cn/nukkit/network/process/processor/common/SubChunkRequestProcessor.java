@@ -318,7 +318,7 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
     private static int submitSubChunkRequest(PlayerHandle playerHandle, SubChunkRequestPacket pk, int maxOffsets) {
         Player player = playerHandle.player;
         PlayerSubChunkRequestState state = playerHandle.getSubChunkRequestState();
-        if (staleFill(state, pk)) return 0;
+        if (retireStaleFill(state, pk)) return 0;
         boolean cacheMode = player.isClientBlobCacheActive();
         Level level = player.getLevel();
         List<BlockVector3> offsets = nearestFirst(subChunkRequestOffsets(pk), pk.subChunkPosition, player);
@@ -339,7 +339,7 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
             // 不可达（handle 守卫与 drain 记账保证 granted ≥ 1），守卫松动时也不丢请求
             // / Unreachable (the handle guard and drain bookkeeping keep granted >= 1);
             // a loosened guard still must not drop the request
-            requeueSubChunkRequestResidual(state, pk, offsets, 0);
+            state.requeue(residualRequest(pk, offsets, 0));
             return 0;
         }
 
@@ -357,7 +357,7 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
         // 读取区块期间可更换列或世界。换图已重置额度，不能扣减新世界的额度。
         // Snapshot callbacks may replace the column or world. An epoch change already reset the credits.
         if (state.epoch() != requestEpoch) return 0;
-        if (staleFill(state, pk)) {
+        if (player.getLevel() != level || retireStaleFill(state, pk)) {
             state.releaseInFlightOffsets(granted);
             return 0;
         }
@@ -379,7 +379,8 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
             }
         }
         if (state.epoch() == requestEpoch && player.getLevel() == level && granted < offsets.size()) {
-            requeueSubChunkRequestResidual(state, pk, offsets, granted);
+            SubChunkRequestPacket residual = residualRequest(pk, offsets, granted);
+            if (!retireStaleFill(state, residual)) state.requeue(residual);
         }
         return granted;
     }
@@ -891,15 +892,12 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
         }
     }
 
-    /**
-     * 未答完的剩余 offset 重排队尾。剩余必小于刚出队的请求，无需再做上限检查。
-     * <p>
-     * Requeues unanswered offsets at the queue tail. The residual is always smaller
-     * than the request just dequeued, so cap checks are unnecessary.
-     */
-    private static void requeueSubChunkRequestResidual(PlayerSubChunkRequestState state,
-                                                       SubChunkRequestPacket pk, List<BlockVector3> offsets, int from) {
-        state.requeue(residualRequest(pk, offsets, from));
+    // 出队后，快照或同步发包回调仍可使列失效，此时队列里已找不到这批请求。
+    // Snapshot and synchronous send callbacks can retire a shell while its fill is outside the queue.
+    private static boolean retireStaleFill(PlayerSubChunkRequestState state, SubChunkRequestPacket request) {
+        if (!(request instanceof PlayerChunkTransfer.ColumnRefresh fill) || !staleFill(state, fill)) return false;
+        state.rejectJoinedPulls(fill);
+        return true;
     }
 
     private static boolean staleFill(PlayerSubChunkRequestState state, SubChunkRequestPacket request) {

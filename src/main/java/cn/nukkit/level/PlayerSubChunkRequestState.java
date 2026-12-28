@@ -6,6 +6,7 @@ import cn.nukkit.network.protocol.SubChunkRequestPacket;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.longs.*;
+import org.jetbrains.annotations.ApiStatus;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentLinkedDeque;
@@ -571,12 +572,16 @@ public class PlayerSubChunkRequestState {
             if (!(request instanceof PlayerChunkTransfer.ColumnRefresh fill) || fill.receipt != receipt) continue;
             it.remove();
             deferredOffsets -= requestOffsetCount(request);
-            if (receipt.fillCenters != null) rejectJoinedPulls(receipt, request);
+            rejectJoinedPulls(fill);
             return;
         }
     }
 
-    private void rejectJoinedPulls(ColumnReceipt receipt, SubChunkRequestPacket request) {
+    // 只拒绝未提交部分。已提交的层由 matchPullCenter 在派发时应答。
+    // Reject only unsent offsets. Submitted sections are matched by matchPullCenter at dispatch.
+    @ApiStatus.Internal
+    public void rejectJoinedPulls(PlayerChunkTransfer.ColumnRefresh request) {
+        if (!(request.receipt instanceof ColumnReceipt receipt) || receipt.fillCenters == null) return;
         Map<BlockVector3, SubChunkRequestPacket> rejected = new LinkedHashMap<>();
         for (BlockVector3 offset : request.positionOffsets) {
             BlockVector3 center = receipt.fillCenters.get(offset.y);

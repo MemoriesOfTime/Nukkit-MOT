@@ -607,6 +607,108 @@ class SubChunkReloadAndReentryTest {
         assertEquals(0, state.inFlightOffsetCount());
     }
 
+    private Fixture queuedFill(boolean parallel) throws Exception {
+        Fixture f = scheduledFill(GameVersion.V1_26_70, false);
+        doReturn(parallel).when(f.level).isParallelTickEnabled();
+        doReturn(true).when(f.level).isOwnThread();
+        doReturn(!parallel).when(f.server).isPrimaryThread();
+        doReturn(true).when(f.player).isNetworkReady();
+        var state = f.player.subChunkRequestState;
+        state.accountSpentEntries(25, 64);
+        f.networkTick(25);
+        assertEquals(1, state.deferredPacketCount());
+        assertTrue(state.deferredOffsetCount() > 3);
+        return f;
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,0", "false,-2", "true,0", "true,-2"})
+    void explicitPullSurvivesInvalidationDuringSynchronousFill(boolean parallel, int clientX) throws Exception {
+        Fixture f = queuedFill(parallel);
+        f.server.asyncChunkSending = false;
+        doReturn(null).when(f.level).getAsyncChuckExecutor();
+        var state = f.player.subChunkRequestState;
+        var original = state.columnReceipt(HASH);
+        assertNotNull(original);
+        int queued = state.deferredOffsetCount();
+        var pull = f.request();
+        pull.subChunkPosition = new BlockVector3(clientX, 0, 0);
+        pull.positionOffsets.add(new BlockVector3(-clientX, 4, 0));
+        SubChunkRequestProcessor.INSTANCE.handle(new PlayerHandle(f.player), pull);
+        assertEquals(queued, state.deferredOffsetCount(), "the pull joined the existing fill");
+
+        f.useNativePacketEvents(event -> {
+            if (event.getPacket() instanceof SubChunkPacket && state.columnReceipt(HASH) == original) {
+                f.player.onChunkChanged(f.terrain);
+            }
+        });
+        // The listener runs before the tail containing section 4 is requeued.
+        state.accountSpentEntries(26, 61);
+        f.networkTick(26);
+        assertNull(state.columnReceipt(HASH));
+        f.sendShell();
+        var replacement = state.columnReceipt(HASH);
+        assertNotNull(replacement);
+        f.networkTick(27);
+        f.networkTick(28);
+
+        assertSame(replacement, state.columnReceipt(HASH));
+        var results = f.sent.stream().filter(SubChunkPacket.class::isInstance).map(SubChunkPacket.class::cast)
+                .filter(packet -> packet.centerPosition.equals(new BlockVector3(clientX, 0, 0)))
+                .flatMap(packet -> packet.subChunks.stream())
+                .filter(entry -> entry.offset.equals(new BlockVector3(-clientX, 4, 0)))
+                .map(entry -> entry.result).toList();
+        assertEquals(List.of(SubChunkRequestResult.CHUNK_NOT_FOUND), results);
+        assertEquals(1, failedEntries(f), "unrequested sections must stay silent");
+        assertEquals(0, successfulEntries(f));
+        assertFalse(state.hasDeferred());
+        assertFalse(state.hasRejected());
+        assertEquals(0, state.inFlightOffsetCount());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,false", "true,false", "false,true", "true,true"})
+    void snapshotInvalidationRejectsOnlyJoinedPullsInTheSameWorld(boolean parallel, boolean reset) throws Exception {
+        Fixture f = queuedFill(parallel);
+        var state = f.player.subChunkRequestState;
+        var original = state.columnReceipt(HASH);
+        assertNotNull(original);
+        var workers = captureSerialization(f);
+        var pull = f.request();
+        pull.subChunkPosition.x = -2;
+        // The first section is in the snapshot, the last one in the unsent tail.
+        var offsets = List.of(new BlockVector3(2, -8, 0), new BlockVector3(2, 0, 0));
+        pull.positionOffsets.addAll(offsets);
+        SubChunkRequestProcessor.INSTANCE.handle(new PlayerHandle(f.player), pull);
+        assertEquals(1, state.deferredPacketCount());
+        doAnswer(call -> {
+            if (state.columnReceipt(HASH) == original && state.inFlightOffsetCount() > 0) {
+                if (reset) state.clearChunkRequests();
+                state.onColumnSent(HASH, 26, true);
+            }
+            return f.terrain;
+        }).when(f.level).getChunkIfLoaded(0, 0);
+
+        state.accountSpentEntries(26, 61);
+        f.networkTick(26);
+        f.networkTick(27);
+        f.networkTick(28);
+
+        assertNotSame(original, state.columnReceipt(HASH));
+        assertTrue(workers.isEmpty());
+        assertFalse(state.hasDeferred());
+        assertFalse(state.hasRejected());
+        assertEquals(0, state.inFlightOffsetCount());
+        assertFalse(state.isColumnDataReady(HASH, 28, 200));
+        assertEquals(reset ? 0 : 2, failedEntries(f));
+        var packets = f.sent.stream().filter(SubChunkPacket.class::isInstance).map(SubChunkPacket.class::cast).toList();
+        assertEquals(reset ? 0 : 1, packets.size());
+        if (!reset) {
+            assertEquals(new BlockVector3(-2, 4, 0), packets.get(0).centerPosition);
+            assertEquals(offsets, packets.get(0).subChunks.stream().map(e -> e.offset).toList());
+        }
+    }
+
     @Test
     void mixedPullKeepsOffsetsOutsideThePendingFill() throws Exception {
         Fixture f = scheduledFill(GameVersion.V1_26_70, false);
