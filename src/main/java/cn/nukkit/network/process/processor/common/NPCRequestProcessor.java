@@ -25,49 +25,67 @@ public class NPCRequestProcessor extends DataPacketProcessor<NPCRequestPacket> {
     @Override
     public void handle(@NotNull PlayerHandle playerHandle, @NotNull NPCRequestPacket pk) {
         Player player = playerHandle.player;
-        //若sceneName字段为空，则为玩家在编辑NPC，我们并不需要记录对话框，直接通过entityRuntimeId获取实体即可
-        if (pk.sceneName.isEmpty() && player.level.getEntity(pk.entityRuntimeId) instanceof EntityNPCEntity npcEntity) {
-            FormWindowDialog dialog = npcEntity.getDialog();
-
-            FormResponseDialog response = new FormResponseDialog(pk, dialog);
-            for (FormDialogHandler handler : dialog.getHandlers()) {
-                handler.handle(player, response);
-            }
-
-            PlayerDialogRespondedEvent event = new PlayerDialogRespondedEvent(player, dialog, response);
-            player.getServer().getPluginManager().callEvent(event);
+        if (!player.spawned || !player.isAlive()) {
             return;
         }
-        if (playerHandle.getDialogWindows().getIfPresent(pk.sceneName) != null) {
-            //remove the window from the map only if the requestType is EXECUTE_CLOSING_COMMANDS
-            FormWindowDialog dialog;
-            if (pk.requestType == NPCRequestPacket.RequestType.EXECUTE_CLOSING_COMMANDS) {
-                dialog = playerHandle.getDialogWindows().getIfPresent(pk.sceneName);
-                playerHandle.getDialogWindows().invalidate(pk.sceneName);
-            } else {
-                dialog = playerHandle.getDialogWindows().getIfPresent(pk.sceneName);
-            }
-
-            FormResponseDialog response = new FormResponseDialog(pk, dialog);
-            for (FormDialogHandler handler : dialog.getHandlers()) {
-                handler.handle(player, response);
-            }
-
-            PlayerDialogRespondedEvent event = new PlayerDialogRespondedEvent(player, dialog, response);
-            player.getServer().getPluginManager().callEvent(event);
-
-            //close dialog after clicked button (otherwise the client will not be able to close the window)
-            if (response.getClickedButton() != null && pk.requestType == NPCRequestPacket.RequestType.EXECUTE_ACTION) {
-                NPCDialoguePacket closeWindowPacket = new NPCDialoguePacket();
-                closeWindowPacket.setUniqueEntityId(pk.entityRuntimeId);
-                closeWindowPacket.setSceneName(response.getSceneName());
-                closeWindowPacket.setAction(NPCDialoguePacket.Action.CLOSE);
-                player.dataPacket(closeWindowPacket);
-            }
-            if (response.getClickedButton() != null && response.getRequestType() == NPCRequestPacket.RequestType.EXECUTE_ACTION && response.getClickedButton().getNextDialog() != null) {
-                response.getClickedButton().getNextDialog().send(player);
-            }
+        if (isEditRequest(pk.requestType) && !EntityNPCEntity.canEdit(player)) {
+            return;
         }
+
+        boolean hasScene = pk.sceneName != null && !pk.sceneName.isEmpty();
+        FormWindowDialog dialog;
+        EntityNPCEntity npc = null;
+        if (hasScene) {
+            dialog = playerHandle.getDialogWindows().getIfPresent(pk.sceneName);
+            if (dialog == null) {
+                return;
+            }
+            if (pk.requestType == NPCRequestPacket.RequestType.EXECUTE_CLOSING_COMMANDS) {
+                playerHandle.getDialogWindows().invalidate(pk.sceneName);
+            }
+            // 插件可以把独立的对话框绑定到同一个 NPC。
+            // Plugins can bind their own dialogs to the same NPC.
+            if (dialog.getBindEntity() instanceof EntityNPCEntity bound && bound.getDialog() == dialog) {
+                npc = bound;
+            }
+        } else if (player.level.getEntity(pk.entityRuntimeId) instanceof EntityNPCEntity target) {
+            npc = target;
+            dialog = npc.getDialog();
+            if (dialog == null) {
+                return;
+            }
+        } else {
+            return;
+        }
+        if (npc != null && (npc.level != player.level || npc.isClosed() || !player.canInteract(npc, 12))) {
+            return;
+        }
+
+        FormResponseDialog response = new FormResponseDialog(pk, dialog);
+        for (FormDialogHandler handler : dialog.getHandlers()) {
+            handler.handle(player, response);
+        }
+        player.getServer().getPluginManager().callEvent(new PlayerDialogRespondedEvent(player, dialog, response));
+
+        if (!hasScene || pk.requestType != NPCRequestPacket.RequestType.EXECUTE_ACTION || response.getClickedButton() == null) {
+            return;
+        }
+        // The client cannot close a named dialog on its own after a button click.
+        NPCDialoguePacket closeWindowPacket = new NPCDialoguePacket();
+        closeWindowPacket.setUniqueEntityId(pk.entityRuntimeId);
+        closeWindowPacket.setSceneName(response.getSceneName());
+        closeWindowPacket.setAction(NPCDialoguePacket.Action.CLOSE);
+        player.dataPacket(closeWindowPacket);
+        if (response.getClickedButton().getNextDialog() != null) {
+            response.getClickedButton().getNextDialog().send(player);
+        }
+    }
+
+    private static boolean isEditRequest(NPCRequestPacket.RequestType type) {
+        return switch (type) {
+            case SET_ACTIONS, SET_NAME, SET_SKIN, SET_INTERACTION_TEXT -> true;
+            case EXECUTE_ACTION, EXECUTE_OPENING_COMMANDS, EXECUTE_CLOSING_COMMANDS -> false;
+        };
     }
 
     @Override
