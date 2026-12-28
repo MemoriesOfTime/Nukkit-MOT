@@ -38,6 +38,9 @@ public final class PlayerChunkTransfer {
     // Clients install shells asynchronously. NetEase still dropped replacements after 8 ticks in tests.
     // Allow normal requests to complete first, within the 40-tick teleport timeout.
     private static final int REFRESH_DELAY_TICKS = 25;
+    // 首次请求可能仍在途，最多留出一个往返，并在传送超时前留 5 tick 处理补发。
+    // Allow one round trip for the first pull, leaving five ticks to fill before the teleport timeout.
+    private static final int MAX_PULL_GRACE_TICKS = 10;
     // 同批发送时网易端会忽略清空包。NetEase ignores clears batched with the empty shell.
     private static final int CLEAR_DELAY_TICKS = 5;
 
@@ -317,18 +320,26 @@ public final class PlayerChunkTransfer {
         int remaining = refresh.size();
         boolean postponed = false;
         LongSet queued = null;
+        int firstPullDelay = REFRESH_DELAY_TICKS;
         while (remaining-- > 0 && !refresh.isEmpty()) {
             long index = refresh.firstLongKey();
             Refresh work = refresh.get(index);
             boolean early = work.receipt == null && clearsOverlappingColumns(player.getGameVersion());
             int delay = early ? CLEAR_DELAY_TICKS : REFRESH_DELAY_TICKS;
-            boolean due = player.getServer().getTick() - work.tick >= delay;
+            int age = player.getServer().getTick() - work.tick;
+            boolean due = age >= delay;
             if (!due && !postponed) return;
             boolean current = work.receipt != null && state.columnReceipt(index) == work.receipt;
             // 在途请求完成后才能判定缺层。轮转一遍，避免阻塞其他列或打乱下一轮的先后顺序。
             // Wait for in-flight answers before computing missing sections. Rotate once to preserve queue order.
-            if (due && current && queued == null) queued = state.deferredColumns();
-            if (!due || (current && state.isPullPending(index, queued))) {
+            if (due && current && queued == null) {
+                queued = state.deferredColumns();
+                var session = player.getNetworkSession();
+                if (session != null && clearsOverlappingColumns(player.getGameVersion())) {
+                    firstPullDelay += (int) Math.min(MAX_PULL_GRACE_TICKS, session.getPing() / 50);
+                }
+            }
+            if (!due || (current && state.isPullPending(index, queued, age < firstPullDelay))) {
                 refresh.getAndMoveToLast(index);
                 postponed = true;
                 continue;

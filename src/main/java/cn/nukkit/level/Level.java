@@ -4,7 +4,6 @@ import cn.nukkit.GameVersion;
 import cn.nukkit.Player;
 import cn.nukkit.Server;
 import cn.nukkit.api.NonComputationAtomic;
-import cn.nukkit.api.OnlyNetEase;
 import cn.nukkit.block.*;
 import cn.nukkit.block.util.RedstoneToggleHelper;
 import cn.nukkit.blockentity.BlockEntity;
@@ -4957,6 +4956,14 @@ public class Level implements ChunkManager, Metadatable {
         this.getPendingChunkRequests(player.getGameVersion()).add(index);
     }
 
+    // 多人可能共用一次序列化，只有当前收件人需要等待。
+    // Several players can share one serialization. Only its current recipients should wait.
+    @ApiStatus.Internal
+    public boolean hasChunkRequest(Player player, long index) {
+        var recipients = this.getChunkSendQueue(player.getGameVersion()).get(index);
+        return recipients != null && recipients.get(player.getLoaderId()) == player;
+    }
+
     /**
      * 重照光后把已下发的区块重新发给正在使用它的玩家。
      * <p>
@@ -4996,14 +5003,14 @@ public class Level implements ChunkManager, Metadatable {
      * <p>
      * Clients keep falling during world transfers and skipped level ticks. Expedite only accepted, unstarted landings.
      */
-    @OnlyNetEase
     @ApiStatus.Internal
     public void sendPendingLandingChunk(Player player) {
         GameVersion version = player.getGameVersion();
-        if (this.getClass() != Level.class || !PlayerChunkTransfer.needsNetEaseViewSync(version)) return;
+        if (this.getClass() != Level.class || !PlayerChunkTransfer.clearsOverlappingColumns(version)) return;
         int x = player.getChunkX();
         int z = player.getChunkZ();
         long index = chunkHash(x, z);
+        if (!version.isNetEase() && !player.needsFullChunkReplacement(index)) return;
         if (player.usedChunks.get(index) != Boolean.FALSE || shouldSendPullChunk(player, index)
                 || !this.getPendingChunkRequests(version).contains(index) || this.getChunkSendTasks(version).contains(index)) return;
         var queue = this.getChunkSendQueue(version);

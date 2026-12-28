@@ -6,11 +6,14 @@ import cn.nukkit.level.format.generic.serializer.NetworkChunkSerializer;
 import cn.nukkit.level.format.leveldb.LevelDBProvider;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
 import cn.nukkit.math.BlockVector3;
+import cn.nukkit.math.Vector2;
+import cn.nukkit.math.Vector3f;
 import cn.nukkit.network.process.DataPacketManager;
 import cn.nukkit.network.process.processor.common.ClientCacheBlobStatusProcessor;
 import cn.nukkit.network.process.processor.common.SubChunkRequestProcessor;
 import cn.nukkit.network.protocol.*;
 import cn.nukkit.network.protocol.regression.PacketBridgeUtil;
+import cn.nukkit.network.protocol.types.AuthInputAction;
 import cn.nukkit.network.protocol.types.SubChunkRequestResult;
 import cn.nukkit.utils.Config;
 import cn.nukkit.utils.XXHash64;
@@ -403,6 +406,39 @@ class SubChunkReloadAndReentryTest {
         if (tall) f.terrain.setBlock(0, 312, 0, BlockID.STONE);
         f.sendShell();
         return f;
+    }
+
+    @ParameterizedTest
+    @CsvSource({"V1_21_130_NETEASE,250,30", "V1_26_70,500,35", "V1_26_70,2000,35"})
+    void slowFirstPullGetsOneBoundedRoundTripBeforeTheFallback(
+            GameVersion version, long ping, int deadline) throws Exception {
+        Fixture f = scheduledFill(version, false);
+        var session = mock(cn.nukkit.network.session.NetworkPlayerSession.class);
+        when(session.getPing()).thenReturn(ping);
+        field(f.player, "networkSession", session);
+
+        f.networkTick(25);
+        f.networkTick(deadline - 1);
+        assertEquals(0, successfulEntries(f));
+        f.networkTick(deadline);
+        assertEquals(1, successfulEntries(f), "a missing pull must still be filled before the teleport timeout");
+    }
+
+    @Test
+    void slowLinkDoesNotFillASectionTwiceWhenTheFirstPullArrivesDuringTheGracePeriod() throws Exception {
+        Fixture f = scheduledFill(GameVersion.V1_26_70, true);
+        var session = mock(cn.nukkit.network.session.NetworkPlayerSession.class);
+        when(session.getPing()).thenReturn(500L);
+        field(f.player, "networkSession", session);
+
+        f.networkTick(25);
+        f.networkTick(30);
+        SubChunkRequestProcessor.INSTANCE.handle(new PlayerHandle(f.player), f.request());
+        assertEquals(1, successfulEntries(f));
+        f.networkTick(31);
+        assertEquals(2, successfulEntries(f), "the first pull unblocks other missing sections");
+        f.networkTick(45);
+        assertEquals(2, successfulEntries(f));
     }
 
     @ParameterizedTest
@@ -953,7 +989,8 @@ class SubChunkReloadAndReentryTest {
     @ParameterizedTest
     @CsvSource({"V1_21_124_NETEASE,1,true", "V1_21_124_NETEASE,2,true",
             "V1_21_130_NETEASE,1,true", "V1_21_130_NETEASE,2,true",
-            "V1_21_124_NETEASE,2,false", "V1_21_130_NETEASE,2,false"})
+            "V1_21_124_NETEASE,2,false", "V1_21_130_NETEASE,2,false",
+            "V1_21_124,1,true", "V1_21_130,2,false", "V1_26_70,2,true"})
     void worldPositionFollowsTheLandingColumnInTheSameNetworkPass(
             GameVersion version, int mode, boolean interrupted) throws Exception {
         Fixture f = new Fixture(directory, true);
@@ -984,6 +1021,153 @@ class SubChunkReloadAndReentryTest {
         assertEquals(mode == MovePlayerPacket.MODE_TELEPORT ? 1 : -1, f.player.lastTeleportTick);
         assertEquals(37, move.yaw);
         assertEquals(List.of(move), events);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"V1_21_130_NETEASE,false", "V1_26_70,false", "V1_21_130_NETEASE,true", "V1_26_70,true"})
+    void queuedLandingWaitsForReplacementWithABoundedTimeout(GameVersion version, boolean timeout) throws Exception {
+        Fixture f = new Fixture(directory, false);
+        f.player.gameVersion = version;
+        f.player.protocol = version.getProtocol();
+        f.prepareLanding(0, true);
+        f.player.loadQueue.add(HASH);
+        f.useNativePacketEvents(event -> {});
+        f.player.sendPosition(f.player.teleportPosition, MovePlayerPacket.MODE_TELEPORT);
+        f.networkTick(1);
+        assertTrue(f.sent.isEmpty(), "a queued column still has the old world's collision");
+
+        if (timeout) {
+            f.networkTick(39);
+            assertTrue(f.sent.isEmpty());
+            f.player.sendPosition(f.player.teleportPosition, MovePlayerPacket.MODE_TELEPORT);
+            f.networkTick(40);
+            assertInstanceOf(MovePlayerPacket.class, f.sent.get(0));
+            assertFalse(f.player.usedChunks.get(HASH));
+        } else {
+            f.player.loadQueue.remove(HASH);
+            f.level.requestChunk(0, 0, f.player);
+            f.networkTick(4);
+            assertInstanceOf(LevelChunkPacket.class, f.sent.get(0));
+            assertInstanceOf(MovePlayerPacket.class, f.sent.get(1));
+        }
+        f.networkTick(41);
+        assertEquals(timeout ? 1 : 2, f.sent.size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"V1_21_130_NETEASE", "V1_26_70"})
+    void landingWaitsForAnAlreadyRunningColumnRequest(GameVersion version) throws Exception {
+        Fixture f = new Fixture(directory, false);
+        f.player.gameVersion = version;
+        f.player.protocol = version.getProtocol();
+        f.prepareLanding(0, true);
+        Player peer = mock(Player.class);
+        doReturn(2).when(peer).getLoaderId();
+        doReturn(version).when(peer).getGameVersion();
+        doReturn(true).when(peer).isConnected();
+        doReturn(f.level).when(peer).getLevel();
+        field(peer, "usedChunks", new HashMap<>(java.util.Map.of(HASH, false)));
+        f.level.requestChunk(0, 0, peer);
+        f.inFlight.putAll(f.pending);
+        f.pending.clear();
+        f.level.requestChunk(0, 0, f.player);
+        f.useNativePacketEvents(event -> {});
+        f.player.sendPosition(f.player.teleportPosition, MovePlayerPacket.MODE_TELEPORT);
+
+        f.networkTick(1);
+        assertTrue(f.sent.isEmpty());
+        f.completeColumnRequest();
+        f.networkTick(2);
+        assertEquals(2, f.sent.size());
+        assertInstanceOf(LevelChunkPacket.class, f.sent.get(0));
+        assertInstanceOf(MovePlayerPacket.class, f.sent.get(1));
+        verify(peer).sendChunk(eq(0), eq(0), anyInt(), any(byte[].class), eq(0));
+    }
+
+    @Test
+    void delayedWorldAcknowledgementDoesNotResetForEveryOldInput() throws Exception {
+        Fixture f = landedPlayer(GameVersion.V1_21_130_NETEASE);
+        for (int tick : new int[]{159, 161, 182, 257}) {
+            doReturn(tick).when(f.server).getTick();
+            f.player.handleDataPacket(landingInput(36, 15.5f));
+        }
+        assertTrue(f.sent.isEmpty());
+        doReturn(300).when(f.server).getTick();
+        f.player.handleDataPacket(landingInput(36, 15.5f));
+        assertEquals(1, f.sent.size());
+        assertInstanceOf(MovePlayerPacket.class, f.sent.get(0));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"V1_21_130_NETEASE,121,false", "V1_21_130_NETEASE,182,false",
+            "V1_21_130_NETEASE,182,true", "V1_26_70,121,true", "V1_26_70,121,false"})
+    void firstPredictedPositionAfterAWorldAcknowledgement(GameVersion version, int tick, boolean moving) throws Exception {
+        Fixture f = landedPlayer(version);
+        doReturn(tick).when(f.server).getTick();
+        PlayerAuthInputPacket ack = landingInput(4, 15.5f);
+        ack.getInputData().add(AuthInputAction.HANDLE_TELEPORT);
+        f.player.handleDataPacket(ack);
+        assertTrue(f.sent.isEmpty());
+        PlayerAuthInputPacket next = landingInput(4, 16.3f);
+        if (moving) next.setMotion(new Vector2(0, 1));
+        f.player.handleDataPacket(next);
+        if (moving || !version.isNetEase()) {
+            assertTrue(f.sent.isEmpty());
+            assertEquals(16.3, f.player.newPosition.z, 0.0001);
+            return;
+        }
+        assertEquals(1, f.sent.size(), "idle prediction must not move the view to the adjacent column");
+        assertEquals(15.5, assertInstanceOf(MovePlayerPacket.class, f.sent.get(0)).z);
+        assertTrue(f.player.newPosition == null || f.player.newPosition.z == 15.5);
+        f.player.handleDataPacket(landingInput(4, 15.5f));
+        f.player.handleDataPacket(next);
+        assertEquals(1, f.sent.size(), "only the first predicted frame needs the landing guard");
+        assertEquals(16.3, f.player.newPosition.z, 0.0001);
+    }
+
+    @Test
+    void missingWorldAcknowledgementDoesNotExtendTheWaitForMovement() throws Exception {
+        Fixture f = landedPlayer(GameVersion.V1_21_130_NETEASE);
+        doReturn(161).when(f.server).getTick();
+        PlayerAuthInputPacket moving = landingInput(4, 16.3f);
+        moving.setMotion(new Vector2(0, 1));
+        f.player.handleDataPacket(moving);
+        assertEquals(1, f.sent.size());
+        assertEquals(15.5, assertInstanceOf(MovePlayerPacket.class, f.sent.get(0)).z);
+        f.player.handleDataPacket(landingInput(4, 15.5f));
+        f.player.handleDataPacket(moving);
+        assertEquals(16.3, f.player.newPosition.z, 0.0001);
+        assertEquals(1, f.sent.size());
+    }
+
+    private Fixture landedPlayer(GameVersion version) throws Exception {
+        Fixture f = new Fixture(directory, false);
+        f.player.gameVersion = version;
+        f.player.protocol = version.getProtocol();
+        f.player.x = f.player.z = 15.5;
+        f.player.y = 4;
+        f.player.loggedIn = f.player.loginVerified = true;
+        field(f.player, "dataProperties", new cn.nukkit.entity.data.EntityMetadata());
+        field(f.player, "effects", new HashMap<>());
+        doReturn(true).when(f.player).isAlive();
+        f.prepareLanding(0, true);
+        f.player.forceMovement = f.player.teleportPosition.clone();
+        f.useNativePacketEvents(event -> {});
+        doReturn(100).when(f.server).getTick();
+        f.player.sendPosition(f.player.teleportPosition, MovePlayerPacket.MODE_TELEPORT);
+        f.level.requestChunk(0, 0, f.player);
+        f.networkTick(100);
+        assertEquals(100, f.player.lastTeleportTick);
+        assertTrue(f.player.checkTeleportPosition());
+        f.sent.clear();
+        return f;
+    }
+
+    private static PlayerAuthInputPacket landingInput(float y, float z) {
+        var input = new PlayerAuthInputPacket();
+        input.setPosition(new Vector3f(15.5f, y + 1.62f, z));
+        input.setMotion(new Vector2());
+        return input;
     }
 
     @Test
@@ -1901,6 +2085,15 @@ class SubChunkReloadAndReentryTest {
         assertFalse(f.player.usedChunks.containsKey(HASH));
         assertFalse(f.player.subChunkRequestState.hasPullChunk(HASH));
 
+        // 注册加载器后，客户端仍只拿到了临时空列头。
+        // Registering the loader does not replace the temporary shell on the client.
+        f.player.usedChunks.put(HASH, false);
+        f.sent.clear();
+        SubChunkRequestProcessor.INSTANCE.handle(new PlayerHandle(f.player), f.request());
+        var pending = assertInstanceOf(SubChunkPacket.class, f.sent.get(0));
+        assertEquals(SubChunkRequestResult.SUCCESS_ALL_AIR, pending.subChunks.get(0).result);
+        assertFalse(f.player.subChunkRequestState.hasSentColumn(HASH));
+
         f.sent.clear();
         f.deliverColumn();
         assertFalse(f.player.subChunkRequestState.isColumnDataReady(HASH, 1, 40));
@@ -2373,6 +2566,55 @@ class SubChunkReloadAndReentryTest {
         f.deliverColumn();
 
         assertTrue(assertInstanceOf(LevelChunkPacket.class, f.sent.get(0)).requestSubChunks);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"V1_26_70,false,true", "V1_21_124,false,true", "V1_21_120,false,false",
+            "V1_21_130_NETEASE,false,false", "V1_26_70,true,false"})
+    void dimensionLandingDoesNotWaitForTheClientToEchoSuccess(
+            GameVersion version, boolean interrupted, boolean correct) throws Exception {
+        Fixture f = new Fixture(directory, false);
+        f.player.gameVersion = version;
+        f.player.protocol = version.getProtocol();
+        f.player.y = 112;
+        f.prepareLanding(0, true);
+        f.player.setDimension(Level.DIMENSION_NETHER);
+        f.sent.clear();
+        f.useNativePacketEvents(event -> {
+            if (interrupted && event.getPacket() instanceof PlayerActionPacket) f.player.preSwitchLevel();
+        });
+
+        f.deliverColumn();
+        assertInstanceOf(LevelChunkPacket.class, f.sent.get(0));
+        var action = assertInstanceOf(PlayerActionPacket.class, f.sent.get(1));
+        assertEquals(PlayerActionPacket.ACTION_DIMENSION_CHANGE_SUCCESS, action.action);
+        assertEquals(correct ? 3 : 2, f.sent.size());
+        if (correct) {
+            var move = assertInstanceOf(MovePlayerPacket.class, f.sent.get(2));
+            assertEquals(MovePlayerPacket.MODE_RESET, move.mode);
+            assertEquals(113.62f, move.y, 0.001f);
+        }
+    }
+
+    @Test
+    void aNeighbourFinishingFirstDoesNotReleaseTheDimensionLanding() throws Exception {
+        Fixture f = new Fixture(directory, false);
+        f.player.gameVersion = GameVersion.V1_26_70;
+        f.player.protocol = f.player.gameVersion.getProtocol();
+        f.prepareLanding(0, true);
+        f.player.setDimension(Level.DIMENSION_NETHER);
+        f.sent.clear();
+        f.useNativePacketEvents(event -> {});
+
+        LevelChunkPacket neighbour = new LevelChunkPacket();
+        neighbour.chunkX = 1;
+        f.player.sendChunk(1, 0, neighbour);
+        assertEquals(1, f.sent.size());
+        f.deliverColumn();
+        assertInstanceOf(LevelChunkPacket.class, f.sent.get(1));
+        assertInstanceOf(PlayerActionPacket.class, f.sent.get(2));
+        assertInstanceOf(MovePlayerPacket.class, f.sent.get(3));
+        assertEquals(4, f.sent.size());
     }
 
     @Test

@@ -409,15 +409,18 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
             long chunkHash = Level.chunkHash(chunkX, chunkZ);
             boolean inView = player.usedChunks instanceof Long2ObjectMap<?> chunks
                     ? chunks.containsKey(chunkHash) : player.usedChunks.containsKey(chunkHash);
+            // 临时空列也会触发拉取。登记加载器不代表新列已送达，重载时则保留已发列。
+            // A temporary shell can trigger pulls before terrain is ready. Only a prior send survives a reload.
+            if (!state.hasSentColumn(chunkHash) && PlayerChunkTransfer.clearsOverlappingColumns(gameVersion)
+                    && player.needsPullChunkReplacement(chunkHash)) {
+                data[i] = SubChunkOffsetData.allAir(offset, subIndex, EMPTY_HEIGHT_MAP);
+                continue;
+            }
             boolean issued = player.isSubChunkPullMode() || state.hasPullChunk(chunkHash);
             BaseFullChunk chunk = inView && issued
                     ? level.getChunkIfLoaded(chunkX, chunkZ) : null;
             if (!(chunk instanceof BaseChunk baseChunk)) {
-                // 临时空列也会触发拉取，回应失败会让客户端反复重试且保留旧碰撞。
-                // A temporary empty shell also triggers pulls. Failure makes the client retry and retain collisions.
-                data[i] = !inView && player.needsPullChunkReplacement(chunkHash) && PlayerChunkTransfer.clearsOverlappingColumns(gameVersion)
-                        ? SubChunkOffsetData.allAir(offset, subIndex, EMPTY_HEIGHT_MAP)
-                        : SubChunkOffsetData.cheap(offset, subIndex, SubChunkRequestResult.CHUNK_NOT_FOUND);
+                data[i] = SubChunkOffsetData.cheap(offset, subIndex, SubChunkRequestResult.CHUNK_NOT_FOUND);
                 continue;
             }
             short[] heights = chunk.getHeightMapArray().clone();

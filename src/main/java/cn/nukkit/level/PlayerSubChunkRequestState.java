@@ -537,8 +537,9 @@ public class PlayerSubChunkRequestState {
         return columns;
     }
 
-    boolean isPullPending(long index, LongSet queued) {
-        return this.columnOutstanding.get(index) > 0 || queued.contains(index);
+    boolean isPullPending(long index, LongSet queued, boolean waitForFirstPull) {
+        return this.columnOutstanding.get(index) > 0 || queued.contains(index)
+                || (waitForFirstPull && !this.columnReceipts.get(index).clientRequested);
     }
 
     public void addOutstandingOffsets(long index, int count) {
