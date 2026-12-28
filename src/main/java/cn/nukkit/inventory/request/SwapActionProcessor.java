@@ -82,6 +82,12 @@ public class SwapActionProcessor implements ItemStackRequestActionProcessor<Swap
             return context.error();
         }
 
+        if (!sourceItem.isNull() && destItem.isNull()) {
+            TransferItemActionProcessor.onSlotEmptied(srcInv, srcSlot, context);
+        } else if (!destItem.isNull() && sourceItem.isNull()) {
+            TransferItemActionProcessor.onSlotEmptied(dstInv, dstSlot, context);
+        }
+
         ItemStackResponseContainer srcResp = TransferItemActionProcessor.buildContainer(srcInv, srcSlot, src);
         ItemStackResponseContainer dstResp = TransferItemActionProcessor.buildContainer(dstInv, dstSlot, dst);
         return context.success(List.of(srcResp, dstResp));

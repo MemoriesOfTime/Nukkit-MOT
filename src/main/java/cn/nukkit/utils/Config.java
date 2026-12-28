@@ -767,7 +767,6 @@ public class Config {
         remove(key);
     }
 
-    @SuppressWarnings("unchecked")
     private void parseContent(String content) {
         switch (this.type) {
             case Config.PROPERTIES:
@@ -785,7 +784,7 @@ public class Config {
                         .setParseComments(false)
                         .build();
                 Load yaml = new Load(settings);
-                this.config = new ConfigSection((LinkedHashMap<String, Object>) yaml.loadFromString(content));
+                this.config = new ConfigSection((Map<?, ?>) yaml.loadFromString(content));
                 break;
             case Config.TOML:
                 this.loadHeader(content);

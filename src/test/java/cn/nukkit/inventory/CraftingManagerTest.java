@@ -7,6 +7,8 @@ import cn.nukkit.item.ItemBucket;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.*;
 
@@ -64,6 +66,29 @@ class CraftingManagerTest {
         assertEquals("minecraft:furnace_from_cobblestone", recipe.getRecipeId(),
                 "expanded furnace recipes need stable recipe ids for client recipe book visibility");
         assertEquals(-1, recipe.getPriority());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "oak_log", "stripped_oak_log", "oak_wood", "stripped_oak_wood",
+            "spruce_log", "stripped_spruce_log", "spruce_wood", "stripped_spruce_wood",
+            "birch_log", "stripped_birch_log", "birch_wood", "stripped_birch_wood",
+            "jungle_log", "stripped_jungle_log", "jungle_wood", "stripped_jungle_wood",
+            "acacia_log", "stripped_acacia_log", "acacia_wood", "stripped_acacia_wood",
+            "dark_oak_log", "stripped_dark_oak_log", "dark_oak_wood", "stripped_dark_oak_wood",
+            "mangrove_log", "stripped_mangrove_log", "mangrove_wood", "stripped_mangrove_wood",
+            "cherry_log", "stripped_cherry_log", "cherry_wood", "stripped_cherry_wood",
+            "pale_oak_log", "stripped_pale_oak_log", "pale_oak_wood", "stripped_pale_oak_wood",
+            "poplar_log", "stripped_poplar_log", "poplar_wood", "stripped_poplar_wood"
+    })
+    void smeltingLogsAndWoodYieldsOneCharcoalAndExperience(String name) {
+        Item input = Item.fromString("minecraft:" + name);
+        assertFalse(input.isNull());
+        FurnaceRecipe recipe = manager.matchFurnaceRecipe(input);
+        assertNotNull(recipe);
+        assertTrue(recipe.getInput().equalsExact(input));
+        assertTrue(recipe.getResult().equalsExact(Item.get(Item.COAL, 1, 1)));
+        assertEquals(0.15, manager.getRecipeXp(recipe), 1e-6);
     }
 
     @Test

@@ -78,6 +78,7 @@ public class DropActionProcessor implements ItemStackRequestActionProcessor<Drop
             if (!inventory.clear(slot, false)) {
                 return context.error();
             }
+            TransferItemActionProcessor.onSlotEmptied(inventory, slot, context);
         } else {
             Item remaining = item.clone();
             remaining.setCount(item.getCount() - count);

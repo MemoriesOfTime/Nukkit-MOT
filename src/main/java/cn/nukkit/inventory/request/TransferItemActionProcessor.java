@@ -173,6 +173,10 @@ public abstract class TransferItemActionProcessor<T extends TransferItemStackReq
             srcInv.setItemForce(srcSlot, originalSourceItem);
         }
 
+        if (fullTransfer) {
+            onSlotEmptied(srcInv, srcSlot, context);
+        }
+
         playBundleSound(player, dstInv, Sound.BUNDLE_INSERT);
         playBundleSound(player, srcInv, Sound.BUNDLE_REMOVE_ONE);
 
@@ -263,6 +267,19 @@ public abstract class TransferItemActionProcessor<T extends TransferItemStackReq
 
     private static boolean isEquipmentSlot(ContainerSlotType type) {
         return type == ContainerSlotType.OFFHAND || type == ContainerSlotType.ARMOR;
+    }
+
+    static void onSlotEmptied(Inventory inventory, int slot, ItemStackRequestContext context) {
+        if (!(inventory instanceof FurnaceInventory furnace) || slot != FurnaceInventory.RESULT_SLOT) {
+            return;
+        }
+        // 同一请求的后续动作可能放回产物，或使整条请求回滚。
+        // A later action may return the output or roll back the whole request.
+        context.onCommit(() -> {
+            if (furnace.getResult().isNull()) {
+                furnace.getHolder().releaseExperience();
+            }
+        });
     }
 
     /**
