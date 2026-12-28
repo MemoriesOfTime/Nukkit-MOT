@@ -62,8 +62,11 @@ public class BlockEntityBeacon extends BlockEntitySpawnable {
                 .putInt("z", (int) this.z)
                 .putString("Lock", this.namedTag.getString("Lock"))
                 .putInt("Levels", this.namedTag.getInt("Levels"))
-                .putInt("Primary", this.namedTag.getInt("Primary"))
-                .putInt("Secondary", this.namedTag.getInt("Secondary"));
+                .putInt("Primary", this.getPrimaryPower())
+                .putInt("Secondary", this.getSecondaryPower())
+                // 原版下发小写键，同时保留 MOT 原有的大写键。
+                .putInt("primary", this.getPrimaryPower())
+                .putInt("secondary", this.getSecondaryPower());
     }
 
     private long currentTick = 0;

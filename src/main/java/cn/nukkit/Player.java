@@ -5928,6 +5928,34 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         return true;
     }
 
+    static Item getBlockPickItem(Block block, boolean addUserData) {
+        Item item;
+        if (block instanceof BlockShulkerBox box) {
+            // Picking a new box must not duplicate the original item's plugin data.
+            item = box.toPickItem();
+        } else if (block instanceof BlockCommandBlock || block instanceof BlockStructureBlock
+                || block instanceof BlockDaylightDetector || block instanceof BlockShelf) {
+            // 拾取保留方块 ID（包括反向传感器），朝向、供电等状态由新位置决定。
+            item = Item.getBlockItem(block.getId());
+        } else {
+            item = block.toItem();
+        }
+        if (!addUserData) {
+            return item;
+        }
+        BlockEntity tile = block.getLevel().getBlockEntityIfLoaded(block);
+        CompoundTag nbt = tile == null ? null : tile.getCleanedNBT();
+        if (nbt == null) {
+            return item;
+        }
+        nbt.remove(BlockShulkerBox.SOURCE_ITEM_TAG);
+        if (!nbt.isEmpty()) {
+            item.setCustomBlockData(nbt);
+            item.setLore("+(DATA)");
+        }
+        return item;
+    }
+
     public void handleDataPacket(DataPacket packet) {
         if (!connected) {
             return;
@@ -6896,22 +6924,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                     this.getServer().getLogger().debug(username + ": Block pick request for a block too far away");
                     return;
                 }
-                // A placed shulker box keeps the tag of the item it came from (lore, plugin data);
-                // pick block creates a new item and must not copy that tag onto it.
-                Item item = block instanceof BlockShulkerBox shulkerBox ? shulkerBox.toPickItem() : block.toItem();
-                if (pickRequestPacket.addUserData) {
-                    BlockEntity blockEntity = this.getLevel().getBlockEntityIfLoaded(this.temporalVector.setComponents(pickRequestPacket.x, pickRequestPacket.y, pickRequestPacket.z));
-                    if (blockEntity != null) {
-                        CompoundTag nbt = blockEntity.getCleanedNBT();
-                        if (nbt != null) {
-                            nbt.remove(BlockShulkerBox.SOURCE_ITEM_TAG);
-                        }
-                        if (nbt != null && !nbt.isEmpty()) {
-                            item.setCustomBlockData(nbt);
-                            item.setLore("+(DATA)");
-                        }
-                    }
-                }
+                Item item = getBlockPickItem(block, pickRequestPacket.addUserData);
 
                 PlayerBlockPickEvent pickEvent = new PlayerBlockPickEvent(this, block, item);
                 if (this.isSpectator()) {

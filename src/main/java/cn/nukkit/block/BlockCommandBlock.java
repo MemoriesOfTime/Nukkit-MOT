@@ -6,6 +6,7 @@ import cn.nukkit.block.properties.BlockPropertiesHelper;
 import cn.nukkit.block.properties.VanillaProperties;
 import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.blockentity.BlockEntityCommandBlock;
+import cn.nukkit.blockentity.ICommandBlock;
 import cn.nukkit.inventory.CommandBlockInventory;
 import cn.nukkit.item.Item;
 import cn.nukkit.level.Level;
@@ -114,7 +115,7 @@ public class BlockCommandBlock extends BlockSolidMeta implements Faceable, Block
     @Override
     public boolean place(@NotNull Item item, @NotNull Block block, @NotNull Block target, @NotNull BlockFace face,
                          double fx, double fy, double fz, @Nullable Player player) {
-        if (player == null || !player.isCreative()) {
+        if (player == null || !player.isCreative() || !player.isOp()) {
             return false;
         }
         if (Math.abs(player.x - this.x) < 2 && Math.abs(player.z - this.z) < 2) {
@@ -129,21 +130,24 @@ public class BlockCommandBlock extends BlockSolidMeta implements Faceable, Block
         } else {
             this.setBlockFace(player.getHorizontalFacing().getOpposite());
         }
-        this.setConditionalBit(false);
-
-        CompoundTag nbt = new CompoundTag()
-                .putString("id", BlockEntity.COMMAND_BLOCK)
-                .putInt("x", this.getFloorX())
-                .putInt("y", this.getFloorY())
-                .putInt("z", this.getFloorZ());
-        boolean success = BlockEntityHolder.setBlockAndCreateEntity(this, true, true, nbt) != null;
-        if (success && this.level.isBlockPowered(this)) {
-            BlockEntityCommandBlock tile = this.getBlockEntity();
-            if (tile != null) {
-                tile.setPowered(true);
-            }
+        CompoundTag nbt = item.getCustomBlockData();
+        boolean hasData = nbt != null;
+        if (!hasData) {
+            nbt = new CompoundTag()
+                    .putBoolean(ICommandBlock.TAG_AUTO, this.getId() == CHAIN_COMMAND_BLOCK)
+                    .putBoolean(ICommandBlock.TAG_EXECUTE_ON_FIRST_TICK, this.getId() == REPEATING_COMMAND_BLOCK);
         }
-        return success;
+        this.setConditionalBit(nbt.containsByte(ICommandBlock.TAG_CONDITIONAL_MODE)
+                && nbt.getBoolean(ICommandBlock.TAG_CONDITIONAL_MODE));
+        BlockEntityCommandBlock tile = BlockEntityHolder.setBlockAndCreateEntity(this, true, true, nbt);
+        if (tile == null) {
+            return false;
+        }
+        tile.setPowered(this.level.isBlockPowered(this));
+        if (hasData && this.getId() == COMMAND_BLOCK && (tile.isAuto() || tile.isPowered())) {
+            tile.trigger();
+        }
+        return true;
     }
 
     @Override

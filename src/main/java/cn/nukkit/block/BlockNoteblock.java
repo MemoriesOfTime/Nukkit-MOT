@@ -11,6 +11,7 @@ import cn.nukkit.level.Sound;
 import cn.nukkit.level.vibration.VibrationEvent;
 import cn.nukkit.level.vibration.VibrationType;
 import cn.nukkit.math.BlockFace;
+import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.network.protocol.BlockEventPacket;
 import cn.nukkit.network.protocol.LevelSoundEventPacket;
 import cn.nukkit.utils.BlockColor;
@@ -67,9 +68,10 @@ public class BlockNoteblock extends BlockSolid implements BlockEntityHolder<Bloc
 
     @Override
     public boolean place(@NotNull Item item, @NotNull Block block, @NotNull Block target, @NotNull BlockFace face, double fx, double fy, double fz, Player player) {
-        this.getLevel().setBlock(block, this, true);
-        this.createBlockEntity();
-        return true;
+        CompoundTag data = item.getCustomBlockData();
+        CompoundTag nbt = data != null && data.containsByte("note")
+                ? new CompoundTag().putByte("note", data.getByte("note")) : null;
+        return BlockEntityHolder.setBlockAndCreateEntity(this, true, true, nbt) != null;
     }
 
     public int getStrength() {
