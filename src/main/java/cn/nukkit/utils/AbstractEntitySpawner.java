@@ -44,10 +44,10 @@ public abstract class AbstractEntitySpawner implements EntitySpawner {
             Level level = entry.getKey();
             List<Player> players = entry.getValue();
             if (level.isParallelTickEnabled()) {
-                level.scheduleSyncTask(() -> {
+                level.tryScheduleSyncTask(() -> {
                     // 投递后玩家可能已断线或已切世界
                     for (Player player : players) {
-                        if (player.isOnline() && player.getLevel() == level) {
+                        if (player.isOnline() && !player.isChangingLevel() && player.getLevel() == level) {
                             spawnTo(player);
                         }
                     }

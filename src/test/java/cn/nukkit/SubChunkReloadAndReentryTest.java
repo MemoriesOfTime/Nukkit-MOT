@@ -1442,13 +1442,18 @@ class SubChunkReloadAndReentryTest {
             f.player.onChunkChanged(f.terrain);
             f.sendShell();
         }
+        int sentBeforeCompletion = f.sent.size();
         workers.remove(0).run();
         f.networkTick(41);
         if (order.equals("interruptRefresh")) {
-            assertTrue(failedEntries(f) > 0);
+            assertEquals(sentBeforeCompletion, f.sent.size(), "the old fill must send neither terrain nor a failure");
+            assertEquals(0, f.player.subChunkRequestState.inFlightOffsetCount());
+            assertFalse(f.player.subChunkRequestState.isColumnDataReady(HASH, 41, 200));
             f.networkTick(80);
+            assertEquals(1, workers.size(), "the replacement shell must retry the missing sections");
             workers.forEach(Runnable::run);
             f.networkTick(81);
+            assertEquals(0, failedEntries(f));
         }
 
         assertTrue(f.sent.stream().filter(SubChunkPacket.class::isInstance).map(SubChunkPacket.class::cast)
@@ -2621,6 +2626,38 @@ class SubChunkReloadAndReentryTest {
     }
 
     @Test
+    void replacingShellDuringCacheFlushDropsTheUnsentRawFill() throws Exception {
+        Fixture f = new Fixture(directory, true);
+        f.reload(true, true, 4);
+        doReturn(10).when(f.server).getTick();
+        field(f.player, "blobCacheState", new PlayerBlobCacheState(f.server.getClientCacheBlobStore(), 1));
+        field(f.player, "clientCacheSupported", true);
+        f.terrain.setBlock(0, 80, 0, BlockID.DIRT);
+        f.sendShell();
+        f.sent.clear();
+        var flow = f.player.subChunkRequestState;
+        Object original = flow.columnReceipt(HASH);
+        var fill = new PlayerChunkTransfer.ColumnRefresh(original);
+        fill.subChunkPosition = new BlockVector3(0, 0, 0);
+        fill.positionOffsets.add(new BlockVector3(0, 4, 0));
+        fill.positionOffsets.add(new BlockVector3(0, 5, 0));
+        assertTrue(flow.tryDefer(fill));
+        f.useNativePacketEvents(event -> {
+            if (event.getPacket() instanceof SubChunkPacket && flow.columnReceipt(HASH) == original) {
+                flow.onColumnSent(HASH, 10, true);
+            }
+        });
+
+        SubChunkRequestProcessor.tickRequests(new PlayerHandle(f.player));
+        assertNotSame(original, flow.columnReceipt(HASH));
+        assertEquals(1, successfulEntries(f), "the raw part belongs to the previous shell");
+        assertEquals(0, failedEntries(f));
+        assertEquals(0, flow.inFlightOffsetCount());
+        assertFalse(flow.hasDeferred());
+        assertFalse(flow.isColumnDataReady(HASH, 10, 200));
+    }
+
+    @Test
     void midRequestCacheFlushRechecksBudgetSpentByNestedRequest() throws Exception {
         Fixture f = new Fixture(directory, true);
         f.reload(true, true, 4);
@@ -2880,6 +2917,83 @@ class SubChunkReloadAndReentryTest {
         assertEquals(0, successfulEntries(f), "old context must not acknowledge the replacement ledger");
         assertFalse(flow.isColumnDataReady(HASH, 10, 200));
         assertEquals(change.equals("epoch") ? 1 : 0, flow.inFlightOffsetCount());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void replacingAColumnDuringTheFillSnapshotDoesNotChargeItsSuccessor(boolean changeEpoch) throws Exception {
+        Fixture f = cachedColumns(GameVersion.V1_26_70);
+        f.reload(true, false, 64);
+        f.player.x = -32;
+        f.player.spawned = true;
+        f.player.chunkRadius = 8;
+        f.deliverColumn();
+        var flow = f.player.subChunkRequestState;
+        Object original = flow.columnReceipt(HASH);
+        assertNotNull(original);
+        List<Runnable> workers = captureSerialization(f);
+        doAnswer(call -> {
+            if (flow.columnReceipt(HASH) == original && flow.inFlightOffsetCount() > 0) {
+                if (changeEpoch) {
+                    flow.clearChunkRequests();
+                    flow.acquireInFlightOffsets(1);
+                }
+                flow.onColumnSent(HASH, 25, true);
+            }
+            return f.terrain;
+        }).when(f.level).getChunkIfLoaded(0, 0);
+
+        f.networkTick(25);
+        assertNotSame(original, flow.columnReceipt(HASH));
+        assertTrue(workers.isEmpty());
+        assertEquals(changeEpoch ? 1 : 0, flow.inFlightOffsetCount());
+        assertFalse(flow.isColumnDataReady(HASH, 25, 200));
+        flow.completeOutstandingOffsets(HASH, 1, 4);
+        assertTrue(flow.isColumnDataReady(HASH, 25, 200));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void invalidatedServerFillDiscardsBothTheWorkerAndTheQueuedTail(boolean replaceImmediately) throws Exception {
+        Fixture f = cachedColumns(GameVersion.V1_26_70);
+        f.reload(true, false, 64);
+        f.player.x = -32;
+        f.player.spawned = true;
+        f.player.chunkRadius = 8;
+        f.deliverColumn();
+        var flow = f.player.subChunkRequestState;
+        Object old = flow.columnReceipt(HASH);
+        assertNotNull(old);
+        int held = flow.acquireInFlightOffsets(flow.remainingInFlightOffsets() - 2);
+        List<Runnable> workers = captureSerialization(f);
+        f.networkTick(25);
+        assertEquals(1, workers.size());
+        assertTrue(flow.hasDeferred());
+
+        f.player.onChunkChanged(f.terrain);
+        assertNull(flow.columnReceipt(HASH));
+        if (replaceImmediately) f.deliverColumn();
+        f.sent.clear();
+        workers.remove(0).run();
+        flow.releaseInFlightOffsets(held);
+        f.networkTick(26);
+        assertTrue(f.sent.stream().noneMatch(SubChunkPacket.class::isInstance),
+                "an unsolicited fill cannot send a negative acknowledgement for a retired shell");
+        assertTrue(workers.isEmpty(), "a queued tail must not attach to a new shell");
+        assertFalse(flow.hasDeferred());
+        assertEquals(0, flow.inFlightOffsetCount());
+        assertFalse(flow.hasResponseBytes(26));
+
+        if (!replaceImmediately) f.deliverColumn();
+        assertNotNull(flow.columnReceipt(HASH));
+        assertNotSame(old, flow.columnReceipt(HASH));
+        assertFalse(flow.isColumnDataReady(HASH, 26, 200));
+        doReturn(null).when(f.level).getAsyncChuckExecutor();
+        f.networkTick(51);
+        assertEquals(1, successfulEntries(f));
+        assertEquals(0, failedEntries(f));
+        assertTrue(flow.isColumnDataReady(HASH, 51, 200));
+        assertEquals(0, flow.inFlightOffsetCount());
     }
 
     @Test

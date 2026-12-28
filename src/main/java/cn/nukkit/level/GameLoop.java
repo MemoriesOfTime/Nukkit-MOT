@@ -22,7 +22,7 @@ public final class GameLoop {
     private final Runnable onStop;
     private volatile Thread loopThread;
     private final int loopCountPerSec;
-    private final float[] tickSummary;
+    private final long[] tickSummary;
     private final float[] msptSummary;
     private volatile int ringIndex;
     private volatile long tick;
@@ -40,7 +40,7 @@ public final class GameLoop {
         this.onStop = onStop;
         this.loopCountPerSec = loopCountPerSec;
         this.tick = currentTick;
-        this.tickSummary = new float[loopCountPerSec];
+        this.tickSummary = new long[loopCountPerSec];
         this.msptSummary = new float[loopCountPerSec];
         // Default to 0; getTPS/getMSPT skip unset entries
     }
@@ -51,14 +51,18 @@ public final class GameLoop {
 
     public void startLoop() {
         loopThread = Thread.currentThread();
-        onStart.run();
+        long previousStart = 0;
+        long elapsedNanos = -1;
         long nanoSleepTime = 0;
         long idealNanoPerTick = 1_000_000_000L / loopCountPerSec;
         try {
+            onStart.run();
             while (running.get()) {
                 long startTime = System.nanoTime();
+                if (previousStart != 0) recordInterval(startTime - previousStart, elapsedNanos);
+                previousStart = startTime;
                 lastTickStartMillis = System.currentTimeMillis();
-                long elapsedNanos = -1;
+                elapsedNanos = -1;
                 try {
                     elapsedNanos = (long) onTickCallback.onTick(this, startTime);
                 } catch (Exception e) {
@@ -67,31 +71,33 @@ public final class GameLoop {
                 // 逻辑时间每次迭代都推进（对齐旧主循环语义），跳过的迭代后实体 tickDiff 才能补上
                 tick++;
                 if (elapsedNanos >= 0) {
-                    updateTPS(elapsedNanos);
-                    updateMSPT(elapsedNanos);
-                    nanoSleepTime += idealNanoPerTick - elapsedNanos;
+                    // 慢刻已占用后续跳刻的时间。下一次真正执行时最多追赶一刻。
+                    // Skips consume the slow tick's overrun. Carry at most one tick into the next update.
+                    nanoSleepTime = Math.max(nanoSleepTime, -idealNanoPerTick) + idealNanoPerTick - elapsedNanos;
                 } else {
                     // Skipped or errored tick - still account for actual elapsed time
                     nanoSleepTime += idealNanoPerTick - (System.nanoTime() - startTime);
-                    recordSkippedTick();
                 }
-                // Limit catch-up to 1 tick to prevent burst after lag spikes
-                nanoSleepTime = Math.max(nanoSleepTime, -idealNanoPerTick);
-                while (nanoSleepTime > 0 && running.get()) {
-                    long sleepStart = System.nanoTime();
-                    LockSupport.parkNanos(nanoSleepTime);
-                    if (onIdle != null && running.get()) {
-                        onIdle.run();
-                    }
-                    nanoSleepTime -= System.nanoTime() - sleepStart;
-                }
+                // 与主循环一样，超过一秒的积压不再追赶。
+                nanoSleepTime = idle(Math.max(nanoSleepTime, -1_000_000_000L));
             }
         } finally {
             // finally 兜底：tick 抛 Error 时也清状态、触发 onStop
+            running.set(false);
             lastTickStartMillis = 0L;
             loopThread = null;
             onStop.run();
         }
+    }
+
+    private long idle(long remaining) {
+        while (remaining > 0 && running.get()) {
+            long start = System.nanoTime();
+            LockSupport.parkNanos(remaining);
+            if (onIdle != null && running.get()) onIdle.run();
+            remaining -= System.nanoTime() - start;
+        }
+        return remaining;
     }
 
     public void wakeUp() {
@@ -119,19 +125,15 @@ public final class GameLoop {
     }
 
     public float getTPS() {
-        // 从 ringIndex（volatile）起按时间序读：volatile 读与 updateMSPT 的写配对，使已完成的环形槽位对本线程可见
-        // Volatile read of ringIndex pairs with updateMSPT's write so completed slots are visible
-        // 跳过刻记 -1：计入分母、不计入分子，限流/冻结中的世界 TPS 才会真实回落
-        // Skipped ticks are stored as -1: they count in the denominator only, so a
-        // rate-limited/frozen level reports a falling TPS instead of a flat ~20
         int oldest = this.ringIndex;
-        float sum = 0;
-        int count = 0;
+        long nanos = 0;
+        int completed = 0;
         for (int i = 0; i < tickSummary.length; i++) {
-            float t = tickSummary[(oldest + i) % tickSummary.length];
-            if (t != 0) { sum += Math.max(t, 0); count++; }
+            long interval = tickSummary[(oldest + i) % tickSummary.length];
+            nanos += Math.abs(interval);
+            if (interval > 0) completed++;
         }
-        return count > 0 ? sum / count : 0;
+        return nanos == 0 ? 0 : Math.min(loopCountPerSec, completed * 1_000_000_000f / nanos);
     }
 
     public float getMSPT() {
@@ -149,24 +151,11 @@ public final class GameLoop {
         return getMSPT() / (1000f / loopCountPerSec);
     }
 
-    private void updateTPS(long timeTakenNanos) {
-        float tps = Math.max(0, Math.min(loopCountPerSec,
-                1_000_000_000f / Math.max(1, timeTakenNanos)));
-        tickSummary[ringIndex] = tps;
-    }
-
-    private void updateMSPT(long timeTakenNanos) {
-        msptSummary[ringIndex] = timeTakenNanos / 1_000_000f;
-        ringIndex = (ringIndex + 1) % tickSummary.length;
-    }
-
-    // 跳过/异常刻记 -1 并推进环：计入 TPS 分母（见 getTPS），停跳期间 TPS 真实回落；
-    // mspt 记 0 表示无样本，getMSPT 只对执行过的刻求均值
-    // Skipped ticks are stored as -1 (counted in the TPS denominator, see getTPS) so TPS
-    // drops during stalls; mspt stays 0 = no sample and getMSPT averages executed ticks only
-    private void recordSkippedTick() {
-        tickSummary[ringIndex] = -1;
-        msptSummary[ringIndex] = 0;
+    // 相邻刻起点间隔含空闲时的收包开销。负数表示跳刻，只计时间。
+    // Start-to-start intervals include idle packet handling. Skipped ticks contribute time only.
+    private void recordInterval(long nanos, long workNanos) {
+        tickSummary[ringIndex] = workNanos >= 0 ? nanos : -nanos;
+        msptSummary[ringIndex] = Math.max(0, workNanos) / 1_000_000f;
         ringIndex = (ringIndex + 1) % tickSummary.length;
     }
 
@@ -215,7 +204,7 @@ public final class GameLoop {
 
     /**
      * Callback for game loop tick.
-     * @return elapsed nanoseconds, or negative value to skip TPS/MSPT update
+     * @return elapsed nanoseconds, or a negative value for a skipped tick
      */
     @FunctionalInterface
     public interface GameLoopTickCallback {

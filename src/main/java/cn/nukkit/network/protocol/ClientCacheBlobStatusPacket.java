@@ -13,6 +13,11 @@ public class ClientCacheBlobStatusPacket extends DataPacket {
     public long[] hitHashes = new long[0];
 
     @Override
+    public boolean isLevelSyncPacket() {
+        return true;
+    }
+
+    @Override
     public byte pid() {
         return NETWORK_ID;
     }

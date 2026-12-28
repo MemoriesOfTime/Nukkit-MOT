@@ -109,6 +109,7 @@ class LevelClosePendingReadTest {
         set(level, "providerLock", new ReentrantReadWriteLock());
         set(level, "asyncChunkLoadExecutor", executor);
         set(level, "asyncChunkLoadSlots", new Semaphore(32));
+        set(level, "chunkLoaderRegistryLock", new Object());
         set(level, "runningAsyncChunkLoads", new AtomicInteger());
         set(level, "asyncChunkLoadDrainTimeoutMillis", 5000L);
         doAnswer(call -> { drainStarted.countDown(); return call.callRealMethod(); })

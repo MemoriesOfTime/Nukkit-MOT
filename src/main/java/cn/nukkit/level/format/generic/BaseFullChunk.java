@@ -384,7 +384,8 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
      */
     public void replayDeferredBlockUpdates() {
         List<PendingBlockUpdate> updates = this.pendingBlockUpdates;
-        if (updates == null || updates.isEmpty()) {
+        if (updates == null) return;
+        if (updates.isEmpty()) {
             this.pendingBlockUpdates = null;
             return;
         }

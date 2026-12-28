@@ -76,6 +76,13 @@ public class DoubleChestInventory extends ContainerInventory implements Inventor
     }
 
     @Override
+    public Item getItemFast(int index) {
+        return index < this.left.getSize()
+                ? this.left.getItemFast(index)
+                : this.right.getItemFast(index - this.left.getSize());
+    }
+
+    @Override
     public boolean setItem(int index, Item item, boolean send) {
         return index < this.left.getSize() ? this.left.setItem(index, item, send) : this.right.setItem(index - this.left.getSize(), item, send);
     }
@@ -135,12 +142,9 @@ public class DoubleChestInventory extends ContainerInventory implements Inventor
                 }
             } else {
                 Item[] parts = splitOverstack(items.get(i));
-                if (this.setItem(i, parts[0])) {
-                    if (parts[1] != null) {
-                        deferredOverflow.add(parts[1]);
-                    }
-                } else {
-                    this.clear(i);
+                // 写入失败时槽位可能已经被监听器替换。A failed write can mean a listener replaced the stack.
+                if (this.setItem(i, parts[0]) && parts[1] != null) {
+                    deferredOverflow.add(parts[1]);
                 }
             }
         }
@@ -218,6 +222,7 @@ public class DoubleChestInventory extends ContainerInventory implements Inventor
     }
 
     public void sendSlot(Inventory inv, int index, Player... players) {
+        if (players.length == 0) return;
         InventorySlotPacket pk = new InventorySlotPacket();
         pk.slot = inv == this.right ? this.left.getSize() + index : index;
         pk.item = inv.getItem(index).clone();

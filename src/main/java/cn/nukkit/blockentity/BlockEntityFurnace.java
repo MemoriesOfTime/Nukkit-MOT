@@ -288,14 +288,15 @@ public class BlockEntityFurnace extends BlockEntitySpawnable implements Inventor
         }
 
         boolean ret = false;
-        Item fuel = this.inventory.getFuel();
         Item raw = this.inventory.getSmelting();
-        Item product = this.inventory.getResult();
         SmeltingRecipe smelt = this.matchRecipe(raw);
-        boolean canSmelt = (smelt != null && raw.getCount() > 0 && ((smelt.getResult().equals(product, true) && product.getCount() < product.getMaxStackSize()) || product.getId() == Item.AIR));
+        Item product = smelt != null && raw.getCount() > 0 ? this.inventory.getResult() : null;
+        boolean canSmelt = product != null && (product.getId() == Item.AIR
+                || (product.getCount() < product.getMaxStackSize() && smelt.getResult().equals(product, true)));
 
-        if (burnTime <= 0 && canSmelt && fuel.getFuelTime() != null && fuel.getCount() > 0) {
-            this.checkFuel(fuel);
+        if (burnTime <= 0 && canSmelt) {
+            Item fuel = this.inventory.getFuel();
+            if (fuel.getFuelTime() != null && fuel.getCount() > 0) this.checkFuel(fuel);
         }
 
         if (burnTime > 0) {

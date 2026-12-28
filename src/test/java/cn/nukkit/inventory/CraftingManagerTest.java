@@ -9,9 +9,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.*;
-import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -296,14 +297,33 @@ class CraftingManagerTest {
     }
 
     @Test
+    void rebuildingPacketsUsesTheOverriddenRecipeViewForBothEditions() {
+        class Filtered extends CraftingManager {
+            int reads;
+
+            @Override
+            public Collection<Recipe> getRecipes() {
+                reads++;
+                return List.of();
+            }
+        }
+        Filtered filtered = new Filtered();
+        filtered.reads = 0;
+        filtered.rebuildPacket();
+        assertEquals(2, filtered.reads);
+    }
+
+    @Test
     void concurrentIterationWhileRegisteringAndUnregisteringIsSafe() throws Exception {
-        // getRecipes() 交出活引用：无锁迭代须在并发 register/unregister 下不 CME；latch 保证迭代始于首次变更之后（零重叠假绿）
-        // Live reference out: lock-free iteration must not CME under concurrent mutation; the latch
-        // starts iteration after the first mutation (zero overlap would fake-green)
+        // 注销会重建并压缩全量配方包，不能占用下一次注册的交接时间。
+        // Removal rebuilds and compresses the full recipe packet. Time it separately from the next registration.
         useFreshManager();
-        CountDownLatch firstAdd = new CountDownLatch(1);
-        AtomicBoolean done = new AtomicBoolean(false);
-        Thread mutator = new Thread(() -> {
+        ExecutorService mutator = Executors.newSingleThreadExecutor(task -> {
+            Thread worker = new Thread(task, "CraftingManagerConcurrentMutationTest");
+            worker.setDaemon(true);
+            return worker;
+        });
+        try {
             for (int i = 0; i < 500; i++) {
                 ShapedRecipe recipe = new ShapedRecipe(
                         Item.get(Item.GOLD_INGOT),
@@ -311,26 +331,22 @@ class CraftingManagerTest {
                         Map.of('A', Item.get(Item.IRON_INGOT)),
                         new ArrayList<>()
                 );
-                manager.registerRecipe(recipe);
-                if (i == 0) {
-                    firstAdd.countDown();
-                }
-                manager.unregisterRecipe(recipe);
-            }
-            done.set(true);
-        }, "CraftingManagerConcurrentMutationTest");
-        mutator.start();
-        assertTrue(firstAdd.await(5, TimeUnit.SECONDS), "mutator should make its first add");
-        try {
-            while (!done.get()) {
-                for (Recipe ignored : manager.getRecipes()) {
-                    // 空循环体即断言：底层抛并发异常则失败 / iterating is the assertion
-                }
+                Iterator<Recipe> beforeAdd = manager.getRecipes().iterator();
+                mutator.submit(() -> manager.registerRecipe(recipe)).get(5, TimeUnit.SECONDS);
+                beforeAdd.forEachRemaining(entry -> assertNotNull(entry));
+                assertTrue(manager.getRecipes().contains(recipe));
+
+                Iterator<Recipe> beforeRemove = manager.getRecipes().iterator();
+                assertTrue(beforeRemove.hasNext());
+                Future<Boolean> removed = mutator.submit(() -> manager.unregisterRecipe(recipe));
+                beforeRemove.forEachRemaining(entry -> assertNotNull(entry));
+                assertTrue(removed.get(30, TimeUnit.SECONDS));
+                assertFalse(manager.getRecipes().contains(recipe));
             }
         } finally {
-            mutator.join(30_000);
+            mutator.shutdownNow();
+            assertTrue(mutator.awaitTermination(5, TimeUnit.SECONDS), "mutator thread should finish");
         }
-        assertFalse(mutator.isAlive(), "mutator thread should finish");
     }
 
     private static List<Item> cakeInputs() {

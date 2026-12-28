@@ -2893,7 +2893,7 @@ public abstract class Entity extends Location implements Metadatable {
         if (this.isValid()) {
             EntityLevelChangeEvent ev = new EntityLevelChangeEvent(this, this.level, targetLevel);
             this.server.getPluginManager().callEvent(ev);
-            if (ev.isCancelled()) {
+            if (ev.isCancelled() || this.closed) {
                 return false;
             }
 
@@ -2905,6 +2905,7 @@ public abstract class Entity extends Location implements Metadatable {
 
             if (this instanceof Player) {
                 this.preSwitchLevel();
+                if (this.closed) return false;
             }
         }
 
@@ -2920,7 +2921,7 @@ public abstract class Entity extends Location implements Metadatable {
         if (this instanceof Player player && player.isOnline()) {
             this.afterSwitchLevel();
         }
-        return true;
+        return !this.closed;
     }
 
     protected void preSwitchLevel() {

@@ -20,8 +20,6 @@ import cn.nukkit.network.protocol.types.inventory.ContainerSlotType;
 import cn.nukkit.network.protocol.types.inventory.FullContainerName;
 import cn.nukkit.network.protocol.v113.ContainerSetContentPacket_v113;
 import cn.nukkit.network.protocol.v113.ContainerSetSlotPacket_v113;
-import it.unimi.dsi.fastutil.ints.IntArrayList;
-import it.unimi.dsi.fastutil.ints.IntList;
 import lombok.extern.log4j.Log4j2;
 import org.jetbrains.annotations.ApiStatus;
 
@@ -45,12 +43,10 @@ public abstract class BaseInventory implements Inventory {
 
     protected final String title;
 
-    // synchronizedMap：level-sync 背包包在世界线程写、插件任务在主线程写同一 slots 表，
-    // 裸 HashMap 并发写会损坏结构丢物品；null 值语义保留（HashMap 底层）
-    // synchronizedMap: level-sync inventory packets write on the world thread while plugin
-    // tasks write on the main thread; a bare HashMap corrupts and loses items. Null values
-    // stay allowed (HashMap backing). Iteration still needs caller-side synchronization
-    public final Map<Integer, Item> slots = Collections.synchronizedMap(new HashMap<>());
+    // 公开表兼容 null。仅在已持有 slots 锁时直接访问底层表，避免提交时重复加锁。
+    // Keep nulls for plugins. Use the backing map only while holding the public slots monitor.
+    private final Map<Integer, Item> slotValues = new HashMap<>();
+    public final Map<Integer, Item> slots = Collections.synchronizedMap(this.slotValues);
 
     protected final Set<Player> viewers = ConcurrentHashMap.newKeySet();
 
@@ -121,7 +117,7 @@ public abstract class BaseInventory implements Inventory {
     // SAI netId 惰性分配双检：并发读者各发 id 互相覆盖，客户端会见到同槽两个 netId
     // Double-checked lazy assignment: racing observers would hand out different ids for one slot
     private static void ensureStackNetId(Item item) {
-        if (!item.isNull() && item.getStackNetId() == 0) {
+        if (item.getStackNetId() == 0 && !item.isNull()) {
             synchronized (item) {
                 if (item.getStackNetId() == 0) {
                     item.autoAssignStackNetworkId();
@@ -153,115 +149,185 @@ public abstract class BaseInventory implements Inventory {
 
     @Override
     public Item getItemFast(int index) {
-        Item item = this.slots.getOrDefault(index, air);
-        if (item != air) {
-            ensureStackNetId(item);
-        }
+        Item item = this.slots.get(index);
+        if (item == null) return air;
+        ensureStackNetId(item);
         return item;
     }
 
     @Override
     public Map<Integer, Item> getContents() {
         synchronized (this.slots) {
-            return new HashMap<>(this.slots);
+            return new HashMap<>(this.slotValues);
         }
     }
 
     @Override
     public void setContents(Map<Integer, Item> items) {
-        synchronized (this.slots) {
-            if (items.size() > this.size) {
-                TreeMap<Integer, Item> newItems = new TreeMap<>(items);
-                items = newItems;
-                newItems = new TreeMap<>();
-                int i = 0;
-                for (Map.Entry<Integer, Item> entry : items.entrySet()) {
-                    newItems.put(entry.getKey(), entry.getValue());
-                    i++;
-                    if (i >= this.size) {
-                        break;
-                    }
+        if (items.size() > this.size) {
+            TreeMap<Integer, Item> newItems = new TreeMap<>(items);
+            items = newItems;
+            newItems = new TreeMap<>();
+            int i = 0;
+            for (Map.Entry<Integer, Item> entry : items.entrySet()) {
+                newItems.put(entry.getKey(), entry.getValue());
+                i++;
+                if (i >= this.size) {
+                    break;
                 }
-                items = newItems;
             }
+            items = newItems;
+        }
 
-            // 溢出必须等所有槽位定稿后再装：逐槽写入中途 addItem 的话，
-            // 溢出会被后续槽位的 setItem/clear 覆盖丢失
-            // Route overflow only after every slot is final; inserting it mid-loop
-            // would let later iterations overwrite or clear it.
-            List<Item> deferredOverflow = new ArrayList<>();
-            for (int i = 0; i < this.size; ++i) {
-                if (!items.containsKey(i)) {
-                    if (this.slots.containsKey(i)) {
-                        this.clear(i);
-                    }
-                } else {
-                    Item[] parts = splitOverstack(items.get(i));
-                    if (this.setItem(i, parts[0])) {
-                        if (parts[1] != null) {
-                            deferredOverflow.add(parts[1]);
-                        }
-                    } else {
-                        this.clear(i);
-                    }
+        // 溢出必须等所有槽位定稿后再装：逐槽写入中途 addItem 的话，
+        // 溢出会被后续槽位的 setItem/clear 覆盖丢失
+        // Route overflow only after every slot is final; inserting it mid-loop
+        // would let later iterations overwrite or clear it.
+        List<Item> deferredOverflow = new ArrayList<>();
+        for (int i = 0; i < this.size; ++i) {
+            if (!items.containsKey(i)) {
+                if (this.slots.containsKey(i)) {
+                    this.clear(i);
+                }
+            } else {
+                Item[] parts = splitOverstack(items.get(i));
+                // 写入失败时槽位可能已经被监听器替换。A failed write can mean a listener replaced the stack.
+                if (this.setItem(i, parts[0]) && parts[1] != null) {
+                    deferredOverflow.add(parts[1]);
                 }
             }
-            for (Item overflow : deferredOverflow) {
-                this.routeOverflow(overflow);
-            }
+        }
+        for (Item overflow : deferredOverflow) {
+            this.routeOverflow(overflow);
         }
     }
 
     @Override
     public boolean setItem(int index, Item item, boolean send) {
-        // 读旧值→写入→溢出回填的复合段持 slots 监视器（synchronizedMap 只保单操作原子，交错写丢/复制物品）；
-        // 持锁期间可能触发插件事件与网络发送（并行模式已知取舍），内部调用同监视器可重入
-        // The read-put-overflow compound holds the slots monitor (synchronizedMap covers single ops only);
-        // plugin events/sends under the lock are an accepted trade-off
-        synchronized (this.slots) {
-            //item = item.clone();
-            if (index < 0 || index >= this.size || !this.allowedToAdd(item)) {
-                return false;
-            } else if (item.getId() == 0 || item.getCount() <= 0) {
-                return this.clear(index, send);
-            }
-
-            InventoryHolder holder = this.getHolder();
-            if (holder instanceof Entity) {
-                EntityInventoryChangeEvent ev = new EntityInventoryChangeEvent((Entity) holder, this.getItem(index), item, index);
-                Server.getInstance().getPluginManager().callEvent(ev);
-                if (ev.isCancelled()) {
-                    this.sendSlot(index, this.getViewers());
-                    return false;
-                }
-
-                item = ev.getNewItem();
-            }
-
-            if (holder instanceof BlockEntity) {
-                ((BlockEntity) holder).setDirty();
-            }
-            // Server-Authoritative Inventory requires every non-empty stack to carry a
-            // positive stackNetworkId. Items created before SAI (e.g. loaded from NBT or
-            // spawned by plugins) may still have id==0, which Bedrock clients interpret as
-            // "empty slot" in ItemStackResponse packets and causes cursor/inventory desync.
-            if (!item.isNull() && item.getStackNetId() == 0) {
-                item.autoAssignStackNetworkId();
-            }
-
-            if (item instanceof ItemBundle bundle) {
-                ensureUniqueBundleId(index, bundle);
-            }
-
-            Item[] parts = splitOverstack(item);
-            item = parts[0];
-
-            Item old = this.getItem(index);
-            this.slots.put(index, item.clone());
-            this.onSlotChange(index, old, send);
-            this.routeOverflow(parts[1]);
-            return true;
+        if (index < 0 || index >= this.size || !this.allowedToAdd(item)) {
+            return false;
         }
+        if (item.isNull()) {
+            return this.clear(index, send);
+        }
+        return this.changeSlot(index, this.beginChange(index, item), send);
+    }
+
+    // 增减物品仍须通过可覆写的 setItem。只将原槽位传到对应的写入，事件重入时不继承它。
+    // Carry the observed stack through virtual setItem, consuming it before any reentrant event.
+    private static final ThreadLocal<SlotChange> pendingChange = new ThreadLocal<>();
+    private volatile long bundleRevision;
+
+    static final class SlotChange {
+        final Item original;
+        final Item requested;
+        long heldRevision = -1;
+        Entity eventOwner;
+        Item eventBefore;
+        boolean forced;
+        boolean retry;
+
+        SlotChange(Item original, Item requested) {
+            this.original = original == null || original.isNull() ? null : original;
+            this.requested = requested;
+        }
+
+        boolean apply(BaseInventory inventory, int index) {
+            SlotChange previous = pendingChange.get();
+            pendingChange.set(this);
+            try {
+                return inventory.setItem(index, this.requested);
+            } finally {
+                pendingChange.set(previous);
+            }
+        }
+    }
+
+    final SlotChange beginChange(int index, Item item) {
+        SlotChange pending = pendingChange.get();
+        if (pending != null && (pending.requested == item || (item == null && pending.requested.isNull()))) {
+            pendingChange.set(null);
+            return pending;
+        }
+        return new SlotChange(this.slots.get(index), item);
+    }
+
+    final boolean changeSlot(int index, SlotChange change, boolean send) {
+        boolean clearing = change.requested == null || change.requested.isNull();
+        if (clearing && change.original == null) return true;
+
+        Item item = clearing ? air.clone() : change.requested;
+        InventoryHolder owner = this.getHolder();
+        if (owner instanceof Entity entity) {
+            synchronized (this.slots) {
+                if (!this.matchesOriginal(index, change)) return false;
+            }
+            change.eventOwner = entity;
+            change.eventBefore = (change.original == null ? air : change.original).clone();
+            item = this.fireSlotChange(index, change, item);
+            if (item == null) return false;
+        }
+
+        Item[] parts = splitOverstack(item);
+        Item old = this.commitSlot(index, change, parts[0]);
+        if (old == null) return false;
+        if (owner instanceof BlockEntity block) block.setDirty();
+        this.onSlotChange(index, old.clone(), send);
+        this.routeOverflow(parts[1]);
+        return true;
+    }
+
+    // 强制回滚不检查旧值。收纳袋扫描会读嵌套库存，只在有其他收纳袋写入时重试扫描。
+    // Force restores skip the precondition. Scan nested bundles outside the lock and retry only the scan.
+    private Item commitSlot(int index, SlotChange change, Item item) {
+        if (item != null) ensureStackNetId(item);
+        while (true) {
+            long revision = this.bundleRevision;
+            if (change != null && !change.forced && this instanceof BundleInventory inventory
+                    && !inventory.fits(change)) return null;
+            if (item instanceof ItemBundle bundle) this.ensureUniqueBundleId(index, bundle);
+            Item stored = item == null || item.isNull() ? null : item.clone();
+            synchronized (this.slots) {
+                if (revision != this.bundleRevision) continue;
+                if (change != null && !this.acceptChange(index, change)) return null;
+                Item old = this.storeSlot(index, stored);
+                return old == null ? air : old;
+            }
+        }
+    }
+
+    private boolean acceptChange(int index, SlotChange change) {
+        if (this.matchesOriginal(index, change)) return this.canCommit(index, change);
+        // 已经触发的事件可能有外部副作用。Never replay a dispatched event.
+        change.retry = change.eventOwner == null;
+        return false;
+    }
+
+    final boolean matchesOriginal(int index, SlotChange change) {
+        Item current = this.slotValues.get(index);
+        if (current != null && current.isNull()) current = null;
+        change.retry = current != change.original;
+        return !change.retry;
+    }
+
+    boolean canCommit(int index, SlotChange change) {
+        return true;
+    }
+
+    Item storeSlot(int index, Item stored) {
+        Item old = stored == null ? this.slotValues.remove(index) : this.slotValues.put(index, stored);
+        if (stored instanceof ItemBundle || this instanceof BundleInventory) this.bundleRevision++;
+        return old;
+    }
+
+    Item fireSlotChange(int index, SlotChange change, Item item) {
+        EntityInventoryChangeEvent event = new EntityInventoryChangeEvent(change.eventOwner, change.eventBefore, item, index);
+        Server.getInstance().getPluginManager().callEvent(event);
+        if (event.isCancelled()) {
+            this.sendSlot(index, this.getViewers());
+            return null;
+        }
+        return event.getNewItem();
     }
 
     /**
@@ -327,33 +393,12 @@ public abstract class BaseInventory implements Inventory {
     @Override
     @ApiStatus.Internal
     public void setItemForce(int index, Item item) {
-        synchronized (this.slots) {
-            if (index < 0 || index >= this.size) {
-                return;
-            }
-            Item old = this.getItem(index);
-            Item overflow = null;
-            if (item == null || item.isNull() || item.getCount() <= 0) {
-                this.slots.remove(index);
-            } else {
-                Item[] parts = splitOverstack(item);
-                item = parts[0];
-                overflow = parts[1];
-                if (item.getStackNetId() == 0) {
-                    item.autoAssignStackNetworkId();
-                }
-                if (item instanceof ItemBundle bundle) {
-                    ensureUniqueBundleId(index, bundle);
-                }
-                this.slots.put(index, item.clone());
-            }
-            InventoryHolder holder = this.getHolder();
-            if (holder instanceof BlockEntity) {
-                ((BlockEntity) holder).setDirty();
-            }
-            this.onSlotChange(index, old, false);
-            this.routeOverflowForce(overflow);
-        }
+        if (index < 0 || index >= this.size) return;
+        Item[] parts = item == null ? new Item[2] : splitOverstack(item);
+        Item old = this.commitSlot(index, null, parts[0]);
+        if (this.getHolder() instanceof BlockEntity block) block.setDirty();
+        this.onSlotChange(index, old.clone(), false);
+        this.routeOverflowForce(parts[1]);
     }
 
     /**
@@ -374,43 +419,35 @@ public abstract class BaseInventory implements Inventory {
         if (limit <= 0) {
             return;
         }
-        // 先合并已有同类堆叠，保持与 addItem 相同的库存填充顺序。
-        // Merge into compatible partial stacks first, matching addItem ordering.
         for (int i = 0; i < this.getSize() && overflow.getCount() > 0; ++i) {
-            Item slot = this.getItem(i);
-            if (slot.getId() == Item.AIR || slot.getCount() <= 0 || !overflow.equals(slot)) {
-                continue;
-            }
-            int amount = Math.min(limit - slot.getCount(), overflow.getCount());
-            if (amount <= 0) continue;
-            Item old = slot.clone();
-            slot.setCount(slot.getCount() + amount);
-            overflow.setCount(overflow.getCount() - amount);
-            this.slots.put(i, slot.clone());
-            this.onSlotChange(i, old, false);
+            this.fillForcedSlot(i, overflow, false);
         }
         for (int i = 0; i < this.getSize() && overflow.getCount() > 0; ++i) {
-            Item slot = this.getItem(i);
-            if (slot.getId() != Item.AIR && slot.getCount() > 0) continue;
-            Item chunk = overflow.clone();
-            chunk.setCount(Math.min(limit, overflow.getCount()));
-            overflow.setCount(overflow.getCount() - chunk.getCount());
-            // 直接写入，避免再次进入 setItemForce -> routeOverflowForce 的递归路径。
-            // Write directly to avoid recursively re-entering setItemForce -> routeOverflowForce.
-            Item old = this.getItem(i);
-            if (chunk.getStackNetId() == 0) {
-                chunk.autoAssignStackNetworkId();
-            }
-            if (chunk instanceof ItemBundle bundle) {
-                ensureUniqueBundleId(i, bundle);
-            }
-            this.slots.put(i, chunk.clone());
-            this.onSlotChange(i, old, false);
+            this.fillForcedSlot(i, overflow, true);
         }
         if (overflow.getCount() > 0) {
             log.warn("Discarded {}x item id {} overflowing setItemForce into a full inventory",
                     overflow.getCount(), overflow.getId());
         }
+    }
+
+    private void fillForcedSlot(int index, Item overflow, boolean empty) {
+        SlotChange change;
+        do {
+            Item old = this.getUnclonedItem(index);
+            if (empty != old.isNull() || (!empty && !overflow.equals(old))) return;
+            int limit = Math.min(overflow.getMaxStackSize(), this.getMaxStackSize());
+            int amount = Math.min(limit - old.getCount(), overflow.getCount());
+            if (amount <= 0) return;
+            Item stored = (empty ? overflow : old).clone();
+            stored.setCount(old.getCount() + amount);
+            change = new SlotChange(old, stored);
+            change.forced = true;
+            if (this.commitSlot(index, change, stored) != null) {
+                overflow.setCount(overflow.getCount() - amount);
+                this.onSlotChange(index, old.clone(), false);
+            }
+        } while (change.retry);
     }
 
     @Override
@@ -482,20 +519,19 @@ public abstract class BaseInventory implements Inventory {
 
     @Override
     public void decreaseCount(int slot) {
-        synchronized (this.slots) {
-            Item item = this.getItem(slot);
-
-            if (item.getCount() > 0) {
-                item.count--;
-                this.setItem(slot, item);
-            }
-        }
+        SlotChange change;
+        do {
+            Item current = this.getUnclonedItem(slot);
+            if (current.isNull()) return;
+            Item next = current.clone();
+            next.setCount(next.getCount() - 1);
+            change = new SlotChange(current, next);
+            change.apply(this, slot);
+        } while (change.retry);
     }
 
     @Override
     public boolean canAddItem(Item item) {
-        // 多槽读一致性：与 addItem 同监视器，避免读到写入中途的槽位快照
-        // Multi-slot read consistency: share the slots monitor with addItem
         synchronized (this.slots) {
             int count = item.getCount();
             boolean checkDamage = item.hasMeta();
@@ -506,14 +542,9 @@ public abstract class BaseInventory implements Inventory {
             int i1 = this.getSize();
             for (int i = 0; i < i1; ++i) {
                 Item slot = this.getItemFast(i);
-                if (item.equals(slot, checkDamage, checkTag)) {
-                    int diff;
-                    if ((diff = maxStackSize - slot.getCount()) > 0) {
-                        count -= diff;
-                    }
-                } else if (slot.getId() == Item.AIR) {
-                    count -= maxStackSize;
-                }
+                boolean empty = slot.getId() == Item.AIR;
+                if (!empty && !item.equals(slot, checkDamage, checkTag)) continue;
+                count -= empty ? maxStackSize : Math.max(0, maxStackSize - slot.getCount());
 
                 if (count <= 0) {
                     return true;
@@ -531,132 +562,88 @@ public abstract class BaseInventory implements Inventory {
 
     @Override
     public Item[] addItem(Item... slots) {
-        synchronized (this.slots) {
-            List<Item> itemSlots = new ArrayList<>();
-            for (Item slot : slots) {
-                if (slot.getId() != 0 && slot.getCount() > 0) {
-                    itemSlots.add(slot.clone());
-                }
-            }
-
-            IntList emptySlots = new IntArrayList();
-
-            for (int i = 0; i < this.getSize(); ++i) {
-                Item item = this.getItem(i);
-                if (item.getId() == Item.AIR || item.getCount() <= 0) {
-                    emptySlots.add(i);
-                }
-
-                for (Iterator<Item> iterator = itemSlots.iterator(); iterator.hasNext();) {
-                    Item slot = iterator.next();
-                    if (slot.equals(item)) {
-                        int maxStackSize = Math.min(item.getMaxStackSize(), this.getMaxStackSize());
-                        if (item.getCount() < maxStackSize) {
-                            int amount = Math.min(maxStackSize - item.getCount(), slot.getCount());
-                            if (amount > 0) {
-                                slot.setCount(slot.getCount() - amount);
-                                item.setCount(item.getCount() + amount);
-                                this.setItem(i, item);
-                                if (slot.getCount() <= 0) {
-                                    iterator.remove();
-                                }
-                            }
-                        }
-                    }
-                }
-                if (itemSlots.isEmpty()) {
-                    break;
-                }
-            }
-
-            if (!itemSlots.isEmpty() && !emptySlots.isEmpty()) {
-                for (int slotIndex : emptySlots) {
-                    if (!itemSlots.isEmpty()) {
-                        Item slot = itemSlots.get(0);
-                        int amount = Math.min(Math.min(slot.getMaxStackSize(), this.getMaxStackSize()), slot.getCount());
-                        slot.setCount(slot.getCount() - amount);
-                        Item item = slot.clone();
-                        item.setCount(amount);
-                        this.setItem(slotIndex, item);
-                        if (slot.getCount() <= 0) {
-                            itemSlots.remove(slot);
-                        }
-                    }
-                }
-            }
-
-            return itemSlots.toArray(Item.EMPTY_ARRAY);
+        if (slots.length == 1) {
+            if (slots[0].isNull()) return Item.EMPTY_ARRAY;
+            Item source = slots[0].clone();
+            for (int i = 0; !source.isNull() && i < this.getSize(); i++) this.fillSlot(i, source, false);
+            for (int i = 0; !source.isNull() && i < this.getSize(); i++) this.fillSlot(i, source, true);
+            return source.isNull() ? Item.EMPTY_ARRAY : new Item[]{source};
         }
+        List<Item> remaining = new ArrayList<>(slots.length);
+        for (Item item : slots) {
+            if (!item.isNull()) remaining.add(item.clone());
+        }
+        for (int i = 0; i < this.getSize() && !remaining.isEmpty(); i++) {
+            for (Iterator<Item> it = remaining.iterator(); it.hasNext();) {
+                Item source = it.next();
+                this.fillSlot(i, source, false);
+                if (source.isNull()) it.remove();
+            }
+        }
+        for (int i = 0; i < this.getSize() && !remaining.isEmpty(); i++) {
+            Item source = remaining.get(0);
+            this.fillSlot(i, source, true);
+            if (source.isNull()) remaining.remove(0);
+        }
+        return remaining.toArray(Item.EMPTY_ARRAY);
+    }
+
+    private void fillSlot(int index, Item source, boolean empty) {
+        SlotChange change = null;
+        do {
+            // 自定义快速读取可能返回副本。冲突重试时以实际存储的对象为准。
+            // A custom fast read can return a copy. Retry against the stored identity.
+            Item current = change == null ? this.getItemFast(index) : this.getUnclonedItem(index);
+            if (empty != current.isNull() || (!empty && !source.equals(current))) return;
+            int limit = Math.min(source.getMaxStackSize(), this.getMaxStackSize());
+            int count = empty ? 0 : current.getCount();
+            int amount = Math.min(limit - count, source.getCount());
+            if (amount <= 0) return;
+            Item next = (empty ? source : current).clone();
+            next.setCount(count + amount);
+            change = new SlotChange(current, next);
+            if (change.apply(this, index)) source.setCount(source.getCount() - amount);
+        } while (change.retry);
     }
 
     @Override
     public Item[] removeItem(Item... slots) {
-        synchronized (this.slots) {
-            List<Item> itemSlots = new ArrayList<>();
-            for (Item slot : slots) {
-                if (slot.getId() != 0 && slot.getCount() > 0) {
-                    itemSlots.add(slot.clone());
-                }
-            }
-
-            for (int i = 0; i < this.size; ++i) {
-                Item item = this.getItem(i);
-                if (item.getId() == Item.AIR || item.getCount() <= 0) {
-                    continue;
-                }
-
-                for (Item slot : new ArrayList<>(itemSlots)) {
-                    if (slot.equals(item, item.hasMeta(), item.getCompoundTag() != null)) {
-                        int amount = Math.min(item.getCount(), slot.getCount());
-                        slot.setCount(slot.getCount() - amount);
-                        item.setCount(item.getCount() - amount);
-                        this.setItem(i, item);
-                        if (slot.getCount() <= 0) {
-                            itemSlots.remove(slot);
-                        }
-                    }
-                }
-
-                if (itemSlots.isEmpty()) {
-                    break;
-                }
-            }
-
-            return itemSlots.toArray(Item.EMPTY_ARRAY);
+        if (slots.length == 1) {
+            if (slots[0].isNull()) return Item.EMPTY_ARRAY;
+            Item requested = slots[0].clone();
+            for (int i = 0; !requested.isNull() && i < this.size; i++) this.removeFromSlot(i, requested);
+            return requested.isNull() ? Item.EMPTY_ARRAY : new Item[]{requested};
         }
+        List<Item> remaining = new ArrayList<>(slots.length);
+        for (Item item : slots) {
+            if (!item.isNull()) remaining.add(item.clone());
+        }
+        for (int i = 0; i < this.size && !remaining.isEmpty(); i++) {
+            for (Iterator<Item> it = remaining.iterator(); it.hasNext();) {
+                Item requested = it.next();
+                this.removeFromSlot(i, requested);
+                if (requested.isNull()) it.remove();
+            }
+        }
+        return remaining.toArray(Item.EMPTY_ARRAY);
+    }
+
+    private void removeFromSlot(int index, Item requested) {
+        SlotChange change = null;
+        do {
+            Item current = change == null ? this.getItemFast(index) : this.getUnclonedItem(index);
+            if (current.isNull() || !requested.equals(current, current.hasMeta(), current.getCompoundTag() != null)) return;
+            int amount = Math.min(current.getCount(), requested.getCount());
+            Item next = current.clone();
+            next.setCount(current.getCount() - amount);
+            change = new SlotChange(current, next);
+            if (change.apply(this, index)) requested.setCount(requested.getCount() - amount);
+        } while (change.retry);
     }
 
     @Override
     public boolean clear(int index, boolean send) {
-        synchronized (this.slots) {
-            Item old = this.slots.get(index);
-            if (old != null) {
-                Item item = new ItemBlock(Block.get(BlockID.AIR), null, 0);
-                InventoryHolder holder = this.getHolder();
-                if (holder instanceof Entity) {
-                    EntityInventoryChangeEvent ev = new EntityInventoryChangeEvent((Entity) holder, old, item, index);
-                    Server.getInstance().getPluginManager().callEvent(ev);
-                    if (ev.isCancelled()) {
-                        this.sendSlot(index, this.getViewers());
-                        return false;
-                    }
-                    item = ev.getNewItem();
-                }
-
-                if (holder instanceof BlockEntity) {
-                    ((BlockEntity) holder).setDirty();
-                }
-
-                if (item.getId() != Item.AIR) {
-                    this.slots.put(index, item.clone());
-                } else {
-                    this.slots.remove(index);
-                }
-                this.onSlotChange(index, old, send);
-            }
-
-            return true;
-        }
+        return this.changeSlot(index, this.beginChange(index, null), send);
     }
 
     @Override
@@ -678,13 +665,9 @@ public abstract class BaseInventory implements Inventory {
 
     protected void ensureUniqueBundleId(int targetSlot, ItemBundle bundle) {
         HashSet<Integer> existingBundleIds = new HashSet<>();
-        // synchronizedMap 惯例：迭代须持其监视器（多线程改背包时的 CME 防护）
-        // synchronizedMap idiom: iteration must hold the map's monitor
-        synchronized (this.slots) {
-            for (var entry : this.slots.entrySet()) {
-                if (entry.getKey() != targetSlot) {
-                    collectBundleIds(entry.getValue(), existingBundleIds, new HashSet<>());
-                }
+        for (var entry : this.getContents().entrySet()) {
+            if (entry.getKey() != targetSlot) {
+                collectBundleIds(entry.getValue(), existingBundleIds, new HashSet<>());
             }
         }
         while (existingBundleIds.contains(bundle.getBundleId())) {
@@ -772,6 +755,7 @@ public abstract class BaseInventory implements Inventory {
 
     @Override
     public void sendContents(Player... players) {
+        if (players.length == 0) return;
         InventoryContentPacket pk = new InventoryContentPacket();
         pk.slots = new Item[this.getSize()];
         for (int i = 0; i < this.getSize(); ++i) {
@@ -814,11 +798,11 @@ public abstract class BaseInventory implements Inventory {
     @Override
     public boolean isFull() {
         synchronized (this.slots) {
-            if (this.slots.size() < this.getSize()) {
+            if (this.slotValues.size() < this.getSize()) {
                 return false;
             }
 
-            for (Item item : this.slots.values()) {
+            for (Item item : this.slotValues.values()) {
                 if (item == null || item.getId() == 0 || item.getCount() < item.getMaxStackSize() || item.getCount() < this.maxStackSize) {
                     return false;
                 }
@@ -835,7 +819,7 @@ public abstract class BaseInventory implements Inventory {
         }
 
         synchronized (this.slots) {
-            for (Item item : this.slots.values()) {
+            for (Item item : this.slotValues.values()) {
                 if (item != null && item.getId() != 0 && item.getCount() > 0) {
                     return false;
                 }
@@ -899,6 +883,7 @@ public abstract class BaseInventory implements Inventory {
 
     @Override
     public void sendSlot(int index, Player... players) {
+        if (players.length == 0) return;
         Item item = this.getItem(index);
 
         InventorySlotPacket pk = new InventorySlotPacket();

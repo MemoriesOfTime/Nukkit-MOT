@@ -24,35 +24,24 @@ public class ShelfInventory extends BaseInventory {
 
     @Override
     public boolean setItem(int index, Item item, boolean send) {
+        if (index < 0 || index >= this.size) return false;
+        SlotChange change = this.beginChange(index, item);
+        Item stored = item == null || item.isNull() ? null : item.clone();
+        if (stored != null) stored.setCount(1);
         synchronized (this.slots) {
-            if (index < 0 || index >= this.size) {
-                return false;
-            }
-            Item old = this.getItem(index);
-            if (item == null || item.isNull()) {
-                this.slots.remove(index);
-            } else {
-                Item stored = item.clone();
-                stored.setCount(1);
-                this.slots.put(index, stored);
-            }
-            this.onSlotChange(index, old, send);
-            return true;
+            if (!this.matchesOriginal(index, change)) return false;
+            this.storeSlot(index, stored);
         }
+        this.onSlotChange(index, change.original == null ? air.clone() : change.original, send);
+        return true;
     }
 
     @Override
     public boolean clear(int index, boolean send) {
-        synchronized (this.slots) {
-            if (index < 0 || index >= this.size) {
-                return false;
-            }
-            Item old = this.slots.remove(index);
-            if (old != null) {
-                this.onSlotChange(index, old, send);
-            }
-            return true;
-        }
+        if (index < 0 || index >= this.size) return false;
+        Item old = this.slots.remove(index);
+        if (old != null) this.onSlotChange(index, old, send);
+        return true;
     }
 
     @Override

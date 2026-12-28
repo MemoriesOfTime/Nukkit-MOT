@@ -40,6 +40,14 @@ class SkippedLevelPlayerTickTest {
         Fixture f = new Fixture(false); f.player.closed = true; f.tick();
         verify(f.player, never()).onUpdate(anyInt());
     }
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void primaryThreadCannotTickAnIncomingTransfer(boolean alwaysTick) throws Exception {
+        Fixture f = new Fixture(alwaysTick);
+        when(f.player.isChangingLevel()).thenReturn(true);
+        f.tick();
+        verify(f.player, never()).onUpdate(anyInt());
+    }
     @Test void teleportDuringTickCannotInvalidateSnapshotOrTickPlayerInOldWorld() throws Exception {
         Fixture f = new Fixture(false);
         Player other = mock(Player.class); other.spawned = true; other.level = f.level;

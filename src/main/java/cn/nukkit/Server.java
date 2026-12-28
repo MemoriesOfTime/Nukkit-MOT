@@ -1487,16 +1487,18 @@ public class Server {
     }
 
     /**
-     * 同 dispatchCommand，但转投主线程时阻塞等待真实结果——fire-and-forget 会把以返回值计 success 的调用方（/execute、命令方块）抹平为恒成功。
+     * 等待主线程结果。超时撤销未执行的命令，已开始但结果未知时抛出异常。
      * <p>
-     * Like dispatchCommand, but waits (bounded) for the real outcome when routed to the primary thread, for callers that count success from the return value.
+     * Cancel a pending dispatch on timeout. An in-progress dispatch has an unknown outcome.
      */
     public boolean dispatchCommandAndWait(CommandSender sender, String commandLine, long timeoutMillis) throws ServerException {
         if (!this.parallelLevelTick || this.isPrimaryThread() || !isPrimaryThreadCommand(commandLine)) {
             return dispatchCommand(sender, commandLine);
         }
         CompletableFuture<Boolean> result = new CompletableFuture<>();
+        AtomicBoolean pending = new AtomicBoolean(true);
         this.scheduler.scheduleTask(InternalPlugin.INSTANCE, () -> {
+            if (!pending.compareAndSet(true, false)) return;
             try {
                 result.complete(this.commandMap.dispatch(sender, commandLine));
             } catch (Exception e) {
@@ -1506,14 +1508,13 @@ public class Server {
         });
         try {
             return result.get(timeoutMillis, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return false;
-        } catch (TimeoutException e) {
-            log.warn("Timed out waiting for the primary-thread dispatch of '" + commandLine + "'; reporting failure");
-            return false;
+        } catch (InterruptedException | TimeoutException e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            if (pending.compareAndSet(true, false)) return false;
+            if (result.isDone()) return result.join();
+            throw new ServerException("Command already started, outcome unknown: " + commandLine, e);
         } catch (ExecutionException e) {
-            return false;
+            throw new ServerException("Failed to dispatch " + commandLine, e.getCause());
         }
     }
 
@@ -1945,7 +1946,7 @@ public class Server {
                                 if (!level.isBeingConverted) {
                                     if (level.isParallelTickEnabled()) {
                                         final long alloc = allocated - 1;
-                                        level.scheduleSyncTask(() -> level.doGarbageCollection(alloc));
+                                        level.tryScheduleSyncTask(() -> level.doGarbageCollection(alloc));
                                     } else {
                                         level.doGarbageCollection(allocated - 1);
                                     }
@@ -2104,7 +2105,7 @@ public class Server {
         if (this.alwaysTickPlayers) {
             for (Player p : new ArrayList<>(this.players.values())) {
                 // 并行世界的玩家已由其世界线程 tick，主线程跳过
-                if (p.getLevel() != null && p.getLevel().isParallelTickEnabled()) {
+                if (p.isChangingLevel() || (p.getLevel() != null && p.getLevel().isParallelTickEnabled())) {
                     continue;
                 }
                 // 接管点：线程停止期间由主线程 tick 的世界，记录服务器时基并处理域切换
@@ -2116,8 +2117,7 @@ public class Server {
         }
 
         for (Player p : this.getOnlinePlayers().values()) {
-            // 已出生的并行世界玩家由其世界线程 drain 发送计数器（与写入方同线程），主线程跳过
-            if (p.getLevel() != null && p.getLevel().isParallelTickEnabled() && p.isSpawnInitCompleted()) {
+            if (p.isChangingLevel() || (p.getLevel() != null && p.getLevel().isParallelTickEnabled() && p.isNetworkReady())) {
                 continue;
             }
             p.resetPacketCounters();
@@ -2139,7 +2139,7 @@ public class Server {
             if (level.getTickRate() > this.baseTickRate && --level.tickRateCounter > 0) {
                 if (!this.alwaysTickPlayers) {
                     for (Player player : new ArrayList<>(level.getPlayers().values())) {
-                        if (!player.spawned || player.closed || player.level != level) {
+                        if (!player.spawned || player.closed || player.isChangingLevel() || player.level != level) {
                             continue;
                         }
                         try {
@@ -2178,45 +2178,26 @@ public class Server {
     }
 
     public void doAutoSave() {
-        if (this.autoSave) {
-            for (Player player : new ArrayList<>(this.players.values())) {
-                if (player.isOnline()) {
-                    // 快照须在世界线程上生成；登录序列未收尾的玩家仍由主线程驱动（与包路由同守卫），在主线程内联存档
-                    // Snapshot on the level thread; a login-unfinished player is still primary-thread-driven (packet-routing guard), so save inline there
-                    Level playerLevel = player.getLevel();
-                    if (playerLevel != null && playerLevel.isParallelTickEnabled() && player.isSpawnInitCompleted()) {
-                        playerLevel.scheduleSyncTask(() -> {
-                            if (!player.isOnline()) {
-                                return;
-                            }
-                            Level current = player.getLevel();
-                            if (current == playerLevel) {
-                                player.save(true);
-                            } else if (current != null) {
-                                current.scheduleSyncTask(() -> {
-                                    if (player.isOnline()) {
-                                        player.save(true);
-                                    }
-                                });
-                            }
-                        });
-                    } else {
-                        player.save(true);
-                    }
-                } else if (!player.isConnected()) {
-                    this.removePlayer(player);
-                }
+        if (!this.autoSave) return;
+        for (Player player : new ArrayList<>(this.players.values())) {
+            if (!player.isOnline()) {
+                if (!player.isConnected()) this.removePlayer(player);
+                continue;
             }
+            player.saveOnOwner(true).whenComplete((v, error) -> {
+                if (error != null) getLogger().error("Failed to autosave " + player.getName(), error);
+            });
+        }
 
-            for (Level level : this.levelArray) {
-                if (!nonAutoSaveWorlds.contains(level.getName())) {
-                    if (level.isParallelTickEnabled()) {
-                        level.scheduleSyncTask(() -> level.save());
-                    } else {
-                        level.save();
-                    }
-                }
+        for (Level level : this.levelArray) {
+            if (nonAutoSaveWorlds.contains(level.getName())) continue;
+            if (!level.isParallelTickEnabled()) {
+                level.save();
+                continue;
             }
+            level.scheduleSyncTaskAndWait(level::save).whenComplete((v, error) -> {
+                if (error != null) getLogger().error("Failed to autosave " + level.getName(), error);
+            });
         }
     }
 
@@ -2256,11 +2237,11 @@ public class Server {
             this.checkTickUpdates(this.tickCounter);
 
             for (Player player : new ArrayList<>(this.players.values())) {
-                // 出生初始化收尾前的登录序列留在主线程，收尾后由世界线程接管 checkNetwork
-                if (player.isSpawnInitCompleted() && player.getLevel() != null && player.getLevel().isParallelTickEnabled()) {
-                    continue;
-                }
-                player.checkNetwork();
+                Level current = player.getLevel();
+                if (player.isChangingLevel() || (player.isNetworkReady() && current != null
+                        && current.isParallelTickEnabled())) continue;
+                player.drainTransferPackets();
+                if (!player.isChangingLevel() && player.getLevel() == current && !player.closed) player.checkNetwork();
             }
 
             if ((this.tickCounter & 0b1111) == 0) {
@@ -2294,7 +2275,7 @@ public class Server {
                     // 并行世界的区块 GC 须在其世界线程执行
                     // Chunk GC for parallel levels must run on their own level thread
                     if (level.isParallelTickEnabled()) {
-                        level.scheduleSyncTask(level::doChunkGarbageCollection);
+                        level.tryScheduleSyncTask(level::doChunkGarbageCollection);
                     } else {
                         level.doChunkGarbageCollection();
                     }

@@ -168,7 +168,11 @@ public class CraftingManager {
     private static final AtomicInteger RECIPE_COUNT = new AtomicInteger();
     // 并发注册下自增必须原子：撞号会让 SAI networkId 反查到错配方
     // Atomic increment: duplicate ids would make SAI lookups resolve to the wrong recipe
-    static final AtomicInteger NEXT_NETWORK_ID = new AtomicInteger(1); // Reserve 1 for smithing_armor_trim
+    static volatile int NEXT_NETWORK_ID = 1; // Reserve 1 for smithing_armor_trim
+
+    static synchronized int nextNetworkId() {
+        return ++NEXT_NETWORK_ID;
+    }
 
     public static final Comparator<Item> recipeComparator = (i1, i2) -> {
         if (i1.getId() > i2.getId()) {
@@ -917,17 +921,20 @@ public class CraftingManager {
         return meta == 0 ? name : name + "_" + meta;
     }
 
+    private List<Recipe> recipeSnapshot() {
+        Collection<Recipe> view = this.getRecipes();
+        synchronized (view) {
+            return new ArrayList<>(view);
+        }
+    }
+
     private BatchPacket packetFor(GameVersion gameVersion) {
         int protocol = gameVersion.getProtocol();
         CraftingDataPacket pk = new CraftingDataPacket();
         pk.protocol = protocol;
         pk.gameVersion = gameVersion;
-        // 快照一次：多趟下发须基于同一配方集合，且与插件并发 register/unregister 隔离
-        // Single snapshot: multi-pass emission must see one recipe set, isolated from concurrent register/unregister
-        java.util.List<Recipe> snapshot;
-        synchronized (this.recipes) {
-            snapshot = new java.util.ArrayList<>(this.recipes);
-        }
+        // 多趟下发必须使用同一份插件可见配方。All passes must see the same plugin-provided view.
+        List<Recipe> snapshot = this.recipeSnapshot();
         // 1.1.x：熔炉条目前置，合成按 有序变体 → 有序基础 → 无序变体 → 无序基础 下发；
         // 交错或熔炉靠后会崩背包。现代协议保持原顺序。
         // 1.1.x sends furnace first, then shaped/shapeless variants before basics; interleaving or

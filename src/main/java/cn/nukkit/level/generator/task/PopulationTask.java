@@ -175,7 +175,7 @@ public class PopulationTask extends AsyncTask {
             level.runGenerationCallbacks(() -> {
                 for (BaseFullChunk chunk : this.chunks) {
                     if (chunk != null) {
-                        level.generateChunkCallback(chunk.getX(), chunk.getZ(), chunk, true);
+                        level.generateChunkCallback(chunk.getX(), chunk.getZ(), chunk);
                     }
                 }
 

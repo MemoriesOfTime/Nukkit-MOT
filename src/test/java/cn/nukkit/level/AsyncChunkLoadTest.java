@@ -519,6 +519,47 @@ public class AsyncChunkLoadTest {
         Mockito.verify(provider).putChunkIfAbsent(4, 5, chunk);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void cancellingPrefetchKeepsAReadClaimedDuringTheLoaderCheck(boolean prefetch) throws Exception {
+        List<Runnable> tasks = new ArrayList<>();
+        Level level = newLevel(capturingExecutor(tasks));
+        long hash = Level.chunkHash(4, 5);
+        Player leaving = Mockito.mock(Player.class);
+        Player other = Mockito.mock(Player.class);
+        Assertions.assertTrue(level.requestChunkLoadAsync(hash, leaving));
+        Mockito.doAnswer(call -> {
+            Assertions.assertTrue(level.requestChunkLoadAsync(hash, prefetch ? other : null));
+            return false;
+        }).when(level).isChunkInUse(hash);
+
+        level.cancelChunkPrefetches(leaving);
+        Mockito.verify(level).isChunkInUse(hash);
+        Assertions.assertEquals(1, tasks.size());
+        tasks.get(0).run();
+        Mockito.verify(provider).readChunkOffThread(4, 5);
+    }
+
+    @Test
+    void cancelledReadDoesNotAcceptNewOwnersBeforeCompletionDrains() throws Exception {
+        List<Runnable> tasks = new ArrayList<>();
+        Level level = newLevel(capturingExecutor(tasks));
+        long hash = Level.chunkHash(4, 5);
+        Player first = Mockito.mock(Player.class);
+        Player second = Mockito.mock(Player.class);
+        Assertions.assertTrue(level.requestChunkLoadAsync(hash, first));
+        level.cancelChunkPrefetches(first);
+        Assertions.assertFalse(level.requestChunkLoadAsync(hash, second));
+        Assertions.assertFalse(level.requestChunkLoadAsync(4, 5));
+        Assertions.assertEquals(1, tasks.size());
+        tasks.get(0).run();
+        Mockito.verify(provider, Mockito.never()).readChunkOffThread(4, 5);
+        Assertions.assertTrue(level.pendingChunkLoads.remove(hash, level.completedChunkLoads.remove()));
+        Assertions.assertTrue(level.requestChunkLoadAsync(hash, second));
+        tasks.get(1).run();
+        Mockito.verify(provider).readChunkOffThread(4, 5);
+    }
+
     private static final class PrefetchPlayer extends Player {
         PrefetchPlayer(Level level) {
             super(Mockito.mock(SourceInterface.class), 1L, new InetSocketAddress("127.0.0.1", 19132));
@@ -723,6 +764,10 @@ public class AsyncChunkLoadTest {
         chunk.setPendingBlockUpdates(updates);
 
         chunk.initChunk();
+        Assertions.assertNull(getField(chunk, "pendingBlockUpdates"));
+        chunk.replayDeferredBlockUpdates();
+        chunk.setPendingBlockUpdates(java.util.List.of());
+        chunk.replayDeferredBlockUpdates();
 
         // scheduleUpdate 应在 initChunk 中被调用一次,证明延迟回放到主线程
         // scheduleUpdate must be called exactly once in initChunk, proving deferred replay onto the main thread

@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -22,6 +23,37 @@ class GameLoopTest {
         assertEquals(0f, loop.getTPS());
         assertEquals(0f, loop.getMSPT());
         assertEquals(0f, loop.getTickUsage());
+    }
+
+    @Test
+    void throttledTicksUseTimeAlreadySpentOnTheSlowTick() {
+        AtomicInteger sleeps = new AtomicInteger();
+        GameLoop loop = GameLoop.builder()
+                .onTick((current, now) -> {
+                    if (current.getTick() == 0) return 250_000_000L;
+                    if (current.getTick() == 5) current.stop();
+                    return -1;
+                })
+                .onIdle(sleeps::incrementAndGet)
+                .build();
+        loop.startLoop();
+        assertEquals(6, loop.getTick());
+        assertEquals(0, sleeps.get(), "the first tick already used all five 50 ms slots");
+    }
+
+    @Test
+    void completedTicksDoNotKeepCatchingUpAfterAStall() {
+        AtomicInteger sleeps = new AtomicInteger();
+        GameLoop loop = GameLoop.builder()
+                .onTick((current, now) -> {
+                    if (current.getTick() == 0) return 5_000_000_000L;
+                    if (current.getTick() == 3) current.stop();
+                    return 1_000_000L;
+                })
+                .onIdle(sleeps::incrementAndGet)
+                .build();
+        loop.startLoop();
+        assertTrue(sleeps.get() > 0, "regular ticks must resume pacing after one catch-up");
     }
 
     @Test
@@ -69,6 +101,24 @@ class GameLoopTest {
         // 跳过刻覆盖整个窗口后旧样本被零值冲掉：无有效数据 → 0
         assertEquals(0f, loop.getTPS());
         assertEquals(0f, loop.getMSPT());
+    }
+
+    @Test
+    void tpsIncludesTimeSpentDrainingPacketsBetweenTicks() {
+        long[] times = new long[11];
+        GameLoop loop = GameLoop.builder()
+                .loopCountPerSec(10)
+                .onTick((current, now) -> {
+                    int tick = (int) current.getTick();
+                    times[tick] = now;
+                    if (tick == 10) current.stop();
+                    return 1_000_000L;
+                })
+                .onIdle(() -> LockSupport.parkNanos(250_000_000L))
+                .build();
+        loop.startLoop();
+        assertEquals(10_000_000_000d / (times[10] - times[0]), loop.getTPS(), 0.01);
+        assertEquals(1f, loop.getMSPT(), 0.001f);
     }
 
     @Test

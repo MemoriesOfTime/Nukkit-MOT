@@ -63,6 +63,22 @@ class PlayerInventoryHeldExchangeTest {
         assertEquals(1, count(Item.SUSPICIOUS_STEW));
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void exchangingTheHandInvalidatesEarlierWrites(int count) {
+        hand(count);
+        long revision = inventory.getHeldItemRevision();
+        Item original = inventory.getItemInHand();
+        listen(event -> assertFalse(Thread.holdsLock(inventory.slots)));
+        assertTrue(inventory.exchangeItemInHand(original, stew(), () -> {
+            assertFalse(Thread.holdsLock(inventory.slots));
+            return true;
+        }));
+        assertEquals(revision + 1, inventory.getHeldItemRevision());
+        assertFalse(inventory.setItemInHandIfUnchanged(original, revision));
+        assertEquals(1, count(Item.SUSPICIOUS_STEW));
+    }
+
     @Test
     void fullInventoryRejectsStackConversionWithoutDroppingOrConsuming() {
         fill();
@@ -284,6 +300,17 @@ class PlayerInventoryHeldExchangeTest {
         assertTrue(exchange());
         assertTrue(attempted.get());
         assertItem(0, Item.BOWL, 0, 2);
+        assertEquals(1, count(Item.SUSPICIOUS_STEW));
+    }
+
+    @Test
+    void validityCallbackCannotStartAnotherExchange() {
+        hand(2);
+        assertTrue(inventory.exchangeItemInHand(inventory.getItemInHand(), stew(), () -> {
+            assertFalse(exchange());
+            return true;
+        }));
+        assertItem(0, Item.BOWL, 0, 1);
         assertEquals(1, count(Item.SUSPICIOUS_STEW));
     }
 

@@ -107,7 +107,6 @@ import cn.nukkit.scoreboard.scoreboard.IScoreboard;
 import cn.nukkit.scoreboard.scoreboard.IScoreboardLine;
 import cn.nukkit.scoreboard.scorer.PlayerScorer;
 import cn.nukkit.utils.*;
-import cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap;
 import com.google.common.base.Strings;
 import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
@@ -144,6 +143,7 @@ import java.util.Queue;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -246,10 +246,18 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     public boolean playedBefore;
     public volatile boolean spawned = false;
-    // 主线程出生收尾完成后由 publishSpawnInitCompleted 置位（晚于 spawned），世界线程据此接管 tick 与包路由
+    // 发送出生区块早于首次出生，网络所有权必须先于实体更新交接。
+    // Spawn terrain precedes first spawn, so network ownership moves before entity ticking.
+    private volatile boolean networkReady;
+    private volatile Thread transferOwner;
+    private volatile boolean transferPacketsPending;
+    private int queuedLevelPackets;
     private volatile boolean spawnInitCompleted = false;
     private final AtomicBoolean closeTeardownExecuted = new AtomicBoolean(false);
-    // 登录期同步包延迟队列：入队与 doFirstSpawn 的排空/置位共用此锁，保持与出生后直达包的全序
+    private volatile boolean saveBeforeTeardown;
+    private boolean closing;
+    // 入队和所有权发布共用此锁，处理包时不持锁。
+    // Pair deferred admission with ownership publication, never with packet handlers.
     private final Object preSpawnPacketLock = new Object();
     private final ArrayDeque<DataPacket> preSpawnDeferredPackets = new ArrayDeque<>();
     private final AtomicBoolean preSpawnDrainScheduled = new AtomicBoolean(false);
@@ -371,10 +379,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     private final int loaderId;
 
-    public final Map<Long, Boolean> usedChunks = new Long2ObjectNonBlockingMap<>();
+    public final Map<Long, Boolean> usedChunks = new ConcurrentHashMap<>();
 
     private int chunksSent = 0;
-    // 异步回调会读取这两代次，写入方恒为主线程 / async callbacks read both epochs; the main thread is the only writer
+    // 异步回调读取代次，只有所属线程写入。Async callbacks read the epochs, only the owner writes.
     private volatile long chunkDeliveryEpoch;
     private volatile long chunkOrderEpoch;
     private PlayerChunkTransfer chunkTransfer;
@@ -570,7 +578,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     public Map<Integer, FormWindow> formWindows = new ConcurrentHashMap<>();
     protected Map<Integer, FormWindow> serverSettings = new ConcurrentHashMap<>();
 
-    protected Map<Long, DummyBossBar> dummyBossBars = new ConcurrentHashMap<>();
+    protected Map<Long, DummyBossBar> dummyBossBars = Collections.synchronizedMap(new LinkedHashMap<>());
 
     protected Cache<String, FormWindowDialog> dialogWindows = CacheBuilder.newBuilder().expireAfterAccess(5, TimeUnit.MINUTES).build();
 
@@ -603,11 +611,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
      */
     private int lastSpearJabTick = Integer.MIN_VALUE;
     private BlockVector3 lastRightClickPos = null;
-    // ItemStackRequest 去重用墙钟窗而非 tick 基准：包处理线程回落时 tick 会被另一线程推进，同 id 两包跨边界即被重复执行（物品复制）
-    // Dedup on a wall-clock window, not a tick base: a fallback processing thread lets the base advance mid-batch, re-executing same-id requests (dupes)
-    private final Map<Integer, Long> processedItemStackRequestExpiry = new ConcurrentHashMap<>();
-    private static final long ITEM_STACK_REQUEST_DEDUP_WINDOW_MS = 3_000L;
-    private int itemStackDedupPurgeCounter;
+    private final IntOpenHashSet processedItemStackRequestIds = new IntOpenHashSet();
+    private int processedItemStackRequestTick = Integer.MIN_VALUE;
     public EntityFishingHook fishing = null;
     public boolean formOpen;
     public boolean locallyInitialized;
@@ -1578,35 +1583,52 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         return this.chunkTransfer;
     }
 
-    /**
-     * 断线/跨世界传送时的区块卸载，串行到其世界线程执行；超时后停止线程再回落调用线程。
-     * Chunk teardown on disconnect/transfer, serialized onto the level's thread with a stop-then-inline timeout fallback.
-     */
-    private void unloadChunksOnLevelThread(boolean online) {
-        Level level = this.getLevel();
-        if (level == null || !level.isParallelTickEnabled()) {
-            this.unloadChunks(online);
-            return;
+    @ApiStatus.Internal
+    public boolean isChangingLevel() {
+        return this.transferOwner != null;
+    }
+
+    private boolean transferTo(Level target, BooleanSupplier move) {
+        Level source = this.level;
+        Thread caller = Thread.currentThread();
+        if (this.transferOwner == caller) return move.getAsBoolean();
+        if (this.isChangingLevel()) return false;
+        if (target == null || source == target || source == null
+                || (!source.isParallelTickEnabled() && !target.isParallelTickEnabled())) {
+            return move.getAsBoolean();
         }
-        AtomicBoolean unloaded = new AtomicBoolean(false);
-        Runnable unload = () -> {
-            if (unloaded.compareAndSet(false, true)) {
-                this.unloadChunks(online);
-            }
-        };
-        CompletableFuture<Void> future = level.scheduleSyncTaskAndWait(unload);
+        synchronized (this.preSpawnPacketLock) {
+            if (this.closing || !this.connected || this.transferOwner != null || this.level != source) return false;
+            this.transferOwner = caller;
+        }
         try {
-            future.get(5, TimeUnit.SECONDS);
-        } catch (TimeoutException | InterruptedException e) {
-            // 中断（通常为关服）也须完成卸载，否则 usedChunks/加载器注册泄漏
-            if (e instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
-                runAfterLevelThreadStops(level, "unload chunks for player " + this.getName(), unload);
-            } else if (levelThreadUnresponsive(future, level)) {
-                runAfterLevelThreadStops(level, "unload chunks for player " + this.getName(), unload);
+            // 旧线程可能已进入玩家更新，等它越过本轮后才允许拆卸旧视野。
+            // An update may have passed the guard already. Fence it before dismantling the old view.
+            boolean sourceOwner = source.isParallelTickEnabled() ? source.isOwnThread() : this.server.isPrimaryThread();
+            if (!sourceOwner && !this.awaitSourceTick(source)) return false;
+            return this.level == source && !this.closed && move.getAsBoolean();
+        } finally {
+            synchronized (this.preSpawnPacketLock) {
+                // 旧世界可能还没有取出已接收的包，新包不能越过这批包。
+                // Keep ingress paused until the old owner hands off all accepted packets.
+                if (this.queuedLevelPackets > 0) this.transferPacketsPending = true;
+                this.transferOwner = null;
             }
-        } catch (ExecutionException e) {
-            this.server.getLogger().logException(e.getCause());
+        }
+    }
+
+    private boolean awaitSourceTick(Level source) {
+        CompletableFuture<Void> ready = new CompletableFuture<>();
+        try {
+            source.scheduleSyncTask(() -> ready.complete(null));
+            ready.get(5, TimeUnit.SECONDS);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (ExecutionException | TimeoutException | RejectedExecutionException e) {
+            this.server.getLogger().warning("Cannot transfer " + this.getName() + " from " + source.getName(), e);
+            return false;
         }
     }
 
@@ -1676,9 +1698,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     /**
-     * 停止世界线程后执行兜底动作；线程拒不退出时改在调用线程直接执行，action 必须幂等（CAS 守卫）。
+     * 仅在线程退出后补做收尾，仍存活的线程会在退出前排空已接收任务。
      * <p>
-     * Runs the fallback after stopping the level thread; a wedged thread means the action runs on the caller, so it must be idempotent (CAS-guarded).
+     * Only fall back after the owner exits. A live owner still drains its accepted work on shutdown.
      */
     private void runAfterLevelThreadStops(Level level, String action, Runnable queuedAction) {
         level.stopLevelThread();
@@ -1686,8 +1708,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             queuedAction.run();
         } else {
             this.server.getLogger().error("Level thread for '" + level.getName()
-                    + "' remains stuck; running '" + action + "' on the calling thread as a last resort");
-            queuedAction.run();
+                    + "' remains stuck, leaving '" + action + "' on its owner");
         }
     }
 
@@ -1912,13 +1933,21 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 && (!tracked || this.usedChunks.containsKey(index));
     }
 
-    /** 异步线程仅投递，主线程直接应用 / Async callers only enqueue; the main thread applies directly. */
+    boolean isChunkOwnerThread() {
+        Thread owner = this.transferOwner;
+        if (owner != null) return owner == Thread.currentThread();
+        Level current = this.level;
+        return current != null && this.isNetworkReady() && current.isParallelTickEnabled()
+                ? current.isOwnThread() : this.server.isPrimaryThread();
+    }
+
+    /** 非所属线程仅投递。Only the chunk owner can apply retries directly. */
     void requestChunkRetry(long index) {
         this.dispatchChunkRetry(new ChunkRetry(this.level, this.chunkDeliveryEpoch, this.chunkOrderEpoch, index));
     }
 
     private void dispatchChunkRetry(ChunkRetry retry) {
-        if (this.server.isPrimaryThread()) {
+        if (this.isChunkOwnerThread()) {
             this.applyChunkRetry(retry);
             return;
         }
@@ -2242,57 +2271,88 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
             if (protocol <= ProtocolInfo.v1_5_0) {
                 this.server.getPluginManager().callEvent(new PlayerLocallyInitializedEvent(this));
-                // 收尾（sendPlayStatus+事件）完成后才发布接管，世界线程不与主线程并发操作该玩家
-                // Publish the handover only after finalization so the level thread cannot
-                // race the primary thread's remaining work on this player
                 this.publishSpawnInitCompleted();
             }
         }
     }
 
-    /**
-     * 世界线程入队登录期延迟包；锁内复查出生收尾，刚完成则返回 false（调用方按出生后语义路由）。
-     */
+    @ApiStatus.Internal
+    public boolean isPacketProcessingPaused() {
+        return this.isChangingLevel() || this.transferPacketsPending;
+    }
+
+    @ApiStatus.Internal
+    public void reserveLevelPacket(Level owner) {
+        synchronized (this.preSpawnPacketLock) {
+            if (this.level != owner || this.transferPacketsPending
+                    || (this.isChangingLevel() && this.queuedLevelPackets > 0)) {
+                throw new RejectedExecutionException("Player packet queue changing owner");
+            }
+            this.queuedLevelPackets++;
+        }
+    }
+
+    @ApiStatus.Internal
+    public void releaseLevelPacket() {
+        synchronized (this.preSpawnPacketLock) {
+            this.queuedLevelPackets--;
+        }
+    }
+
+    @ApiStatus.Internal
+    public boolean deferTransferPacket(DataPacket packet) {
+        if (!this.isPacketProcessingPaused()) return false;
+        synchronized (this.preSpawnPacketLock) {
+            if (!this.isPacketProcessingPaused()) return false;
+            this.preSpawnDeferredPackets.add(packet);
+            this.transferPacketsPending = true;
+            return true;
+        }
+    }
+
+    @ApiStatus.Internal
+    public void drainTransferPackets() {
+        if (this.transferPacketsPending && !this.isChangingLevel()) this.drainDeferredPackets(this.level);
+    }
+
     public boolean deferPreSpawnPacket(DataPacket packet) {
         synchronized (this.preSpawnPacketLock) {
-            if (this.spawnInitCompleted) {
-                return false;
-            }
+            if (this.isNetworkReady()) return false;
             this.preSpawnDeferredPackets.add(packet);
         }
         if (this.preSpawnDrainScheduled.compareAndSet(false, true)) {
             this.server.getScheduler().scheduleTask(InternalPlugin.INSTANCE, () -> {
-                // 先复位再排空：排空期间的新入队能安排下一轮任务
                 this.preSpawnDrainScheduled.set(false);
-                this.drainPreSpawnPackets();
+                if (!this.isNetworkReady() && !this.isChangingLevel()) this.drainDeferredPackets(null);
             });
         }
         return true;
     }
 
-    /**
-     * 仅主线程调用：按登录期单线程语义排空延迟包；doFirstSpawn 置 spawned 前亦调用。
-     * Primary-thread only; private 防止插件并发排空破坏登录语义。
-     */
-    private void drainPreSpawnPackets() {
+    private void drainDeferredPackets(Level owner) {
         while (true) {
             DataPacket packet;
             synchronized (this.preSpawnPacketLock) {
+                // 已排队的命令也能再次传送玩家，余下的包须跟随新世界。
+                // A deferred command can transfer the player again. Leave the tail for the new owner.
+                if (owner != null && (this.level != owner || this.isChangingLevel() || this.queuedLevelPackets > 0)) return;
                 packet = this.preSpawnDeferredPackets.pollFirst();
                 if (packet == null) {
+                    this.transferPacketsPending = this.transferPacketsPending && this.queuedLevelPackets > 0;
                     return;
                 }
             }
             if (!this.isConnected()) {
                 synchronized (this.preSpawnPacketLock) {
                     this.preSpawnDeferredPackets.clear();
+                    this.transferPacketsPending = false;
                 }
                 return;
             }
             try {
                 this.handleDataPacket(packet);
             } catch (Throwable t) {
-                this.server.getLogger().error("Error while handling deferred login packet for " + this.getName(), t);
+                this.server.getLogger().error("Error while handling deferred packet for " + this.getName(), t);
             }
         }
     }
@@ -2384,7 +2444,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     private boolean markSpawnedAfterDrainingPackets() {
         // 锁外排空、仅"空检查+置位"持锁并循环到空，保证与入队的全序且包处理不持锁
         while (true) {
-            this.drainPreSpawnPackets();
+            this.drainDeferredPackets(null);
             // A deferred packet can kick the player and tear down the inventory.
             if (this.closed) {
                 return false;
@@ -2461,38 +2521,29 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 }
             });
         }
-
-        // 同上方 spawned 发布协议：排空出生体期间延迟到达的包；接管发布（spawnInitCompleted）
-        // 延迟到调用方（现代协议=v282 处理器发完事件后、老协议=checkNetwork 收尾后），
-        // 避免主线程收尾工作与世界线程接管并发操作同一玩家
-        // Drain login-phase packets; the handover flag itself is published by the caller
-        // (modern: the v282 processor after its event; legacy: after checkNetwork finishes)
-        // so primary-thread finalization cannot race the level thread's takeover
-        this.drainPreSpawnPackets();
     }
 
-    /**
-     * 发布出生接管：主线程对玩家的出生收尾（sendPlayStatus、PlayerLocallyInitializedEvent 等）
-     * 全部完成后再调用，此后世界线程才接管该玩家的 checkNetwork/包路由。自带排空-置位循环，
-     * 与延迟包队列保持全序。
-     * <p>
-     * Publish the spawn handover: call this only after the primary thread has finished all
-     * spawn finalization for the player (sendPlayStatus, PlayerLocallyInitializedEvent, ...);
-     * the level thread takes over checkNetwork/packet routing afterwards. Drains deferred
-     * packets before setting the flag to keep total ordering with the deferral queue.
-     * <p>
-     * 插件不应调用（内部时序协议的一部分）。Plugins must not call this.
-     */
-    public void publishSpawnInitCompleted() {
+    private void publishNetworkReady() {
         while (true) {
-            this.drainPreSpawnPackets();
+            this.drainDeferredPackets(null);
             synchronized (this.preSpawnPacketLock) {
                 if (this.preSpawnDeferredPackets.isEmpty()) {
-                    this.spawnInitCompleted = true;
-                    break;
+                    this.networkReady = !this.closed;
+                    return;
                 }
             }
         }
+    }
+
+    @ApiStatus.Internal
+    public boolean isNetworkReady() {
+        return this.networkReady || this.isSpawnInitCompleted();
+    }
+
+    /** 出生事件结束后才允许实体更新。Enable entity ticks after spawn events finish. */
+    public void publishSpawnInitCompleted() {
+        if (!this.networkReady) this.publishNetworkReady();
+        this.spawnInitCompleted = !this.closed;
     }
 
     public boolean isSpawnInitCompleted() {
@@ -4514,8 +4565,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             return false;
         }
 
-        // Parallel mode only: spawn finalization runs on the primary thread, so the level thread
-        // must not tick the player until handover; advance lastUpdate to avoid a huge first tickDiff
+        // 首次出生期间只推进时基，避免第一次实体更新累积登录耗时。
+        // Advance the clock during first spawn to exclude login time from the first update.
         if (this.level != null && this.level.isParallelTickEnabled() && !this.spawnInitCompleted) {
             this.lastUpdate = currentTick;
             return true;
@@ -4647,7 +4698,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         }*/
 
         if (this.spawned && !this.dummyBossBars.isEmpty() && currentTick % 100 == 0) {
-            this.dummyBossBars.values().forEach(DummyBossBar::updateBossEntityPosition);
+            new ArrayList<>(this.dummyBossBars.values()).forEach(DummyBossBar::updateBossEntityPosition);
         }
 
         // Shields were added in 1.10
@@ -5978,6 +6029,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             }
 
             this.server.addOnlinePlayer(this);
+            this.publishNetworkReady();
         } catch (Exception e) {
             this.close("", "Internal Server Error");
             this.server.getLogger().logException(e);
@@ -6055,6 +6107,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
             this.forceMovement = this.getLocation();
             this.teleportPosition = this.getLocation();
+            this.publishNetworkReady();
         } catch (Exception e) {
             this.close("", "Internal Server Error");
             this.server.getLogger().logException(e);
@@ -6808,7 +6861,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                         break packetswitch;
                     case PlayerActionPacket.ACTION_DIMENSION_CHANGE_SUCCESS:
                         this.sendPosition(this.getLocation(), MovePlayerPacket.MODE_RESET);
-                        this.dummyBossBars.values().forEach(DummyBossBar::reshow);
+                        new ArrayList<>(this.dummyBossBars.values()).forEach(DummyBossBar::reshow);
                         break;
                     case PlayerActionPacket.ACTION_START_GLIDE:
                         if (this.isMovementServerAuthoritative() || this.isLockMovementInput()) break;
@@ -7321,29 +7374,16 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             return;
         }
 
-        long now = System.currentTimeMillis();
-        // 每 64 次调用顺带清理过期条目：条目量以请求速率为上界，通常只有个位数
-        // Opportunistic purge every 64 calls; the map is bounded by the request rate anyway
-        if ((++this.itemStackDedupPurgeCounter & 0x3F) == 0) {
-            this.processedItemStackRequestExpiry.values().removeIf(expiry -> expiry < now);
-        }
-
         List<ItemStackRequest> pendingRequests = new ArrayList<>(requests.size());
-        for (ItemStackRequest request : requests) {
-            long expiry = now + ITEM_STACK_REQUEST_DEDUP_WINDOW_MS;
-            int requestId = request.getRequestId();
-            Long existing = this.processedItemStackRequestExpiry.putIfAbsent(requestId, expiry);
-            if (existing == null) {
-                pendingRequests.add(request);
-            } else if (existing < now) {
-                // replace 失败=另一线程已抢先重新登记且正在处理，视为已见
-                // a lost replace means another thread re-registered it and is processing it
-                if (this.processedItemStackRequestExpiry.replace(requestId, existing, expiry)) {
-                    pendingRequests.add(request);
-                }
+        synchronized (this.processedItemStackRequestIds) {
+            int tick = this.server.getTick();
+            if (this.processedItemStackRequestTick != tick) {
+                this.processedItemStackRequestTick = tick;
+                this.processedItemStackRequestIds.clear();
             }
-            // 窗口内重复不刷新 expiry：续窗会拖长有效去重窗 / in-window duplicates must not
-            // refresh the expiry (replay would extend the window)
+            for (ItemStackRequest request : requests) {
+                if (this.processedItemStackRequestIds.add(request.getRequestId())) pendingRequests.add(request);
+            }
         }
 
         if (!pendingRequests.isEmpty()) {
@@ -9165,102 +9205,127 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     public void close(TextContainer message, String reason, boolean notify, DisconnectFailReason failReason) {
-        if (pendingLoginVerification != null) {
-            pendingLoginVerification.cancel();
-            pendingLoginVerification = null;
+        // 登录核验独立于世界线程，重复关闭也必须先撤销它。
+        // Cancel login verification even if level teardown has already completed.
+        LoginChainVerifier.Verification verification = this.pendingLoginVerification;
+        if (verification != null) {
+            this.pendingLoginVerification = null;
+            verification.cancel();
         }
-        if (this.connected && !this.closed) {
-            this.resetTransientItemUse();
-            if (notify && !reason.isEmpty()) {
-                DisconnectPacket pk = new DisconnectPacket();
-                pk.reason = failReason != null ? failReason : DisconnectFailReason.DISCONNECTED;
-                if (!this.gameVersion.isNetEase() && this.protocol >= ProtocolInfo.v1_21_93) {
-                    pk.message = TextFormat.clean(TextFormat.colorize(reason));
-                } else {
-                    pk.message = reason;
-                }
-                this.forceDataPacket(pk, null);
-            }
-
-            this.connected = false;
-            // QuitEvent 处理器可能重入 close 提前执行 teardown 置 spawned=false，须先捕获
-            final boolean wasSpawned = this.spawned;
-            PlayerQuitEvent ev = null;
-            boolean broadcastQuit;
-            try {
-                if (this.username != null && !this.username.isEmpty()) {
-                    try {
-                        this.server.getPluginManager().callEvent(ev = new PlayerQuitEvent(this, message, true, reason));
-                    } catch (Throwable t) {
-                        this.server.getLogger().logException(t);
-                    }
-                    if (this.loggedIn && (ev == null || ev.getAutoSave())) {
-                        try {
-                            this.saveSerializedWithLevelThread();
-                        } catch (Throwable t) {
-                            this.server.getLogger().logException(t);
-                        }
-                    }
-                }
-
-                if (this.uuid != null) {
-                    for (Player player : new ArrayList<>(this.server.playerList.values())) {
-                        if (!player.canSee(this)) {
-                            player.showPlayer(this);
-                        }
-                    }
-
-                    this.hiddenPlayers.clear();
-                }
-
-                broadcastQuit = ev != null && wasSpawned && !Objects.equals(this.username, "")
-                        && !Objects.equals(ev.getQuitMessage().toString(), "");
-
+        if (this.closeTeardownExecuted.get()) return;
+        boolean defer;
+        synchronized (this.preSpawnPacketLock) {
+            // 退出事件可以重入 close，不能抢在存档前拆除玩家。
+            // A reentrant quit listener must not tear down the player before the save.
+            if (this.closing) return;
+            defer = this.transferOwner != null && this.transferOwner != Thread.currentThread();
+            this.closing = !defer;
+        }
+        if (defer) {
+            this.server.getScheduler().scheduleDelayedTask(InternalPlugin.INSTANCE,
+                    () -> this.close(message, reason, notify, failReason), 1);
+            return;
+        }
+        try {
+            if (this.connected && !this.closed) {
+                this.resetTransientItemUse();
+                if (notify && !reason.isEmpty()) this.sendDisconnect(reason, failReason);
+                this.connected = false;
+                this.finishDisconnect(message, reason, notify);
+            } else {
                 this.teardownOnLevelThread();
-            } finally {
+            }
+
+            if (this.perm != null) {
+                this.perm.clearPermissions();
+                this.perm = null;
+            }
+
+            if (this.loggedIn) {
+                this.server.getLogger().warning("(BUG) Player still logged in");
                 this.interfaz.close(this, notify ? reason : "");
+                this.server.removeOnlinePlayer(this);
+                this.loggedIn = false;
+            }
+        } finally {
+            synchronized (this.preSpawnPacketLock) {
+                this.closing = false;
+            }
+        }
+    }
 
-                if (this.loggedIn) {
-                    this.server.removeOnlinePlayer(this);
-                    // 从曾收到过本玩家皮肤的其他观察者处清理记录（REMOVE 已由 removeOnlinePlayer 广播）。
-                    // Clear this player's UUID from viewers that previously received its list entry;
-                    // the REMOVE itself is broadcast by removeOnlinePlayer.
-                    this.server.getOnlinePlayers().values().stream()
-                            .filter(p -> p != this)
-                            .forEach(p -> {
-                                p.sentSkins.remove(this.getUniqueId());
-                                p.confirmedSkins.remove(this.getUniqueId());
-                            });
-                    this.loggedIn = false;
-                }
+    private void sendDisconnect(String reason, DisconnectFailReason failReason) {
+        DisconnectPacket pk = new DisconnectPacket();
+        pk.reason = failReason != null ? failReason : DisconnectFailReason.DISCONNECTED;
+        pk.message = !this.gameVersion.isNetEase() && this.protocol >= ProtocolInfo.v1_21_93
+                ? TextFormat.clean(TextFormat.colorize(reason)) : reason;
+        this.forceDataPacket(pk, null);
+    }
+
+    private PlayerQuitEvent notifyQuitAndSave(TextContainer message, String reason) {
+        if (this.username == null || this.username.isEmpty()) return null;
+        PlayerQuitEvent event = null;
+        try {
+            event = new PlayerQuitEvent(this, message, true, reason);
+            this.server.getPluginManager().callEvent(event);
+        } catch (Throwable t) {
+            this.server.getLogger().logException(t);
+        }
+        if (this.loggedIn && (event == null || event.getAutoSave())) {
+            try {
+                this.saveSerializedWithLevelThread();
+            } catch (Throwable t) {
+                this.server.getLogger().logException(t);
+            }
+        }
+        return event;
+    }
+
+    private void finishDisconnect(TextContainer message, String reason, boolean notify) {
+        final boolean wasSpawned = this.spawned;
+        PlayerQuitEvent ev;
+        boolean broadcastQuit;
+        try {
+            ev = this.notifyQuitAndSave(message, reason);
+            if (this.uuid != null) {
+                new ArrayList<>(this.server.playerList.values()).stream()
+                        .filter(player -> !player.canSee(this))
+                        .forEach(player -> player.showPlayer(this));
+                this.hiddenPlayers.clear();
             }
 
-            if (broadcastQuit) {
-                this.server.broadcastMessage(ev.getQuitMessage());
-            }
+            broadcastQuit = ev != null && wasSpawned && !Objects.equals(this.username, "")
+                    && !Objects.equals(ev.getQuitMessage().toString(), "");
 
-            this.server.getPluginManager().unsubscribeFromPermission(Server.BROADCAST_CHANNEL_USERS, this);
-            this.server.getLogger().info(this.getServer().getLanguage().translateString("nukkit.player.logOut",
-                    TextFormat.AQUA + (this.getName() == null ? this.unverifiedUsername : this.getName()) + TextFormat.WHITE,
-                    this.getAddress(),
-                    String.valueOf(this.getPort()),
-                    this.getServer().getLanguage().translateString(reason)));
-        } else {
-            // 重复 close：teardown 幂等（CAS 只执行一次）
             this.teardownOnLevelThread();
-        }
-
-        if (this.perm != null) {
-            this.perm.clearPermissions();
-            this.perm = null;
-        }
-
-        if (this.loggedIn) {
-            this.server.getLogger().warning("(BUG) Player still logged in");
+        } finally {
             this.interfaz.close(this, notify ? reason : "");
-            this.server.removeOnlinePlayer(this);
-            this.loggedIn = false;
+
+            if (this.loggedIn) {
+                this.server.removeOnlinePlayer(this);
+                // 从曾收到过本玩家皮肤的其他观察者处清理记录（REMOVE 已由 removeOnlinePlayer 广播）。
+                // Clear this player's UUID from viewers that previously received its list entry;
+                // the REMOVE itself is broadcast by removeOnlinePlayer.
+                this.server.getOnlinePlayers().values().stream()
+                        .filter(p -> p != this)
+                        .forEach(p -> {
+                            p.sentSkins.remove(this.getUniqueId());
+                            p.confirmedSkins.remove(this.getUniqueId());
+                        });
+                this.loggedIn = false;
+            }
         }
+
+        if (broadcastQuit) {
+            this.server.broadcastMessage(ev.getQuitMessage());
+        }
+
+        this.server.getPluginManager().unsubscribeFromPermission(Server.BROADCAST_CHANNEL_USERS, this);
+        this.server.getLogger().info(this.getServer().getLanguage().translateString("nukkit.player.logOut",
+                TextFormat.AQUA + (this.getName() == null ? this.unverifiedUsername : this.getName()) + TextFormat.WHITE,
+                this.getAddress(),
+                String.valueOf(this.getPort()),
+                this.getServer().getLanguage().translateString(reason)));
     }
 
     /**
@@ -9273,7 +9338,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             return;
         }
         Level level = this.getLevel();
-        if (level == null || !level.isParallelTickEnabled()) {
+        if (level == null || !level.isParallelTickEnabled() || this.transferOwner == Thread.currentThread()) {
             this.performCloseTeardown();
             return;
         }
@@ -9288,6 +9353,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 runAfterLevelThreadStops(level, "teardown player " + this.getName(), this::performCloseTeardown);
             }
         } catch (ExecutionException e) {
+            if (e.getCause() instanceof RejectedExecutionException && !this.closeTeardownExecuted.get()) {
+                this.server.getScheduler().scheduleDelayedTask(InternalPlugin.INSTANCE, this::teardownOnLevelThread, 1);
+                return;
+            }
             this.server.getLogger().logException(e.getCause());
         }
     }
@@ -9300,6 +9369,16 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     private void performCloseTeardown() {
         if (!this.closeTeardownExecuted.compareAndSet(false, true)) {
             return;
+        }
+
+        // 饱和时把断线存档与拆除合并，避免第二次投递先于重试执行。
+        // On saturation, save on the teardown turn so separate retries cannot be reordered.
+        if (this.saveBeforeTeardown) {
+            try {
+                this.save();
+            } catch (Exception e) {
+                this.server.getLogger().logException(e);
+            }
         }
 
         if (this.fishing != null) {
@@ -9337,6 +9416,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
         this.spawned = false;
         this.spawnInitCompleted = false;
+        this.networkReady = false;
         this.windows.clear();
         this.topWindow = null;
         this.hasSpawned.clear();
@@ -9361,7 +9441,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
      */
     private void saveSerializedWithLevelThread() {
         Level level = this.getLevel();
-        if (level == null || !level.isParallelTickEnabled()) {
+        if (level == null || !level.isParallelTickEnabled() || this.transferOwner == Thread.currentThread()) {
             this.save();
             return;
         }
@@ -9392,8 +9472,63 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             Thread.currentThread().interrupt();
             runAfterLevelThreadStops(level, "save player " + this.getName(), saveOnce);
         } catch (ExecutionException e) {
+            if (e.getCause() instanceof RejectedExecutionException && !saved.get()) {
+                this.saveBeforeTeardown = true;
+                return;
+            }
             this.server.getLogger().logException(e.getCause());
         }
+    }
+
+    /**
+     * 等待所属线程生成玩家快照，切换世界后跟随新线程。
+     * <p>
+     * Complete after the player's owner takes the snapshot, following ownership changes.
+     */
+    @ApiStatus.Internal
+    public CompletableFuture<Void> saveOnOwner(boolean async) {
+        CompletableFuture<Void> result = new CompletableFuture<>();
+        this.schedulePlayerSave(async, result.orTimeout(60, TimeUnit.SECONDS));
+        return result;
+    }
+
+    private void schedulePlayerSave(boolean async, CompletableFuture<Void> result) {
+        if (result.isDone()) return;
+        if (!this.isOnline()) {
+            result.completeExceptionally(new IllegalStateException("Player disconnected: " + this.getName()));
+            return;
+        }
+        if (this.isChangingLevel()) {
+            this.server.getScheduler().scheduleDelayedTask(InternalPlugin.INSTANCE,
+                    () -> this.schedulePlayerSave(async, result), 1);
+            return;
+        }
+
+        Level owner = this.isNetworkReady() ? this.getLevel() : null;
+        Runnable save = () -> {
+            if (result.isDone()) return;
+            Level current = this.isNetworkReady() ? this.getLevel() : null;
+            if (owner != current || this.isChangingLevel() || !this.isOnline()) {
+                this.schedulePlayerSave(async, result);
+                return;
+            }
+            if (async) this.save(true);
+            else this.save();
+            result.complete(null);
+        };
+        CompletableFuture<Void> task;
+        if (owner != null) {
+            task = owner.scheduleSyncTaskAndWait(save);
+        } else {
+            // 登录还在主线程上，交接后必须再次确认归属。
+            // Login runs on the primary thread until the network handover.
+            Executor primary = this.server.isPrimaryThread() ? Runnable::run
+                    : job -> this.server.getScheduler().scheduleTask(InternalPlugin.INSTANCE, job);
+            task = CompletableFuture.runAsync(save, primary);
+        }
+        task.whenComplete((v, error) -> {
+            if (error != null) result.completeExceptionally(error);
+        });
     }
 
     /**
@@ -10310,6 +10445,11 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             to = event.getTo();
         }
 
+        Location destination = to;
+        return this.transferTo(destination.level, () -> this.finishTeleport(from, destination));
+    }
+
+    private boolean finishTeleport(Location from, Location to) {
         // HACK: solve the client-side teleporting bug (inside into the block)
         if (super.teleport(to.getY() == to.getFloorY() ? to.add(0, 0.00001, 0) : to, null)) { // null to prevent fire of duplicate EntityTeleportEvent
             this.resetTransientItemUse();
@@ -10334,7 +10474,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             } else {
                 this.sendPosition(this.teleportPosition, MovePlayerPacket.MODE_TELEPORT);
                 this.checkTeleportPosition();
-                this.dummyBossBars.values().forEach(DummyBossBar::reshow);
+                new ArrayList<>(this.dummyBossBars.values()).forEach(DummyBossBar::reshow);
             }
 
             this.resetFallDistance();
@@ -10389,6 +10529,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     public void teleportImmediate(Location location, TeleportCause cause) {
+        this.transferTo(location.level, () -> this.finishImmediateTeleport(location, cause));
+    }
+
+    private boolean finishImmediateTeleport(Location location, TeleportCause cause) {
         Location from = this.getLocation();
         if (super.teleport(location.add(0, 0.00001, 0), cause)) {
             // 立即传送会自行重置位置，不能让本次换维度抑制下一次普通传送。
@@ -10426,12 +10570,14 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             this.setCrawling(false);
 
             //DummyBossBar
-            this.getDummyBossBars().values().forEach(DummyBossBar::reshow);
+            new ArrayList<>(this.getDummyBossBars().values()).forEach(DummyBossBar::reshow);
             // Weather
             this.getLevel().sendWeather(this);
             // Update time
             this.getLevel().sendTime(this);
+            return true;
         }
+        return false;
     }
 
     /**
@@ -10882,6 +11028,21 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     @Override
     public void onChunkChanged(FullChunk chunk) {
         long index = Level.chunkHash(chunk.getX(), chunk.getZ());
+        Level source = this.level;
+        if (source != null && source.isParallelTickEnabled() && !this.isChunkOwnerThread()) {
+            if (!source.tryScheduleSyncTask(() -> {
+                if (source == this.level && !this.isChangingLevel()) this.invalidateChunk(index);
+            })) {
+                this.server.getScheduler().scheduleDelayedTask(InternalPlugin.INSTANCE, () -> {
+                    if (source == this.level && !this.closed) this.onChunkChanged(chunk);
+                }, 1);
+            }
+            return;
+        }
+        this.invalidateChunk(index);
+    }
+
+    private void invalidateChunk(long index) {
         // 已下发的列重载期间仍可被请求。Keep the column in view while the client is pulling its replacement.
         boolean reloading = this.subChunkRequestState != null && this.subChunkRequestState.invalidateColumn(index);
         Boolean previous = reloading ? this.usedChunks.replace(index, Boolean.FALSE) : this.usedChunks.remove(index);
@@ -11057,10 +11218,17 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     @Override
+    public boolean setPosition(Vector3 pos) {
+        if (pos instanceof Position target && target.level != null && target.level != this.level) {
+            return this.transferTo(target.level, () -> super.setPosition(pos));
+        }
+        return super.setPosition(pos);
+    }
+
+    @Override
     protected void preSwitchLevel() {
         this.resetTransientItemUse();
-        // loadQueue 由源世界线程独占。
-        this.unloadChunksOnLevelThread(true);
+        this.unloadChunks(true);
     }
 
     @Override
@@ -12277,8 +12445,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     /**
-     * Run every tick to send updated data if needed
-     * 并行世界下由所属世界线程在 checkNetwork 后调用，主线程仅处理未出生玩家（与写入方同线程）
+     * 登录完成后由网络所属线程发送本刻积累的更新。
+     * <p>
+     * After login the network owner flushes accumulated updates each tick.
      */
     public void resetPacketCounters() {
         if (this.needSendAdventureSettings) {

@@ -142,6 +142,7 @@ public class BlockEntityCommandBlockSaveTest {
         next.setAuto(true);
         next.setCommand("time query");
         when(level.getBlockEntity(chain)).thenReturn(next);
+        doCallRealMethod().when(serverMock).dispatchCommandAndWait(any(BlockEntityCommandBlock.class), eq("time query"), eq(10_000L));
         when(serverMock.dispatchCommand(any(BlockEntityCommandBlock.class), eq("time query"))).thenAnswer(call -> {
             BlockEntityCommandBlock sender = call.getArgument(0);
             sender.sendMessage("Tick " + level.getCurrentTick());

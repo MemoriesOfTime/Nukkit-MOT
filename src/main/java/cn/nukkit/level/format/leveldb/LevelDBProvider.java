@@ -53,6 +53,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantLock;
@@ -74,6 +75,15 @@ public class LevelDBProvider implements LevelProvider {
     private static final byte[] CONN_FIX_PENDING = new byte[]{0};
 
     protected final Long2ObjectMap<BaseFullChunk> chunks = Long2ObjectMaps.synchronize(new Long2ObjectOpenHashMap<>());
+
+    private static final int CHUNK_INDEX_SIDE = 128;
+
+    // 子类能直接改写 chunks，无法保证索引与之同步。
+    // A subclass can mutate chunks directly, bypassing publication to the index.
+    private volatile AtomicReferenceArray<LoadedChunk> chunkIndex =
+            getClass() == LevelDBProvider.class ? new AtomicReferenceArray<>(CHUNK_INDEX_SIDE * CHUNK_INDEX_SIDE) : null;
+
+    private record LoadedChunk(long hash, BaseFullChunk chunk) { }
 
     protected final DB db;
 
@@ -740,7 +750,44 @@ public class LevelDBProvider implements LevelProvider {
 
     @Override
     public BaseFullChunk getLoadedChunk(long hash) {
+        var index = this.chunkIndex;
+        if (index != null) {
+            LoadedChunk entry = index.get(chunkSlot(hash));
+            if (entry != null && entry.hash == hash) return entry.chunk;
+        }
         return this.chunks.get(hash);
+    }
+
+    private static int chunkSlot(long hash) {
+        // 两轴交叉错开，避免间隔 64 或 128 个区块的区域整片争用同一批槽位。
+        // Stagger both axes so areas 64 or 128 chunks apart do not evict each other wholesale.
+        int x = Level.getHashX(hash);
+        int z = Level.getHashZ(hash);
+        int mask = CHUNK_INDEX_SIDE - 1;
+        int row = (x + (z >> 2)) & mask;
+        int col = (z - (x >> 2)) & mask;
+        return row * CHUNK_INDEX_SIDE + col;
+    }
+
+    private void publishChunk(long hash, BaseFullChunk chunk) {
+        synchronized (this.chunks) {
+            this.chunks.put(hash, chunk);
+            var index = this.chunkIndex;
+            if (index != null) index.set(chunkSlot(hash), new LoadedChunk(hash, chunk));
+        }
+    }
+
+    private boolean removeChunk(long hash, BaseFullChunk chunk) {
+        synchronized (this.chunks) {
+            if (!this.chunks.remove(hash, chunk)) return false;
+            var index = this.chunkIndex;
+            if (index != null) {
+                int slot = chunkSlot(hash);
+                LoadedChunk entry = index.get(slot);
+                if (entry != null && entry.hash == hash) index.set(slot, null);
+            }
+            return true;
+        }
     }
 
     @Override
@@ -748,7 +795,7 @@ public class LevelDBProvider implements LevelProvider {
         // Chunk-coordinate Long keys often share x ^ z, which makes Guava's boxed
         // snapshot overflow its buckets and rebuild through an exception.
         // Keep the detached, read-only snapshot contract and synchronize iteration.
-        synchronized (this) {
+        synchronized (this.chunks) {
             Long2ObjectOpenHashMap<BaseFullChunk> snapshot = new Long2ObjectOpenHashMap<>(this.chunks);
             // Match ImmutableMap's non-null value contract for callers of the unsafe map API.
             if (snapshot.containsValue(null)) {
@@ -760,7 +807,7 @@ public class LevelDBProvider implements LevelProvider {
 
     @Override
     public long[] getLoadedChunkHashes() {
-        synchronized (this) {
+        synchronized (this.chunks) {
             return this.chunks.keySet().toLongArray();
         }
     }
@@ -776,7 +823,11 @@ public class LevelDBProvider implements LevelProvider {
      */
     @Deprecated
     public Long2ObjectMap<? extends FullChunk> getLoadedChunksUnsafe() {
-        return chunks;
+        synchronized (this.chunks) {
+            // 旧插件可能长期持有可写表。The caller can retain and mutate the live map indefinitely.
+            this.chunkIndex = null;
+            return this.chunks;
+        }
     }
 
     @Override
@@ -894,30 +945,30 @@ public class LevelDBProvider implements LevelProvider {
     @Override
     public boolean unloadChunk(int chunkX, int chunkZ, boolean safe) {
         long index = Level.chunkHash(chunkX, chunkZ);
-        BaseFullChunk chunk = this.chunks.get(index);
+        LevelDBChunk chunk = (LevelDBChunk) this.chunks.get(index);
         if (chunk == null) {
             return false;
         }
-        if (chunk instanceof LevelDBChunk levelDBChunk) {
-            this.saveDetachedChunk(chunkX, chunkZ, index, levelDBChunk);
+        chunk.writeLock().lock();
+        try {
+            if (this.chunks.get(index) != chunk) {
+                return false;
+            }
+            this.saveDetachedChunk(index, chunk);
+            return chunk.unload(false, safe) && this.removeChunk(index, chunk);
+        } finally {
+            chunk.writeLock().unlock();
         }
-        if (!chunk.unload(false, safe)) {
-            return false;
-        }
-        synchronized (this) {
-            this.chunks.remove(index, chunk);
-        }
-        return true;
     }
 
     /**
-     * 区块摘除前后的持久化路径，独立成方法供 setChunk 在 provider 监视器外复用：
-     * 监视器内做序列化/同步落盘会卡住同世界任意坐标的同步区块加载。
+     * 卸载和替换必须与同一代区块的批量保存互斥，避免旧快照覆盖新数据。
      * <p>
-     * Persistence path for a detached chunk, extracted so setChunk can run it outside the
-     * provider monitor (inside it, sync loads of any coordinate queue behind the write).
+     * Serialize detach and batch capture for the same chunk so an older snapshot cannot win.
      */
-    private void saveDetachedChunk(int chunkX, int chunkZ, long index, LevelDBChunk levelDBChunk) {
+    private void saveDetachedChunk(long index, LevelDBChunk levelDBChunk) {
+        int chunkX = Level.getHashX(index);
+        int chunkZ = Level.getHashZ(index);
         // async-chunks 同时控制保存。/ async-chunks also controls saving.
         if (Server.getInstance().asyncChunkSending) {
             // 只复用"同一 chunk 对象"暂存的 batch：changes 计数器跨对象可碰撞，仅比对数值会把
@@ -951,9 +1002,19 @@ public class LevelDBProvider implements LevelProvider {
 
     @Override
     public void saveChunk(int chunkX, int chunkZ) {
-        BaseFullChunk chunk = this.getChunk(chunkX, chunkZ);
-        if (chunk != null) {
-            this.saveChunk(chunkX, chunkZ, chunk);
+        long hash = Level.chunkHash(chunkX, chunkZ);
+        this.saveCurrentChunk(hash, (LevelDBChunk) this.getChunk(chunkX, chunkZ), false);
+    }
+
+    private void saveCurrentChunk(long hash, LevelDBChunk chunk, boolean dirtyOnly) {
+        if (chunk == null || (dirtyOnly && !chunk.hasChanged())) return;
+        chunk.writeLock().lock();
+        try {
+            if (this.chunks.get(hash) == chunk && (!dirtyOnly || chunk.hasChanged())) {
+                this.saveChunk(Level.getHashX(hash), Level.getHashZ(hash), chunk);
+            }
+        } finally {
+            chunk.writeLock().unlock();
         }
     }
 
@@ -1059,7 +1120,7 @@ public class LevelDBProvider implements LevelProvider {
         }
         pw.lock.lock();
         try {
-            return (pw.batch != null || pw.writing) && pw.changeSnapshot == chunk.getChanges();
+            return (pw.batch != null || pw.writing) && pw.chunkRef == chunk && pw.changeSnapshot == chunk.getChanges();
         } finally {
             pw.lock.unlock();
         }
@@ -1478,16 +1539,8 @@ public class LevelDBProvider implements LevelProvider {
 
     @Override
     public void saveChunks() {
-        List<BaseFullChunk> toSave = new ArrayList<>();
-        synchronized (this) {
-            for (BaseFullChunk chunk : this.chunks.values()) {
-                if (chunk.hasChanged()) {
-                    toSave.add(chunk);
-                }
-            }
-        }
-        for (BaseFullChunk chunk : toSave) {
-            this.saveChunk(chunk.getX(), chunk.getZ(), chunk);
+        for (long hash : this.getLoadedChunkHashes()) {
+            this.saveCurrentChunk(hash, (LevelDBChunk) this.chunks.get(hash), true);
         }
     }
 
@@ -1497,64 +1550,54 @@ public class LevelDBProvider implements LevelProvider {
     }
 
     private void unloadChunksUnsafe(boolean wait) {
-        // 快照后逐个卸载：迭代期间 level 线程/插件仍可能加载新区块，直接迭代活 map 会并发改写
-        // Snapshot first: level threads or plugins may still load chunks while iterating
-        List<BaseFullChunk> toUnload = new ArrayList<>();
-        synchronized (this) {
-            for (BaseFullChunk chunk : this.chunks.values()) {
-                toUnload.add(chunk);
-            }
-        }
         int failedCaptures = 0;
-        for (BaseFullChunk base : toUnload) {
-            LevelDBChunk chunk = (LevelDBChunk) base;
-            if (wait) {
-                // 单个区块失败不得中断其余区块的保存。/ One failing chunk must not abort the remaining saves.
-                try {
-                    // 关服路径只排队快照,落盘交单线程 executor 串行执行;主线程同步 db.write 会被 write stall 挂起。
-                    // The close path only stages snapshots; writes go to the single-thread executor,
-                    // since a synchronous db.write on the main thread hangs on write stalls.
-                    long hash = Level.chunkHash(chunk.getX(), chunk.getZ());
-                    if (chunk.isGenerated() && chunk.hasChanged() && !this.isPendingWriteCurrent(hash, chunk)) {
-                        boolean staged = false;
-                        for (int attempt = 1; attempt <= 2; attempt++) {
-                            try {
-                                this.stagePendingWrite(hash, chunk.getX(), chunk.getZ(), chunk, true);
-                                staged = true;
-                                break;
-                            } catch (Exception failure) {
-                                if (attempt == 2) {
-                                    failedCaptures++;
-                                    log.error("Unsaved chunk {}, {} after {} close capture attempts for: {}",
-                                            chunk.getX(), chunk.getZ(), attempt, this.getName(), failure);
-                                } else {
-                                    log.warn("Retrying close capture for chunk {}, {} in: {}",
-                                            chunk.getX(), chunk.getZ(), this.getName(), failure);
-                                }
-                            }
-                        }
-                        // A rejected submission leaves a registered slot for the final sweep;
-                        // only a failed capture needs to serialize the live chunk again.
-                        if (staged) this.executor.execute(() -> this.commitPendingWrite(hash));
-                    }
-                } catch (Exception e) {
-                    log.error("Failed to stage chunk {}, {} during close for: {}", chunk.getX(), chunk.getZ(), this.getName(), e);
-                }
-                // 保存已显式排队,跳过卸载的内嵌保存避免重复序列化。/ Saving was staged above; skip the unload's own save.
-                chunk.unload(false, false);
-            } else {
-                chunk.unload(level.isSaveOnUnloadEnabled(), false);
+        for (long hash : this.getLoadedChunkHashes()) {
+            LevelDBChunk chunk = (LevelDBChunk) this.chunks.get(hash);
+            if (chunk == null) {
+                continue;
             }
-            synchronized (this) {
-                // 两参 remove：并发新块已入 map 时不误删
-                // Two-arg remove: never removes a concurrently inserted newer chunk
-                this.chunks.remove(Level.chunkHash(chunk.getX(), chunk.getZ()), chunk);
+            chunk.writeLock().lock();
+            try {
+                if (this.chunks.get(hash) != chunk) continue;
+                if (wait && !this.stageOnClose(hash, chunk)) failedCaptures++;
+                chunk.unload(!wait && level.isSaveOnUnloadEnabled(), false);
+                this.removeChunk(hash, chunk);
+            } finally {
+                chunk.writeLock().unlock();
             }
         }
         if (failedCaptures != 0) {
             log.error("Close could not capture {} dirty chunks for: {}; latest revisions were not saved",
                     failedCaptures, this.getName());
         }
+    }
+
+    private boolean stageOnClose(long hash, LevelDBChunk chunk) {
+        if (!chunk.isGenerated() || !chunk.hasChanged() || this.isPendingWriteCurrent(hash, chunk)) {
+            return true;
+        }
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            try {
+                this.stagePendingWrite(hash, chunk.getX(), chunk.getZ(), chunk, true);
+                break;
+            } catch (Exception failure) {
+                if (attempt == 2) {
+                    log.error("Unsaved chunk {}, {} after {} close capture attempts for: {}",
+                            chunk.getX(), chunk.getZ(), attempt, this.getName(), failure);
+                    return false;
+                }
+                log.warn("Retrying close capture for chunk {}, {} in: {}",
+                        chunk.getX(), chunk.getZ(), this.getName(), failure);
+            }
+        }
+        // 提交被拒时，关闭前的最终清扫仍会处理已暂存的写入。
+        // A rejected submission leaves the staged slot for the final close sweep.
+        try {
+            this.executor.execute(() -> this.commitPendingWrite(hash));
+        } catch (RejectedExecutionException e) {
+            log.error("Failed to enqueue chunk {}, {} during close for: {}", chunk.getX(), chunk.getZ(), this.getName(), e);
+        }
+        return true;
     }
 
     @Override
@@ -1682,7 +1725,7 @@ public class LevelDBProvider implements LevelProvider {
         }
         chunk.setProvider(this);
         chunk.setPosition(chunkX, chunkZ);
-        this.chunks.put(index, chunk);
+        this.publishChunk(index, chunk);
         return null;
     }
 
@@ -1737,47 +1780,24 @@ public class LevelDBProvider implements LevelProvider {
         chunk.setPosition(chunkX, chunkZ);
         long index = Level.chunkHash(chunkX, chunkZ);
 
-        // 先持久化前驱终态、再发布替换块：先发布会让旧块后到的 stage 把旧数据落在新数据之后
-        // （写槽回退一代）。摘除+put 仍在监视器内原子，序列化/落盘在外；前驱在锁间隙被并发
-        // 替换者接手时携新前驱重试（重复 stage 同源无害）
-        // Persist the predecessor BEFORE publishing the replacement, or a late-landing old stage
-        // writes old data after new (the write slot regresses a generation). The detach+put stays
-        // atomic under the monitor; if a concurrent replacer takes the predecessor, retry with the new one
         for (;;) {
-            BaseFullChunk predecessor = this.chunks.get(index);
-            if (predecessor != null && predecessor.equals(chunk)) {
-                // 等价块直接覆盖：不保存不卸载（与既有语义一致）
-                // Equal chunk: overwrite in place, no save/unload (existing semantics)
-                synchronized (this) {
-                    if (this.chunks.get(index) == predecessor) {
-                        this.chunks.put(index, (LevelDBChunk) chunk);
-                        return;
-                    }
-                }
+            LevelDBChunk previous = (LevelDBChunk) this.chunks.get(index);
+            if (previous == null) {
+                if (this.putChunkIfAbsent(chunkX, chunkZ, (LevelDBChunk) chunk) == null) return;
                 continue;
             }
-            if (predecessor instanceof LevelDBChunk levelDBChunk) {
-                this.saveDetachedChunk(chunkX, chunkZ, index, levelDBChunk);
+
+            previous.writeLock().lock();
+            try {
+                if (this.chunks.get(index) != previous) continue;
+                if (previous == chunk) return;
+                this.saveDetachedChunk(index, previous);
+                this.publishChunk(index, (LevelDBChunk) chunk);
+            } finally {
+                previous.writeLock().unlock();
             }
-            boolean installed = false;
-            synchronized (this) {
-                BaseFullChunk current = this.chunks.get(index);
-                if (current == predecessor) {
-                    if (predecessor != null) {
-                        // 两参 remove：并发新块已入 map 时不误删
-                        // Two-arg remove: never removes a concurrently inserted newer chunk
-                        this.chunks.remove(index, predecessor);
-                    }
-                    this.chunks.put(index, (LevelDBChunk) chunk);
-                    installed = true;
-                }
-            }
-            if (installed) {
-                if (predecessor != null) {
-                    predecessor.unload(false, false);
-                }
-                return;
-            }
+            previous.unload(false, false);
+            return;
         }
     }
 
@@ -1836,7 +1856,7 @@ public class LevelDBProvider implements LevelProvider {
             return null;
         }
 
-        this.chunks.put(Level.chunkHash(chunkX, chunkZ), chunk);
+        this.publishChunk(Level.chunkHash(chunkX, chunkZ), chunk);
         return chunk;
     }
 

@@ -31,6 +31,7 @@ import org.cloudburstmc.netty.channel.nethernet.NetherNetChildChannel;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.*;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -290,26 +291,29 @@ public class NetherNetPlayerSession extends SimpleChannelInboundHandler<ByteBuf>
         long handledBytes = 0L;
         int allowedPackets = Math.min(RakNetPlayerSession.MAX_INBOUND_PACKETS_PER_SERVER_TICK, Math.max(packetBudget, 0));
         long allowedBytes = Math.min(RakNetPlayerSession.MAX_INBOUND_BYTES_PER_SERVER_TICK, Math.max(byteBudget, 0L));
-        while (handled < allowedPackets
-                && (packet = this.inbound.peek()) != null
-                && handledBytes + packetBytes(packet) <= allowedBytes) {
+        while (handled < allowedPackets && (packet = this.inbound.peek()) != null) {
+            // 世界线程接收后即可改写缓冲区。Measure before handing the packet to its owner.
+            int packetBytes = packetBytes(packet);
+            if (handledBytes + packetBytes > allowedBytes || this.player.isPacketProcessingPaused()) break;
+            Level level = this.player.getLevel();
+            boolean queued = level != null && level.isParallelTickEnabled() && packet.isLevelSyncPacket();
+            if (queued) {
+                try {
+                    level.addSyncPacketToQueue(this.player, packet);
+                } catch (RejectedExecutionException full) {
+                    // 保留队首和预算计数，下个服务器刻按原顺序重试。
+                    // Leave the head and its budget intact for an ordered retry next tick.
+                    break;
+                }
+            }
             this.inbound.poll();
             this.queuedInboundPackets.decrementAndGet();
-            int packetBytes = packetBytes(packet);
             this.queuedInboundBytes.addAndGet(-packetBytes);
             handled++;
             handledBytes += packetBytes;
+            if (queued) continue;
             try {
-                // 与 RakNetPlayerSession.serverTick 相同的白名单路由：并行 tick 开启时，
-                // level-sync 包须投递到所属世界线程串行处理，否则主线程与世界线程无锁竞争
-                // Same whitelist routing as RakNetPlayerSession.serverTick: level-sync packets must
-                // be serialized with the owning level's tick thread when parallel tick is enabled
-                Level level = this.player.getLevel();
-                if (level != null && level.isParallelTickEnabled() && packet.isLevelSyncPacket()) {
-                    level.addSyncPacketToQueue(this.player, packet);
-                } else {
-                    this.player.handleDataPacket(packet);
-                }
+                this.player.handleDataPacket(packet);
             } catch (Throwable e) {
                 log.error(new FormattedMessage("An error occurred whilst handling {} for {}",
                         new Object[]{packet.getClass().getSimpleName(), this.player.getName()}, e));

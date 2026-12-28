@@ -62,62 +62,37 @@ public class SaveCommand extends VanillaCommand {
 
         broadcastCommandMessage(sender, new TranslationContainer("commands.save.start"));
 
-        // 统一经 scheduleSyncTaskAndWait（自有线程/主线程内联，其余排队）：绝不在别的世界线程内联目标世界（与主线程接管并发）；
-        // 世界线程调用者不阻塞等待其他 future（互等死锁），完成后在主线程异步广播
-        // All through scheduleSyncTaskAndWait: never inline a foreign level (races the primary takeover); a level-thread
-        // caller never blocks on other futures (deadlock) - the completion broadcast is asynchronous
         List<CompletableFuture<Void>> saves = new ArrayList<>();
         for (Player player : sender.getServer().getOnlinePlayers().values()) {
-            Level playerLevel = player.getLevel();
-            if (playerLevel != null && playerLevel.isParallelTickEnabled() && !player.isSpawnInitCompleted()) {
-                // 登录序列未收尾：与包路由同守卫，存档转主线程与登录串行（不计入完成广播）
-                // Login not finalized: same guard as packet routing - save on the primary thread instead
-                sender.getServer().getScheduler().scheduleTask(InternalPlugin.INSTANCE, () -> {
-                    if (player.isOnline()) {
-                        player.save();
+            saves.add(player.saveOnOwner(false));
+        }
+        for (Level level : sender.getServer().getLevels().values()) {
+            saves.add(level.scheduleSyncTaskAndWait(() -> {
+                if (!level.save(true)) throw new IllegalStateException("Incomplete save of " + level.getName());
+            }));
+        }
+
+        // 玩家可能转回主线程，等待过程中不能堵住任一所属线程。
+        // A player can move back to the primary thread. Do not block any potential owner.
+        CompletableFuture.allOf(saves.toArray(CompletableFuture[]::new))
+                .orTimeout(60, TimeUnit.SECONDS)
+                .whenComplete((ignored, error) -> {
+                    if (sender.getServer().isPrimaryThread()) {
+                        reportSave(sender, error);
+                    } else {
+                        sender.getServer().getScheduler().scheduleTask(InternalPlugin.INSTANCE,
+                                () -> reportSave(sender, error));
                     }
                 });
-            } else if (playerLevel != null) {
-                saves.add(playerLevel.scheduleSyncTaskAndWait(() -> {
-                    if (player.isOnline() && player.getLevel() == playerLevel) {
-                        player.save();
-                    }
-                }));
-            } else {
-                player.save();
-            }
-        }
-
-        for (Level level : sender.getServer().getLevels().values()) {
-            saves.add(level.scheduleSyncTaskAndWait(() -> level.save(true)));
-        }
-
-        Runnable broadcastSuccess = () ->
-                broadcastCommandMessage(sender, new TranslationContainer("commands.save.success"));
-        Runnable broadcastPartial = () -> {
-            sender.getServer().getLogger().error("Timed out or failed waiting for parallel-world saves during /save-all; some worlds may still be writing");
-            broadcastCommandMessage(sender, "Save incomplete: some worlds may still be writing (timed out or failed)");
-        };
-
-        if (sender.getServer().isLevelThread()) {
-            // orTimeout 兜底：世界线程卡死时 allOf 永不完成，广播会被静默吞掉
-            // orTimeout backstop: a wedged level thread would leave allOf (and the broadcast) pending forever
-            CompletableFuture.allOf(saves.toArray(new CompletableFuture[0]))
-                    .orTimeout(60, TimeUnit.SECONDS)
-                    .whenComplete((result, error) -> sender.getServer().getScheduler()
-                            .scheduleTask(InternalPlugin.INSTANCE, error == null ? broadcastSuccess : broadcastPartial));
-            return true;
-        }
-
-        try {
-            CompletableFuture.allOf(saves.toArray(new CompletableFuture[0])).get(60, TimeUnit.SECONDS);
-            broadcastSuccess.run();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            broadcastPartial.run();
-        } catch (Exception e) {
-            broadcastPartial.run();
-        }
         return true;
+    }
+
+    private static void reportSave(CommandSender sender, Throwable error) {
+        if (error == null) {
+            broadcastCommandMessage(sender, new TranslationContainer("commands.save.success"));
+            return;
+        }
+        sender.getServer().getLogger().error("Failed to save all players and worlds", error);
+        broadcastCommandMessage(sender, "Save incomplete: a player or world save failed or timed out");
     }
 }

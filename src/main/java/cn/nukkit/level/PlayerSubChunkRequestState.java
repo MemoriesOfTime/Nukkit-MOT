@@ -22,7 +22,7 @@ import java.util.function.ToLongFunction;
  * in-flight 提交、当前 tick 的响应字节账本与条目账本（发送侧；立即提交与排空共用同一上限
  * ——高频单 offset 请求包无法绕过）。序列化在异步线程执行（见
  * {@link cn.nukkit.network.process.processor.common.SubChunkRequestProcessor}），完成应答经
- * {@link #offerCompletion} 回主线程发送。除完成队列外主线程专用。
+ * {@link #offerCompletion} 回所属线程发送。除完成队列外所属线程专用。
  * <p>
  * Per-player deferred sub-chunk request queue and flow accounting: queueing under
  * packet/offset caps, in-flight-credited submission, and the current tick's
@@ -30,7 +30,7 @@ import java.util.function.ToLongFunction;
  * one ceiling — bursts of single-offset request packets cannot bypass them).
  * Serialization runs on the async thread (see
  * {@link cn.nukkit.network.process.processor.common.SubChunkRequestProcessor}); completed
- * answers return to the main thread via {@link #offerCompletion} for sending. Main-thread
+ * answers return to the owner via {@link #offerCompletion} for sending. Owner-thread
  * only except the completion queue.
  */
 public class PlayerSubChunkRequestState {
@@ -47,7 +47,7 @@ public class PlayerSubChunkRequestState {
     // (the client retries via re-requests)
     private static final int MAX_DEFERRED_MISS_HASHES = 65536;
     // 已提交异步序列化未发送的 offset 上限：承载原每 tick 条目预算的防 burst 语义
-    //（串行化离主线程后，改为在途量门控；高频单 offset 请求包同样不能绕过）
+    //（串行化离所属线程后，改为在途量门控；高频单 offset 请求包同样不能绕过）
     // / Cap on offsets submitted for async serialization but not yet sent: carries the
     // anti-burst role of the old per-tick entry budget once serialization left the main
     // thread (bursts of single-offset packets cannot bypass it either)
@@ -77,11 +77,11 @@ public class PlayerSubChunkRequestState {
     private int spentEntriesThisTick;
 
     // ---- 异步序列化回传（唯一跨线程结构）---- / async serialization return (the only cross-thread structure) ----
-    // worker 线程 offer、主线程 poll；双端队列支持字节/条目预算耗尽时推回队头
+    // worker 线程 offer、所属线程 poll；双端队列支持字节/条目预算耗尽时推回队头
     // / offered by the worker, polled on main; a deque so a budget-blocked head can be
     // pushed back to the front
     private final ConcurrentLinkedDeque<CompletedSubChunkAnswer> completions = new ConcurrentLinkedDeque<>();
-    // 已提交未发送的 offset 数（主线程专用）/ offsets submitted but not yet sent (main-thread only)
+    // 已提交未发送的 offset 数（所属线程专用）/ offsets submitted but not yet sent (owner-thread only)
     private int inFlightOffsets;
     // 换图必须废弃旧世界的异步应答。Discard in-flight terrain answers after a world change.
     private int epoch;
@@ -118,10 +118,10 @@ public class PlayerSubChunkRequestState {
 
     /**
      * 一次异步序列化的完成应答：worker 构建的条目列表与缓存模式下的 blob 组装材料
-     * （blobId/data 的最终组装在主线程发送时完成——tryTrackClientCacheBlob 是玩家状态记账）。
+     * （blobId/data 的最终组装在所属线程发送时完成——tryTrackClientCacheBlob 是玩家状态记账）。
      * <p>
      * A completed async serialization: the worker-built entry list plus, in cache mode,
-     * the blob assembly parts (blobId/data are finalized on the main thread at send —
+     * the blob assembly parts (blobId/data are finalized on the owner thread at send —
      * tryTrackClientCacheBlob is player-state accounting).
      */
     public static final class CompletedSubChunkAnswer {

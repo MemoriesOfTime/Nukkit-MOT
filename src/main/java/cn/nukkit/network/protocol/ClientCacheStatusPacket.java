@@ -10,6 +10,11 @@ public class ClientCacheStatusPacket extends DataPacket {
     public boolean supported;
 
     @Override
+    public boolean isLevelSyncPacket() {
+        return true;
+    }
+
+    @Override
     public byte pid() {
         return NETWORK_ID;
     }

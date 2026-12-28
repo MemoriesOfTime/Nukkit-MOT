@@ -10,10 +10,13 @@ import cn.nukkit.level.generator.Flat;
 import org.iq80.leveldb.DB;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import java.lang.reflect.Field;
 import java.nio.file.Path;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -99,6 +102,112 @@ public class LevelDBSetChunkOrderingTest {
     }
 
     @Test
+    void hotReadsDoNotWaitForTheLoadedChunkSnapshot() throws Exception {
+        long hash = Level.chunkHash(-1, 7);
+        var chunk = this.provider.getEmptyChunk(-1, 7);
+        this.provider.setChunk(-1, 7, chunk);
+        assertHotRead(hash, chunk);
+    }
+
+    private void assertHotRead(long hash, BaseFullChunk chunk) throws Exception {
+        CountDownLatch started = new CountDownLatch(1);
+        synchronized (this.provider.chunks) {
+            var read = CompletableFuture.supplyAsync(() -> {
+                started.countDown();
+                return this.provider.getLoadedChunk(hash);
+            });
+            Assertions.assertTrue(started.await(5, TimeUnit.SECONDS));
+            Assertions.assertSame(chunk, read.get(2, TimeUnit.SECONDS));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void distantRegionsAlignedOnOneAxisRemainReadableDuringSnapshots(boolean alongX) throws Exception {
+        BaseFullChunk[] columns = new BaseFullChunk[4];
+        for (int i = 0; i < columns.length; i++) {
+            int offset = i * 64 - 65;
+            int x = alongX ? offset : -5;
+            int z = alongX ? -5 : offset;
+            columns[i] = this.provider.getEmptyChunk(x, z);
+            this.provider.setChunk(x, z, columns[i]);
+        }
+        for (BaseFullChunk column : columns) {
+            assertHotRead(column.getIndex(), column);
+        }
+
+        int x = columns[1].getX();
+        int z = columns[1].getZ();
+        var replacement = this.provider.getEmptyChunk(x, z);
+        this.provider.setChunk(x, z, replacement);
+        assertHotRead(columns[1].getIndex(), replacement);
+        Assertions.assertTrue(this.provider.unloadChunk(x, z, false));
+        Assertions.assertNull(this.provider.getLoadedChunk(Level.chunkHash(x, z)));
+        assertHotRead(columns[0].getIndex(), columns[0]);
+        assertHotRead(columns[3].getIndex(), columns[3]);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {64, 1024})
+    void collidingColumnsStayDistinctThroughReplacementAndUnload(int spacing) throws Exception {
+        int otherX = spacing - 1;
+        long first = Level.chunkHash(-1, 7);
+        long second = Level.chunkHash(otherX, 7);
+        var a = this.provider.getEmptyChunk(-1, 7);
+        var b = this.provider.getEmptyChunk(otherX, 7);
+        this.provider.setChunk(-1, 7, a);
+        Assertions.assertNull(this.provider.putChunkIfAbsent(otherX, 7, b));
+        Assertions.assertSame(a, this.provider.getLoadedChunk(first));
+        assertHotRead(second, b);
+        Assertions.assertNull(this.provider.getLoadedChunk(Level.chunkHash(otherX, 7 - spacing)));
+
+        var next = this.provider.getEmptyChunk(-1, 7);
+        this.provider.setChunk(-1, 7, next);
+        Assertions.assertSame(next, this.provider.getLoadedChunk(first));
+        Assertions.assertTrue(this.provider.unloadChunk(otherX, 7, false));
+        Assertions.assertNull(this.provider.getLoadedChunk(second));
+        assertHotRead(first, next);
+        Assertions.assertTrue(this.provider.unloadChunk(-1, 7, false));
+        Assertions.assertNull(this.provider.getLoadedChunk(first));
+
+        var reloaded = this.provider.getChunk(-1, 7, true);
+        Assertions.assertNotNull(reloaded);
+        assertHotRead(first, reloaded);
+        this.provider.unloadChunks();
+        Assertions.assertNull(this.provider.getLoadedChunk(first));
+    }
+
+    @Test
+    void subclassesCanStillUpdateTheProtectedMap() {
+        this.provider.close();
+        this.provider = new LevelDBProvider(this.level, this.tempDir.toString()) { };
+        var chunk = this.provider.getChunk(-9, 0, true);
+        long hash = Level.chunkHash(-9, 0);
+        Assertions.assertNotNull(chunk);
+        Assertions.assertSame(chunk, this.provider.getLoadedChunk(hash));
+        Assertions.assertSame(chunk, this.provider.chunks.remove(hash));
+        Assertions.assertNull(this.provider.getLoadedChunk(hash));
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void exposingTheLiveMapKeepsSubsequentExternalRemovalsVisible() {
+        long hash = Level.chunkHash(0, 0);
+        var first = this.provider.getEmptyChunk(0, 0);
+        this.provider.setChunk(0, 0, first);
+        Assertions.assertSame(first, this.provider.getLoadedChunk(hash));
+        var live = this.provider.getLoadedChunksUnsafe();
+        Assertions.assertSame(first, live.remove(hash));
+        Assertions.assertNull(this.provider.getLoadedChunk(hash));
+
+        var next = this.provider.getEmptyChunk(0, 0);
+        this.provider.setChunk(0, 0, next);
+        Assertions.assertSame(next, this.provider.getLoadedChunk(hash));
+        live.clear();
+        Assertions.assertNull(this.provider.getLoadedChunk(hash));
+    }
+
+    @Test
     public void setChunkPersistsPredecessorBeforePublishingReplacement() throws Exception {
         Server.getInstance().asyncChunkSending = false;
         int x = 61, z = 62;
@@ -127,6 +236,71 @@ public class LevelDBSetChunkOrderingTest {
         Assertions.assertSame(predecessor, seenAtSave.get(),
                 "the predecessor must still be published in the map while its final state is persisted");
         Assertions.assertSame(replacement, this.provider.getChunk(x, z));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void coordinateSaveCannotPublishTheChunkDetachedDuringLookup(boolean async) throws Exception {
+        Server.getInstance().asyncChunkSending = async;
+        LevelDBProvider storage = Mockito.spy(this.provider);
+        LevelDBChunk old = storage.getEmptyChunk(7, 8);
+        old.setGenerated(true);
+        old.setBlock(0, 64, 0, BLOCK_A);
+        storage.setChunk(7, 8, old);
+        LevelDBChunk replacement = storage.getEmptyChunk(7, 8);
+        replacement.setGenerated(true);
+        replacement.setBlock(0, 64, 0, BLOCK_B);
+        Mockito.doAnswer(call -> {
+            Object found = call.callRealMethod();
+            storage.setChunk(7, 8, replacement);
+            storage.saveChunkSync(7, 8, replacement);
+            return found;
+        }).when(storage).getChunk(7, 8);
+        storage.saveChunk(7, 8);
+        Mockito.verify(storage, Mockito.never()).saveChunk(7, 8, old);
+        Assertions.assertEquals(BLOCK_B, storage.readChunkOffThread(7, 8).getBlockId(0, 64, 0));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void batchSaveSkipsReplacedChunkAndPersistsFollowingChunk(boolean async) throws Exception {
+        Server.getInstance().asyncChunkSending = async;
+        LevelDBProvider storage = Mockito.spy(this.provider);
+        for (int x = 0; x < 3; x++) {
+            LevelDBChunk chunk = storage.getEmptyChunk(x, 0);
+            chunk.setGenerated(true);
+            storage.setChunk(x, 0, chunk);
+            chunk.setBlock(0, 64, 0, BLOCK_A);
+        }
+        long[] order = storage.getLoadedChunkHashes();
+        int first = Level.getHashX(order[0]);
+        int second = Level.getHashX(order[1]);
+        int third = Level.getHashX(order[2]);
+        CountDownLatch saving = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        Mockito.doAnswer(call -> {
+            saving.countDown();
+            Assertions.assertTrue(resume.await(5, TimeUnit.SECONDS));
+            return call.callRealMethod();
+        }).when(storage).saveChunk(Mockito.eq(first), Mockito.eq(0), Mockito.any());
+
+        CompletableFuture<Void> batch = CompletableFuture.runAsync(storage::saveChunks);
+        try {
+            Assertions.assertTrue(saving.await(5, TimeUnit.SECONDS));
+            LevelDBChunk replacement = storage.getEmptyChunk(second, 0);
+            replacement.setGenerated(true);
+            replacement.setPopulated(true);
+            replacement.setBlock(0, 64, 0, BLOCK_B);
+            storage.setChunk(second, 0, replacement);
+            storage.saveChunkSync(second, 0, replacement);
+        } finally {
+            resume.countDown();
+        }
+        batch.get(10, TimeUnit.SECONDS);
+        BaseFullChunk saved = storage.readChunkOffThread(second, 0);
+        Assertions.assertEquals(BLOCK_B, saved.getBlockId(0, 64, 0));
+        Assertions.assertTrue(saved.isPopulated());
+        Assertions.assertEquals(BLOCK_A, storage.readChunkOffThread(third, 0).getBlockId(0, 64, 0));
     }
 
     @Test

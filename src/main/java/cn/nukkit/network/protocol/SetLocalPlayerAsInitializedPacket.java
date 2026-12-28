@@ -10,6 +10,11 @@ public class SetLocalPlayerAsInitializedPacket extends DataPacket {
     public long eid;
 
     @Override
+    public boolean isLevelSyncPacket() {
+        return true;
+    }
+
+    @Override
     public byte pid() {
         return NETWORK_ID;
     }

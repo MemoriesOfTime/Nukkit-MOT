@@ -1,11 +1,13 @@
 package cn.nukkit.level;
 
 import cn.nukkit.Server;
+import cn.nukkit.utils.MainLogger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
@@ -51,6 +53,47 @@ class LevelTickRateGateTest {
         assertTrue(level.isTickRateLimited());
         assertTrue(level.isTickRateLimited());
         assertFalse(level.isTickRateLimited());
+    }
+
+    @Test
+    void parallelHotspotCanRecoverFromAStartupSpikeWhileStillOverFiftyMillis() throws Exception {
+        prepareAutoRate();
+        when(level.isParallelTickEnabled()).thenReturn(true);
+        configure(1, 10, 0);
+        level.adjustAutoTickRate(370);
+        assertEquals(9, level.getTickRate());
+        assertEquals(9, level.tickRateCounter);
+        level.adjustAutoTickRate(370);
+        assertEquals(8, level.getTickRate());
+        assertEquals(8, level.tickRateCounter);
+        level.adjustAutoTickRate(370);
+        assertEquals(8, level.getTickRate(), "seven slots would not cover the measured work");
+        level.adjustAutoTickRate(400);
+        assertEquals(9, level.getTickRate());
+    }
+
+    @Test
+    void primaryThreadAndFixedRateRetainTheirPreviousPolicy() throws Exception {
+        prepareAutoRate();
+        configure(1, 10, 0);
+        level.adjustAutoTickRate(370);
+        assertEquals(10, level.getTickRate());
+        assertEquals(10, level.tickRateCounter);
+        when(level.isParallelTickEnabled()).thenReturn(true);
+        when(server.isAutoTickRate()).thenReturn(false);
+        level.tickRateCounter = 0;
+        level.adjustAutoTickRate(370);
+        assertEquals(10, level.getTickRate());
+        assertEquals(0, level.tickRateCounter);
+    }
+
+    private void prepareAutoRate() {
+        when(server.getLogger()).thenReturn(mock(MainLogger.class));
+        when(server.isAutoTickRate()).thenReturn(true);
+        when(server.getAutoTickRateLimit()).thenReturn(20);
+        doCallRealMethod().when(level).adjustAutoTickRate(anyInt());
+        doCallRealMethod().when(level).setTickRate(anyInt());
+        doCallRealMethod().when(level).getTickRate();
     }
 
     private void configure(int baseTickRate, int tickRate, int tickRateCounter) throws Exception {

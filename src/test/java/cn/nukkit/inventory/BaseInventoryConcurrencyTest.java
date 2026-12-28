@@ -1,7 +1,12 @@
 package cn.nukkit.inventory;
 
 import cn.nukkit.MockServer;
+import cn.nukkit.Player;
+import cn.nukkit.Server;
+import cn.nukkit.event.Event;
+import cn.nukkit.event.entity.EntityInventoryChangeEvent;
 import cn.nukkit.item.Item;
+import cn.nukkit.item.ItemBundle;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -9,17 +14,18 @@ import org.mockito.Mockito;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * 复合操作并发压力：addItem/setItem 多线程并发写同一背包不丢不复制物品
- * （slots 监视器守护复合段；修复前为裸 check-then-act，可静默丢/复制物品）。
+ * 回调期间允许访问其他背包。
  * <p>
  * Concurrency stress for the compound operations: concurrent addItem/setItem on one
- * inventory must neither lose nor duplicate items (slots-monitor-protected compounds;
- * before the fix they were bare check-then-act races).
+ * inventory must neither lose nor duplicate items. Callbacks may access other inventories.
  */
 class BaseInventoryConcurrencyTest {
 
@@ -38,6 +44,238 @@ class BaseInventoryConcurrencyTest {
         TestInventory() {
             super(Mockito.mock(InventoryHolder.class), InventoryType.CHEST);
         }
+    }
+
+    @Test
+    void sparseInventoryReadsKeepThePublicSlotMapAndAirConsistent() {
+        TestInventory inventory = new TestInventory();
+        inventory.slots.put(0, null);
+        assertTrue(inventory.getItemFast(0).isNull());
+        Item stack = Item.get(Item.STONE, 0, 63);
+        inventory.slots.put(26, stack);
+        assertSame(stack, inventory.getItemFast(26));
+        Item input = Item.get(Item.STONE, 0, 3);
+        assertEquals(0, inventory.addItem(input).length);
+        assertEquals(3, input.getCount());
+        assertEquals(64, inventory.slots.get(26).getCount());
+        assertEquals(2, inventory.slots.get(0).getCount());
+        assertEquals(0, inventory.removeItem(input).length);
+        assertEquals(63, inventory.slots.get(26).getCount());
+        assertTrue(inventory.getItemFast(0).isNull());
+        inventory.slots.clear();
+        assertTrue(inventory.getItemFast(26).isNull());
+    }
+
+    @Test
+    void compoundUpdatesTolerateFastReadsReturningCopies() {
+        BaseInventory inventory = new BaseInventory(null, InventoryType.CHEST) {
+            private int reads;
+
+            @Override
+            public Item getItemFast(int index) {
+                assertTrue(++reads <= 2, "a retry must use the actual stack");
+                return this.getItem(index);
+            }
+        };
+        assertTrue(inventory.setItem(0, Item.get(Item.STONE, 0, 10), false));
+        assertEquals(0, inventory.addItem(Item.get(Item.STONE, 0, 3)).length);
+        assertEquals(13, inventory.getItem(0).getCount());
+        assertEquals(0, inventory.removeItem(Item.get(Item.STONE, 0, 2)).length);
+        assertEquals(11, inventory.getItem(0).getCount());
+    }
+
+    @Test
+    void concurrentListenersCanReadTheOtherInventory() throws Exception {
+        Player a = Mockito.mock(Player.class);
+        Player b = Mockito.mock(Player.class);
+        PlayerInventory first = new PlayerInventory(a);
+        PlayerInventory second = new PlayerInventory(b);
+        CyclicBarrier entered = new CyclicBarrier(2);
+        var plugins = Server.getInstance().getPluginManager();
+        Mockito.doAnswer(call -> {
+            EntityInventoryChangeEvent event = call.getArgument(0);
+            entered.await(5, TimeUnit.SECONDS);
+            BaseInventory own = event.getEntity() == a ? first : second;
+            assertFalse(Thread.holdsLock(own.slots));
+            (own == first ? second : first).getItem(1);
+            return null;
+        }).when(plugins).callEvent(Mockito.any(EntityInventoryChangeEvent.class));
+
+        CompletableFuture<Boolean> left = CompletableFuture.supplyAsync(() -> first.setItem(1, Item.get(Item.STONE)));
+        CompletableFuture<Boolean> right = CompletableFuture.supplyAsync(() -> second.setItem(1, Item.get(Item.DIRT)));
+        assertTrue(left.get(10, TimeUnit.SECONDS));
+        assertTrue(right.get(10, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void concurrentWritesCannotBothCommitTheSameSnapshot() throws Exception {
+        PlayerInventory inventory = new PlayerInventory(Mockito.mock(Player.class));
+        CyclicBarrier entered = new CyclicBarrier(2);
+        var plugins = Server.getInstance().getPluginManager();
+        Mockito.doAnswer(call -> {
+            entered.await(5, TimeUnit.SECONDS);
+            return null;
+        }).when(plugins).callEvent(Mockito.any(EntityInventoryChangeEvent.class));
+        CompletableFuture<Boolean> left = CompletableFuture.supplyAsync(() -> inventory.setItem(1, Item.get(Item.STONE)));
+        CompletableFuture<Boolean> right = CompletableFuture.supplyAsync(() -> inventory.setItem(1, Item.get(Item.DIRT)));
+        boolean stone = left.get(10, TimeUnit.SECONDS);
+        assertNotEquals(stone, right.get(10, TimeUnit.SECONDS));
+        assertEquals(stone ? Item.STONE : Item.DIRT, inventory.getItem(1).getId());
+    }
+
+    @Test
+    void compoundUpdatesReleaseTheMonitorAndRespectCancellation() {
+        PlayerInventory inventory = new PlayerInventory(Mockito.mock(Player.class));
+        inventory.setItemForce(1, Item.get(Item.STONE, 0, 2));
+        var plugins = Server.getInstance().getPluginManager();
+        Mockito.doAnswer(call -> {
+            assertFalse(Thread.holdsLock(inventory.slots));
+            call.<Event>getArgument(0).setCancelled();
+            return null;
+        }).when(plugins).callEvent(Mockito.any(EntityInventoryChangeEvent.class));
+        assertEquals(1, inventory.addItem(Item.get(Item.STONE)).length);
+        assertEquals(1, inventory.removeItem(Item.get(Item.STONE)).length);
+        inventory.decreaseCount(1);
+        assertFalse(inventory.clear(1));
+        assertEquals(2, inventory.getItem(1).getCount());
+    }
+
+    @Test
+    void slotNotificationsReceiveTheReplacedStackAfterCommit() {
+        List<Integer> previous = new ArrayList<>();
+        List<Integer> current = new ArrayList<>();
+        PlayerInventory inventory = new PlayerInventory(Mockito.mock(Player.class)) {
+            @Override
+            public void onSlotChange(int index, Item before, boolean send) {
+                assertFalse(Thread.holdsLock(slots));
+                previous.add(before.getCount());
+                current.add(this.getItemFast(index).getCount());
+            }
+        };
+        assertTrue(inventory.setItem(0, Item.get(Item.STONE, 0, 3), false));
+        assertEquals(0, inventory.addItem(Item.get(Item.STONE, 0, 2)).length);
+        assertEquals(0, inventory.removeItem(Item.get(Item.STONE, 0, 5)).length);
+        inventory.setItemForce(0, Item.get(Item.DIRT, 0, 4));
+        inventory.setItemForce(0, Item.get(Item.STONE));
+        assertEquals(List.of(0, 3, 5, 0, 4), previous);
+        assertEquals(List.of(3, 5, 0, 4, 1), current);
+    }
+
+    @Test
+    void eventAndDirtyNotificationRespectOverriddenHolderOutsideTheLock() {
+        Player player = Mockito.mock(Player.class);
+        var block = Mockito.mock(cn.nukkit.blockentity.BlockEntityChest.class);
+        BaseInventory inventory = new BaseInventory(null, InventoryType.CHEST) {
+            @Override
+            public InventoryHolder getHolder() {
+                assertFalse(Thread.holdsLock(slots));
+                return player;
+            }
+        };
+        var plugins = Server.getInstance().getPluginManager();
+        Mockito.doAnswer(call -> {
+            EntityInventoryChangeEvent event = call.getArgument(0);
+            assertSame(player, event.getEntity());
+            event.setCancelled();
+            return null;
+        }).when(plugins).callEvent(Mockito.any(EntityInventoryChangeEvent.class));
+        assertFalse(inventory.setItem(1, Item.get(Item.STONE), false));
+        assertTrue(inventory.getItem(1).isNull());
+        inventory.setItemForce(1, Item.get(Item.DIRT));
+        assertFalse(inventory.clear(1));
+        assertEquals(Item.DIRT, inventory.getItem(1).getId());
+
+        BaseInventory chest = new BaseInventory(null, InventoryType.CHEST) {
+            @Override public InventoryHolder getHolder() { return block; }
+        };
+        assertTrue(chest.setItem(1, Item.get(Item.STONE), false));
+        chest.setItemForce(1, Item.get(Item.DIRT));
+        assertTrue(chest.clear(1));
+        Mockito.verify(block, Mockito.times(3)).setDirty();
+    }
+
+    @Test
+    void reentrantWriteSurvivesTheOuterCallback() {
+        PlayerInventory inventory = new PlayerInventory(Mockito.mock(Player.class));
+        AtomicBoolean entered = new AtomicBoolean();
+        var plugins = Server.getInstance().getPluginManager();
+        Mockito.doAnswer(call -> {
+            if (entered.compareAndSet(false, true)) {
+                assertTrue(inventory.setItem(1, Item.get(Item.DIRT)));
+            }
+            return null;
+        }).when(plugins).callEvent(Mockito.any(EntityInventoryChangeEvent.class));
+        assertFalse(inventory.setItem(1, Item.get(Item.STONE)));
+        assertEquals(Item.DIRT, inventory.getItem(1).getId());
+    }
+
+    @Test
+    void setContentsDoesNotClearAListenersReplacement() {
+        PlayerInventory inventory = new PlayerInventory(Mockito.mock(Player.class));
+        AtomicBoolean entered = new AtomicBoolean();
+        var plugins = Server.getInstance().getPluginManager();
+        Mockito.doAnswer(call -> {
+            if (entered.compareAndSet(false, true)) inventory.setItem(1, Item.get(Item.DIRT));
+            return null;
+        }).when(plugins).callEvent(Mockito.any(EntityInventoryChangeEvent.class));
+        inventory.setContents(Map.of(1, Item.get(Item.STONE)));
+        assertEquals(Item.DIRT, inventory.getItem(1).getId());
+    }
+
+    @Test
+    void concurrentBundleInsertionsDoNotReuseTheSameIdentity() throws Exception {
+        CyclicBarrier checked = new CyclicBarrier(2);
+        BaseInventory inventory = new BaseInventory(Mockito.mock(InventoryHolder.class), InventoryType.CHEST) {
+            @Override
+            protected void ensureUniqueBundleId(int index, ItemBundle bundle) {
+                super.ensureUniqueBundleId(index, bundle);
+                assertFalse(Thread.holdsLock(slots));
+                if (!slots.isEmpty()) return;
+                try {
+                    checked.await(5, TimeUnit.SECONDS);
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+            }
+        };
+        ItemBundle first = new ItemBundle();
+        first.getBundleId();
+        ItemBundle second = first.clone();
+        var saved = CompletableFuture.supplyAsync(() -> inventory.setItem(0, first));
+        assertTrue(inventory.setItem(1, second));
+        assertTrue(saved.get(10, TimeUnit.SECONDS));
+        assertNotEquals(((ItemBundle) inventory.getItem(0)).getBundleId(),
+                ((ItemBundle) inventory.getItem(1)).getBundleId());
+    }
+
+    @Test
+    void forcedOverflowScansBundlesWithoutTheSlotMonitor() {
+        BaseInventory inventory = new BaseInventory(Mockito.mock(InventoryHolder.class), InventoryType.CHEST) {
+            @Override
+            protected void ensureUniqueBundleId(int index, ItemBundle bundle) {
+                assertFalse(Thread.holdsLock(slots));
+                super.ensureUniqueBundleId(index, bundle);
+            }
+        };
+        ItemBundle pair = new ItemBundle();
+        pair.setCount(2);
+        inventory.setItemForce(0, pair);
+        assertNotEquals(((ItemBundle) inventory.getItem(0)).getBundleId(),
+                ((ItemBundle) inventory.getItem(1)).getBundleId());
+    }
+
+    @Test
+    void checkingWeightDoesNotNestTwoBundleMonitors() {
+        BundleInventory outer = new ItemBundle().getInventory();
+        ItemBundle inner = new ItemBundle() {
+            @Override
+            public BundleInventory getInventory() {
+                assertFalse(Thread.holdsLock(outer.slots));
+                return super.getInventory();
+            }
+        };
+        assertTrue(outer.setItem(0, inner));
+        assertEquals(4, outer.getWeight());
     }
 
     @Test
