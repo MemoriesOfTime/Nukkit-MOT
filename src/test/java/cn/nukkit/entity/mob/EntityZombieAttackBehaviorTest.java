@@ -1,6 +1,7 @@
 package cn.nukkit.entity.mob;
 
 import cn.nukkit.Player;
+import cn.nukkit.entity.EntityLiving;
 import cn.nukkit.event.entity.EntityDamageByEntityEvent;
 import cn.nukkit.event.entity.EntityDamageEvent;
 import cn.nukkit.inventory.PlayerInventory;
@@ -77,7 +78,7 @@ class EntityZombieAttackBehaviorTest {
         assertEquals(3f, event.getOriginalDamage(), 1e-6f, "基础伤害来自 getDamage()");
         assertEquals(3f, event.getFinalDamage(), 1e-6f);
         assertFalse(event.isApplicable(EntityDamageEvent.DamageModifier.ARMOR), "非玩家目标没有护甲修正");
-        assertEquals(0.3f, event.getKnockBack(), 1e-6f);
+        assertEquals((float) EntityLiving.DEFAULT_KNOCKBACK, event.getKnockBack(), 1e-6f);
         assertEquals(0, event.getWeaponEnchantments().length, "构造器未携带武器附魔");
     }
 
