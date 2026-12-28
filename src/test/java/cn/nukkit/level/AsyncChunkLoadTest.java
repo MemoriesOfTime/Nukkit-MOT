@@ -577,6 +577,7 @@ public class AsyncChunkLoadTest {
             Mockito.when(ready.isPopulated()).thenReturn(true);
             Mockito.doReturn(ready).when(level).getChunkIfLoaded(3, 5);
             Mockito.doReturn(true).when(level).populateChunk(3, 5);
+            Mockito.doReturn(false).when(level).isChunkPopulationBusy(3, 5);
             Mockito.doNothing().when(level).requestChunk(3, 5, this);
             Mockito.doReturn(true).when(level).unloadChunkRequest(3, 5, true);
             Mockito.doReturn(Map.of()).when(level).getChunkEntities(3, 5, false);

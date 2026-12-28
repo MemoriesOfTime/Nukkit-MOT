@@ -308,6 +308,7 @@ class LevelIdleChunkRequestAllocationTest {
             set(level, "provider", provider);
             when(server.getTick()).thenReturn(100);
             doReturn(0).when(level).getDimension();
+            doReturn(false).when(level).isChunkPopulationBusy(anyInt(), anyInt());
         }
 
         Player player(int loader, long hash) throws Exception {

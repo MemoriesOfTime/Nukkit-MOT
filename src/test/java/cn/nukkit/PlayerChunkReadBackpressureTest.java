@@ -2,7 +2,9 @@ package cn.nukkit;
 
 import cn.nukkit.level.Level;
 import cn.nukkit.level.Location;
+import cn.nukkit.level.PlayerSubChunkRequestState;
 import cn.nukkit.level.format.generic.BaseFullChunk;
+import cn.nukkit.network.protocol.LevelChunkPacket;
 import cn.nukkit.network.protocol.PlayStatusPacket;
 import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.plugin.PluginManager;
@@ -49,6 +51,53 @@ class PlayerChunkReadBackpressureTest {
         var field = type.getDeclaredField(name);
         field.setAccessible(true);
         field.set(target, value);
+    }
+
+    private void finishSendAfterReorder() throws Exception {
+        server.chunksPerTick = 1;
+        player.spawned = true;
+        player.chunkRadius = 3;
+        when(player.getChunkX()).thenReturn(3);
+        when(player.getChunkZ()).thenReturn(5);
+        set(Player.class, player, "pendingChunkRetries", Player.newPendingRetryQueue());
+        set(Player.class, player, "subChunkRequestState", new PlayerSubChunkRequestState());
+        doCallRealMethod().when(player).orderChunks();
+        when(level.isAsyncChunkLoadEnabled()).thenReturn(false);
+        when(level.populateChunk(anyInt(), anyInt())).thenReturn(true);
+        player.usedChunks.put(hash, Boolean.FALSE);
+        assertTrue(player.orderChunks());
+        assertEquals(hash, player.loadQueue.firstLong());
+
+        var column = new LevelChunkPacket();
+        when(player.dataPacket(column)).thenReturn(true);
+        doCallRealMethod().when(player).sendChunk(3, 5, column);
+        player.sendChunk(3, 5, column);
+        assertEquals(Boolean.TRUE, player.usedChunks.get(hash));
+    }
+
+    @Test
+    void completedAfterReorderDoesNotConsumeAnotherSendSlot() throws Exception {
+        finishSendAfterReorder();
+
+        player.sendNextChunk();
+
+        verify(level, never()).requestChunk(3, 5, player);
+        verify(level).requestChunk(anyInt(), anyInt(), same(player));
+        assertEquals(Boolean.TRUE, player.usedChunks.get(hash));
+        assertFalse(player.loadQueue.contains(hash));
+    }
+
+    @Test
+    void relightAfterReorderedSendStillReplacesTheColumn() throws Exception {
+        finishSendAfterReorder();
+        doCallRealMethod().when(player).requestChunkResend(3, 5);
+
+        player.requestChunkResend(3, 5);
+        player.sendNextChunk();
+
+        verify(level).requestChunk(3, 5, player);
+        assertEquals(Boolean.FALSE, player.usedChunks.get(hash));
+        assertFalse(player.loadQueue.contains(hash));
     }
 
     @Test
@@ -257,6 +306,27 @@ class PlayerChunkReadBackpressureTest {
         verify(level).requestChunk(eq(4), eq(5), same(player));
         assertTrue(player.loadQueue.contains(hash), "the blocked column stays queued for a retry");
         assertFalse(player.loadQueue.contains(readyHash));
+    }
+
+    @Test
+    void populatedColumnWaitsForNeighbourWritesBeforeSerialization() {
+        when(level.isAsyncChunkLoadEnabled()).thenReturn(false);
+        when(level.populateChunk(anyInt(), anyInt())).thenReturn(true);
+        when(level.isChunkPopulationBusy(3, 5)).thenReturn(true, false);
+        player.spawned = true;
+        player.loadQueue.add(Level.chunkHash(4, 5));
+
+        player.sendNextChunk();
+
+        verify(level, never()).requestChunk(3, 5, player);
+        verify(level).requestChunk(4, 5, player);
+        assertEquals(List.of(hash), List.copyOf(player.loadQueue));
+        assertEquals(Boolean.FALSE, player.usedChunks.get(hash));
+
+        player.sendNextChunk();
+
+        verify(level).requestChunk(3, 5, player);
+        assertTrue(player.loadQueue.isEmpty());
     }
 
     @Test

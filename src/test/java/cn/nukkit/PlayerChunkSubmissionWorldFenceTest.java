@@ -79,7 +79,8 @@ class PlayerChunkSubmissionWorldFenceTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"RAW,false", "BATCH,false", "RAW,true", "BATCH,true", "SUB,false", "SUB,true"})
+    @CsvSource({"RAW,false", "BATCH,false", "RAW,true", "BATCH,true", "SUB,false", "SUB,true",
+            "BLOCK,false", "BLOCK,true"})
     void oldTerrainNeverReachesNetworkAfterListenerChangesWorldOrEpoch(String packetKind, boolean sameWorld) throws Exception {
         Player player = mock(Player.class);
         Level original = mock(Level.class), destination = mock(Level.class);
@@ -112,12 +113,41 @@ class PlayerChunkSubmissionWorldFenceTest {
             return null;
         }).when(plugins).callEvent(any(Event.class));
 
-        if (packetKind.equals("SUB")) player.dataPacket(new SubChunkPacket());
+        if (packetKind.equals("BLOCK")) player.dataPacket(new UpdateBlockPacket());
+        else if (packetKind.equals("SUB")) player.dataPacket(new SubChunkPacket());
         else player.sendChunk(3, 5, packetKind.equals("BATCH") ? new BatchPacket() : new LevelChunkPacket());
 
         verify(network, never()).sendPacket(any(DataPacket.class));
         assertTrue(player.usedChunks.isEmpty());
         assertTrue(player.loadQueue.isEmpty());
+    }
+
+    @Test
+    void blockUpdateIsDroppedIfItsSubscriptionEndsDuringTheSendEvent() throws Exception {
+        Player player = mock(Player.class);
+        Server server = mock(Server.class);
+        PluginManager plugins = mock(PluginManager.class);
+        NetworkPlayerSession network = mock(NetworkPlayerSession.class);
+        field(player, "usedChunks", new Long2ObjectOpenHashMap<Boolean>());
+        field(player, "server", server);
+        field(player, "networkSession", network);
+        player.level = mock(Level.class);
+        player.connected = true;
+        long index = Level.chunkHash(-1, 5);
+        player.usedChunks.put(index, true);
+        server.callDataPkSendEv = true;
+        when(server.getPluginManager()).thenReturn(plugins);
+        doCallRealMethod().when(player).dataPacket(any(DataPacket.class));
+        doAnswer(call -> player.usedChunks.remove(index)).when(plugins).callEvent(any(DataPacketSendEvent.class));
+        UpdateBlockPacket block = new UpdateBlockPacket();
+        block.x = -1;
+        block.z = 81;
+
+        assertFalse(player.dataPacket(block));
+        verify(network, never()).sendPacket(any(DataPacket.class));
+
+        assertTrue(player.dataPacket(block), "an explicit send outside the view has no subscription to lose");
+        verify(network).sendPacket(any(UpdateBlockPacket.class));
     }
 
     private static void field(Object target, String name, Object value) throws Exception {

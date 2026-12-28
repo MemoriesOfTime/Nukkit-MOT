@@ -185,6 +185,7 @@ class ChunkRequestReentryOwnershipTest {
             doAnswer(call -> current).when(level).getChunkIfLoaded(X, Z);
             doReturn("test").when(level).getName();
             doReturn(0).when(level).getDimension();
+            doReturn(false).when(level).isChunkPopulationBusy(anyInt(), anyInt());
             doReturn(DimensionData.LEGACY_DIMENSION).when(level).getDimensionData();
             doReturn(false).when(level).antiXrayEnabled();
             doReturn(true).when(level).isClientCacheDeliveryWanted();

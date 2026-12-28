@@ -385,14 +385,7 @@ public class EntityHuman extends EntityHumanType {
                 PlayerEntitySkinSender.sendSkinAfterSpawn(player, this.uuid, this.getSkin());
             }
 
-            if (playerInventory != null) {
-                if (this instanceof Player) {
-                    playerInventory.sendArmorContents(player);
-                } else {
-                    playerInventory.sendArmorContentsIfNotAr(player);
-                }
-            }
-            this.offhandInventory.sendContents(player);
+            this.sendSpawnEquipment(player, playerInventory);
 
             if (this.riding != null) {
                 SetEntityLinkPacket pkk = new SetEntityLinkPacket();
@@ -407,6 +400,21 @@ public class EntityHuman extends EntityHumanType {
             if (!(this instanceof Player) && !retainNpcListEntry) {
                 this.server.removePlayerListData(this.uuid, player);
             }
+        }
+    }
+
+    private void sendSpawnEquipment(Player viewer, PlayerInventory inventory) {
+        if (inventory != null) {
+            if (this instanceof Player) {
+                inventory.sendArmorContents(viewer);
+            } else {
+                inventory.sendArmorContentsIfNotAr(viewer);
+            }
+        }
+        // 仅新生成的实体默认副手为空，后续清空仍须同步。
+        // Only a newly spawned entity starts empty. Later clears must still reach viewers.
+        if (!this.offhandInventory.getItemFast(0).isNull()) {
+            this.offhandInventory.sendContents(viewer);
         }
     }
 

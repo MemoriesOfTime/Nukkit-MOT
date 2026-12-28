@@ -195,6 +195,7 @@ class ChunkLegacyOwnerCallbackCompatibilityTest {
             set(level, "asyncChunkRequestCallbackQueue", new ConcurrentLinkedQueue<>());
             BaseFullChunk source = mock(BaseFullChunk.class);
             doReturn(source).when(level).getChunk(3, 5);
+            doReturn(false).when(level).isChunkPopulationBusy(anyInt(), anyInt());
             doReturn(source).when(level).getChunkIfLoaded(3, 5);
             set(player, "usedChunks", new HashMap<Long, Boolean>());
             player.usedChunks.put(INDEX, false);

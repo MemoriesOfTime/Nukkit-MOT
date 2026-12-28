@@ -123,6 +123,32 @@ class ChunkProtocolTimeoutTest {
         assertNotEquals(current, f.epoch(A));
     }
 
+    @Test
+    void neighbourPopulationDuringSerializationRetriesOnlyAfterWritesFinish() throws Exception {
+        Fixture f = new Fixture();
+        Player player = f.player(A, 1);
+        f.accept(player, 100);
+        long original = f.epoch(A);
+        assertNotEquals(0, original);
+
+        doReturn(true).when(f.level).isChunkPopulationBusy(X, Z);
+        f.level.chunkRequestCallback(A, 0, X, Z, 1, new byte[]{1}, null, null, null, original);
+        verify(player, never()).sendChunk(anyInt(), anyInt(), anyInt(), any(byte[].class), anyInt());
+        f.process();
+        assertEquals(0, f.epoch(A));
+
+        doReturn(false).when(f.level).isChunkPopulationBusy(X, Z);
+        f.process();
+        long fresh = f.epoch(A);
+        assertNotEquals(0, fresh);
+        assertNotEquals(original, fresh);
+        f.level.chunkRequestCallback(A, 0, X, Z, 1, new byte[]{1}, null, null, null, original);
+        byte[] payload = {2};
+        f.level.chunkRequestCallback(A, 0, X, Z, 1, payload, null, null, null, fresh);
+        verify(player).sendChunk(X, Z, 1, payload, 0);
+        verify(player, times(1)).sendChunk(anyInt(), anyInt(), anyInt(), any(byte[].class), anyInt());
+    }
+
     private static final class Fixture {
         final Level level = mock(Level.class, CALLS_REAL_METHODS);
         final Server server = mock(Server.class);
@@ -144,7 +170,6 @@ class ChunkProtocolTimeoutTest {
             set(level, "players", new Long2ObjectNonBlockingMap<>());
             set(level, "updateEntities", new Long2ObjectNonBlockingMap<>());
             set(level, "changedBlocks", new Long2ObjectOpenHashMap<>());
-            set(level, "changeBlocksFullMap", new Int2ObjectOpenHashMap<>());
             set(level, "dimensionData", DimensionData.LEGACY_DIMENSION);
             set(level, "lightQueue", new ConcurrentHashMap<>());
             set(level, "updateQueue", new BlockUpdateScheduler(level, 0));
@@ -158,6 +183,7 @@ class ChunkProtocolTimeoutTest {
             server.chunksPerTick = 4;
             when(server.getLogger()).thenReturn(mock(MainLogger.class));
             doReturn(0).when(level).getDimension();
+            doReturn(false).when(level).isChunkPopulationBusy(X, Z);
             doReturn(mock(BaseFullChunk.class)).when(level).getChunk(X, Z);
         }
 
@@ -174,6 +200,10 @@ class ChunkProtocolTimeoutTest {
         void accept(Player player, int tick) throws Exception {
             when(server.getTick()).thenReturn(tick);
             level.requestChunk(X, Z, player);
+            process();
+        }
+
+        void process() throws Exception {
             Method m = Level.class.getDeclaredMethod("processChunkRequest"); m.setAccessible(true); m.invoke(level);
         }
 
