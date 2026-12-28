@@ -3,7 +3,9 @@ package cn.nukkit.level;
 import cn.nukkit.MockServer;
 import cn.nukkit.Player;
 import cn.nukkit.Server;
+import cn.nukkit.entity.Entity;
 import cn.nukkit.event.level.ChunkLoadEvent;
+import cn.nukkit.event.server.DataPacketSendEvent;
 import cn.nukkit.lang.BaseLang;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseFullChunk;
@@ -14,6 +16,8 @@ import cn.nukkit.level.generator.populator.overworld.PopulatorTrialChambers;
 import cn.nukkit.level.generator.populator.type.PopulatorJigsawStructure;
 import cn.nukkit.math.NukkitRandom;
 import cn.nukkit.network.SourceInterface;
+import cn.nukkit.network.protocol.LevelChunkPacket;
+import cn.nukkit.network.session.NetworkPlayerSession;
 import cn.nukkit.plugin.InternalPlugin;
 import cn.nukkit.plugin.PluginManager;
 import cn.nukkit.scheduler.ServerScheduler;
@@ -560,6 +564,55 @@ public class AsyncChunkLoadTest {
         Mockito.verify(provider).readChunkOffThread(4, 5);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void switchingWorldAfterAnUnsentChunkChangesReleasesItsViewers(boolean stillPopulating) throws Exception {
+        Level level = newLevel(MoreExecutors.newDirectExecutorService());
+        PrefetchPlayer player = new PrefetchPlayer(level);
+        player.spawned = true;
+        Mockito.doReturn(!stillPopulating).when(level).populateChunk(3, 5);
+        player.queueAndSend(1);
+        Assertions.assertTrue(level.getChunkPlayers(3, 5).containsValue(player));
+        Entity entity = Mockito.mock(Entity.class);
+        Mockito.doReturn(Map.of(1L, entity)).when(level).getChunkEntities(3, 5, false);
+        BaseFullChunk chunk = newChunk();
+        Mockito.when(chunk.getX()).thenReturn(3);
+        Mockito.when(chunk.getZ()).thenReturn(5);
+        Mockito.doReturn(chunk).when(level).getChunk(3, 5, false);
+
+        level.setChunk(3, 5, chunk, false);
+        var queue = (java.util.Set<?>) getField(player, "loadQueue");
+        Assertions.assertEquals(stillPopulating, queue.contains(Level.chunkHash(3, 5)));
+        player.leaveWorld();
+
+        Assertions.assertTrue(level.getChunkPlayers(3, 5).isEmpty());
+        Assertions.assertFalse(level.isChunkInUse(3, 5));
+        Mockito.verify(entity).despawnFrom(player);
+    }
+
+    @Test
+    void changedColumnCannotCompleteTheStaleFirstSend() throws Exception {
+        Level level = newLevel(MoreExecutors.newDirectExecutorService());
+        PrefetchPlayer player = new PrefetchPlayer(level);
+        var network = Mockito.mock(NetworkPlayerSession.class);
+        setFieldOn(player, "networkSession", network);
+        player.queueAndSend(1);
+        BaseFullChunk chunk = newChunk();
+        Mockito.when(chunk.getX()).thenReturn(3);
+        Mockito.when(chunk.getZ()).thenReturn(5);
+        Mockito.doReturn(chunk).when(level).getChunk(3, 5, false);
+        server.callDataPkSendEv = true;
+        Mockito.doAnswer(call -> {
+            level.setChunk(3, 5, chunk, false);
+            return null;
+        }).when(pluginManager).callEvent(Mockito.any(DataPacketSendEvent.class));
+
+        player.sendChunk(3, 5, new LevelChunkPacket());
+
+        Mockito.verifyNoInteractions(network);
+        Assertions.assertFalse(player.usedChunks.containsKey(Level.chunkHash(3, 5)));
+    }
+
     private static final class PrefetchPlayer extends Player {
         PrefetchPlayer(Level level) {
             super(Mockito.mock(SourceInterface.class), 1L, new InetSocketAddress("127.0.0.1", 19132));
@@ -571,6 +624,7 @@ public class AsyncChunkLoadTest {
             Mockito.when(ready.isPopulated()).thenReturn(true);
             Mockito.doReturn(ready).when(level).getChunkIfLoaded(3, 5);
             Mockito.doReturn(true).when(level).populateChunk(3, 5);
+            Mockito.doReturn(false).when(level).isChunkPopulationBusy(3, 5);
             Mockito.doNothing().when(level).requestChunk(3, 5, this);
             Mockito.doReturn(true).when(level).unloadChunkRequest(3, 5, true);
             Mockito.doReturn(Map.of()).when(level).getChunkEntities(3, 5, false);

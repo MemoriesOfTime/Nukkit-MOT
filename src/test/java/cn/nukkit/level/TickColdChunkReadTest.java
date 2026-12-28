@@ -20,6 +20,8 @@ import cn.nukkit.plugin.PluginManager;
 import cn.nukkit.scheduler.BlockUpdateScheduler;
 import cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.ints.IntLinkedOpenHashSet;
+import it.unimi.dsi.fastutil.ints.IntSet;
 import it.unimi.dsi.fastutil.longs.Long2IntMap;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
@@ -54,14 +56,13 @@ class TickColdChunkReadTest {
         MockServer.init();
     }
 
-    private static final class Fixture {
+    static final class Fixture {
         final Level level;
         final Server server = mock(Server.class);
         final LevelProvider provider = mock(LevelProvider.class);
         final Map<Long, BaseFullChunk> loaded = new ConcurrentHashMap<>();
         final AtomicInteger diskReads = new AtomicInteger();
-        final Long2ObjectOpenHashMap<SoftReference<Map<Integer, Object>>> changed = new Long2ObjectOpenHashMap<>();
-        final Int2ObjectOpenHashMap<Object> whole = new Int2ObjectOpenHashMap<>();
+        final Long2ObjectOpenHashMap<SoftReference<IntSet>> changed = new Long2ObjectOpenHashMap<>();
         final Int2ObjectOpenHashMap<ChunkLoader> loaders = new Int2ObjectOpenHashMap<>();
         final Long2IntMap tickList = new Long2IntOpenHashMap();
         final Long2ObjectNonBlockingMap<Player> players = new Long2ObjectNonBlockingMap<>();
@@ -79,7 +80,6 @@ class TickColdChunkReadTest {
             set(level, "players", players);
             set(level, "updateEntities", new Long2ObjectNonBlockingMap<Entity>());
             set(level, "changedBlocks", changed);
-            set(level, "changeBlocksFullMap", whole);
             set(level, "dimensionData", DimensionData.LEGACY_DIMENSION);
             set(level, "lightQueue", new ConcurrentHashMap<>());
             set(level, "updateQueue", new BlockUpdateScheduler(level, 0));
@@ -106,6 +106,8 @@ class TickColdChunkReadTest {
                 diskReads.incrementAndGet();
                 throw new AssertionError("Tick attempted loading provider.getChunk");
             });
+            player.level = level;
+            ChunkLifecycleFixture.set(player, "usedChunks", new HashMap<>(Map.of(HASH, Boolean.TRUE)));
             when(player.getGameVersion()).thenReturn(GameVersion.V1_26_50);
             doAnswer(call -> {
                 DataPacket packet = call.getArgument(0);
@@ -144,13 +146,13 @@ class TickColdChunkReadTest {
         }
 
         void queueWholeChange() {
-            changed.put(HASH, new SoftReference<>(whole));
+            changed.put(HASH, new SoftReference<>(null));
         }
 
         void queueSmallChanges(Vector3... positions) {
-            Map<Integer, Object> blocks = new LinkedHashMap<>();
+            IntSet blocks = new IntLinkedOpenHashSet();
             for (Vector3 position : positions) {
-                blocks.put(Level.localBlockHash(position.x, position.y, position.z, DimensionData.LEGACY_DIMENSION), new Object());
+                blocks.add(Level.localBlockHash(position.x, position.y, position.z, DimensionData.LEGACY_DIMENSION));
             }
             changed.put(HASH, new SoftReference<>(blocks));
         }
@@ -325,6 +327,18 @@ class TickColdChunkReadTest {
     }
 
     @Test
+    void wholeChunkNotificationCannotInvalidateTheSameColumnInAnotherWorld() throws Exception {
+        Fixture fixture = new Fixture();
+        fixture.loadCenter();
+        fixture.queueWholeChange();
+        fixture.player.level = mock(Level.class);
+
+        fixture.tick();
+
+        verify(fixture.player, never()).onChunkChanged(any());
+    }
+
+    @Test
     void smallNotificationAfterUnloadDoesNotReadOrSendPhantomAir() throws Exception {
         Fixture fixture = new Fixture();
         BaseFullChunk chunk = fixture.loadCenter();
@@ -336,6 +350,20 @@ class TickColdChunkReadTest {
         assertTrue(fixture.packets.isEmpty(), "cold chunks must not be encoded as air");
         verify(fixture.player, never()).onChunkChanged(any());
         verify(chunk, never()).replayDeferredBlockUpdates();
+    }
+
+    @Test
+    void unwatchedChunkSkipsExpandingChangedPositions() throws Exception {
+        Fixture f = new Fixture();
+        f.loadCenter();
+        doReturn(Map.of()).when(f.level).getChunkPlayers(CHUNK_X, CHUNK_Z);
+        IntSet positions = spy(IntSet.of(0));
+        f.changed.put(HASH, new SoftReference<>(positions));
+
+        f.tick();
+
+        verify(positions, never()).iterator();
+        assertTrue(f.packets.isEmpty());
     }
 
     @Test
@@ -391,6 +419,37 @@ class TickColdChunkReadTest {
             checkedVersions++;
         }
         assertTrue(checkedVersions > 20, "regression checks the full supported version window");
+    }
+
+    @Test
+    void movingToAnotherWorldDuringFlushStopsBothLayersForThatViewer() throws Exception {
+        Fixture fixture = new Fixture();
+        fixture.loadCenter();
+        fixture.queueSmallChanges(FIRST, SECOND);
+        Level destination = mock(Level.class);
+        doAnswer(call -> {
+            fixture.player.level = destination;
+            return false;
+        }).when(fixture.player).dataPacket(any(UpdateBlockPacket.class));
+
+        fixture.tick();
+
+        verify(fixture.player).dataPacket(any(UpdateBlockPacket.class));
+    }
+
+    @Test
+    void losingTheColumnDuringFlushStopsUpdatesEvenInTheSameWorld() throws Exception {
+        Fixture fixture = new Fixture();
+        fixture.loadCenter();
+        fixture.queueSmallChanges(FIRST, SECOND);
+        doAnswer(call -> {
+            fixture.player.usedChunks.remove(HASH);
+            return true;
+        }).when(fixture.player).dataPacket(any(UpdateBlockPacket.class));
+
+        fixture.tick();
+
+        verify(fixture.player).dataPacket(any(UpdateBlockPacket.class));
     }
 
     @Test
@@ -550,6 +609,15 @@ class TickColdChunkReadTest {
     @Test void changedBlocksRetainThreeArgumentVirtualSendHook() throws Exception {
         ThreeArgumentHookLevel custom = mock(ThreeArgumentHookLevel.class, CALLS_REAL_METHODS);
         Fixture f = new Fixture(custom); f.loadCenter(); f.queueSmallChanges(FIRST); f.tick();
+        assertEquals(1, custom.sends);
+    }
+    @Test void unwatchedChunkStillReachesCustomSendHook() throws Exception {
+        ThreeArgumentHookLevel custom = mock(ThreeArgumentHookLevel.class, CALLS_REAL_METHODS);
+        Fixture f = new Fixture(custom);
+        f.loadCenter();
+        doReturn(Map.of()).when(custom).getChunkPlayers(CHUNK_X, CHUNK_Z);
+        f.queueSmallChanges(FIRST);
+        f.tick();
         assertEquals(1, custom.sends);
     }
     @Test void changedBlocksRetainVirtualPerLayerSendHooks() throws Exception {

@@ -113,7 +113,11 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
         // 只有客户端请求能确认列头，服务端排队的补发不能触发下一次补发。
         // Only incoming requests confirm a shell. Deferred server fills must not trigger another fill.
         if (state.hasPullChunks()) {
-            player.onClientSubChunkRequest(pk.dimension, pk.subChunkPosition, subChunkRequestOffsets(pk));
+            List<BlockVector3> offsets = subChunkRequestOffsets(pk);
+            player.onClientSubChunkRequest(pk.dimension, pk.subChunkPosition, offsets);
+            Level level = player.getLevel();
+            if ((state.inFlightOffsetCount() > 0 || state.hasDeferred()) && level != null && pk.dimension == level.getDimension()
+                    && coveredByPendingFill(state, pk, offsets)) return;
         }
         int tick = player.getServer().getTick();
         if (state.hasDeferred() || state.hasCompletions() || state.responseBytesExceeded(tick)
@@ -123,6 +127,25 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
             return;
         }
         submitSubChunkRequest(playerHandle, pk, Integer.MAX_VALUE);
+    }
+
+    // 拉取可能晚于补发入队。相同层共用待发应答及其取消重试，已发出的层仍需响应。
+    // A pull can arrive after a fill is queued. Share its answer and retry only until delivery.
+    private static boolean coveredByPendingFill(PlayerSubChunkRequestState state, SubChunkRequestPacket pk,
+                                                List<BlockVector3> offsets) {
+        List<BlockVector3> remaining = null;
+        for (int i = 0; i < offsets.size(); i++) {
+            BlockVector3 offset = offsets.get(i);
+            if (state.joinPendingFill(columnHashOf(pk, offset), pk.subChunkPosition.y + offset.y, pk.subChunkPosition)) {
+                if (remaining == null) remaining = new ArrayList<>(offsets.subList(0, i));
+            } else if (remaining != null) {
+                remaining.add(offset);
+            }
+        }
+        if (remaining == null) return false;
+        if (remaining.isEmpty()) return true;
+        pk.positionOffsets = remaining;
+        return false;
     }
 
     private static void deferOrReject(Player player, PlayerSubChunkRequestState state, SubChunkRequestPacket pk) {
@@ -397,15 +420,18 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
             long chunkHash = Level.chunkHash(chunkX, chunkZ);
             boolean inView = player.usedChunks instanceof Long2ObjectMap<?> chunks
                     ? chunks.containsKey(chunkHash) : player.usedChunks.containsKey(chunkHash);
+            // 临时空列也会触发拉取。登记加载器不代表新列已送达，重载时则保留已发列。
+            // A temporary shell can trigger pulls before terrain is ready. Only a prior send survives a reload.
+            if (!state.hasSentColumn(chunkHash) && PlayerChunkTransfer.clearsOverlappingColumns(gameVersion)
+                    && player.needsPullChunkReplacement(chunkHash)) {
+                data[i] = SubChunkOffsetData.allAir(offset, subIndex, EMPTY_HEIGHT_MAP);
+                continue;
+            }
             boolean issued = player.isSubChunkPullMode() || state.hasPullChunk(chunkHash);
             BaseFullChunk chunk = inView && issued
                     ? level.getChunkIfLoaded(chunkX, chunkZ) : null;
             if (!(chunk instanceof BaseChunk baseChunk)) {
-                // 临时空列也会触发拉取，回应失败会让客户端反复重试且保留旧碰撞。
-                // A temporary empty shell also triggers pulls. Failure makes the client retry and retain collisions.
-                data[i] = !inView && player.needsPullChunkReplacement(chunkHash) && PlayerChunkTransfer.clearsOverlappingColumns(gameVersion)
-                        ? SubChunkOffsetData.allAir(offset, subIndex, EMPTY_HEIGHT_MAP)
-                        : SubChunkOffsetData.cheap(offset, subIndex, SubChunkRequestResult.CHUNK_NOT_FOUND);
+                data[i] = SubChunkOffsetData.cheap(offset, subIndex, SubChunkRequestResult.CHUNK_NOT_FOUND);
                 continue;
             }
             short[] heights = chunk.getHeightMapArray().clone();
@@ -588,12 +614,13 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
      * @return whether the answer was fully consumed; false stops draining when a residual cannot fit
      */
     private static boolean dispatchAnswer(PlayerHandle playerHandle, PlayerSubChunkRequestState state,
-                                       PlayerSubChunkRequestState.CompletedSubChunkAnswer answer) {
+                                       PlayerSubChunkRequestState.CompletedSubChunkAnswer pending) {
         Player player = playerHandle.player;
         Level sourceLevel = player.getLevel();
-        if (answer.epoch != state.epoch()) {
+        if (pending.epoch != state.epoch()) {
             return true;
         }
+        var answer = state.matchPullCenter(pending);
         int tick = player.getServer().getTick();
         int stopAt = state.remainingEntryBudget(tick, subChunkEntriesPerTickBudget(player));
         List<SubChunkPacket.SubChunkData> entries = answer.entries;
@@ -708,7 +735,7 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
             buffer.flush();
             if (!currentAnswer(player, state, answer, sourceLevel)) return false;
             if (sent < entries.size()) {
-                state.pushCompletionFront(residual(answer, sent));
+                state.pushCompletionFront(answer.slice(sent, entries.size()));
                 retainedFrom = sent;
             }
             completed = sent == entries.size();
@@ -779,32 +806,6 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
             result.add(new BlockVector3(offset.offset.x, offset.offset.y, offset.offset.z));
         }
         return result;
-    }
-
-    /**
-     * 预算耗尽后的剩余条目构造残余应答（切掉已发送前缀，blob 材料同步切片）。
-     * <p>
-     * Builds the residual answer for budget-blocked entries (the sent prefix is dropped,
-     * the blob parts are sliced to match).
-     */
-    private static PlayerSubChunkRequestState.CompletedSubChunkAnswer residual(
-            PlayerSubChunkRequestState.CompletedSubChunkAnswer answer, int from) {
-        List<SubChunkPacket.SubChunkData> rest = new ArrayList<>(answer.entries.subList(from, answer.entries.size()));
-        long[] hashes = null;
-        byte[][] sections = null;
-        byte[][] entities = null;
-        if (answer.blobHashes != null) {
-            int n = rest.size();
-            hashes = new long[n];
-            sections = new byte[n][];
-            entities = new byte[n][];
-            System.arraycopy(answer.blobHashes, from, hashes, 0, n);
-            System.arraycopy(answer.blobSections, from, sections, 0, n);
-            System.arraycopy(answer.blobEntities, from, entities, 0, n);
-        }
-        return new PlayerSubChunkRequestState.CompletedSubChunkAnswer(answer.epoch, answer.request,
-                answer.cacheMode, rest, hashes, sections, entities, rest.size(), answer.sourceLevel, answer.columnReceipts,
-                answer.submittedOffsets == null ? null : new ArrayList<>(answer.submittedOffsets.subList(from, answer.submittedOffsets.size())));
     }
 
     static SubChunkPacket newSubChunkResponse(SubChunkRequestPacket pk, boolean cacheMode) {

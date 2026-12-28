@@ -1,109 +1,135 @@
 package cn.nukkit.level;
 
-import cn.nukkit.MockServer;
-import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
-import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
-import org.junit.jupiter.api.Assertions;
+import cn.nukkit.block.Block;
+import cn.nukkit.level.format.generic.BaseFullChunk;
+import cn.nukkit.math.Vector3;
+import cn.nukkit.network.protocol.UpdateBlockPacket;
+import it.unimi.dsi.fastutil.ints.IntSet;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.Mockito;
 
 import java.lang.ref.SoftReference;
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
-import java.util.HashMap;
-import java.util.Map;
+import java.util.BitSet;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 /**
- * 方块变更刷新判定测试:变更数超过缓存上限时必须整块重发,不能因哨兵 size() 恒为 0 而静默丢弃更新。
+ * 单个区块的变更超过上限或被回收后，必须整块重发。
  * <p>
- * Block-change flush tests: an over-cap chunk must trigger a whole-chunk resend, and must not be
- * silently dropped because the sentinel map always reports size 0.
+ * A collected or over-limit change set must trigger a whole-chunk resend.
  *
  * @author LT_Name
  */
 public class LevelBlockChangeFlushTest {
 
-    private Level newLevel() throws Exception {
-        MockServer.init();
+    private TickColdChunkReadTest.Fixture fixture;
+    private BaseFullChunk chunk;
+    private long index;
 
-        Level level = Mockito.mock(Level.class, Mockito.CALLS_REAL_METHODS);
-        // CALLS_REAL_METHODS 不执行构造器,手动初始化本测试路径依赖的字段
-        // CALLS_REAL_METHODS skips constructors; init the fields this test path depends on
-        setField(level, "changedBlocks", new Long2ObjectOpenHashMap<SoftReference<Map<Integer, Object>>>());
-        setField(level, "changeBlocksPresent", new Object());
-        setField(level, "changeBlocksFullMap", new Int2ObjectOpenHashMap<>());
-        setField(level, "dimensionData", DimensionEnum.OVERWORLD.getDimensionData());
-        return level;
+    @BeforeEach
+    void setUp() throws Exception {
+        fixture = new TickColdChunkReadTest.Fixture();
+        chunk = fixture.loadCenter();
+        int x = chunk.getX();
+        int z = chunk.getZ();
+        index = Level.chunkHash(x, z);
+        when(fixture.provider.getMaxBlockY()).thenReturn(255);
+        doReturn(chunk).when(fixture.level).getChunk(x, z, true);
+        doReturn(new ChunkLoader[0]).when(fixture.level).getChunkLoaders(x, z);
+        ChunkLifecycleFixture.set(fixture.level, "temporalVector", new Vector3());
     }
 
-    private static void setField(Object target, String name, Object value) throws Exception {
-        Field field = Level.class.getDeclaredField(name);
-        field.setAccessible(true);
-        field.set(target, value);
-    }
-
-    private static Object getField(Object target, String name) throws Exception {
-        Field field = Level.class.getDeclaredField(name);
-        field.setAccessible(true);
-        return field.get(target);
-    }
-
-    private static boolean shouldResendWholeChunk(Level level, Map<Integer, Object> blocks) throws Exception {
-        Method method = Level.class.getDeclaredMethod("shouldResendWholeChunk", Map.class);
-        method.setAccessible(true);
-        return (boolean) method.invoke(level, blocks);
-    }
-
-    private static void addBlockChange(Level level, long index, int x, int y, int z) throws Exception {
-        Method method = Level.class.getDeclaredMethod("addBlockChange", long.class, int.class, int.class, int.class);
-        method.setAccessible(true);
-        method.invoke(level, index, x, y, z);
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Map<Integer, Object> changedBlocksFor(Level level, long index) throws Exception {
-        Long2ObjectOpenHashMap<SoftReference<Map<Integer, Object>>> changed =
-                (Long2ObjectOpenHashMap<SoftReference<Map<Integer, Object>>>) getField(level, "changedBlocks");
-        return changed.get(index).get();
-    }
-
-    @SuppressWarnings("unchecked")
-    @Test
-    public void sentinelIsEmptySoSizeCannotDetectIt() throws Exception {
-        Level level = newLevel();
-        Map<Integer, Object> sentinel = (Map<Integer, Object>) getField(level, "changeBlocksFullMap");
-
-        Assertions.assertEquals(0, sentinel.size(), "sentinel is never populated");
-        Assertions.assertTrue(shouldResendWholeChunk(level, sentinel), "sentinel must be detected by identity, not size");
-    }
-
-    @Test
-    public void collectedReferenceResendsWholeChunk() throws Exception {
-        Assertions.assertTrue(shouldResendWholeChunk(newLevel(), null));
-    }
-
-    @Test
-    public void smallChangeSetSendsIndividualBlocks() throws Exception {
-        Level level = newLevel();
-        Map<Integer, Object> blocks = new HashMap<>();
-        for (int i = 0; i < Level.MAX_BLOCK_CACHE; i++) {
-            blocks.put(i, new Object());
+    private void changeBlocks(int count) {
+        int x = chunk.getX() << 4;
+        int z = chunk.getZ() << 4;
+        for (int i = 0; i < count; i++) {
+            fixture.level.setBlockIdAt(x + (i & 15), i >> 8, z + ((i >> 4) & 15), Block.STONE);
         }
-        Assertions.assertFalse(shouldResendWholeChunk(level, blocks));
     }
 
     @Test
-    public void overflowingChunkStillDeliversUpdates() throws Exception {
-        Level level = newLevel();
-        long index = Level.chunkHash(0, 0);
-        // 每个 i 对应唯一的 (x, z, y),确保 localBlockHash 不重复
-        // Each i maps to a unique (x, z, y) so localBlockHash values never collide
-        for (int i = 0; i <= Level.MAX_BLOCK_CACHE + 1; i++) {
-            addBlockChange(level, index, i & 15, i >> 8, (i >> 4) & 15);
-        }
+    void overflowKeepsTheChunkKeyButReleasesTheSetImmediately() {
+        changeBlocks(Level.MAX_BLOCK_CACHE + 1);
+        SoftReference<IntSet> changes = fixture.changed.get(index);
+        assertNotNull(changes);
+        assertNull(changes.get());
 
-        Map<Integer, Object> blocks = changedBlocksFor(level, index);
-        Assertions.assertSame(getField(level, "changeBlocksFullMap"), blocks, "over-cap chunk must switch to the sentinel");
-        Assertions.assertTrue(shouldResendWholeChunk(level, blocks), "sentinel must resend the chunk, otherwise this tick's updates are lost");
+        changeBlocks(1);
+        assertSame(changes, fixture.changed.get(index));
+        assertNull(changes.get(), "later changes must not turn a whole resend into a partial update");
+    }
+
+    @Test
+    public void collectedReferenceResendsWholeChunk() {
+        changeBlocks(1);
+        fixture.changed.get(index).clear();
+        changeBlocks(2);
+
+        fixture.tick();
+
+        verify(fixture.player).onChunkChanged(chunk);
+        assertTrue(fixture.packets.isEmpty());
+    }
+
+    @Test
+    public void repeatedPositionAtLimitStillSendsEachBlockOncePerLayer() {
+        changeBlocks(Level.MAX_BLOCK_CACHE);
+        changeBlocks(1);
+
+        fixture.tick();
+
+        verify(fixture.player, never()).onChunkChanged(any());
+        assertEquals(2 * Level.MAX_BLOCK_CACHE, fixture.packets.size());
+        BitSet seen = new BitSet();
+        for (var packet : fixture.packets) {
+            assertEquals(index, Level.chunkHash(packet.x >> 4, packet.z >> 4));
+            assertTrue(packet.dataLayer == 0 || packet.dataLayer == 1);
+            int position = (packet.y << 8) | ((packet.z & 15) << 4) | (packet.x & 15);
+            seen.set(2 * position + packet.dataLayer);
+        }
+        assertEquals(2 * Level.MAX_BLOCK_CACHE, seen.nextClearBit(0));
+    }
+
+    @Test
+    void changesMadeByASendListenerReachTheNextTickOncePerLayer() {
+        changeBlocks(1);
+        int x = (chunk.getX() << 4) + 1;
+        int z = chunk.getZ() << 4;
+        doAnswer(call -> {
+            fixture.packets.add(call.getArgument(0));
+            if (fixture.packets.size() == 1) {
+                fixture.level.setBlockIdAt(x, 1, z, Block.STONE);
+                fixture.level.setBlockIdAt(x, 1, z, Block.STONE);
+            }
+            return true;
+        }).when(fixture.player).dataPacket(any(UpdateBlockPacket.class));
+
+        fixture.level.doTick(1);
+        assertEquals(2, fixture.packets.size());
+        fixture.level.doTick(2);
+
+        assertEquals(4, fixture.packets.size());
+        for (int layer = 0; layer < 2; layer++) {
+            UpdateBlockPacket packet = fixture.packets.get(2 + layer);
+            assertEquals(layer, packet.dataLayer);
+            assertEquals(x, packet.x);
+            assertEquals(1, packet.y);
+            assertEquals(z, packet.z);
+        }
+        assertTrue(fixture.changed.isEmpty());
+    }
+
+    @Test
+    public void overflowingChunkStillDeliversUpdates() {
+        changeBlocks(Level.MAX_BLOCK_CACHE + 2);
+        fixture.tick();
+        verify(fixture.player).onChunkChanged(chunk);
+        assertTrue(fixture.packets.isEmpty());
+
+        changeBlocks(1);
+        fixture.tick();
+        verify(fixture.player, times(1)).onChunkChanged(chunk);
+        assertEquals(2, fixture.packets.size(), "the next tick must resume individual updates");
     }
 }

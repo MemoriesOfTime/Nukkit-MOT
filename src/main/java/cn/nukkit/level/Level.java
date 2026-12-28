@@ -4,7 +4,6 @@ import cn.nukkit.GameVersion;
 import cn.nukkit.Player;
 import cn.nukkit.Server;
 import cn.nukkit.api.NonComputationAtomic;
-import cn.nukkit.api.OnlyNetEase;
 import cn.nukkit.block.*;
 import cn.nukkit.block.util.RedstoneToggleHelper;
 import cn.nukkit.blockentity.BlockEntity;
@@ -381,13 +380,9 @@ public class Level implements ChunkManager, Metadatable {
 
     private final String folderName;
 
-    // Avoid OOM, gc'd references result in whole chunk being sent (possibly higher cpu)
-    private final Long2ObjectOpenHashMap<SoftReference<Map<Integer, Object>>> changedBlocks = new Long2ObjectOpenHashMap<>();
-    // Storing the vector is redundant
-    private final Object changeBlocksPresent = new Object();
-    // 哨兵:标记区块变更过多,tick 末尾整块重发;它永不写入,因此不能用 size() 判定
-    // Sentinel marking "too many changes, resend the whole chunk"; never populated, so never test it via size()
-    private final Int2ObjectOpenHashMap<Object> changeBlocksFullMap = new Int2ObjectOpenHashMap<>();
+    // 保留区块键，软引用被回收或因超限清除时整块重发。
+    // Keep the chunk key so a collected or over-limit change set triggers a full resend.
+    private final Long2ObjectOpenHashMap<SoftReference<IntSet>> changedBlocks = new Long2ObjectOpenHashMap<>();
 
     /**
      * Hard ceiling on how many normal block updates one tick is allowed to perform.
@@ -2097,46 +2092,7 @@ public class Level implements ChunkManager, Metadatable {
         BaseFullChunk.runNaturalUpdate(this::tickChunks);
         this.resumeStructureLights();
 
-        synchronized (changedBlocks) {
-            if (!this.changedBlocks.isEmpty()) {
-                if (!this.players.isEmpty()) {
-                    ObjectIterator<Long2ObjectMap.Entry<SoftReference<Map<Integer, Object>>>> iter = changedBlocks.long2ObjectEntrySet().fastIterator();
-                    while (iter.hasNext()) {
-                        Long2ObjectMap.Entry<SoftReference<Map<Integer, Object>>> entry = iter.next();
-                        long index = entry.getLongKey();
-                        Map<Integer, Object> blocks = entry.getValue().get();
-                        int chunkX = Level.getHashX(index);
-                        int chunkZ = Level.getHashZ(index);
-                        BaseFullChunk chunk = this.getLoadedChunkForTick(chunkX, chunkZ);
-                        if (chunk == null) {
-                            continue;
-                        }
-                        if (this.shouldResendWholeChunk(blocks)) {
-                            for (Player p : this.getChunkPlayers(chunkX, chunkZ).values()) {
-                                p.onChunkChanged(chunk);
-                            }
-                        } else {
-                            Player[] playerArray = this.getChunkPlayers(chunkX, chunkZ).values().toArray(Player.EMPTY_ARRAY);
-                            Vector3[] blocksArray = new Vector3[blocks.size()];
-                            int i = 0;
-                            for (int blockHash : blocks.keySet()) {
-                                Vector3 hash = getBlockXYZ(index, blockHash, this.getDimensionData());
-                                blocksArray[i++] = hash;
-                            }
-                            if (this.getClass() == Level.class) {
-                                FullChunk[] source = {chunk};
-                                this.sendBlocks(playerArray, blocksArray, UpdateBlockPacket.FLAG_ALL, 0, false, source);
-                                this.sendBlocks(playerArray, blocksArray, UpdateBlockPacket.FLAG_ALL, 1, false, source);
-                            } else {
-                                // Preserve custom levels' original public sendBlocks hook chain.
-                                this.sendBlocks(playerArray, blocksArray, UpdateBlockPacket.FLAG_ALL);
-                            }
-                        }
-                    }
-                }
-                this.changedBlocks.clear();
-            }
-        }
+        this.flushBlockChanges();
 
         if (!this.asyncChunkRequestCallbackQueue.isEmpty()) {
             NetworkChunkSerializer.NetworkChunkSerializerCallbackData data;
@@ -2441,6 +2397,7 @@ public class Level implements ChunkManager, Metadatable {
             chunks = new LongOpenHashSet();
         }
 
+        Long sourceIndex = source == null ? null : chunkHash(source[0].getX(), source[0].getZ());
         Object2ObjectMap<GameVersion, ObjectList<Player>> targets = Server.groupPlayersByGameVersion(target);
         for (Vector3 b : blocks) {
             if (b == null) {
@@ -2494,10 +2451,17 @@ public class Level implements ChunkManager, Metadatable {
                     throw new IllegalStateException("Unable to create BlockUpdatePacket at (" + b.x + ", " + b.y + ", " + b.z + ") in " + getName() + " for players with protocol " + gameVersion);
                 }
 
-                for (Player player : players) {
-                    player.dataPacket(packet);
-                }
+                this.sendBlockUpdate(players, packet, sourceIndex);
             }
+        }
+    }
+
+    private void sendBlockUpdate(ObjectList<Player> players, UpdateBlockPacket packet, Long sourceIndex) {
+        for (Player player : players) {
+            // 前一个发送事件可能改变订阅。仅自动广播受此限制，插件仍可显式发送指定方块。
+            // Earlier listeners can remove viewers. Explicit plugin sends may target any column.
+            if (sourceIndex != null && (player.level != this || !player.usedChunks.containsKey(sourceIndex))) continue;
+            player.dataPacket(packet);
         }
     }
 
@@ -3601,7 +3565,7 @@ public class Level implements ChunkManager, Metadatable {
         if (direct) {
             this.sendBlocks(this.getChunkPlayers(cx, cz).values().toArray(Player.EMPTY_ARRAY), new Block[]{block}, UpdateBlockPacket.FLAG_ALL_PRIORITY, block.layer);
         } else {
-            this.addBlockChange(Level.chunkHash(cx, cz), x, y, z);
+            this.addBlockChange(x, y, z);
         }
 
         for (ChunkLoader loader : this.getChunkLoaders(cx, cz)) {
@@ -3645,32 +3609,73 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     private void addBlockChange(int x, int y, int z) {
-        long index = Level.chunkHash(x >> 4, z >> 4);
-        addBlockChange(index, x, y, z);
-    }
-
-    private void addBlockChange(long index, int x, int y, int z) {
+        long index = chunkHash(x >> 4, z >> 4);
         synchronized (changedBlocks) {
-            SoftReference<Map<Integer, Object>> current = changedBlocks.computeIfAbsent(index, k -> new SoftReference<>(new HashMap<>()));
-            Map<Integer, Object> currentMap = current.get();
-            if (currentMap != changeBlocksFullMap && currentMap != null) {
-                if (currentMap.size() > MAX_BLOCK_CACHE) {
-                    this.changedBlocks.put(index, new SoftReference<>(changeBlocksFullMap));
-                } else {
-                    currentMap.put(Level.localBlockHash(x, y, z, this.getDimensionData()), changeBlocksPresent);
-                }
+            SoftReference<IntSet> changes = changedBlocks.computeIfAbsent(index,
+                    key -> new SoftReference<>(new IntOpenHashSet(4)));
+            IntSet blocks = changes.get();
+            if (blocks == null) {
+                return;
+            }
+            blocks.add(localBlockHash(x, y, z, this.getDimensionData()));
+            if (blocks.size() > MAX_BLOCK_CACHE) {
+                changes.clear();
             }
         }
     }
 
-    /**
-     * 判断区块本 tick 是否需整块重发:引用被回收、命中哨兵、或变更数超过缓存上限。
-     * <p>
-     * Whether the chunk must be resent as a whole this tick: reference collected, sentinel hit,
-     * or changes above the cache cap. The sentinel is never populated, so it cannot be detected by size.
-     */
-    private boolean shouldResendWholeChunk(Map<Integer, Object> blocks) {
-        return blocks == null || blocks == changeBlocksFullMap || blocks.size() > MAX_BLOCK_CACHE;
+    private void flushBlockChanges() {
+        synchronized (changedBlocks) {
+            if (changedBlocks.isEmpty()) {
+                return;
+            }
+            if (this.players.isEmpty()) {
+                changedBlocks.clear();
+                return;
+            }
+            // 发送事件可能再次修改同一区块。先移出本批变更，让新变更留到下一刻。
+            // A send listener can edit the same column. Detach its batch so new edits survive until the next tick.
+            for (long index : changedBlocks.keySet().toLongArray()) {
+                this.sendBlockChanges(index, changedBlocks.remove(index));
+            }
+        }
+    }
+
+    private void sendBlockChanges(long index, SoftReference<IntSet> changes) {
+        int chunkX = getHashX(index);
+        int chunkZ = getHashZ(index);
+        BaseFullChunk chunk = this.getLoadedChunkForTick(chunkX, chunkZ);
+        if (chunk == null) {
+            return;
+        }
+        Collection<Player> viewers = this.getChunkPlayers(chunkX, chunkZ).values();
+        IntSet blocks = changes.get();
+        if (blocks == null) {
+            for (Player viewer : viewers) {
+                if (viewer.level == this) viewer.onChunkChanged(chunk);
+            }
+            return;
+        }
+
+        boolean nativeLevel = this.getClass() == Level.class;
+        if (nativeLevel && viewers.isEmpty()) {
+            return;
+        }
+        Player[] targets = viewers.toArray(Player.EMPTY_ARRAY);
+        Vector3[] positions = new Vector3[blocks.size()];
+        DimensionData dimension = this.getDimensionData();
+        IntIterator hashes = blocks.iterator();
+        for (int i = 0; i < positions.length; i++) {
+            positions[i] = getBlockXYZ(index, hashes.nextInt(), dimension);
+        }
+        if (nativeLevel) {
+            FullChunk[] source = {chunk};
+            this.sendBlocks(targets, positions, UpdateBlockPacket.FLAG_ALL, 0, false, source);
+            this.sendBlocks(targets, positions, UpdateBlockPacket.FLAG_ALL, 1, false, source);
+        } else {
+            // Preserve custom levels' original public sendBlocks hook chain.
+            this.sendBlocks(targets, positions, UpdateBlockPacket.FLAG_ALL);
+        }
     }
 
     public void antiXrayOnBlockChange(@Nullable Player player, @NotNull Vector3 vector3, int type) {
@@ -5539,6 +5544,14 @@ public class Level implements ChunkManager, Metadatable {
         this.getPendingChunkRequests(version).add(index);
     }
 
+    // 多人可能共用一次序列化，只有当前收件人需要等待。
+    // Several players can share one serialization. Only its current recipients should wait.
+    @ApiStatus.Internal
+    public boolean hasChunkRequest(Player player, long index) {
+        var recipients = this.getChunkSendQueue(player.getGameVersion()).get(index);
+        return recipients != null && recipients.get(player.getLoaderId()) == player;
+    }
+
     /**
      * 重照光后把已下发的区块重新发给正在使用它的玩家。
      * <p>
@@ -5578,14 +5591,14 @@ public class Level implements ChunkManager, Metadatable {
      * <p>
      * Clients keep falling during world transfers and skipped level ticks. Expedite only accepted, unstarted landings.
      */
-    @OnlyNetEase
     @ApiStatus.Internal
     public void sendPendingLandingChunk(Player player) {
         GameVersion version = player.getGameVersion();
-        if (this.getClass() != Level.class || !PlayerChunkTransfer.needsNetEaseViewSync(version)) return;
+        if (this.getClass() != Level.class || !PlayerChunkTransfer.clearsOverlappingColumns(version)) return;
         int x = player.getChunkX();
         int z = player.getChunkZ();
         long index = chunkHash(x, z);
+        if (!version.isNetEase() && !player.needsFullChunkReplacement(index)) return;
         if (player.usedChunks.get(index) != Boolean.FALSE || shouldSendPullChunk(player, index)
                 || !this.getPendingChunkRequests(version).contains(index) || this.getChunkSendTasks(version).contains(index)) return;
         var queue = this.getChunkSendQueue(version);
@@ -5953,7 +5966,7 @@ public class Level implements ChunkManager, Metadatable {
             ChunkRequestOwner owner = owners.get(index);
             for (GameVersion protocol : chunkRequests.get(index)) {
                 BaseFullChunk chunk = this.getChunk(x, z);
-                if (!owner.isCurrent(this, protocol, index)) {
+                if (!owner.isCurrent(this, protocol, index) || this.deferPopulatingChunk(protocol, index)) {
                     protocols.remove(protocol);
                     continue;
                 }
@@ -6008,6 +6021,15 @@ public class Level implements ChunkManager, Metadatable {
         }
         Long2LongOpenHashMap epochs = this.chunkRequestEpochs.get(this.getChunkProtocol(protocol));
         return epochs != null && epochs.get(index) == requestId;
+    }
+
+    private boolean deferPopulatingChunk(GameVersion protocol, long index) {
+        // 邻区可能在排队或异步序列化后开始写入。保留收件人，等写入结束后再取快照。
+        // Neighbour writes can start after queueing or serialization. Keep the recipients for a fresh snapshot.
+        if (!this.isChunkPopulationBusy(getHashX(index), getHashZ(index))) return false;
+        this.releaseChunkRequest(protocol, index);
+        this.getPendingChunkRequests(protocol).add(index);
+        return true;
     }
 
     /**
@@ -6234,6 +6256,7 @@ public class Level implements ChunkManager, Metadatable {
         if (!this.isChunkRequestCurrent(protocol, index, sequence)) return;
         Int2ObjectMap<Player> recipients = this.getChunkSendQueue(protocol).get(index);
         if (!this.isChunkOwnerCurrent(protocol, index, recipients) || !this.retainChunkRecipients(protocol, index)) return;
+        if (this.deferPopulatingChunk(protocol, index)) return;
         boolean anyBlobMode = false;
         boolean anyPullMode = false;
         for (Player player : recipients.values()) {

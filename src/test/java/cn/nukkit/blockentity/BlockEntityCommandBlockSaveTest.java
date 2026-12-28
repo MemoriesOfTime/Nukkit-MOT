@@ -15,6 +15,7 @@ import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.network.protocol.BlockEntityDataPacket;
 import cn.nukkit.plugin.PluginManager;
+import cn.nukkit.scheduler.ServerScheduler;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -29,6 +30,7 @@ import java.util.Collections;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.Mockito.*;
 
 /**
@@ -53,6 +55,7 @@ public class BlockEntityCommandBlockSaveTest {
         // Required so BlockEntity.saveNBT() can resolve the save id via getSaveId().
         BlockEntity.registerBlockEntity(BlockEntity.COMMAND_BLOCK, BlockEntityCommandBlock.class);
         serverMock = mock(Server.class);
+        doCallRealMethod().when(serverMock).dispatchCommandAndWait(any(BlockEntityCommandBlock.class), anyString(), eq(10_000L));
         pluginManagerMock = mock(PluginManager.class);
         lenient().when(serverMock.getPluginManager()).thenReturn(pluginManagerMock);
         Field instanceField = Server.class.getDeclaredField("instance");
@@ -90,6 +93,7 @@ public class BlockEntityCommandBlockSaveTest {
         LevelProvider provider = mock(LevelProvider.class);
         lenient().when(chunk.getProvider()).thenReturn(provider);
         lenient().doNothing().when(chunk).addBlockEntity(org.mockito.ArgumentMatchers.any());
+        lenient().when(level.getProvider()).thenReturn(provider);
         lenient().when(provider.getLevel()).thenReturn(level);
         return chunk;
     }
@@ -115,10 +119,69 @@ public class BlockEntityCommandBlockSaveTest {
         var block = new BlockEntityCommandBlock(newMockChunk(level), baseNbt());
         block.setCommand(command);
         block.setPowered(true);
-        doCallRealMethod().when(serverMock).dispatchCommandAndWait(block, "say hello", 10_000);
         block.execute(0);
         verify(serverMock).dispatchCommand(block, "say hello");
         assertEquals(command, block.getCommand());
+    }
+
+    private static Runnable scheduleCommand(BlockEntityCommandBlock block) {
+        var scheduler = mock(ServerScheduler.class);
+        when(serverMock.getScheduler()).thenReturn(scheduler);
+        block.setAuto(true);
+        block.setCommand("say delayed");
+        block.setTickDelay(4);
+
+        assertFalse(block.trigger());
+        var task = ArgumentCaptor.forClass(Runnable.class);
+        verify(scheduler).scheduleDelayedTask(task.capture(), eq(4));
+        verify(serverMock, never()).dispatchCommand(block, "say delayed");
+        return task.getValue();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void delayedTriggerOnlyRunsWhileTheBlockIsOpen(boolean closeBeforeExecution) {
+        Level level = newMockLevel();
+        when(level.getCurrentTick()).thenReturn(10L);
+        var block = new BlockEntityCommandBlock(newMockChunk(level), baseNbt());
+        when(level.getBlockEntityIfLoaded(block)).thenReturn(block);
+        var task = scheduleCommand(block);
+        if (closeBeforeExecution) block.close();
+        task.run();
+
+        verify(serverMock, times(closeBeforeExecution ? 0 : 1)).dispatchCommand(block, "say delayed");
+        assertEquals(closeBeforeExecution ? 0L : 10L, block.getLastExecution());
+    }
+
+    @Test
+    void delayedTriggerDoesNotQueryAnUnloadedLevel() {
+        Level level = newMockLevel();
+        var block = new BlockEntityCommandBlock(newMockChunk(level), baseNbt());
+        var task = scheduleCommand(block);
+        when(level.getProvider()).thenReturn(null);
+
+        task.run();
+
+        verify(level, never()).getBlockEntityIfLoaded(block);
+        verify(serverMock, never()).dispatchCommand(eq(block), anyString());
+    }
+
+    @Test
+    void delayedTriggerIgnoresARebuiltCommandBlockAtTheSamePosition() {
+        Level level = newMockLevel();
+        when(level.getCurrentTick()).thenReturn(10L);
+        var chunk = newMockChunk(level);
+        var original = new BlockEntityCommandBlock(chunk, baseNbt());
+        var task = scheduleCommand(original);
+        var replacement = new BlockEntityCommandBlock(chunk, baseNbt());
+        replacement.setAuto(true);
+        replacement.setCommand("say new");
+        when(level.getBlockEntityIfLoaded(original)).thenReturn(replacement);
+
+        task.run();
+
+        verify(serverMock, never()).dispatchCommand(eq(original), anyString());
+        verify(serverMock, never()).dispatchCommand(eq(replacement), anyString());
     }
 
     @ParameterizedTest
@@ -142,7 +205,6 @@ public class BlockEntityCommandBlockSaveTest {
         next.setAuto(true);
         next.setCommand("time query");
         when(level.getBlockEntity(chain)).thenReturn(next);
-        doCallRealMethod().when(serverMock).dispatchCommandAndWait(any(BlockEntityCommandBlock.class), eq("time query"), eq(10_000L));
         when(serverMock.dispatchCommand(any(BlockEntityCommandBlock.class), eq("time query"))).thenAnswer(call -> {
             BlockEntityCommandBlock sender = call.getArgument(0);
             sender.sendMessage("Tick " + level.getCurrentTick());

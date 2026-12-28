@@ -10,6 +10,8 @@ import cn.nukkit.item.Item;
  */
 public class FurnaceInventory extends ContainerInventory {
 
+    public static final int RESULT_SLOT = 2;
+
     public FurnaceInventory(BlockEntityFurnace furnace) {
         this(furnace, InventoryType.FURNACE);
     }
@@ -24,7 +26,7 @@ public class FurnaceInventory extends ContainerInventory {
     }
 
     public Item getResult() {
-        return this.getItem(2);
+        return this.getItem(RESULT_SLOT);
     }
 
     public Item getFuel() {
@@ -36,7 +38,7 @@ public class FurnaceInventory extends ContainerInventory {
     }
 
     public boolean setResult(Item item) {
-        return this.setItem(2, item);
+        return this.setItem(RESULT_SLOT, item);
     }
 
     public boolean setFuel(Item item) {
@@ -55,7 +57,7 @@ public class FurnaceInventory extends ContainerInventory {
     }
 
     public boolean setItemByPlayer(Player player, int index, Item item, boolean send) {
-        if (index == 2 && (item.getId() == 0 || item.getCount() == 0)) {
+        if (index == RESULT_SLOT && (item.getId() == 0 || item.getCount() == 0)) {
             BlockEntityFurnace holder = getHolder();
             holder.releaseExperience();
         }

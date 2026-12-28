@@ -33,33 +33,34 @@ public class ConfigSection extends LinkedHashMap<String, Object> {
      *
      * @param map map
      */
-    @SuppressWarnings("unchecked")
-    public ConfigSection(LinkedHashMap<String, Object> map) {
-        this((Map<String, Object>) map);
+    public ConfigSection(LinkedHashMap<?, ?> map) {
+        this((Map<?, ?>) map);
     }
 
-    @SuppressWarnings({"rawtypes", "unchecked"})
-    public ConfigSection(Map<String, Object> map) {
+    public ConfigSection(Map<?, ?> map) {
         this();
         if (map == null || map.isEmpty()) return;
-        for (Map.Entry<String, Object> entry : map.entrySet()) {
-            if (entry.getValue() instanceof Map map1) {
-                super.put(entry.getKey(), new ConfigSection(map1));
-            } else if (entry.getValue() instanceof List list) {
-                super.put(entry.getKey(), parseList(list));
-            } else {
-                super.put(entry.getKey(), entry.getValue());
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            String key = String.valueOf(entry.getKey());
+            if (super.containsKey(key)) {
+                throw new IllegalArgumentException("Duplicate configuration key after string conversion: " + key);
             }
+            Object value = entry.getValue();
+            if (value instanceof Map<?, ?> nested) {
+                value = new ConfigSection(nested);
+            } else if (value instanceof List<?> list) {
+                value = parseList(list);
+            }
+            super.put(key, value);
         }
     }
 
-    @SuppressWarnings("unchecked")
-    private List parseList(List list) {
+    private List<Object> parseList(List<?> list) {
         List<Object> newList = new ArrayList<>();
 
         for (Object o : list) {
-            if (o instanceof Map) {
-                newList.add(new ConfigSection((Map) o));
+            if (o instanceof Map<?, ?> map) {
+                newList.add(new ConfigSection(map));
             } else {
                 newList.add(o);
             }

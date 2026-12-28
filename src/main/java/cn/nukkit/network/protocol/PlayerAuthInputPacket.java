@@ -68,11 +68,14 @@ public class PlayerAuthInputPacket extends DataPacket {
     private byte resetPosition;
     private InventoryTransactionPacket itemUseTransaction;
     private ItemStackRequest itemStackRequest;
-    private Map<PlayerActionType, PlayerBlockActionData> blockActionData = new EnumMap<>(PlayerActionType.class);
-    /** All decoded actions in wire order; the legacy map can retain only the last of each type. */
-    private final List<PlayerBlockActionData> decodedBlockActions = new ArrayList<>();
+    private Map<PlayerActionType, PlayerBlockActionData> blockActionData;
     @Getter(lombok.AccessLevel.NONE)
-    private final Map<PlayerActionType, PlayerBlockActionData> decodedBlockActionSnapshot = new EnumMap<>(PlayerActionType.class);
+    @Setter(lombok.AccessLevel.NONE)
+    @ToString.Exclude
+    private boolean blockActionDataExplicitNull;
+    @Getter(lombok.AccessLevel.NONE)
+    @Setter(lombok.AccessLevel.NONE)
+    private DecodedBlockActions decodedBlockActions;
     /**
      * @since v748
      */
@@ -118,9 +121,13 @@ public class PlayerAuthInputPacket extends DataPacket {
 
     @Override
     public void decode() {
-        this.blockActionData.clear();
-        this.decodedBlockActions.clear();
-        this.decodedBlockActionSnapshot.clear();
+        this.blockActionDataExplicitNull = false;
+        if (this.blockActionData != null) {
+            this.blockActionData.clear();
+        }
+        if (this.decodedBlockActions != null) {
+            this.decodedBlockActions.clear();
+        }
         this.pitch = this.getLFloat();
         this.yaw = this.getLFloat();
         this.position = this.getVector3f();
@@ -129,6 +136,9 @@ public class PlayerAuthInputPacket extends DataPacket {
 
         boolean v2168 = this.protocol >= ProtocolInfo.v1_26_40;
         boolean v2192 = this.protocol >= ProtocolInfo.v1_26_50_27;
+        Set<AuthInputAction> flags = this.inputData instanceof EnumSet<?>
+                ? this.inputData : EnumSet.noneOf(AuthInputAction.class);
+        flags.clear();
         if (v2168) {
             if (!v2192) {
                 this.getBoolean(); // v2168~v2169 外层 true，丢弃；v2192 起移除 / outer true, discarded; removed in v2192
@@ -137,7 +147,7 @@ public class PlayerAuthInputPacket extends DataPacket {
             for (int i = 0; i < Math.min(count, 256); i++) {
                 int ordinal = this.getVarInt();
                 if (ordinal >= 0 && ordinal < AuthInputAction.size()) {
-                    this.inputData.add(AuthInputAction.from(ordinal));
+                    flags.add(AuthInputAction.from(ordinal));
                 }
             }
         } else {
@@ -154,9 +164,13 @@ public class PlayerAuthInputPacket extends DataPacket {
                     offset = -netEaseExtraInputFlags;
                 }
                 if ((inputData & (1L << i)) != 0) {
-                    this.inputData.add(AuthInputAction.from(i + offset));
+                    flags.add(AuthInputAction.from(i + offset));
                 }
             }
+        }
+
+        if (flags != this.inputData && !flags.equals(this.inputData)) {
+            this.updatePluginInputData(flags);
         }
 
         this.inputMode = InputMode.fromOrdinal((int) this.getUnsignedVarInt(), this.protocol);
@@ -251,6 +265,16 @@ public class PlayerAuthInputPacket extends DataPacket {
         }
     }
 
+    private void updatePluginInputData(Set<AuthInputAction> flags) {
+        // Preserve the caller's set when writable. Some empty sets allow clear() but reject addAll().
+        try {
+            this.inputData.clear();
+            this.inputData.addAll(flags);
+        } catch (UnsupportedOperationException readOnly) {
+            this.inputData = flags;
+        }
+    }
+
     /**
      * v2192 起可选段仅一个存在性 bool；v2168~v2169 为「恒 true 外层 + 内层」双 bool。
      * <p>
@@ -297,10 +321,9 @@ public class PlayerAuthInputPacket extends DataPacket {
                 }
             }
         }
-        // Packet listeners may mutate the legacy map, its actions or their coordinates.
-        // Preserve those filters instead of replaying an unfiltered decoded sequence.
-        this.blockActionData.forEach((type, action) ->
-                this.decodedBlockActionSnapshot.put(type, copyBlockAction(action)));
+        if (this.decodedBlockActions != null && this.blockActionData != null) {
+            this.decodedBlockActions.capture(this.blockActionData);
+        }
     }
 
     /**
@@ -310,12 +333,10 @@ public class PlayerAuthInputPacket extends DataPacket {
      * to filter or replace actions.
      */
     public List<PlayerBlockActionData> getDecodedBlockActions() {
-        if (this.decodedBlockActions.isEmpty()) {
+        if (this.decodedBlockActions == null || this.blockActionData == null) {
             return List.of();
         }
-        return this.blockActionData.equals(this.decodedBlockActionSnapshot)
-                ? this.decodedBlockActions.stream().map(PlayerAuthInputPacket::copyBlockAction).toList()
-                : List.of();
+        return this.decodedBlockActions.replay(this.blockActionData);
     }
 
     private static PlayerBlockActionData copyBlockAction(PlayerBlockActionData action) {
@@ -324,16 +345,90 @@ public class PlayerAuthInputPacket extends DataPacket {
                 pos == null ? null : new BlockVector3(pos.x, pos.y, pos.z), action.getFacing());
     }
 
-    private void addDecodedBlockAction(PlayerBlockActionData action) {
-        this.decodedBlockActions.add(action);
-        this.blockActionData.put(action.getAction(), action);
+    private DecodedBlockActions ensureDecodedBlockActions() {
+        if (this.decodedBlockActions == null) {
+            this.decodedBlockActions = new DecodedBlockActions();
+        }
+        return this.decodedBlockActions;
     }
 
-    /** Replacing the legacy map explicitly also replaces the decoded action sequence. */
+    private Map<PlayerActionType, PlayerBlockActionData> ensureBlockActionData() {
+        if (this.blockActionData == null && !this.blockActionDataExplicitNull) {
+            this.blockActionData = new EnumMap<>(PlayerActionType.class);
+        }
+        return this.blockActionData;
+    }
+
+    @Override
+    public DataPacket clone() {
+        // Even a clone made before decode must share the original map and replay state.
+        this.ensureBlockActionData();
+        this.ensureDecodedBlockActions();
+        return super.clone();
+    }
+
+    private void addDecodedBlockAction(PlayerBlockActionData action) {
+        this.ensureDecodedBlockActions().add(action);
+        this.ensureBlockActionData().put(action.getAction(), action);
+    }
+
+    public boolean hasBlockActionData() {
+        // Subclasses may expose their own map through the getter.
+        var actions = getClass() == PlayerAuthInputPacket.class ? this.blockActionData : getBlockActionData();
+        return actions != null && !actions.isEmpty();
+    }
+
+    public Map<PlayerActionType, PlayerBlockActionData> getBlockActionData() {
+        return this.ensureBlockActionData();
+    }
+
+    /**
+     * 替换映射会清除已解码的动作序列。传入 null 只屏蔽当前帧的动作。
+     * <p>
+     * Replacing the map clears the decoded sequence. A null map suppresses actions for this frame only.
+     */
     public void setBlockActionData(Map<PlayerActionType, PlayerBlockActionData> actions) {
-        this.decodedBlockActions.clear();
-        this.decodedBlockActionSnapshot.clear();
+        if (this.decodedBlockActions != null) {
+            this.decodedBlockActions.clear();
+        }
         this.blockActionData = actions;
+        this.blockActionDataExplicitNull = actions == null;
+    }
+
+    /** The replay sequence and its comparison snapshot stay together across shallow packet clones. */
+    @ToString
+    private static final class DecodedBlockActions {
+        private List<PlayerBlockActionData> actions;
+        private Map<PlayerActionType, PlayerBlockActionData> snapshot;
+
+        void clear() {
+            if (this.actions != null) {
+                this.actions.clear();
+                this.snapshot.clear();
+            }
+        }
+
+        void add(PlayerBlockActionData action) {
+            if (this.actions == null) {
+                this.actions = new ArrayList<>();
+                this.snapshot = new EnumMap<>(PlayerActionType.class);
+            }
+            this.actions.add(action);
+        }
+
+        void capture(Map<PlayerActionType, PlayerBlockActionData> legacyActions) {
+            // Packet listeners can mutate the map, its actions or their coordinates.
+            if (this.actions != null && !this.actions.isEmpty()) {
+                legacyActions.forEach((type, action) -> this.snapshot.put(type, copyBlockAction(action)));
+            }
+        }
+
+        List<PlayerBlockActionData> replay(Map<PlayerActionType, PlayerBlockActionData> legacyActions) {
+            if (this.actions == null || this.actions.isEmpty() || !legacyActions.equals(this.snapshot)) {
+                return List.of();
+            }
+            return this.actions.stream().map(PlayerAuthInputPacket::copyBlockAction).toList();
+        }
     }
 
     private InventoryTransactionPacket readItemUseTransaction() {

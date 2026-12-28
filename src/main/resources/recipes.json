@@ -88994,6 +88994,58 @@
         {
             "type": 3,
             "input": {
+                "legacyId": -1142,
+                "id": "minecraft:poplar_wood",
+                "damage": -1
+            },
+            "output": {
+                "legacyId": 334,
+                "id": "minecraft:charcoal"
+            },
+            "block": "furnace"
+        },
+        {
+            "type": 3,
+            "input": {
+                "legacyId": -1141,
+                "id": "minecraft:stripped_poplar_wood",
+                "damage": -1
+            },
+            "output": {
+                "legacyId": 334,
+                "id": "minecraft:charcoal"
+            },
+            "block": "furnace"
+        },
+        {
+            "type": 3,
+            "input": {
+                "legacyId": -1132,
+                "id": "minecraft:poplar_log",
+                "damage": -1
+            },
+            "output": {
+                "legacyId": 334,
+                "id": "minecraft:charcoal"
+            },
+            "block": "furnace"
+        },
+        {
+            "type": 3,
+            "input": {
+                "legacyId": -1131,
+                "id": "minecraft:stripped_poplar_log",
+                "damage": -1
+            },
+            "output": {
+                "legacyId": 334,
+                "id": "minecraft:charcoal"
+            },
+            "block": "furnace"
+        },
+        {
+            "type": 3,
+            "input": {
                 "legacyId": -1022,
                 "id": "minecraft:resin_clump",
                 "damage": -1

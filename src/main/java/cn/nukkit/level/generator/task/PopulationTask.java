@@ -79,74 +79,61 @@ public class PopulationTask extends AsyncTask {
 
         SimpleChunkManager manager = (SimpleChunkManager) generator.getChunkManager();
 
-        if (manager == null) {
-            this.state = false;
+        if (manager == null || centerChunk == null) {
             return;
         }
 
         synchronized (manager) {
             try {
                 manager.cleanChunks(this.seed);
-                BaseFullChunk centerChunk = this.centerChunk;
-
-                if (centerChunk == null) {
-                    return;
+                long[] versions = new long[chunks.length];
+                for (int i = 0; i < chunks.length; i++) {
+                    versions[i] = chunks[i].getModificationVersion();
                 }
-
-                int index = 0;
-                for (int x = -1; x < 2; x++) {
-                    for (int z = -1; z < 2; z++, index++) {
-                        BaseFullChunk ck = this.chunks[index];
-                        if (ck == centerChunk) continue;
-                        if (ck == null) {
-                            this.chunks[index] = level.getProvider().getEmptyChunk(centerChunk.getX() + x, centerChunk.getZ() + z);
-                        } else {
-                            this.chunks[index] = ck;
-                        }
-                    }
-                }
-
-                for (BaseFullChunk chunk : this.chunks) {
-                    manager.setChunk(chunk.getX(), chunk.getZ(), chunk);
-                    if (!chunk.isGenerated()) {
-                        generator.generateChunk(chunk.getX(), chunk.getZ());
-                        BaseFullChunk newChunk = manager.getChunk(chunk.getX(), chunk.getZ());
-                        newChunk.setGenerated();
-                        if (newChunk != chunk) manager.setChunk(chunk.getX(), chunk.getZ(), newChunk);
-                    }
-                }
-
-                isPopulated = centerChunk.isPopulated();
-                if (!isPopulated) {
-                    generator.populateChunk(centerChunk.getX(), centerChunk.getZ());
-                    centerChunk = manager.getChunk(centerChunk.getX(), centerChunk.getZ());
-                    // Published before the light phase for onCompletion's retry
-                    this.centerChunk = centerChunk;
-                    centerChunk.setPopulated();
-                    centerChunk.recalculateHeightMap();
-                    centerChunk.populateSkyLight();
-                    centerChunk.populateBlockLight();
-                    centerChunk.setLightPopulated();
-                }
-
-                manager.setChunk(centerChunk.getX(), centerChunk.getZ());
-
-                index = 0;
-                for (int x = -1; x < 2; x++) {
-                    for (int z = -1; z < 2; z++, index++) {
-                        chunks[index] = null;
-                        BaseFullChunk newChunk = manager.getChunk(centerChunk.getX() + x, centerChunk.getZ() + z);
-                        if (newChunk != null) {
-                            if (newChunk.hasChanged()) {
-                                chunks[index] = newChunk;
-                            }
-                        }
-                    }
-                }
+                generateTerrain(generator, manager);
+                populateCenter(generator, manager);
+                collectChangedNeighbours(manager, versions);
                 this.state = true;
             } finally {
                 manager.cleanChunks(this.seed);
             }
+        }
+    }
+
+    private void generateTerrain(Generator generator, SimpleChunkManager manager) {
+        for (BaseFullChunk chunk : chunks) {
+            manager.setChunk(chunk.getX(), chunk.getZ(), chunk);
+            if (!chunk.isGenerated()) {
+                generator.generateChunk(chunk.getX(), chunk.getZ());
+                BaseFullChunk generated = manager.getChunk(chunk.getX(), chunk.getZ());
+                generated.setGenerated();
+                if (generated != chunk) manager.setChunk(chunk.getX(), chunk.getZ(), generated);
+            }
+        }
+    }
+
+    private void populateCenter(Generator generator, SimpleChunkManager manager) {
+        isPopulated = centerChunk.isPopulated();
+        if (isPopulated) return;
+
+        generator.populateChunk(centerX, centerZ);
+        // Publish the replacement before lighting so onCompletion can retry it.
+        centerChunk = manager.getChunk(centerX, centerZ);
+        centerChunk.setPopulated();
+        centerChunk.recalculateHeightMap();
+        centerChunk.populateSkyLight();
+        centerChunk.populateBlockLight();
+        centerChunk.setLightPopulated();
+    }
+
+    private void collectChangedNeighbours(SimpleChunkManager manager, long[] versions) {
+        // 存盘标记可能来自之前的任务，也可能被异步保存清零。只回传本次修改或替换的邻区。
+        // The save flag can predate this pass or be cleared by a save. Only publish edits and replacements.
+        manager.setChunk(centerX, centerZ);
+        for (int i = 0; i < chunks.length; i++) {
+            BaseFullChunk original = chunks[i];
+            BaseFullChunk current = manager.getChunk(original.getX(), original.getZ());
+            chunks[i] = current == original && current.getModificationVersion() == versions[i] ? null : current;
         }
     }
 

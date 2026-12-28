@@ -3,15 +3,11 @@ package cn.nukkit.level;
 import cn.nukkit.math.BlockVector3;
 import cn.nukkit.network.protocol.SubChunkPacket;
 import cn.nukkit.network.protocol.SubChunkRequestPacket;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
-import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
-import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.longs.*;
 
-import java.util.ArrayDeque;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.function.BooleanSupplier;
 import java.util.function.ToIntBiFunction;
@@ -100,6 +96,8 @@ public class PlayerSubChunkRequestState {
         long previousWorldSections;
         long deliveredSections;
         long replacementSections;
+        long pendingFill;
+        Int2ObjectOpenHashMap<BlockVector3> fillCenters;
         boolean clientRequested;
 
         ColumnReceipt(ColumnReceipt old) {
@@ -169,6 +167,25 @@ public class PlayerSubChunkRequestState {
             this.blobSections = blobSections;
             this.blobEntities = blobEntities;
             this.offsets = offsets;
+        }
+
+        // 分包时，缓存数据和投递坐标必须与条目同步切片。
+        // Keep cache data and delivery coordinates aligned when splitting an answer.
+        public CompletedSubChunkAnswer slice(int from, int to) {
+            SubChunkRequestPacket part = request instanceof PlayerChunkTransfer.ColumnRefresh fill
+                    ? new PlayerChunkTransfer.ColumnRefresh(fill.receipt) : new SubChunkRequestPacket();
+            return slice(from, to, part);
+        }
+
+        private CompletedSubChunkAnswer slice(int from, int to, SubChunkRequestPacket part) {
+            part.dimension = request.dimension;
+            part.subChunkPosition = request.subChunkPosition;
+            return new CompletedSubChunkAnswer(epoch, part, cacheMode, new ArrayList<>(entries.subList(from, to)),
+                    blobHashes == null ? null : Arrays.copyOfRange(blobHashes, from, to),
+                    blobSections == null ? null : Arrays.copyOfRange(blobSections, from, to),
+                    blobEntities == null ? null : Arrays.copyOfRange(blobEntities, from, to),
+                    to - from, sourceLevel, columnReceipts,
+                    submittedOffsets == null ? null : new ArrayList<>(submittedOffsets.subList(from, to)));
         }
     }
 
@@ -454,6 +471,7 @@ public class PlayerSubChunkRequestState {
      * a full send is delivered right away.
      */
     public void onColumnSent(long index, int tick, boolean pullMode) {
+        retireQueuedFill(index);
         clearUndeliveredSections(index);
         if (!pullMode) {
             this.columnReceipts.remove(index);
@@ -469,9 +487,9 @@ public class PlayerSubChunkRequestState {
     }
 
     public void forgetColumn(long index) {
+        invalidateColumn(index);
         this.columnReceipts.remove(index);
         this.columnDelivered.remove(index);
-        invalidateColumn(index);
     }
 
     /**
@@ -480,9 +498,14 @@ public class PlayerSubChunkRequestState {
      * Retire in-flight requests and report whether the client still holds this column during reload.
      */
     public boolean invalidateColumn(long index) {
+        retireQueuedFill(index);
         clearUndeliveredSections(index);
         this.columnWaitingSince.remove(index);
         this.columnOutstanding.remove(index);
+        return hasSentColumn(index);
+    }
+
+    public boolean hasSentColumn(long index) {
         return wasPullColumn(index) || this.columnDelivered.contains(index);
     }
 
@@ -503,11 +526,115 @@ public class PlayerSubChunkRequestState {
         return !this.columnWaitingSince.isEmpty();
     }
 
+    // 等待额度的请求尚未计入 outstanding。每轮补发只扫描一次，其他列仍可继续。
+    // Requests waiting for credit are not outstanding yet. Scan once per refresh pass.
+    LongSet deferredColumns() {
+        if (deferredRequests.isEmpty()) return LongSets.EMPTY_SET;
+        LongSet columns = new LongOpenHashSet();
+        for (SubChunkRequestPacket request : deferredRequests) {
+            BlockVector3 center = request.subChunkPosition;
+            if (request.positionOffsets.isEmpty()) columns.add(Level.chunkHash(center.x, center.z));
+            for (BlockVector3 offset : request.positionOffsets) {
+                columns.add(Level.chunkHash(center.x + offset.x, center.z + offset.z));
+            }
+        }
+        return columns;
+    }
+
+    boolean isPullPending(long index, LongSet queued, boolean waitForFirstPull) {
+        return this.columnOutstanding.get(index) > 0 || queued.contains(index)
+                || (waitForFirstPull && !this.columnReceipts.get(index).clientRequested);
+    }
+
     public void addOutstandingOffsets(long index, int count) {
         if (count <= 0 || !this.columnWaitingSince.containsKey(index)) {
             return;
         }
         this.columnOutstanding.addTo(index, count);
+    }
+
+    boolean deferFill(long index, long sections, PlayerChunkTransfer.ColumnRefresh request) {
+        if (!tryDefer(request)) return false;
+        ColumnReceipt receipt = this.columnReceipts.get(index);
+        receipt.pendingFill |= sections;
+        return true;
+    }
+
+    private void retireQueuedFill(long index) {
+        if (deferredRequests.isEmpty()) return;
+        ColumnReceipt receipt = columnReceipts.get(index);
+        if (receipt == null || receipt.pendingFill == 0) return;
+        // 分批提交会复制坐标，但补发始终属于原列头。
+        // Residual batches copy their coordinates but keep the original shell's receipt.
+        for (var it = deferredRequests.iterator(); it.hasNext();) {
+            SubChunkRequestPacket request = it.next();
+            if (!(request instanceof PlayerChunkTransfer.ColumnRefresh fill) || fill.receipt != receipt) continue;
+            it.remove();
+            deferredOffsets -= requestOffsetCount(request);
+            if (receipt.fillCenters != null) rejectJoinedPulls(receipt, request);
+            return;
+        }
+    }
+
+    private void rejectJoinedPulls(ColumnReceipt receipt, SubChunkRequestPacket request) {
+        Map<BlockVector3, SubChunkRequestPacket> rejected = new LinkedHashMap<>();
+        for (BlockVector3 offset : request.positionOffsets) {
+            BlockVector3 center = receipt.fillCenters.get(offset.y);
+            if (center == null) continue;
+            SubChunkRequestPacket pull = rejected.computeIfAbsent(center, key -> {
+                SubChunkRequestPacket packet = new SubChunkRequestPacket();
+                packet.dimension = request.dimension;
+                packet.subChunkPosition = key;
+                return packet;
+            });
+            pull.positionOffsets.add(request.subChunkPosition.add(offset).subtract(center));
+        }
+        for (SubChunkRequestPacket pull : rejected.values()) {
+            if (!tryReject(pull)) return;
+        }
+    }
+
+    public boolean joinPendingFill(long index, int sectionY, BlockVector3 center) {
+        if (sectionY < -32 || sectionY >= 32 || !hasPullChunk(index)) return false;
+        ColumnReceipt receipt = this.columnReceipts.get(index);
+        if ((receipt.pendingFill & sectionBit(sectionY)) == 0) return false;
+        if (receipt.fillCenters == null) receipt.fillCenters = new Int2ObjectOpenHashMap<>();
+        BlockVector3 old = receipt.fillCenters.get(sectionY);
+        if (old != null) return old.equals(center);
+        receipt.fillCenters.put(sectionY, center.clone());
+        return true;
+    }
+
+    // 客户端会按请求中心和相对偏移匹配应答。共用补发数据时，只合并中心相同的连续层。
+    // Clients can match replies by request center and offset. Group only consecutive layers with the same center.
+    public CompletedSubChunkAnswer matchPullCenter(CompletedSubChunkAnswer answer) {
+        if (!(answer.request instanceof PlayerChunkTransfer.ColumnRefresh fill)
+                || !(fill.receipt instanceof ColumnReceipt receipt) || receipt.fillCenters == null
+                || answer.entries.isEmpty() || answer.submittedOffsets == null) return answer;
+        BlockVector3 origin = answer.request.subChunkPosition;
+        BlockVector3 center = receipt.fillCenters.get(answer.submittedOffsets.get(0).y);
+        int count = 1;
+        while (count < answer.entries.size() && Objects.equals(center,
+                receipt.fillCenters.get(answer.submittedOffsets.get(count).y))) count++;
+        if (count == answer.entries.size() && center == null) return answer;
+        if (count < answer.entries.size()) pushCompletionFront(answer.slice(count, answer.entries.size()));
+        if (center == null) return answer.slice(0, count);
+        var batch = answer.slice(0, count, new SubChunkRequestPacket());
+        batch.request.subChunkPosition = center;
+        for (int i = 0; i < count; i++) {
+            BlockVector3 offset = origin.add(batch.submittedOffsets.get(i)).subtract(center);
+            batch.submittedOffsets.set(i, offset);
+            batch.entries.get(i).offset = offset.clone();
+        }
+        return batch;
+    }
+
+    private static void finishFill(ColumnReceipt receipt, int sectionY) {
+        receipt.pendingFill &= ~sectionBit(sectionY);
+        if (receipt.fillCenters != null) {
+            receipt.fillCenters.remove(sectionY);
+            if (receipt.fillCenters.isEmpty()) receipt.fillCenters = null;
+        }
     }
 
     public void completeOutstandingOffsets(long index, int count) {
@@ -594,6 +721,7 @@ public class PlayerSubChunkRequestState {
     public void releaseOutstandingOffsets(long index, int count, int absoluteSectionY) {
         if (count <= 0 || !this.columnWaitingSince.containsKey(index)) return;
         releaseOutstandingOffsets(index, count);
+        finishFill(this.columnReceipts.get(index), absoluteSectionY);
         if (this.columnUndeliveredSections == null) this.columnUndeliveredSections = new Long2ObjectOpenHashMap<>();
         this.columnUndeliveredSections.computeIfAbsent(index, ignored -> new IntOpenHashSet()).add(absoluteSectionY);
     }
@@ -610,7 +738,9 @@ public class PlayerSubChunkRequestState {
             return;
         }
         completeOutstandingOffsets(index, count);
-        this.columnReceipts.get(index).deliveredSections |= sectionBit(absoluteSectionY);
+        ColumnReceipt receipt = this.columnReceipts.get(index);
+        finishFill(receipt, absoluteSectionY);
+        receipt.deliveredSections |= sectionBit(absoluteSectionY);
         if (this.columnUndeliveredSections != null) {
             IntOpenHashSet missing = this.columnUndeliveredSections.get(index);
             if (missing != null && missing.remove(absoluteSectionY) && missing.isEmpty()) clearUndeliveredSections(index);

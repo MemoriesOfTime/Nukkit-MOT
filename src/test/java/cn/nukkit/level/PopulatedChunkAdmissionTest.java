@@ -9,6 +9,7 @@ import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.format.generic.EmptyChunkSection;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
 import cn.nukkit.level.generator.Generator;
+import cn.nukkit.level.generator.PopChunkManager;
 import cn.nukkit.level.generator.SimpleChunkManager;
 import cn.nukkit.level.generator.task.LightPopulationTask;
 import cn.nukkit.level.generator.task.PopulationTask;
@@ -123,6 +124,57 @@ class PopulatedChunkAdmissionTest {
         assertFalse(level.populateChunk(3, 5, false), "a stale pending entry blocks admission");
         level.abandonChunkPopulation(3, 5);
         assertTrue(level.populateChunk(3, 5, false));
+    }
+
+    @Test
+    void populationPublishesOnlyNeighboursChangedOrReplacedDuringThisPass() {
+        Level level = mock(Level.class);
+        doCallRealMethod().when(level).runGenerationCallbacks(any());
+        Generator generator = mock(Generator.class);
+        var manager = new PopChunkManager(1L, DimensionEnum.OVERWORLD::getDimensionData);
+        when(level.getGenerator()).thenReturn(generator);
+        when(generator.getChunkManager()).thenReturn(manager);
+        LevelProvider provider = ChunkLifecycleFixture.provider();
+        when(level.getChunk(anyInt(), anyInt(), eq(true))).thenAnswer(call -> {
+            var chunk = LevelDBChunk.getEmptyChunk(call.getArgument(0), call.getArgument(1), provider);
+            chunk.setPopulated();
+            return chunk;
+        });
+        BaseFullChunk center = mock(BaseFullChunk.class);
+        when(center.getX()).thenReturn(3);
+        when(center.getZ()).thenReturn(5);
+        when(center.isGenerated()).thenReturn(true);
+        var replacement = LevelDBChunk.getEmptyChunk(2, 5, provider);
+        replacement.setPopulated();
+        doAnswer(call -> {
+            var changed = manager.getChunk(4, 5);
+            changed.setBlock(0, 60, 0, BlockID.STONE);
+            changed.setChanged(false); // 模拟保存已完成，修改仍需通知观察者。
+            manager.setChunk(2, 5, replacement);
+            return null;
+        }).when(generator).populateChunk(3, 5);
+
+        PopulationTask task = new PopulationTask(level, center);
+        BaseFullChunk untouched = levelChunkAt(task, 3, 4);
+        BaseFullChunk edited = levelChunkAt(task, 4, 5);
+        BaseFullChunk fresh = levelChunkAt(task, 3, 6);
+        fresh.setGenerated(false);
+        fresh.setChanged(false);
+        assertTrue(untouched.hasChanged());
+        task.onRun();
+        task.onCompletion(mock(Server.class));
+
+        verify(level).generateChunkCallback(3, 5, center, false);
+        verify(level).generateChunkCallback(4, 5, edited);
+        verify(level).generateChunkCallback(2, 5, replacement);
+        verify(level).generateChunkCallback(3, 6, fresh);
+        verify(level, times(3)).generateChunkCallback(anyInt(), anyInt(), any());
+        assertTrue(untouched.hasChanged(), "skipping a resend must not discard pending saves");
+    }
+
+    private static BaseFullChunk levelChunkAt(PopulationTask task, int x, int z) {
+        return Arrays.stream(task.chunks).filter(chunk -> chunk.getX() == x && chunk.getZ() == z)
+                .findFirst().orElseThrow();
     }
 
     @Test

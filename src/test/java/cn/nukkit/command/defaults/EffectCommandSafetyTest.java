@@ -2,14 +2,23 @@ package cn.nukkit.command.defaults;
 
 import cn.nukkit.MockServer;
 import cn.nukkit.Player;
+import cn.nukkit.command.CommandSender;
 import cn.nukkit.command.utils.CommandLogger;
+import cn.nukkit.entity.Entity;
 import cn.nukkit.event.entity.EntityPotionEffectEvent;
+import cn.nukkit.lang.BaseLang;
 import cn.nukkit.level.Location;
+import cn.nukkit.network.SourceInterface;
+import cn.nukkit.network.protocol.DataPacket;
 import cn.nukkit.network.protocol.MobEffectPacket;
 import cn.nukkit.potion.Effect;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
+
+import java.net.InetSocketAddress;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -20,6 +29,50 @@ class EffectCommandSafetyTest {
     static void init() {
         MockServer.init();
         Effect.init();
+        when(MockServer.get().getLanguage()).thenReturn(new BaseLang("eng"));
+    }
+
+    private Player playerWithEffects() {
+        var player = spy(new Player(mock(SourceInterface.class), 1L, new InetSocketAddress("127.0.0.1", 19132)));
+        doReturn("Alex").when(player).getName();
+        doReturn(true).when(player).dataPacket(any(DataPacket.class));
+        player.getEffects().put(Effect.NIGHT_VISION, Effect.getEffect(Effect.NIGHT_VISION).setDuration(-1));
+        player.getEffects().put(Effect.HASTE, Effect.getEffect(Effect.HASTE).setDuration(200));
+        return player;
+    }
+
+    @ParameterizedTest
+    @CsvSource({"clear, night_vision", "night_vision, 0"})
+    void removingOneEffectKeepsTheOthersAndFailsIfRepeated(String first, String second) {
+        var player = playerWithEffects();
+        var level = MockServer.get().getDefaultLevel();
+        var sender = mock(CommandSender.class);
+        when(sender.getLocation()).thenReturn(new Location(0, 64, 0, level));
+        when(level.getEntities()).thenReturn(new Entity[]{player});
+        var command = new EffectCommand("effect");
+        var log = mock(CommandLogger.class, RETURNS_SELF);
+        var result = command.getParamTree().matchAndParse(sender, "effect", new String[]{"@p", first, second});
+        assertNotNull(result);
+        assertEquals(1, command.execute(sender, "effect", result, log));
+        assertFalse(player.hasEffect(Effect.NIGHT_VISION));
+        verify(player).removeEffect(Effect.NIGHT_VISION, EntityPotionEffectEvent.Cause.COMMAND);
+        assertEquals(0, command.execute(sender, "effect", result, log));
+        verify(log).addError("commands.effect.failure.notActive", Effect.getEffect(Effect.NIGHT_VISION).getName(), "Alex");
+        assertTrue(player.hasEffect(Effect.HASTE));
+    }
+
+    @Test
+    void onlyOmittingTheEffectNameClearsAllEffects() {
+        var player = playerWithEffects();
+        doNothing().when(player).sendCommandOutput(any());
+        var command = new EffectCommand("effect");
+        var tree = command.getParamTree();
+        assertNull(tree.matchAndParse(player, "effect", new String[]{"@s", "clear", "unknown_effect"}));
+        assertNull(tree.matchAndParse(player, "effect", new String[]{"@s", "clear", "haste", "1"}));
+        var result = tree.matchAndParse(player, "effect", new String[]{"@s", "clear"});
+        assertNotNull(result);
+        assertEquals(1, command.execute(player, "effect", result, mock(CommandLogger.class, RETURNS_SELF)));
+        assertTrue(player.getEffects().isEmpty());
     }
 
     @Test

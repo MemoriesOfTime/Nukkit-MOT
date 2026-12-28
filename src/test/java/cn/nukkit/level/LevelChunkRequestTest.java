@@ -32,6 +32,7 @@ class LevelChunkRequestTest {
     void joiningPlayerEntersTheActiveCohortOnTheLevelThread() throws Exception {
         Level level = sendingLevel();
         set(level, "provider", provider());
+        doReturn(false).when(level).isChunkPopulationBusy(CHUNK_X, CHUNK_Z);
         doReturn(chunk()).when(level).getChunk(CHUNK_X, CHUNK_Z);
         Player spawned = player(level);
         Player joining = player(level);
@@ -208,6 +209,7 @@ class LevelChunkRequestTest {
                 when(server.getTick()).thenReturn(100);
                 when(server.getLogger()).thenReturn(mock(cn.nukkit.utils.MainLogger.class));
                 doReturn(0).when(level).getDimension();
+                doReturn(false).when(level).isChunkPopulationBusy(anyInt(), anyInt());
             }
 
             Player player(int loader, long hash, GameVersion version) throws Exception {
@@ -267,6 +269,7 @@ class LevelChunkRequestTest {
             doReturn(chunk).when(level).getChunk(3, 5);
             doReturn(chunk).when(level).getChunkIfLoaded(3, 5);
             doReturn(0).when(level).getDimension();
+            doReturn(false).when(level).isChunkPopulationBusy(anyInt(), anyInt());
             player = mock(Player.class);
             set(player, "usedChunks", new cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap<>());
             player.usedChunks.put(hash, Boolean.FALSE);

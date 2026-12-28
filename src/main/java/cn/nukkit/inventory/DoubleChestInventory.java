@@ -68,18 +68,17 @@ public class DoubleChestInventory extends ContainerInventory implements Inventor
     }
 
     @Override
+    public Item getItemFast(int index) {
+        int offset = this.left.getSize();
+        return index < offset ? this.left.getItemFast(index) : this.right.getItemFast(index - offset);
+    }
+
+    @Override
     @ApiStatus.Internal
     public Item getUnclonedItem(int index) {
         return index < this.left.getSize()
                 ? this.left.getUnclonedItem(index)
                 : this.right.getUnclonedItem(index - this.left.getSize());
-    }
-
-    @Override
-    public Item getItemFast(int index) {
-        return index < this.left.getSize()
-                ? this.left.getItemFast(index)
-                : this.right.getItemFast(index - this.left.getSize());
     }
 
     @Override
@@ -108,11 +107,45 @@ public class DoubleChestInventory extends ContainerInventory implements Inventor
     }
 
     @Override
+    public boolean isEmpty() {
+        return this.left.isEmpty() && this.right.isEmpty();
+    }
+
+    @Override
+    public boolean isFull() {
+        for (int i = 0; i < this.getSize(); i++) {
+            Item slot = this.getItemFast(i);
+            if (slot.isNull() || slot.getCount() < Math.min(slot.getMaxStackSize(), this.getMaxStackSize())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    @Override
+    public int getFreeSpace(Item item) {
+        int limit = Math.min(item.getMaxStackSize(), this.getMaxStackSize());
+        int space = 0;
+        for (int i = 0; i < this.getSize(); i++) {
+            Item slot = this.getItemFast(i);
+            if (slot.isNull()) {
+                space += limit;
+            } else if (slot.equals(item)) {
+                space += Math.max(0, limit - slot.getCount());
+            }
+        }
+        return space;
+    }
+
+    @Override
     public Map<Integer, Item> getContents() {
         Map<Integer, Item> contents = new HashMap<>();
 
         for (int i = 0; i < this.getSize(); ++i) {
-            contents.put(i, this.getItem(i));
+            Item item = this.getItemFast(i);
+            if (!item.isNull()) {
+                contents.put(i, item.clone());
+            }
         }
 
         return contents;

@@ -5,6 +5,9 @@ import cn.nukkit.MockServer;
 import cn.nukkit.Player;
 import cn.nukkit.Server;
 import cn.nukkit.entity.data.Skin;
+import cn.nukkit.inventory.PlayerInventory;
+import cn.nukkit.inventory.PlayerOffhandInventory;
+import cn.nukkit.item.Item;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.LevelProvider;
@@ -14,6 +17,7 @@ import cn.nukkit.network.Network;
 import cn.nukkit.network.PacketPool;
 import cn.nukkit.network.SourceInterface;
 import cn.nukkit.network.protocol.*;
+import cn.nukkit.network.protocol.types.ContainerIds;
 import cn.nukkit.network.protocol.v113.ProtocolInfo_v113;
 import cn.nukkit.network.session.NetworkPlayerSession;
 import cn.nukkit.plugin.InternalPlugin;
@@ -21,6 +25,8 @@ import cn.nukkit.scheduler.ServerScheduler;
 import cn.nukkit.scheduler.TaskHandler;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.lang.reflect.Field;
 import java.net.InetSocketAddress;
@@ -76,6 +82,42 @@ class EntityHumanSkinTest {
         this.pendingDelayedTasks.clear();
     }
 
+    @ParameterizedTest
+    @EnumSource(value = GameVersion.class, names = {"V1_1_0", "V1_21_130_NETEASE", "V1_26_70"})
+    void newViewerSkipsEmptyOffhandButReceivesEquipmentAndItsRemoval(GameVersion version) {
+        RecordingPlayer subject = newViewer(version);
+        RecordingPlayer viewer = newViewer(version);
+        subject.id = 42;
+        subject.uuid = UUID_FIXED;
+        subject.skin = oracle();
+        subject.inventory = new PlayerInventory(subject);
+        subject.offhandInventory = new PlayerOffhandInventory(subject);
+        subject.spawned = true;
+        viewer.spawned = true;
+        viewer.sentSkins.add(subject.uuid);
+
+        subject.spawnTo(viewer);
+        assertTrue(viewer.sentPackets.stream().anyMatch(AddPlayerPacket.class::isInstance));
+        assertTrue(viewer.sentPackets.stream().anyMatch(MobArmorEquipmentPacket.class::isInstance));
+        assertTrue(viewer.offhandPackets().isEmpty());
+
+        subject.despawnFrom(viewer);
+        assertTrue(subject.getOffhandInventory().setItem(0, Item.get(Item.ARROW)));
+        viewer.sentPackets.clear();
+        subject.spawnTo(viewer);
+        List<MobEquipmentPacket> equipped = viewer.offhandPackets();
+        assertEquals(1, equipped.size());
+        assertEquals(subject.getId(), equipped.get(0).eid);
+        assertEquals(Item.ARROW, equipped.get(0).item.getId());
+
+        viewer.sentPackets.clear();
+        assertTrue(subject.getOffhandInventory().clear(0));
+        List<MobEquipmentPacket> cleared = viewer.offhandPackets();
+        assertEquals(1, cleared.size());
+        assertEquals(subject.getId(), cleared.get(0).eid);
+        assertTrue(cleared.get(0).item.isNull());
+    }
+
     @Test
     void v860NpcSendsSkinHandshakeBeforeDelayedRemove() {
         TestHuman npc = new TestHuman(newMockChunk(), npcNbt());
@@ -97,6 +139,7 @@ class EntityHumanSkinTest {
         assertEquals(npc.getSkin().getSkinId(), update.skin.getSkinId());
         assertInstanceOf(AddPlayerPacket.class, lifecyclePackets.get(2));
         assertTrue(viewer.sentSkins.contains(npc.getUniqueId()));
+        assertTrue(viewer.offhandPackets().isEmpty());
     }
 
     @Test
@@ -690,6 +733,12 @@ class EntityHumanSkinTest {
 
         private void reject(Class<? extends DataPacket> packetType) {
             this.rejectedPacketType = packetType;
+        }
+
+        private List<MobEquipmentPacket> offhandPackets() {
+            return sentPackets.stream().filter(MobEquipmentPacket.class::isInstance)
+                    .map(MobEquipmentPacket.class::cast)
+                    .filter(packet -> packet.windowId == ContainerIds.OFFHAND).toList();
         }
 
         @Override

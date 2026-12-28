@@ -168,6 +168,44 @@ public class ConfigTest {
     }
 
     @Test
+    public void yamlNumericKeysSurviveSavingAndReloading() throws Exception {
+        Path file = tempDir.resolve("ranks.yml");
+        Files.writeString(file, """
+                1: default
+                ranks:
+                  10: admin
+                  20:
+                    priority: 3
+                  30:
+                    - 42: member
+                """);
+
+        Config config = new Config(file.toFile(), Config.YAML);
+        Assertions.assertEquals("admin", config.getString("ranks.10"));
+        Assertions.assertTrue(config.save());
+
+        Config reloaded = new Config(file.toFile(), Config.YAML);
+        Assertions.assertEquals("default", reloaded.getString("1"));
+        Assertions.assertEquals("admin", reloaded.getString("ranks.10"));
+        Assertions.assertEquals(3, reloaded.get("ranks.20.priority"));
+        Assertions.assertEquals("member", reloaded.getMapList("ranks.30").get(0).get("42"));
+    }
+
+    @Test
+    public void yamlRejectsKeysThatCollideAfterStringConversion() throws Exception {
+        Path file = tempDir.resolve("duplicate.yml");
+        Files.writeString(file, """
+                ranks:
+                  10: null
+                  "10": admin
+                """);
+
+        IllegalArgumentException error = Assertions.assertThrows(IllegalArgumentException.class,
+                () -> new Config(file.toFile(), Config.YAML));
+        Assertions.assertTrue(error.getMessage().contains("10"));
+    }
+
+    @Test
     public void testJsonNestedSectionsAndObjectsInLists() throws Exception {
         Path jsonFile = tempDir.resolve("nested.json");
         Files.write(jsonFile, "{\"groups\":{\"admin\":{\"prefix\":\"[Admin]\"}},\"members\":[{\"name\":\"Alex\"}]}"

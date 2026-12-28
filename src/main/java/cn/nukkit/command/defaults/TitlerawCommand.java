@@ -74,33 +74,21 @@ public class TitlerawCommand extends VanillaCommand {
             case "set" -> {
                 String titleLocation = list.getResult(1);
                 RawText rawText = list.getResult(2);
-                switch (titleLocation) {
-                    case "title" -> {
-                        for (Player player : players) {
-                            player.setRawTextTitle(rawText);
-                            log.addSuccess("commands.titleraw.success");
+                var titles = rawText.prepareForPlayers(sender);
+                for (Player player : players) {
+                    RawText title = titles.apply(player);
+                    switch (titleLocation) {
+                        case "title" -> player.setRawTextTitle(title);
+                        case "subtitle" -> player.setRawTextSubTitle(title);
+                        case "actionbar" -> player.setRawTextActionBar(title);
+                        default -> {
+                            log.addMessage("commands.generic.usage", "\n" + this.getCommandFormatTips());
+                            return 0;
                         }
-                        log.output();
                     }
-                    case "subtitle" -> {
-                        for (Player player : players) {
-                            player.setRawTextSubTitle(rawText);
-                            log.addSuccess("commands.titleraw.success");
-                        }
-                        log.output();
-                    }
-                    case "actionbar" -> {
-                        for (Player player : players) {
-                            player.setRawTextActionBar(rawText);
-                            log.addSuccess("commands.titleraw.success");
-                        }
-                        log.output();
-                    }
-                    default -> {
-                        log.addMessage("commands.generic.usage", "\n" + this.getCommandFormatTips());
-                        return 0;
-                    }
+                    log.addSuccess("commands.titleraw.success");
                 }
+                log.output();
                 return 1;
             }
             case "times" -> {

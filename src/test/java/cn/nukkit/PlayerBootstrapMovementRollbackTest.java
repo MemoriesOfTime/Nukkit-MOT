@@ -389,9 +389,9 @@ class PlayerBootstrapMovementRollbackTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"V1_21_124_NETEASE,2", "V1_21_130_NETEASE,2", "V1_21_93_NETEASE,1",
-            "V1_21_124,1", "V1_21_130,1"})
-    void immediateWorldTransferUsesTheClientLandingMode(GameVersion version, int expectedMode) throws Exception {
+    @CsvSource({"V1_21_124_NETEASE,76,2", "V1_21_130_NETEASE,76,2", "V1_21_93_NETEASE,76,1",
+            "V1_21_124,76,1", "V1_21_130,76,1", "V1_21_120,44,1", "V1_21_124,44,2", "V1_26_70,44,2"})
+    void immediateWorldTransferUsesTheClientLandingMode(GameVersion version, int targetY, int expectedMode) throws Exception {
         try (Fixture f = new Fixture(1, 76, 76, version.getProtocol())) {
             f.player.gameVersion = version;
             f.player.packets.clear();
@@ -405,7 +405,7 @@ class PlayerBootstrapMovementRollbackTest {
             when(destination.getDimensionData()).thenReturn(cn.nukkit.level.DimensionEnum.OVERWORLD.getDimensionData());
             when(destination.getSpawnLocation()).thenReturn(Position.fromObject(f.start, destination));
             f.player.packets.clear();
-            f.player.teleportImmediate(new Location(32.5, 76, 48.5, destination), null);
+            f.player.teleportImmediate(new Location(32.5, targetY, 48.5, destination), null);
             assertSame(destination, f.player.getLevel());
             assertEquals(List.of(expectedMode), f.player.packets.stream()
                     .filter(MovePlayerPacket.class::isInstance)

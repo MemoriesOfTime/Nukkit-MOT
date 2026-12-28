@@ -15,6 +15,7 @@ import cn.nukkit.network.protocol.SubChunkRequestPacket;
 import cn.nukkit.network.protocol.types.SubChunkRequestResult;
 import cn.nukkit.utils.BinaryStream;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongSet;
 import org.jetbrains.annotations.ApiStatus;
 
@@ -30,19 +31,24 @@ public final class PlayerChunkTransfer {
     // 近区包含换维度时客户端会等待的偏移 (4, 1)。
     // Include offsets up to (4, 1) in the area available for new pull shells.
     public static final int REQUIRED_VIEW_RADIUS_SQUARED = 17;
+    @OnlyNetEase
+    public static final int DIMENSION_LOADING_RADIUS = 5;
 
     // 客户端异步安装列头。网易端实测间隔 8 tick 仍会丢弃替换，等待期间优先处理正常请求。
     // Clients install shells asynchronously. NetEase still dropped replacements after 8 ticks in tests.
     // Allow normal requests to complete first, within the 40-tick teleport timeout.
     private static final int REFRESH_DELAY_TICKS = 25;
+    // 首次请求可能仍在途，最多留出一个往返，并在传送超时前留 5 tick 处理补发。
+    // Allow one round trip for the first pull, leaving five ticks to fill before the teleport timeout.
+    private static final int MAX_PULL_GRACE_TICKS = 10;
     // 同批发送时网易端会忽略清空包。NetEase ignores clears batched with the empty shell.
     private static final int CLEAR_DELAY_TICKS = 5;
 
     private record Previous(boolean pull, long sections) { }
     private record Refresh(int tick, long sections, Object receipt) { }
 
-    // 补发只服务原列头，客户端没有请求它，列失效时也不等待失败应答。
-    // A server fill belongs to one shell. No client request awaits an acknowledgement.
+    // 补发只服务原列头。列失效时只需拒绝后来加入的客户端请求。
+    // A fill belongs to one shell. Only client pulls that joined it need a failure on invalidation.
     public static final class ColumnRefresh extends SubChunkRequestPacket {
         public final Object receipt;
 
@@ -62,6 +68,8 @@ public final class PlayerChunkTransfer {
     private int historyLimit;
     @OnlyNetEase
     private Long2ObjectLinkedOpenHashMap<Previous> unconfirmedColumns;
+    @OnlyNetEase
+    private LongSet initialPaddingClears;
 
     public PlayerChunkTransfer(Player player, PlayerSubChunkRequestState state, LongSet loadQueue) {
         this.player = player;
@@ -183,11 +191,14 @@ public final class PlayerChunkTransfer {
     @OnlyNetEase
     public void beginDimensionView() {
         unconfirmedColumns = previous.clone();
+        initialPaddingClears = !previous.isEmpty() && player.getViewDistance() < DIMENSION_LOADING_RADIUS
+                ? new LongOpenHashSet() : null;
     }
 
     @OnlyNetEase
     public void finishDimensionView() {
         unconfirmedColumns = null;
+        initialPaddingClears = null;
     }
 
     /**
@@ -205,9 +216,13 @@ public final class PlayerChunkTransfer {
                 if (dx * dx + dz * dz > REQUIRED_VIEW_RADIUS_SQUARED) continue;
                 long index = Level.chunkHash(x + dx, z + dz);
                 if (loadQueue.contains(index) || player.usedChunks.containsKey(index)) continue;
+                if (initialPaddingClears != null && initialPaddingClears.contains(index)) continue;
                 previous.putIfAbsent(index, empty);
             }
         }
+        // 已成功清理的列只抵扣首轮补空。加载界面未确认时仍要重试。
+        // Credit accepted clears only for the first pass. An unconfirmed loading screen still needs retries.
+        initialPaddingClears = null;
         clearOutsideView();
     }
 
@@ -246,10 +261,18 @@ public final class PlayerChunkTransfer {
                 if (previous.get(index) == old) previous.getAndMoveToLast(index);
                 return;
             }
+            if (initialPaddingClears != null && !queued && isDimensionPadding(index, landing)) initialPaddingClears.add(index);
             if (old.pull) schedule(index, old.sections, null);
             else if (queued) rememberCleared(index, old);
             previous.remove(index);
         }
+    }
+
+    @OnlyNetEase
+    private boolean isDimensionPadding(long index, long landing) {
+        long dx = Level.getHashX(index) - Level.getHashX(landing);
+        long dz = Level.getHashZ(index) - Level.getHashZ(landing);
+        return dx * dx + dz * dz <= REQUIRED_VIEW_RADIUS_SQUARED && !player.usedChunks.containsKey(index);
     }
 
     private byte[] emptyColumnData() {
@@ -304,13 +327,34 @@ public final class PlayerChunkTransfer {
 
     public void tick() {
         retryOutsideClears();
-        while (!refresh.isEmpty()) {
+        int remaining = refresh.size();
+        boolean postponed = false;
+        LongSet queued = null;
+        int firstPullDelay = REFRESH_DELAY_TICKS;
+        while (remaining-- > 0 && !refresh.isEmpty()) {
             long index = refresh.firstLongKey();
             Refresh work = refresh.get(index);
             boolean early = work.receipt == null && clearsOverlappingColumns(player.getGameVersion());
             int delay = early ? CLEAR_DELAY_TICKS : REFRESH_DELAY_TICKS;
-            if (player.getServer().getTick() - work.tick < delay) return;
-            if (work.receipt != null && state.columnReceipt(index) == work.receipt) {
+            int age = player.getServer().getTick() - work.tick;
+            boolean due = age >= delay;
+            if (!due && !postponed) return;
+            boolean current = work.receipt != null && state.columnReceipt(index) == work.receipt;
+            // 在途请求完成后才能判定缺层。轮转一遍，避免阻塞其他列或打乱下一轮的先后顺序。
+            // Wait for in-flight answers before computing missing sections. Rotate once to preserve queue order.
+            if (due && current && queued == null) {
+                queued = state.deferredColumns();
+                var session = player.getNetworkSession();
+                if (session != null && clearsOverlappingColumns(player.getGameVersion())) {
+                    firstPullDelay += (int) Math.min(MAX_PULL_GRACE_TICKS, session.getPing() / 50);
+                }
+            }
+            if (!due || (current && state.isPullPending(index, queued, age < firstPullDelay))) {
+                refresh.getAndMoveToLast(index);
+                postponed = true;
+                continue;
+            }
+            if (current) {
                 if (!refreshSections(index, work)) return;
             } else if (!clearSections(index, work, early)) {
                 if (refresh.get(index) == work) refresh.getAndMoveToLast(index);
@@ -380,12 +424,12 @@ public final class PlayerChunkTransfer {
     private boolean refreshSections(long index, Refresh work) {
         long missing = state.prepareColumnRefresh(index, work.sections);
         if (missing == 0) return true;
-        SubChunkRequestPacket request = new ColumnRefresh(work.receipt);
+        ColumnRefresh request = new ColumnRefresh(work.receipt);
         request.dimension = player.getLevel().getDimension();
         request.subChunkPosition = new BlockVector3(Level.getHashX(index), 0, Level.getHashZ(index));
         for (int y = -32; y < 32; y++) {
             if ((missing & sectionBit(y)) != 0) request.positionOffsets.add(new BlockVector3(0, y, 0));
         }
-        return state.tryDefer(request);
+        return state.deferFill(index, missing, request);
     }
 }

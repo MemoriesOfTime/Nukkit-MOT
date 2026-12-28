@@ -15,8 +15,11 @@ import lombok.Getter;
 import lombok.Setter;
 import lombok.SneakyThrows;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 /**
@@ -37,40 +40,62 @@ public class RawText {
         return new RawText(base);
     }
 
-    public void preParse(CommandSender sender){
-        preParse(sender, base);
+    public void preParse(CommandSender sender) {
+        base = resolve(base, sender, score -> preParseScore(score, sender));
     }
 
-    private static void preParse(CommandSender sender, Component cps){
-        if (cps.getType() != Component.ComponentType.RAWTEXT)
-            return;
-        List<Component> components = cps.component_rawtext;
-        for(Component component : components.toArray(new Component[0])){
-            if(component.getType() == Component.ComponentType.SCORE){
-                Component newComponent = preParseScore(component,sender);
-                if(newComponent != null)
-                    components.set(components.indexOf(component),newComponent);
-                else
-                    components.remove(component);
-            }
-            if (component.getType() == Component.ComponentType.SELECTOR) {
-                Component newComponent = preParseSelector(component,sender);
-                if(newComponent != null)
-                    components.set(components.indexOf(component),newComponent);
-                else
-                    components.remove(component);
-            }
-            if (component.getType() == Component.ComponentType.RAWTEXT) {
-                preParse(sender, component);
-            }
-            if (component.getType() == Component.ComponentType.TRANSLATE_WITH) {
-                if (component.component_translate_with instanceof Map<?,?>) {
-                    Component cp = gson.fromJson(gson.toJson(component.component_translate_with),Component.class);
-                    preParse(sender, cp);
-                    component.component_translate_with = cp;
-                }
-            }
+    /**
+     * 选择器相对于执行者解析，通配符分数则取决于每个接收者。
+     * <p>
+     * Selectors use the executor, but wildcard scores belong to the recipient.
+     */
+    public Function<Player, RawText> prepareForPlayers(CommandSender sender) {
+        var shared = new RawText(resolve(base, sender, UnaryOperator.identity()));
+        if (!hasWildcardScore(shared.base)) return player -> shared;
+        return player -> new RawText(resolve(shared.base, player, wildcard -> {
+            var score = preParseScore(wildcard, player);
+            return score != null ? score : wildcard;
+        }));
+    }
+
+    private static boolean hasWildcardScore(Component component) {
+        if (component == null) return false;
+        if (component.component_translate_with instanceof Component arguments) return hasWildcardScore(arguments);
+        if (component.component_rawtext != null) {
+            return component.component_rawtext.stream().anyMatch(RawText::hasWildcardScore);
         }
+        return component.component_score != null && "*".equals(component.component_score.name);
+    }
+
+    private static Component resolve(Component component, CommandSender sender, UnaryOperator<Component> resolveWildcard) {
+        if (component == null) return null;
+        var type = component.getType();
+        if (type == Component.ComponentType.SELECTOR) {
+            return preParseSelector(component, sender);
+        }
+        if (type == Component.ComponentType.SCORE) {
+            return "*".equals(component.component_score.name)
+                    ? resolveWildcard.apply(component) : preParseScore(component, sender);
+        }
+        if (type == Component.ComponentType.RAWTEXT) {
+            var result = new Component();
+            result.component_rawtext = new ArrayList<>(component.component_rawtext.size());
+            for (Component child : component.component_rawtext) {
+                var resolved = resolve(child, sender, resolveWildcard);
+                if (resolved != null) result.component_rawtext.add(resolved);
+            }
+            return result;
+        }
+        if (type != Component.ComponentType.TRANSLATE_WITH) return component;
+        Object with = component.component_translate_with;
+        if (with instanceof Map<?, ?>) with = gson.fromJson(gson.toJsonTree(with), Component.class);
+        if (with instanceof Component arguments) {
+            var result = new Component();
+            result.component_translate = component.component_translate;
+            result.component_translate_with = resolve(arguments, sender, resolveWildcard);
+            return result;
+        }
+        return component;
     }
 
     @SneakyThrows
@@ -99,8 +124,11 @@ public class RawText {
 
         if(scorer == null)
             return null;
-        if(value == null)
-            value = scoreboard.getLine(scorer).getScore();
+        if (value == null) {
+            var line = scoreboard.getLine(scorer);
+            if (line == null) return null;
+            value = line.getScore();
+        }
         Component newComponent = new Component();
         newComponent.setComponent_text(String.valueOf(value));
         return newComponent;

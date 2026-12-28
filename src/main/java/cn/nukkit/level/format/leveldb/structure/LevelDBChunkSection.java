@@ -655,7 +655,7 @@ public class LevelDBChunkSection implements ChunkSection {
                 blockLight = Arrays.copyOfRange(inflated, 0, 2048);
                 if (inflated.length > 2048) {
                     skyLight = Arrays.copyOfRange(inflated, 2048, 4096);
-                } else {
+                } else if (skyLight == null) {
                     skyLight = new byte[2048];
                     if (hasSkyLight) {
                         Arrays.fill(skyLight, (byte) 0xFF);
@@ -917,47 +917,43 @@ public class LevelDBChunkSection implements ChunkSection {
                 }
             }
 
-            if (blockLight != null) {
-                byte[] arr1 = blockLight;
-                hasBlockLight = !Utils.isByteArrayEmpty(arr1);
-                byte[] arr2;
-                this.skyLightLock.lock();
-                try {
-                    if (skyLight != null) {
-                        arr2 = skyLight;
-                        hasSkyLight = !Utils.isByteArrayEmpty(arr2);
-                    } else if (hasSkyLight) {
-                        arr2 = EmptyChunkSection.EMPTY_SKY_LIGHT_ARR;
-                    } else {
-                        arr2 = EmptyChunkSection.EMPTY_LIGHT_ARR;
-                    }
-                    skyLight = null;
-                } finally {
-                    this.skyLightLock.unlock();
-                }
-                blockLight = null;
-                byte[] toDeflate = null;
-                if (hasBlockLight && hasSkyLight && arr2 != EmptyChunkSection.EMPTY_SKY_LIGHT_ARR) {
-                    toDeflate = Binary.appendBytes(arr1, arr2);
-                } else if (hasBlockLight) {
-                    toDeflate = arr1;
-                }
-                if (toDeflate != null) {
-                    try {
-                        compressedLight = Zlib.deflate(toDeflate, 1);
-                        dirty = true;
-                    } catch (Exception e) {
-                        log.error("Error compressing the light data", e);
-                    }
-                }
-            }
-
+            dirty |= compressLight();
             this.dirty |= dirty;
             if (dirty) this.saveRevision++;
 
             return dirty;
         } finally {
             this.writeLock.unlock();
+        }
+    }
+
+    private boolean compressLight() {
+        this.skyLightLock.lock();
+        try {
+            if (blockLight == null) {
+                return false;
+            }
+            hasBlockLight = !Utils.isByteArrayEmpty(blockLight);
+            if (!hasBlockLight) {
+                // 没有方块光时不生成压缩数据，天空光仍可能不均匀。
+                // Without a compressed payload, non-uniform skylight must stay materialized.
+                blockLight = null;
+                return false;
+            }
+
+            if (skyLight != null) {
+                hasSkyLight = !Utils.isByteArrayEmpty(skyLight);
+            }
+            byte[] data = hasSkyLight && skyLight != null ? Binary.appendBytes(blockLight, skyLight) : blockLight;
+            compressedLight = Zlib.deflate(data, 1);
+            blockLight = null;
+            skyLight = null;
+            return true;
+        } catch (Exception e) {
+            log.error("Error compressing the light data", e);
+            return false;
+        } finally {
+            this.skyLightLock.unlock();
         }
     }
 

@@ -79,6 +79,14 @@ public interface ICommandBlock extends CommandSender {
 
         @Override
         public void run() {
+            // 方块被替换后，旧方块实体可能仍保留世界引用。
+            if (this.commandBlock instanceof BlockEntity block) {
+                Level level = block.getLevel();
+                if (block.closed || level == null || level.getProvider() == null
+                        || level.getBlockEntityIfLoaded(block) != block) {
+                    return;
+                }
+            }
             this.commandBlock.execute(this.chain);
         }
     }
