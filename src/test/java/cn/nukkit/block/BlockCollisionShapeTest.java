@@ -1,23 +1,61 @@
 package cn.nukkit.block;
 
 import cn.nukkit.block.properties.enums.DripstoneThickness;
+import cn.nukkit.level.Level;
 import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
 import cn.nukkit.math.SimpleAxisAlignedBB;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class BlockCollisionShapeTest {
 
     @BeforeAll
     static void initializeBlocks() {
         Block.init();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0, WEST, NORTH", "1, NORTH, EAST", "2, EAST, SOUTH", "3, SOUTH, WEST"})
+    void bothDoorHalvesFollowTheLowerOpenBitAndUpperHinge(int direction, BlockFace closed, BlockFace openLeft) {
+        Level level = mock(Level.class);
+        BlockDoor lower = new BlockDoorSpruce(direction);
+        BlockDoor upper = new BlockDoorSpruce(BlockDoor.DOOR_TOP_BIT);
+        lower.level = level;
+        upper.level = level;
+        upper.setComponents(0, 1, 0);
+        when(level.getBlock(0, 0, 0, 0)).thenReturn(lower);
+        when(level.getBlock(0, 1, 0, 0)).thenReturn(upper);
+
+        for (BlockDoor half : List.of(lower, upper)) {
+            lower.setDamage(direction);
+            upper.setDamage(BlockDoor.DOOR_TOP_BIT);
+            assertDoorPanel(half, closed);
+            lower.setDamage(direction | BlockDoor.DOOR_OPEN_BIT);
+            assertDoorPanel(half, openLeft);
+            upper.setDamage(BlockDoor.DOOR_TOP_BIT | BlockDoor.DOOR_HINGE_BIT);
+            assertDoorPanel(half, openLeft.getOpposite());
+            lower.setDamage(direction);
+            assertDoorPanel(half, closed);
+        }
+    }
+
+    private static void assertDoorPanel(BlockDoor half, BlockFace expected) {
+        AxisAlignedBB box = half.getCollisionBoundingBox();
+        for (BlockFace face : BlockFace.Plane.HORIZONTAL) {
+            assertEquals(face == expected, box.isVectorInside(0.5 + face.getXOffset() * 0.4,
+                    half.y + 0.5, 0.5 + face.getZOffset() * 0.4), face::name);
+        }
     }
 
     @Test

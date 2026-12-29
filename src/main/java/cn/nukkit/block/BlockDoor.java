@@ -74,7 +74,8 @@ public abstract class BlockDoor extends BlockTransparentMeta implements Faceable
             up = this.up().getDamage();
         }
 
-        return down & DOOR_DIRECTION_BIT | (isTop() ? DOOR_TOP_BIT : 0) | (this.isRightHinged() ? DOOR_HINGE_BIT : 0);
+        return (down & (DOOR_DIRECTION_BIT | DOOR_OPEN_BIT))
+                | (up & DOOR_HINGE_BIT) | (isTop() ? DOOR_TOP_BIT : 0);
     }
 
     @Override
