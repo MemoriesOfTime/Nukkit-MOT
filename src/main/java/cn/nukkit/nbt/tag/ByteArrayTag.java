@@ -6,6 +6,7 @@ import cn.nukkit.utils.Binary;
 
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.Objects;
 
 public class ByteArrayTag extends Tag {
 
@@ -85,9 +86,7 @@ public class ByteArrayTag extends Tag {
 
     @Override
     public int hashCode() {
-        int result = super.hashCode();
-        result = 31 * result + Arrays.hashCode(data);
-        return result;
+        return Objects.hash(getId(), getName(), Arrays.hashCode(data));
     }
 
     @Override

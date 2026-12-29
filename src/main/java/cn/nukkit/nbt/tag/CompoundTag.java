@@ -447,7 +447,7 @@ public class CompoundTag extends Tag implements Cloneable {
 
     @Override
     public int hashCode() {
-        return Objects.hash(super.hashCode(), tags);
+        return Objects.hash(getId(), getName(), tags);
     }
 
     /**
