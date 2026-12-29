@@ -1,5 +1,6 @@
 package cn.nukkit.nbt.tag;
 
+import cn.nukkit.level.persistence.ImmutableCompoundTag;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashSet;
@@ -23,6 +24,20 @@ class ArrayTagHashTest {
         assertCopyMatches(lists);
         assertCopyMatches(new CompoundTag().putLongArray("positions", new long[]{1, 2, 3}));
         assertCopyMatches(new CompoundTag().put("positions", lists));
+    }
+
+    @Test
+    void immutableCompoundsMatchHashKeysUnderDifferentNames() {
+        CompoundTag data = new CompoundTag().putByteArray("payload", new byte[]{1});
+        CompoundTag left = ImmutableCompoundTag.of(data);
+        CompoundTag right = ImmutableCompoundTag.of(data.copy());
+        new CompoundTag().putCompound("left", left).putCompound("right", right);
+
+        assertEquals(left, right);
+        Set<Tag> keys = new HashSet<>();
+        keys.add(left);
+        assertTrue(keys.contains(right));
+        assertEquals(data.hashCode(), left.hashCode());
     }
 
     private static void assertCopyMatches(Tag original) {

@@ -232,6 +232,11 @@ public class ImmutableCompoundTag extends CompoundTag {
     }
 
     @Override
+    public int hashCode() {
+        return this.delegate.hashCode();
+    }
+
+    @Override
     public boolean exist(String name) {
         return this.delegate.exist(name);
     }
