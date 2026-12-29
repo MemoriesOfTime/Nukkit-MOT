@@ -372,10 +372,7 @@ public class SimpleCommandMap implements CommandMap {
 
     @Override
     public Command getCommand(String name) {
-        if (this.knownCommands.containsKey(name)) {
-            return this.knownCommands.get(name);
-        }
-        return null;
+        return name == null ? null : this.knownCommands.get(name);
     }
 
     public Map<String, Command> getCommands() {

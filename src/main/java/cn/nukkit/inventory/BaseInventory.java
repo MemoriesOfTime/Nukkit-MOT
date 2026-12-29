@@ -48,6 +48,25 @@ public abstract class BaseInventory implements Inventory {
     private final Map<Integer, Item> slotValues = new HashMap<>();
     public final Map<Integer, Item> slots = Collections.synchronizedMap(this.slotValues);
 
+    // 插件可将 getItem 委托到其他背包，或让 getItemFast 返回副本。只有内置读取保证返回实际槽位引用。
+    // Plugins may delegate getItem or return copies from getItemFast. Only native reads guarantee slot identity.
+    private static final ClassValue<Boolean> DIRECT_SLOT_READ = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> type) {
+            try {
+                Class<?> reader = type.getMethod("getItem", int.class).getDeclaringClass();
+                return (reader == BaseInventory.class || reader == DoubleChestInventory.class
+                        || reader == PlayerUIComponent.class || reader == DecoratedPotInventory.class)
+                        && type.getMethod("getItemFast", int.class).getDeclaringClass() == reader;
+            } catch (ReflectiveOperationException | SecurityException | LinkageError unavailable) {
+                log.debug("Using public inventory reads for {}", type.getName(), unavailable);
+                return false;
+            }
+        }
+    };
+    // 组合背包还需检查实际存储槽位的背包。Views must also check their backing inventories.
+    boolean directSlotRead = DIRECT_SLOT_READ.get(getClass());
+
     protected final Set<Player> viewers = ConcurrentHashMap.newKeySet();
 
     protected InventoryHolder holder;
@@ -155,6 +174,10 @@ public abstract class BaseInventory implements Inventory {
         return item;
     }
 
+    private Item observedSlot(int index) {
+        return this.directSlotRead ? this.getItemFast(index) : this.slots.get(index);
+    }
+
     @Override
     public Map<Integer, Item> getContents() {
         synchronized (this.slots) {
@@ -220,7 +243,9 @@ public abstract class BaseInventory implements Inventory {
 
     static final class SlotChange {
         final Item original;
-        final Item requested;
+        Item requested;
+        BaseInventory target;
+        int slot;
         long heldRevision = -1;
         Entity eventOwner;
         Item eventBefore;
@@ -232,7 +257,18 @@ public abstract class BaseInventory implements Inventory {
             this.requested = requested;
         }
 
+        boolean matchesRequest(Item item) {
+            if (this.requested == item) return true;
+            return item == null ? this.requested.isNull() : this.requested.equalsExact(item);
+        }
+
         boolean apply(BaseInventory inventory, int index) {
+            if (inventory.directSlotRead) {
+                inventory.bindSlot(this, index);
+            } else {
+                this.target = inventory;
+                this.slot = index;
+            }
             SlotChange previous = pendingChange.get();
             pendingChange.set(this);
             try {
@@ -243,10 +279,19 @@ public abstract class BaseInventory implements Inventory {
         }
     }
 
+    // 同一物品可能被插件写入多个背包，只有原槽位应继承本次写入的前置条件。
+    // A plugin can mirror the same stack elsewhere. Only the observed slot inherits the precondition.
+    void bindSlot(SlotChange change, int index) {
+        change.target = this;
+        change.slot = index;
+    }
+
     final SlotChange beginChange(int index, Item item) {
         SlotChange pending = pendingChange.get();
-        if (pending != null && (pending.requested == item || (item == null && pending.requested.isNull()))) {
+        if (pending != null && pending.target == this && pending.slot == index && pending.matchesRequest(item)) {
             pendingChange.set(null);
+            // 插件可能复制后再转交。The event must see the copy passed by the overriding setter.
+            pending.requested = item;
             return pending;
         }
         return new SlotChange(this.slots.get(index), item);
@@ -521,11 +566,12 @@ public abstract class BaseInventory implements Inventory {
     public void decreaseCount(int slot) {
         SlotChange change;
         do {
-            Item current = this.getUnclonedItem(slot);
+            Item original = this.observedSlot(slot);
+            Item current = this.directSlotRead ? original : this.getItem(slot);
             if (current.isNull()) return;
             Item next = current.clone();
             next.setCount(next.getCount() - 1);
-            change = new SlotChange(current, next);
+            change = new SlotChange(original, next);
             change.apply(this, slot);
         } while (change.retry);
     }
@@ -560,84 +606,106 @@ public abstract class BaseInventory implements Inventory {
         return true;
     }
 
-    @Override
-    public Item[] addItem(Item... slots) {
-        if (slots.length == 1) {
-            if (slots[0].isNull()) return Item.EMPTY_ARRAY;
-            Item source = slots[0].clone();
-            for (int i = 0; !source.isNull() && i < this.getSize(); i++) this.fillSlot(i, source, false);
-            for (int i = 0; !source.isNull() && i < this.getSize(); i++) this.fillSlot(i, source, true);
-            return source.isNull() ? Item.EMPTY_ARRAY : new Item[]{source};
+    // 被监听器拒绝的数量要退给调用方，不能再换一格尝试。其余数量仍可正常分配。
+    // Return vetoed units to the caller without offering them to another slot. Keep processing the rest.
+    private static final class StackTransfer {
+        final Item remaining;
+        int pending;
+
+        StackTransfer(Item item) {
+            this.remaining = item.clone();
+            this.pending = item.getCount();
         }
-        List<Item> remaining = new ArrayList<>(slots.length);
-        for (Item item : slots) {
-            if (!item.isNull()) remaining.add(item.clone());
+
+        void record(int amount, SlotChange change, boolean accepted) {
+            if (change.retry) return;
+            if (accepted) this.remaining.setCount(this.remaining.getCount() - amount);
+            // 委托写入可能复制物品，外层只能看到返回值。A delegated write can hide its event behind a copy.
+            if (accepted || change.eventOwner != null || !change.target.directSlotRead) this.pending -= amount;
         }
-        for (int i = 0; i < this.getSize() && !remaining.isEmpty(); i++) {
-            for (Iterator<Item> it = remaining.iterator(); it.hasNext();) {
-                Item source = it.next();
-                this.fillSlot(i, source, false);
-                if (source.isNull()) it.remove();
-            }
+
+        Item[] leftovers() {
+            return this.remaining.isNull() ? Item.EMPTY_ARRAY : new Item[]{this.remaining};
         }
-        for (int i = 0; i < this.getSize() && !remaining.isEmpty(); i++) {
-            Item source = remaining.get(0);
-            this.fillSlot(i, source, true);
-            if (source.isNull()) remaining.remove(0);
-        }
-        return remaining.toArray(Item.EMPTY_ARRAY);
     }
 
-    private void fillSlot(int index, Item source, boolean empty) {
-        SlotChange change = null;
-        do {
-            // 自定义快速读取可能返回副本。冲突重试时以实际存储的对象为准。
-            // A custom fast read can return a copy. Retry against the stored identity.
-            Item current = change == null ? this.getItemFast(index) : this.getUnclonedItem(index);
-            if (empty != current.isNull() || (!empty && !source.equals(current))) return;
-            int limit = Math.min(source.getMaxStackSize(), this.getMaxStackSize());
-            int count = empty ? 0 : current.getCount();
-            int amount = Math.min(limit - count, source.getCount());
-            if (amount <= 0) return;
-            Item next = (empty ? source : current).clone();
-            next.setCount(count + amount);
-            change = new SlotChange(current, next);
-            if (change.apply(this, index)) source.setCount(source.getCount() - amount);
-        } while (change.retry);
+    @Override
+    public Item[] addItem(Item... slots) {
+        if (slots.length != 1) return this.transferMultiple(slots, true);
+        if (slots[0].isNull()) return Item.EMPTY_ARRAY;
+        StackTransfer source = new StackTransfer(slots[0]);
+        for (int i = 0; source.pending > 0 && i < this.getSize(); i++) this.fillSlot(i, source, false);
+        for (int i = 0; source.pending > 0 && i < this.getSize(); i++) this.fillSlot(i, source, true);
+        return source.leftovers();
     }
 
     @Override
     public Item[] removeItem(Item... slots) {
-        if (slots.length == 1) {
-            if (slots[0].isNull()) return Item.EMPTY_ARRAY;
-            Item requested = slots[0].clone();
-            for (int i = 0; !requested.isNull() && i < this.size; i++) this.removeFromSlot(i, requested);
-            return requested.isNull() ? Item.EMPTY_ARRAY : new Item[]{requested};
-        }
-        List<Item> remaining = new ArrayList<>(slots.length);
-        for (Item item : slots) {
-            if (!item.isNull()) remaining.add(item.clone());
-        }
-        for (int i = 0; i < this.size && !remaining.isEmpty(); i++) {
-            for (Iterator<Item> it = remaining.iterator(); it.hasNext();) {
-                Item requested = it.next();
-                this.removeFromSlot(i, requested);
-                if (requested.isNull()) it.remove();
-            }
-        }
-        return remaining.toArray(Item.EMPTY_ARRAY);
+        if (slots.length != 1) return this.transferMultiple(slots, false);
+        if (slots[0].isNull()) return Item.EMPTY_ARRAY;
+        StackTransfer requested = new StackTransfer(slots[0]);
+        for (int i = 0; requested.pending > 0 && i < this.size; i++) this.removeFromSlot(i, requested);
+        return requested.leftovers();
     }
 
-    private void removeFromSlot(int index, Item requested) {
-        SlotChange change = null;
+    private Item[] transferMultiple(Item[] items, boolean adding) {
+        List<StackTransfer> transfers = new ArrayList<>(items.length);
+        for (Item item : items) {
+            if (!item.isNull()) transfers.add(new StackTransfer(item));
+        }
+        int active = transfers.size();
+        int size = adding ? this.getSize() : this.size;
+        for (int i = 0; active > 0 && i < size; i++) {
+            for (StackTransfer transfer : transfers) {
+                if (transfer.pending == 0) continue;
+                if (adding) this.fillSlot(i, transfer, false);
+                else this.removeFromSlot(i, transfer);
+                if (transfer.pending == 0) active--;
+            }
+        }
+        int next = 0;
+        for (int i = 0; adding && i < size; i++) {
+            while (next < transfers.size() && transfers.get(next).pending == 0) next++;
+            if (next == transfers.size()) break;
+            this.fillSlot(i, transfers.get(next), true);
+        }
+        List<Item> leftovers = new ArrayList<>();
+        for (StackTransfer transfer : transfers) {
+            if (!transfer.remaining.isNull()) leftovers.add(transfer.remaining);
+        }
+        return leftovers.toArray(Item.EMPTY_ARRAY);
+    }
+
+    private void fillSlot(int index, StackTransfer source, boolean empty) {
+        SlotChange change;
         do {
-            Item current = change == null ? this.getItemFast(index) : this.getUnclonedItem(index);
-            if (current.isNull() || !requested.equals(current, current.hasMeta(), current.getCompoundTag() != null)) return;
-            int amount = Math.min(current.getCount(), requested.getCount());
+            Item original = this.observedSlot(index);
+            Item current = this.directSlotRead ? original : this.getItem(index);
+            if (empty != current.isNull() || (!empty && !source.remaining.equals(current))) return;
+            int limit = Math.min(source.remaining.getMaxStackSize(), this.getMaxStackSize());
+            int count = empty ? 0 : current.getCount();
+            int amount = Math.min(limit - count, source.pending);
+            if (amount <= 0) return;
+            Item next = (empty ? source.remaining : current).clone();
+            next.setCount(count + amount);
+            change = new SlotChange(original, next);
+            boolean accepted = change.apply(this, index);
+            source.record(amount, change, accepted);
+        } while (change.retry);
+    }
+
+    private void removeFromSlot(int index, StackTransfer requested) {
+        SlotChange change;
+        do {
+            Item original = this.observedSlot(index);
+            Item current = this.directSlotRead ? original : this.getItem(index);
+            if (current.isNull() || !requested.remaining.equals(current, current.hasMeta(), current.getCompoundTag() != null)) return;
+            int amount = Math.min(current.getCount(), requested.pending);
             Item next = current.clone();
             next.setCount(current.getCount() - amount);
-            change = new SlotChange(current, next);
-            if (change.apply(this, index)) requested.setCount(requested.getCount() - amount);
+            change = new SlotChange(original, next);
+            boolean accepted = change.apply(this, index);
+            requested.record(amount, change, accepted);
         } while (change.retry);
     }
 

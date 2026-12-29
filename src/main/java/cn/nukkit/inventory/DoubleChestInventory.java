@@ -34,6 +34,7 @@ public class DoubleChestInventory extends ContainerInventory implements Inventor
 
         this.right = right.getRealInventory();
         this.right.setDoubleInventory(this);
+        this.directSlotRead &= this.left.directSlotRead && this.right.directSlotRead;
 
         Map<Integer, Item> items = new HashMap<>();
         // First we add the items from the left chest
@@ -79,6 +80,13 @@ public class DoubleChestInventory extends ContainerInventory implements Inventor
         return index < this.left.getSize()
                 ? this.left.getUnclonedItem(index)
                 : this.right.getUnclonedItem(index - this.left.getSize());
+    }
+
+    @Override
+    void bindSlot(SlotChange change, int index) {
+        int offset = this.left.getSize();
+        if (index < offset) this.left.bindSlot(change, index);
+        else this.right.bindSlot(change, index - offset);
     }
 
     @Override

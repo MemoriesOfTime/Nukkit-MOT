@@ -40,6 +40,54 @@ class DoubleChestInventoryTest {
     }
 
     @Test
+    void customChestSideCanReturnCopiesWithoutReplayingWrites() {
+        BlockEntityChest holder = mock(BlockEntityChest.class);
+        var right = new ChestInventory(holder) {
+            int writes;
+
+            @Override
+            public Item getItemFast(int index) {
+                return getItem(index);
+            }
+
+            @Override
+            public boolean setItem(int index, Item item, boolean send) {
+                assertEquals(1, ++writes);
+                return super.setItem(index, item, send);
+            }
+        };
+        when(holder.getRealInventory()).thenReturn(right);
+        DoubleChestInventory pair = new DoubleChestInventory(side(), holder);
+        right.setItemForce(0, Item.get(Item.STONE, 0, 10));
+        assertEquals(0, pair.addItem(Item.get(Item.STONE)).length);
+        assertEquals(11, right.getItem(0).getCount());
+        assertEquals(1, right.writes);
+    }
+
+    @Test
+    void decrementRechecksTheRightChestSlotWhenItsStackChanges() {
+        BlockEntityChest holder = mock(BlockEntityChest.class);
+        var right = new ChestInventory(holder) {
+            boolean replace;
+
+            @Override
+            public boolean setItem(int index, Item item, boolean send) {
+                if (replace) {
+                    replace = false;
+                    setItemForce(index, Item.get(Item.STONE, 0, 5));
+                }
+                return super.setItem(index, item, send);
+            }
+        };
+        when(holder.getRealInventory()).thenReturn(right);
+        DoubleChestInventory pair = new DoubleChestInventory(side(), holder);
+        right.setItemForce(0, Item.get(Item.STONE, 0, 10));
+        right.replace = true;
+        pair.decreaseCount(27);
+        assertEquals(4, right.getItem(0).getCount());
+    }
+
+    @Test
     void contentsOnlyIncludeOccupiedSlotsAndKeepItemsDetached() {
         assertTrue(chest.getContents().isEmpty());
         chest.setItem(0, Item.get(Item.STONE), false);

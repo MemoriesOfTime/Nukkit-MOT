@@ -460,7 +460,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     // 借鉴 PNX,默认 100° / Adapted from PNX, default 100°
     private static final double FOV_DEGREES = 100.0;
 
-    protected final Map<UUID, Player> hiddenPlayers = new ConcurrentHashMap<>();
+    // 首个收包事件早于 UUID 分配。Plugins can query visibility before login assigns a UUID.
+    protected final Map<UUID, Player> hiddenPlayers = Collections.synchronizedMap(new HashMap<>());
     /** Server tick at which the cool down of an item category ends. */
     protected final Map<String, Integer> itemCoolDownEnds = new ConcurrentHashMap<>(2);
 
@@ -578,7 +579,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     private boolean canPickupXP = true;
 
     protected int formWindowCount = 0;
-    public Map<Integer, FormWindow> formWindows = new ConcurrentHashMap<>();
+    public Map<Integer, FormWindow> formWindows = Collections.synchronizedMap(new Int2ObjectOpenHashMap<>());
     protected Map<Integer, FormWindow> serverSettings = new ConcurrentHashMap<>();
 
     protected Map<Long, DummyBossBar> dummyBossBars = Collections.synchronizedMap(new LinkedHashMap<>());

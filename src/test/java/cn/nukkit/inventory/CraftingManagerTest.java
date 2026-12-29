@@ -339,6 +339,39 @@ class CraftingManagerTest {
     }
 
     @Test
+    void stonecutterRecipeIteratorCanRemoveAndRestoreALiveEntry() {
+        useFreshManager();
+        List<StonecutterRecipe> recipes = manager.getStonecutterRecipes();
+        int size = recipes.size();
+        Iterator<StonecutterRecipe> iterator = recipes.iterator();
+        StonecutterRecipe first = iterator.next();
+        iterator.remove();
+        assertEquals(size - 1, manager.getStonecutterRecipes().size());
+        assertFalse(manager.getStonecutterRecipes().contains(first));
+        recipes.add(0, first);
+        assertSame(first, manager.getStonecutterRecipes().get(0));
+    }
+
+    @Test
+    void stonecutterMatchingUsesASnapshotOutsideTheListLock() {
+        useFreshManager();
+        List<StonecutterRecipe> recipes = manager.getStonecutterRecipes();
+        recipes.clear();
+        var match = new StonecutterRecipe("match", 0, Item.get(Item.DIRT), Item.get(Item.STONE));
+        recipes.add(new StonecutterRecipe("other", 0, Item.get(Item.GRASS), Item.get(Item.DIRT)) {
+            @Override
+            public Item getIngredient() {
+                assertFalse(Thread.holdsLock(recipes));
+                recipes.remove(match);
+                return super.getIngredient();
+            }
+        });
+        recipes.add(match);
+        assertSame(match, manager.matchStonecutterRecipe(Item.get(Item.STONE), Item.get(Item.DIRT)));
+        assertNull(manager.matchStonecutterRecipe(Item.get(Item.STONE), Item.get(Item.DIRT)));
+    }
+
+    @Test
     void concurrentIterationWhileRegisteringAndUnregisteringIsSafe() throws Exception {
         // 注销会重建并压缩全量配方包，不能占用下一次注册的交接时间。
         // Removal rebuilds and compresses the full recipe packet. Time it separately from the next registration.

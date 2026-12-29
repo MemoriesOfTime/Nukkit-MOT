@@ -1,8 +1,10 @@
 package cn.nukkit;
 
 import cn.nukkit.network.SourceInterface;
+import cn.nukkit.network.process.processor.common.ModalFormResponseProcessor;
 import cn.nukkit.network.protocol.DataPacket;
 import cn.nukkit.network.protocol.ItemStackResponsePacket;
+import cn.nukkit.network.protocol.ModalFormResponsePacket;
 import cn.nukkit.network.protocol.types.inventory.itemstack.request.ItemStackRequest;
 import cn.nukkit.network.protocol.types.inventory.itemstack.request.action.ItemStackRequestAction;
 import cn.nukkit.utils.DummyBossBar;
@@ -13,6 +15,7 @@ import java.net.InetSocketAddress;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -21,6 +24,31 @@ class PlayerCompatibilityTest {
     @BeforeAll
     static void init() {
         MockServer.init();
+    }
+
+    @Test
+    void visibilityQueriesWorkBeforeTheLoginPacketAssignsAUniqueId() {
+        Player viewer = new TestPlayer();
+        Player target = mock(Player.class);
+        assertNull(viewer.getUniqueId());
+        assertTrue(viewer.canSee(viewer));
+        assertTrue(viewer.canSee(target));
+        when(target.getUniqueId()).thenReturn(UUID.randomUUID());
+        viewer.hidePlayer(target);
+        assertFalse(viewer.canSee(target));
+        viewer.showPlayer(target);
+        assertTrue(viewer.canSee(target));
+    }
+
+    @Test
+    void formIdsCanBeReservedWithNullUntilAResponseArrives() {
+        Player player = new TestPlayer();
+        player.formWindows.put(12, null);
+        assertTrue(player.formWindows.containsKey(12));
+        ModalFormResponsePacket response = new ModalFormResponsePacket();
+        response.formId = 12;
+        ModalFormResponseProcessor.INSTANCE.handle(new PlayerHandle(player), response);
+        assertFalse(player.formWindows.containsKey(12));
     }
 
     @Test

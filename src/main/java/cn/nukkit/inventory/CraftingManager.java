@@ -25,7 +25,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.Deflater;
 
@@ -153,7 +152,7 @@ public class CraftingManager {
     public final Map<Integer, ContainerRecipe> containerRecipes = new ConcurrentHashMap<>();
     public final Map<Integer, CampfireRecipe> campfireRecipes = new ConcurrentHashMap<>();
     private final Map<UUID, SmithingRecipe> smithingRecipes = new ConcurrentHashMap<>();
-    private final List<StonecutterRecipe> stonecutterRecipes = new CopyOnWriteArrayList<>();
+    private final List<StonecutterRecipe> stonecutterRecipes = Collections.synchronizedList(new ArrayList<>());
 
     /**
      * Lookup table for recipes by their assigned network ID. Populated for recipes
@@ -1004,7 +1003,7 @@ public class CraftingManager {
                 }
             }
         }
-        for (StonecutterRecipe recipe : this.getStonecutterRecipes()) {
+        for (StonecutterRecipe recipe : this.getStonecutterRecipes().toArray(StonecutterRecipe[]::new)) {
             if (recipe.getIngredient().isSupportedOn(gameVersion) && recipe.getResult().isSupportedOn(gameVersion)) {
                 pk.addStonecutterRecipe(recipe);
             }
@@ -1482,6 +1481,11 @@ public class CraftingManager {
         return smithingRecipes;
     }
 
+    /**
+     * 插件可用迭代器删除配方。并发修改时需在返回的列表上同步迭代。
+     * <p>
+     * The live list supports iterator removal. Synchronize on the list when iterating alongside writers.
+     */
     public List<StonecutterRecipe> getStonecutterRecipes() {
         return stonecutterRecipes;
     }
@@ -1959,7 +1963,7 @@ public class CraftingManager {
     @Nullable
     public StonecutterRecipe matchStonecutterRecipe(Item input, Item output) {
         if (input == null || output == null) return null;
-        for (StonecutterRecipe recipe : this.stonecutterRecipes) {
+        for (StonecutterRecipe recipe : this.stonecutterRecipes.toArray(StonecutterRecipe[]::new)) {
             boolean ingredientMatch = recipe.getIngredient().equals(input, recipe.getIngredient().hasMeta(), false);
             boolean resultMatch = recipe.getResult().equals(output, recipe.getResult().hasMeta(), false);
             if (ingredientMatch && resultMatch) {
