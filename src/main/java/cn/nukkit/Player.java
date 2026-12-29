@@ -1498,6 +1498,19 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 && (this.usingItemSlot < 0 || (this.inventory != null && this.inventory.getHeldItemIndex() == this.usingItemSlot));
     }
 
+    private static boolean isRepeatedConsumableUse(Item item, int ticksUsed) {
+        int useDuration = item.getUseDuration();
+        return item.canRelease() && useDuration > 0 && ticksUsed < useDuration;
+    }
+
+    public boolean isConsumingItem() {
+        if (!this.isUsingItem() || this.inventory == null) {
+            return false;
+        }
+        Item held = this.inventory.getItemInHandFast();
+        return held != null && held.canRelease() && held.getUseDuration() > 0;
+    }
+
     public void setUsingItem(boolean value) {
         this.itemUseGeneration++;
         if (!value && this.crossbowInput != null) {
@@ -6355,6 +6368,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                         // strikes above a closing speed, and the spear does not slow the player down.
                         if (!UsingItemReceive.shouldKeepUsingDespiteStartSprinting(
                                 this.isJavaClient(), authHoldToUse, authStartUsingItem)
+                                && !this.isConsumingItem()
                                 && !(this.inventory != null && this.inventory.getItemInHandFast().isSpear())) {
                             this.setUsingItem(false);
                         }
@@ -6842,7 +6856,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                         break;
                 }
 
-                if (UsingItemReceive.shouldClearUsingOnUnhandledPlayerAction(this.isJavaClient(), playerActionPacket.action)) {
+                if (UsingItemReceive.shouldClearUsingOnUnhandledPlayerAction(this.isJavaClient(), playerActionPacket.action)
+                        && !this.isConsumingItem()) {
                     this.setUsingItem(false);
                 }
                 break;
@@ -7880,6 +7895,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                                 }
 
                                 int ticksUsed = this.server.getTick() - this.startAction;
+                                if (isRepeatedConsumableUse(item, ticksUsed)) {
+                                    break;
+                                }
                                 this.setUsingItem(false);
                                 if (!item.onUse(this, ticksUsed)) {
                                     this.inventory.sendContents(this);
