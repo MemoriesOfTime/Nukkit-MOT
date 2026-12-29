@@ -170,6 +170,7 @@ class BlockPickPlacementTest {
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void copiedImpulseRunsWhenAlwaysActiveOrPlacedOnPower(boolean auto) {
+        when(MockServer.get().dispatchCommandAndWait(any(), anyString(), anyLong())).thenCallRealMethod();
         when(level.isBlockPowered(any())).thenReturn(!auto);
         when(level.getGameRules()).thenReturn(GameRules.getDefault());
         when(level.getCurrentTick()).thenReturn(100L);

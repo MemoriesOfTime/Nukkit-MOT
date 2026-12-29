@@ -108,6 +108,7 @@ class WoodlandMansionTest {
 
         final TestWorld world = new TestWorld(seed, this.provider);
         when(this.level.getProvider()).thenReturn(this.provider);
+        doCallRealMethod().when(this.level).runGenerationCallbacks(any(Runnable.class));
         when(this.level.getGenerator()).thenReturn(mock(cn.nukkit.level.generator.Generator.class));
         when(this.level.getSeed()).thenReturn(seed);
         doAnswer(invocation -> true).when(this.level).populateChunk(anyInt(), anyInt());

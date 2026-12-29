@@ -11,6 +11,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.*;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -315,6 +319,92 @@ class CraftingManagerTest {
 
         assertTrue(manager.unregisterRecipe(recipe));
         assertTrue(manager.getRecipeXp(recipe) == 0.0, "recipe xp entry should have been removed");
+    }
+
+    @Test
+    void rebuildingPacketsUsesTheOverriddenRecipeViewForBothEditions() {
+        class Filtered extends CraftingManager {
+            int reads;
+
+            @Override
+            public Collection<Recipe> getRecipes() {
+                reads++;
+                return List.of();
+            }
+        }
+        Filtered filtered = new Filtered();
+        filtered.reads = 0;
+        filtered.rebuildPacket();
+        assertEquals(2, filtered.reads);
+    }
+
+    @Test
+    void stonecutterRecipeIteratorCanRemoveAndRestoreALiveEntry() {
+        useFreshManager();
+        List<StonecutterRecipe> recipes = manager.getStonecutterRecipes();
+        int size = recipes.size();
+        Iterator<StonecutterRecipe> iterator = recipes.iterator();
+        StonecutterRecipe first = iterator.next();
+        iterator.remove();
+        assertEquals(size - 1, manager.getStonecutterRecipes().size());
+        assertFalse(manager.getStonecutterRecipes().contains(first));
+        recipes.add(0, first);
+        assertSame(first, manager.getStonecutterRecipes().get(0));
+    }
+
+    @Test
+    void stonecutterMatchingUsesASnapshotOutsideTheListLock() {
+        useFreshManager();
+        List<StonecutterRecipe> recipes = manager.getStonecutterRecipes();
+        recipes.clear();
+        var match = new StonecutterRecipe("match", 0, Item.get(Item.DIRT), Item.get(Item.STONE));
+        recipes.add(new StonecutterRecipe("other", 0, Item.get(Item.GRASS), Item.get(Item.DIRT)) {
+            @Override
+            public Item getIngredient() {
+                assertFalse(Thread.holdsLock(recipes));
+                recipes.remove(match);
+                return super.getIngredient();
+            }
+        });
+        recipes.add(match);
+        assertSame(match, manager.matchStonecutterRecipe(Item.get(Item.STONE), Item.get(Item.DIRT)));
+        assertNull(manager.matchStonecutterRecipe(Item.get(Item.STONE), Item.get(Item.DIRT)));
+    }
+
+    @Test
+    void concurrentIterationWhileRegisteringAndUnregisteringIsSafe() throws Exception {
+        // 注销会重建并压缩全量配方包，不能占用下一次注册的交接时间。
+        // Removal rebuilds and compresses the full recipe packet. Time it separately from the next registration.
+        useFreshManager();
+        ExecutorService mutator = Executors.newSingleThreadExecutor(task -> {
+            Thread worker = new Thread(task, "CraftingManagerConcurrentMutationTest");
+            worker.setDaemon(true);
+            return worker;
+        });
+        try {
+            for (int i = 0; i < 500; i++) {
+                ShapedRecipe recipe = new ShapedRecipe(
+                        Item.get(Item.GOLD_INGOT),
+                        new String[]{"A"},
+                        Map.of('A', Item.get(Item.IRON_INGOT)),
+                        new ArrayList<>()
+                );
+                Iterator<Recipe> beforeAdd = manager.getRecipes().iterator();
+                mutator.submit(() -> manager.registerRecipe(recipe)).get(5, TimeUnit.SECONDS);
+                beforeAdd.forEachRemaining(entry -> assertNotNull(entry));
+                assertTrue(manager.getRecipes().contains(recipe));
+
+                Iterator<Recipe> beforeRemove = manager.getRecipes().iterator();
+                assertTrue(beforeRemove.hasNext());
+                Future<Boolean> removed = mutator.submit(() -> manager.unregisterRecipe(recipe));
+                beforeRemove.forEachRemaining(entry -> assertNotNull(entry));
+                assertTrue(removed.get(30, TimeUnit.SECONDS));
+                assertFalse(manager.getRecipes().contains(recipe));
+            }
+        } finally {
+            mutator.shutdownNow();
+            assertTrue(mutator.awaitTermination(5, TimeUnit.SECONDS), "mutator thread should finish");
+        }
     }
 
     private static List<Item> cakeInputs() {

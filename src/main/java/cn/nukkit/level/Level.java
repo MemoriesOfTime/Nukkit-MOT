@@ -94,6 +94,7 @@ import java.lang.ref.SoftReference;
 import java.lang.ref.WeakReference;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BiConsumer;
@@ -105,8 +106,8 @@ import java.util.function.Predicate;
  */
 public class Level implements ChunkManager, Metadatable {
 
-    private static int levelIdCounter = 1;
-    private static int chunkLoaderCounter = 1;
+    private static final AtomicInteger levelIdCounter = new AtomicInteger(1);
+    private static final AtomicInteger chunkLoaderCounter = new AtomicInteger(1);
 
     public static final int BLOCK_UPDATE_NORMAL = 1;
     public static final int BLOCK_UPDATE_RANDOM = 2;
@@ -322,16 +323,18 @@ public class Level implements ChunkManager, Metadatable {
 
     private final int levelId;
 
-    private LevelProvider provider;
+    private volatile LevelProvider provider;
     private EnderDragonFight enderDragonFight;
     /**
      * 防止读取provider时卸载世界导致空指针
      */
     public final ReentrantReadWriteLock providerLock = new ReentrantReadWriteLock();
 
-    private final Int2ObjectOpenHashMap<ChunkLoader> loaders = new Int2ObjectOpenHashMap<>();
+    private final Map<Integer, ChunkLoader> loaders = new ConcurrentHashMap<>();
 
-    private final Int2IntMap loaderCounter = new Int2IntOpenHashMap();
+    private final Map<Integer, Integer> loaderCounter = new ConcurrentHashMap<>();
+
+    private final Object chunkLoaderRegistryLock = new Object();
 
     /**
      * Primitive keys avoid boxing and mix both coordinates of {@link #chunkHash(int, int)}.
@@ -412,9 +415,9 @@ public class Level implements ChunkManager, Metadatable {
     private long lastBlockUpdateReport;
     private final Map<Long, Set<Integer>> lightQueue = new ConcurrentHashMap<>(8, 0.9f, 1);
 
-    private final Object2ObjectMap<GameVersion, ConcurrentMap<Long, Int2ObjectMap<Player>>> chunkSendQueues = new Object2ObjectOpenHashMap<>();
-    private final Object2ObjectMap<GameVersion, LongSet> chunkSendTasks = new Object2ObjectOpenHashMap<>();
-    private final Object2ObjectMap<GameVersion, LongSet> pendingChunkRequests = new Object2ObjectOpenHashMap<>();
+    private final Map<GameVersion, ConcurrentMap<Long, Int2ObjectMap<Player>>> chunkSendQueues = new ConcurrentHashMap<>();
+    private final Map<GameVersion, LongSet> chunkSendTasks = new ConcurrentHashMap<>();
+    private final Map<GameVersion, LongSet> pendingChunkRequests = new ConcurrentHashMap<>();
 
     @Getter
     private final FlightNavigation flightNavigation = new FlightNavigation();
@@ -440,26 +443,30 @@ public class Level implements ChunkManager, Metadatable {
     /** Live EntityRideable count in this level; lets the per-tick rideable proximity probe skip entirely when zero. */
     private final AtomicInteger rideableEntityCount = new AtomicInteger();
 
-    private final Long2ObjectOpenHashMap<Boolean> chunkPopulationQueue = new Long2ObjectOpenHashMap<>();
-    private final Long2LongOpenHashMap chunkPopulationLock = new Long2LongOpenHashMap();
-    private final Long2ObjectOpenHashMap<ChunkLightRetry> chunkLightRetries = new Long2ObjectOpenHashMap<>();
+    private final Map<Long, Boolean> chunkPopulationQueue = new Long2ObjectNonBlockingMap<>();
+    // 值为 3×3 锁的属主列 hash；并发实现保证世界线程与回调线程互见
+    // Values are the owning column hash; the concurrent map keeps level and callback threads coherent
+    private final Map<Long, Long> chunkPopulationLock = new Long2ObjectNonBlockingMap<>();
+    private final Map<Long, ChunkLightRetry> chunkLightRetries = new Long2ObjectNonBlockingMap<>();
     // 同一列的加载补光和结构重照共用占用标记，否则后挂载的副本会覆盖先前的结果。
     // Load-time and structure light tasks share a column marker so their copies cannot replace each other.
-    private it.unimi.dsi.fastutil.longs.LongOpenHashSet chunkPlainLightTasks;
+    private LongSet chunkPlainLightTasks;
     private static final int RESTORED_LIGHT_RETRY_TICKS = 200;
     private Long2LongLinkedOpenHashMap restoredStructureLights;
 
-    private it.unimi.dsi.fastutil.longs.LongOpenHashSet plainLightTasks() {
+    private synchronized LongSet plainLightTasks() {
         if (this.chunkPlainLightTasks == null) {
-            this.chunkPlainLightTasks = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+            this.chunkPlainLightTasks = LongSets.synchronize(new LongOpenHashSet());
         }
         return this.chunkPlainLightTasks;
     }
 
     private static final class ChunkLightRetry {
-        private boolean busy;
+        // 主线程与各世界线程都会读写 busy
+        // The main thread and level threads both read and write busy
+        private volatile boolean busy;
     }
-    private final Long2ObjectOpenHashMap<Boolean> chunkGenerationQueue = new Long2ObjectOpenHashMap<>();
+    private final Map<Long, Boolean> chunkGenerationQueue = new Long2ObjectNonBlockingMap<>();
     private final int chunkGenerationQueueSize;
     private final int chunkPopulationQueueSize;
 
@@ -470,7 +477,7 @@ public class Level implements ChunkManager, Metadatable {
     @Getter
     @Setter
     private boolean saveOnUnloadEnabled = true;
-    public boolean isBeingConverted;
+    public volatile boolean isBeingConverted;
 
     private BlockMetadataStore blockMetadata;
 
@@ -489,9 +496,9 @@ public class Level implements ChunkManager, Metadatable {
 
     private static final int LCG_CONSTANT = 1013904223;
 
-    private int tickRate;
-    public int tickRateTime = 0;
-    public int tickRateCounter = 0;
+    private volatile int tickRate;
+    public volatile int tickRateTime = 0;
+    public volatile int tickRateCounter = 0;
 
     // Notice: These shouldn't be used in the internal methods
     // Check the dimension id instead
@@ -512,7 +519,7 @@ public class Level implements ChunkManager, Metadatable {
     private boolean thundering;
     private int thunderTime;
 
-    private long levelCurrentTick;
+    private volatile long levelCurrentTick;
 
     private DimensionData dimensionData;
 
@@ -569,8 +576,8 @@ public class Level implements ChunkManager, Metadatable {
         volatile BaseFullChunk chunk;
         volatile Throwable failure;
         volatile boolean invalidated;
-        // 主线程维护预读者。填充所需的邻区即使没有加载器也要保留。
-        // The main thread tracks prefetchers. Population neighbours can be needed even without a loader.
+        // 预读和玩家离开可分属不同线程。发布后与加载器注册共用 chunkLoaderRegistryLock。
+        // Prefetch and disconnect can run on different threads. After publication use chunkLoaderRegistryLock.
         Set<Player> prefetchers;
         boolean prefetchOnly;
 
@@ -630,13 +637,48 @@ public class Level implements ChunkManager, Metadatable {
 
     private final boolean antiXray;
 
+    // === Parallel level tick fields ===
+    private volatile boolean parallelTickEnabled;
+    // 标记当前 GameLoop 是否被主动停止（按代隔离）
+    private volatile AtomicBoolean currentIntentionalStop;
+    private volatile GameLoop gameLoop;
+    private volatile Thread levelThread;
+    private volatile long nextLevelThreadTick;
+    // 主线程在世界线程停止期间接管 tick 的最新服务器 tick；重启线程时判断实体 lastUpdate 所处时基域
+    // Latest server tick while the primary thread ticked this level during a thread stop;
+    // used on restart to pick the time-base domain the entities' lastUpdate values live in
+    private volatile long mainThreadTakeoverTick;
+    private final Queue<Runnable> syncTaskQueue = new LinkedBlockingQueue<>(1024);
+    private final Queue<SyncPacketEntry> syncPacketQueue = new LinkedBlockingQueue<>(8192);
+    // 生命周期锁：串化 start/stop 与接纳判定+入队；锁内绝不 join
+    private final Object lifecycleLock = new Object();
+    // 读锁内触发的延迟关闭标记，供 unload() 区分"延迟中"与"卡死中止"
+    private volatile boolean closeDeferred;
+    // close() 中止后的有界重试：直接放弃会留"已广播卸载但世界仍注册"的半卸载状态
+    // Bounded retry after a close() abort; giving up would strand a half-unloaded level
+    private static final int MAX_CLOSE_RETRIES = 5;
+    private final AtomicInteger closeRetries = new AtomicInteger();
+    private volatile boolean closeCompletionPending;
+    // 全量存档进行中（世界线程），Watchdog 据此不把合法长存档误报为卡死
+    // A full save is running on the level thread; the Watchdog uses this to skip
+    // false "stopped responding" alarms for legitimately long saves
+    private volatile boolean saveInProgress;
+    private static final int QUEUE_WARN_THRESHOLD = 1000;
+    private static final int QUEUE_CHECK_INTERVAL = 200;
+    private int queueCheckCounter;
+
     // 用于实现世界监听的回调，参数为 (previousBlock, newBlock) / Callbacks for world listening, params (previousBlock, newBlock)
     private static final AtomicInteger callbackIdCounter = new AtomicInteger();
     private final Int2ObjectMap<BiConsumer<Block, Block>> callbackBlockSet = new Int2ObjectOpenHashMap<>();
     private final Int2ObjectMap<BiConsumer<Long, DataPacket>> callbackChunkPacketSend = new Int2ObjectOpenHashMap<>();
+    // 只读快照：注册/移除时在监视器内重建，热路径零锁零分配迭代
+    @SuppressWarnings("unchecked")
+    private volatile BiConsumer<Block, Block>[] callbackBlockSetSnapshot = new BiConsumer[0];
+    @SuppressWarnings("unchecked")
+    private volatile BiConsumer<Long, DataPacket>[] callbackChunkPacketSendSnapshot = new BiConsumer[0];
 
     public Level(Server server, String name, String path, Class<? extends LevelProvider> provider) {
-        this.levelId = levelIdCounter++;
+        this.levelId = levelIdCounter.getAndIncrement();
         this.blockMetadata = new BlockMetadataStore(this);
         this.server = server;
         this.autoSave = server.getAutoSave();
@@ -775,7 +817,7 @@ public class Level implements ChunkManager, Metadatable {
 
     public static int generateChunkLoaderId(ChunkLoader loader) {
         if (loader.getLoaderId() == 0) {
-            return chunkLoaderCounter++;
+            return chunkLoaderCounter.getAndIncrement();
         } else {
             throw new IllegalStateException("ChunkLoader has a loader id already assigned: " + loader.getLoaderId());
         }
@@ -876,20 +918,466 @@ public class Level implements ChunkManager, Metadatable {
         return this.levelId;
     }
 
-    public void close() {
-        boolean interrupted = false;
-        if (this.enderDragonFight != null) {
-            try {
-                this.enderDragonFight.close();
-            } catch (Exception e) {
-                this.server.getLogger().error("Error closing Ender Dragon fight for level: " + this.getFolderName(), e);
+    // === Parallel level tick methods ===
+
+    public void startLevelThread() {
+        synchronized (lifecycleLock) {
+            // 避免与仍在退出的旧线程形成两个并发 doTick 循环
+            // Avoid a second doTick loop racing the still-exiting old thread
+            if (this.levelThread != null && this.levelThread.isAlive()) {
+                server.getLogger().warning("Level thread for '" + this.getName() + "' is still running; not starting a new one");
+                return;
+            }
+            this.parallelTickEnabled = true;
+            // 首次启动对齐服务器 tick；正常重启从自身上次 tick 续跑（不取 max，避免滞后差值一次性前跳）；
+            // 主线程接管过的世界必须重新对齐，判定用"发生过接管"标记而非数值比较（超载时服务器
+            // tick 可落后 loop tick，数值比较会漏判，重启后实体 tickDiff 巨正）
+            // First start aligns to the server tick, a restart resumes its own; realignment is decided by the
+            // takeover marker, not a numeric compare (an overloaded server tick can trail the loop tick)
+            long initialTick;
+            boolean alignToServerTick = this.mainThreadTakeoverTick != 0L;
+            if (this.nextLevelThreadTick <= 0 || alignToServerTick) {
+                initialTick = (long) server.getTick();
+            } else {
+                initialTick = this.nextLevelThreadTick;
+            }
+            this.nextLevelThreadTick = initialTick;
+            this.mainThreadTakeoverTick = 0L;
+            if (alignToServerTick) {
+                // 域切回 loop 时基：重置值须比首帧 tick 小 1——首帧回调先于 tick++，重置为
+                // initialTick 则首帧 tickDiff==0，实体会被 onUpdate 判 false 逐出 updateEntities
+                // Domain switch back to the loop base: reset to one below the first frame's tick (the callback
+                // runs before tick++), or tickDiff==0 evicts every entity on the first frame
+                for (Entity entity : this.getEntities()) {
+                    entity.resetLastUpdate(initialTick - 1);
+                }
+            }
+            AtomicBoolean intentionalStop = new AtomicBoolean(false);
+            this.currentIntentionalStop = intentionalStop;
+            this.gameLoop = GameLoop.builder()
+                    .currentTick(initialTick)
+                    .onStart(() -> server.getLogger().info("Level thread started: " + this.getName()))
+                    .onTick((loop, startNanos) -> this.levelThreadTick((int) loop.getTick(), startNanos))
+                    .onIdle(this::handleSyncPackets)
+                    .onStop(() -> this.finishLevelThread(intentionalStop.get()))
+                    .build();
+            this.levelThread = new Thread(gameLoop::startLoop, "Level Thread - " + this.getName());
+            this.levelThread.setDaemon(true);
+            server.registerLevelThread(this.levelThread);
+            this.levelThread.start();
+        }
+    }
+
+    public void stopLevelThread() {
+        Thread thread;
+        synchronized (lifecycleLock) {
+            thread = this.levelThread;
+            if (thread == null || !thread.isAlive()) return;
+            this.stopGameLoopIntentionally();
+        }
+        if (thread == Thread.currentThread()) return;
+        try {
+            thread.join(5000);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return;
+        }
+        if (thread.isAlive()) {
+            server.getLogger().error("Level thread for '" + this.getName() + "' did not stop within 5s; interrupting");
+            thread.interrupt();
+        }
+    }
+
+    private void finishLevelThread(boolean intentional) {
+        synchronized (lifecycleLock) {
+            this.nextLevelThreadTick = Math.max(this.nextLevelThreadTick, this.gameLoop.getTick());
+        }
+        // 停止接收后仍由旧线程排空队列，回调期间不持有生命周期锁。
+        // The retiring owner drains accepted work without holding the lifecycle lock.
+        try {
+            this.processScheduledTasks();
+            this.handleSyncPackets();
+        } finally {
+            synchronized (lifecycleLock) {
+                this.parallelTickEnabled = false;
+            }
+            server.unregisterLevelThread(Thread.currentThread());
+        }
+        if (intentional) {
+            server.getLogger().info("Level thread stopped: " + this.getName());
+        } else {
+            server.getLogger().error("Level thread for '" + this.getName() + "' stopped unexpectedly");
+        }
+    }
+
+    /**
+     * 主线程在本世界线程停止期间接管 tick 时调用（Server.checkTickUpdates 两个接管点）：
+     * 记录服务器时基；首次接管（域切换瞬间）统一重置全体实体 lastUpdate，避免跨域
+     * tickDiff 巨跳（age 一次性结算/实体被移出 updateEntities）。从未并行的世界为 no-op。
+     * <p>
+     * Called when the primary thread ticks this level while its thread is stopped: records the
+     * server-tick domain, and on the first takeover (domain switch) resets every entity's
+     * lastUpdate so the first cross-domain tickDiff stays ~1 instead of jumping by the drift.
+     * No-op for levels that never ran a thread.
+     */
+    public void noteMainThreadTakeoverTick(long serverTick) {
+        if (this.gameLoop == null || serverTick <= this.mainThreadTakeoverTick) {
+            return;
+        }
+        boolean firstTakeover = this.mainThreadTakeoverTick == 0L;
+        this.mainThreadTakeoverTick = serverTick;
+        if (firstTakeover) {
+            // 重置值比接管首拍 tick 小 1：本拍 doTick 紧随其后，重置为 serverTick 会令首拍 tickDiff==0 逐出实体
+            // Reset one below the takeover tick: doTick runs right after, and serverTick itself would make the first tickDiff 0
+            for (Entity entity : this.getEntities()) {
+                entity.resetLastUpdate(serverTick - 1);
             }
         }
+    }
+
+    /**
+     * @return elapsed nanoseconds if tick executed, or -1 if skipped (tick rate limiting)
+     */
+    private long levelThreadTick(int currentTick, long startNanos) {
+        processScheduledTasks();
+        handleSyncPackets(); // Process queued packets at tick start; GameLoop onIdle also calls this to reduce latency
+
+        // Periodic queue monitoring (runs even during tick rate limiting)
+        if (++queueCheckCounter % QUEUE_CHECK_INTERVAL == 0) {
+            checkQueueSizes();
+        }
+
+        // 快速路径：世界已关闭时直接停循环
+        if (this.getProvider() == null) {
+            this.stopGameLoopIntentionally();
+            return -1;
+        }
+
+        // Handle player chunk network on level thread to avoid concurrent chunk state modification
+        for (Player player : new ArrayList<>(this.getPlayers().values())) {
+            if (player.isChangingLevel() || !player.isNetworkReady() || player.getLevel() != this) continue;
+            player.drainTransferPackets();
+            if (player.isChangingLevel() || player.getLevel() != this || player.closed) continue;
+            player.checkNetwork();
+            if (!player.isChangingLevel() && player.getLevel() == this) player.resetPacketCounters();
+        }
+
+        // 转换期间暂停 tick，队列任务/包仍会处理
+        if (this.isBeingConverted) {
+            return -1;
+        }
+
+        // Tick rate limiting（门槛对齐 Server.checkTickUpdates 的 tickRate > baseTickRate，
+        // base-tick-rate > 1 时并行/非并行世界行为一致）
+        if (this.isTickRateLimited()) {
+            this.tickPlayersWhileThrottled(currentTick);
+            return -1;
+        }
+        // 计数器重排与升/降速统一在下方 doTick 后的 autoTickRate 块内（master 语义）：
+        // autoTickRate 关闭时 master 从不重排计数器（限流退化），此前每刻无条件重排与其不等价
+        // Counter rearming and rate adjustment live in the autoTickRate block after doTick
+        // (master semantics); with autoTickRate off, master never arms the counter
+
+        this.providerLock.readLock().lock();
+        try {
+            if (this.getProvider() == null) {
+                this.stopGameLoopIntentionally();
+                return -1;
+            }
+            long start = System.currentTimeMillis();
+            this.doTick(currentTick);
+            this.nextLevelThreadTick = currentTick + 1L;
+            this.tickRateTime = (int) (System.currentTimeMillis() - start);
+            this.adjustAutoTickRate(this.tickRateTime);
+        } finally {
+            this.providerLock.readLock().unlock();
+        }
+        return System.nanoTime() - startNanos;
+    }
+
+    private void tickPlayersWhileThrottled(int currentTick) {
+        for (Player player : new ArrayList<>(this.getPlayers().values())) {
+            if (!player.spawned || player.closed || player.isChangingLevel()
+                    || player.getLevel() != this || !player.isSpawnInitCompleted()) continue;
+            try {
+                player.onUpdate(currentTick);
+            } catch (Exception e) {
+                server.getLogger().error("Failed to tick player " + player.getName() + " in " + this.getName(), e);
+            }
+        }
+    }
+
+    /**
+     * 限流判定与非并行路径（Server.checkTickUpdates）共用同一门槛：tickRate > baseTickRate。
+     * <p>
+     * Uses the same gate as the non-parallel path so both agree when base-tick-rate is configured above 1.
+     */
+    boolean isTickRateLimited() {
+        return this.tickRate > this.server.getBaseTickRate() && --this.tickRateCounter > 0;
+    }
+
+    /**
+     * 独立世界能在缩短一档的间隔内完成更新时逐步提速，主线程仍以 50 ms 为门槛。
+     * <p>
+     * A dedicated level can recover one slot at a time once the work fits. The main thread keeps its 50 ms threshold.
+     */
+    public void adjustAutoTickRate(int tickMs) {
+        if (!this.server.isAutoTickRate()) {
+            return;
+        }
+        if (this.tickRate > this.server.getBaseTickRate()
+                && (tickMs < 50 || (this.isParallelTickEnabled() && tickMs < (this.tickRate - 1L) * 50))) {
+            int r;
+            this.setTickRate(r = this.tickRate - 1);
+            if (r > this.server.getBaseTickRate()) {
+                this.tickRateCounter = this.tickRate;
+            }
+            this.server.getLogger().debug("Raising level \"" + this.getName() + "\" tick rate to " + this.tickRate + " ticks");
+        } else if (tickMs >= 50) {
+            if (this.tickRate == this.server.getBaseTickRate()) {
+                this.setTickRate(Math.max(this.server.getBaseTickRate() + 1,
+                        Math.min(this.server.getAutoTickRateLimit(), tickMs / 50)));
+                this.server.getLogger().debug("Level \"" + this.getName() + "\" took " + tickMs + "ms, setting tick rate to " + this.tickRate + " ticks");
+            } else if ((tickMs / this.tickRate) >= 50 && this.tickRate < this.server.getAutoTickRateLimit()) {
+                this.setTickRate(this.tickRate + 1);
+                this.server.getLogger().debug("Level \"" + this.getName() + "\" took " + tickMs + "ms, setting tick rate to " + this.tickRate + " ticks");
+            }
+            this.tickRateCounter = this.tickRate;
+        }
+    }
+
+    // 置 intentionalStop 再停循环，onStop 才不会误报 "stopped unexpectedly"
+    private void stopGameLoopIntentionally() {
+        AtomicBoolean intentionalStop = this.currentIntentionalStop;
+        if (intentionalStop != null) {
+            intentionalStop.set(true);
+        }
+        this.gameLoop.stop();
+    }
+
+    private void processScheduledTasks() {
+        Runnable task;
+        while ((task = syncTaskQueue.poll()) != null) {
+            try {
+                task.run();
+            } catch (Exception e) {
+                server.getLogger().logException(e);
+            }
+        }
+    }
+
+    public void addSyncPacketToQueue(Player player, DataPacket packet) {
+        synchronized (lifecycleLock) {
+            if (this.isParallelTickEnabled()) {
+                if (!this.gameLoop.isRunning()) {
+                    throw new RejectedExecutionException("Level packet queue stopping: " + this.getName());
+                }
+                player.reserveLevelPacket(this);
+                if (!this.syncPacketQueue.offer(new SyncPacketEntry(player, packet))) {
+                    player.releaseLevelPacket();
+                    throw new RejectedExecutionException("Level packet queue full: " + this.getName());
+                }
+                this.gameLoop.wakeUp();
+                return;
+            }
+        }
+        this.forwardSyncPacket(player, packet);
+    }
+
+    protected void handleSyncPackets() {
+        SyncPacketEntry entry;
+        while ((entry = this.syncPacketQueue.poll()) != null) {
+            Player player = entry.player();
+            try {
+                if (!player.isConnected() || player.deferTransferPacket(entry.packet())) continue;
+                if (player.level != this) {
+                    this.forwardSyncPacket(player, entry.packet());
+                    continue;
+                }
+                if (!player.isNetworkReady() && player.deferPreSpawnPacket(entry.packet())) continue;
+                player.handleDataPacket(entry.packet());
+            } catch (Throwable t) {
+                server.getLogger().error("Error while handling sync packet in world " + this.getName()
+                        + " for player " + player.getName(), t);
+            } finally {
+                player.releaseLevelPacket();
+            }
+        }
+    }
+
+    private void forwardSyncPacket(Player player, DataPacket packet) {
+        if (!player.isConnected() || player.deferTransferPacket(packet)) return;
+        Level target = player.getLevel();
+        if (target == null) return;
+        if (target.isParallelTickEnabled()) {
+            try {
+                target.addSyncPacketToQueue(player, packet);
+                return;
+            } catch (RejectedExecutionException full) {
+                // 旧队列已经接收，目标暂时饱和时仍需投递。
+                // An accepted packet must survive backpressure at the destination.
+                this.server.getScheduler().scheduleDelayedTask(InternalPlugin.INSTANCE,
+                        () -> this.forwardSyncPacket(player, packet), 1);
+                return;
+            }
+        }
+        if (this.server.isPrimaryThread()) {
+            player.handleDataPacket(packet);
+        } else {
+            this.server.getScheduler().scheduleTask(InternalPlugin.INSTANCE, () -> this.forwardSyncPacket(player, packet));
+        }
+    }
+
+    /**
+     * 队列满或世界线程停止中时明确拒绝，主线程不能越过已接收的任务。
+     * <p>
+     * Reject work on saturation or shutdown. The primary thread must never overtake accepted tasks.
+     * @throws RejectedExecutionException if the level queue is full or stopping
+     */
+    public void scheduleSyncTask(Runnable task) {
+        if (!this.tryScheduleSyncTask(task)) {
+            throw new RejectedExecutionException("Level task queue full or stopping: " + this.getName());
+        }
+    }
+
+    /** 可跳过的维护任务无需等待队列。Optional maintenance can skip a saturated tick. */
+    @ApiStatus.Internal
+    public boolean tryScheduleSyncTask(Runnable task) {
+        synchronized (lifecycleLock) {
+            if (this.isParallelTickEnabled()) {
+                if (!this.gameLoop.isRunning() || !this.syncTaskQueue.offer(task)) return false;
+                this.gameLoop.wakeUp();
+                return true;
+            }
+        }
+        if (this.server.isPrimaryThread()) {
+            task.run();
+        } else {
+            this.server.getScheduler().scheduleTask(InternalPlugin.INSTANCE, () -> this.resumeAcceptedTask(task));
+        }
+        return true;
+    }
+
+    // 已交给主线程的任务可能撞上重启，不能丢弃任务或让关联 future 永久挂起。
+    // A task accepted by the primary scheduler must survive a restart and complete its future.
+    private void resumeAcceptedTask(Runnable task) {
+        if (!this.tryScheduleSyncTask(task)) {
+            this.server.getScheduler().scheduleDelayedTask(InternalPlugin.INSTANCE,
+                    () -> this.resumeAcceptedTask(task), 1);
+        }
+    }
+
+    /**
+     * 在所属线程执行，拒绝入队或执行失败时通过 future 报告。主线程等待时须设置超时。
+     * <p>
+     * Run on the owner and report rejection or failure via the future. Bound waits on the primary thread.
+     */
+    public CompletableFuture<Void> scheduleSyncTaskAndWait(Runnable task) {
+        try {
+            if (this.isOwnThread()) {
+                task.run();
+                return CompletableFuture.completedFuture(null);
+            }
+            return CompletableFuture.runAsync(task, this::scheduleSyncTask);
+        } catch (Exception e) {
+            return CompletableFuture.failedFuture(e);
+        }
+    }
+
+    public boolean isOwnThread() {
+        return this.isParallelTickEnabled() ? Thread.currentThread() == this.levelThread : this.server.isPrimaryThread();
+    }
+
+    public boolean isParallelTickEnabled() {
+        return this.parallelTickEnabled && this.isLevelThreadAlive();
+    }
+
+    public boolean isLevelThreadAlive() {
+        Thread t = this.levelThread;
+        return t != null && t.isAlive();
+    }
+
+    public Thread getLevelThread() {
+        return this.levelThread;
+    }
+
+    /**
+     * @return 世界线程未运行时为 0 / 0 when the level thread is not running
+     */
+    public long getLevelThreadLastTickMillis() {
+        GameLoop loop = this.gameLoop;
+        return loop != null ? loop.getLastTickStartMillis() : 0L;
+    }
+
+    /**
+     * @return 新实体 lastUpdate 应使用的 tick：并行模式为 GameLoop tick，否则为服务器 tick
+     *         Tick used to initialize a new entity's lastUpdate: the GameLoop tick when parallel, otherwise the server tick
+     */
+    public long getTickForEntityInit() {
+        GameLoop loop = this.gameLoop;
+        return loop != null && this.isParallelTickEnabled() ? loop.getTick() : this.server.getTick();
+    }
+
+    public float getLevelTPS() {
+        return gameLoop != null ? gameLoop.getTPS() : -1;
+    }
+
+    public float getLevelMSPT() {
+        return gameLoop != null ? gameLoop.getMSPT() : -1;
+    }
+
+    private void checkQueueSizes() {
+        int taskSize = syncTaskQueue.size();
+        int packetSize = syncPacketQueue.size();
+        if (taskSize > QUEUE_WARN_THRESHOLD) {
+            server.getLogger().warning("Sync task queue for world '" + this.getName()
+                    + "' is large (" + taskSize + "), server may be overloaded");
+        }
+        if (packetSize > QUEUE_WARN_THRESHOLD) {
+            server.getLogger().warning("Sync packet queue for world '" + this.getName()
+                    + "' is large (" + packetSize + "), server may be overloaded");
+        }
+    }
+
+    public void close() {
+        this.closeDeferred = false;
+        // 读锁内调用 close 不能读→写升级，延迟到主线程下个调度点执行
+        if (this.providerLock.getReadHoldCount() > 0) {
+            this.closeDeferred = true;
+            server.getLogger().warning("close() for level '" + this.getName()
+                    + "' called while holding its provider read lock; deferring to the next primary-thread tick");
+            this.server.getScheduler().scheduleTask(InternalPlugin.INSTANCE, this::close);
+            return;
+        }
+        stopLevelThread();
+        // 线程未确认停止时先重试再放弃；自身线程调用不算卡死
+        Thread levelThread = this.levelThread;
+        if (levelThread != null && levelThread.isAlive() && levelThread != Thread.currentThread()) {
+            scheduleCloseRetry("level thread stuck; not tearing the provider down underneath it");
+            return;
+        }
+        boolean interrupted = false;
+        boolean locked = false;
+        // 先关闭接纳并失效在途读取：新任务不再提交，已排队的启动后空转
+        // Stop accepting and invalidate in-flight reads before tearing the provider down
         this.chunkLoadsClosing = true;
         for (PendingChunkLoad pending : this.pendingChunkLoads.values()) {
             pending.invalidated = true;
         }
-        this.providerLock.writeLock().lock();
+        try {
+            locked = this.providerLock.writeLock().tryLock(10, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            interrupted = true;
+        }
+        if (!locked) {
+            scheduleCloseRetry("timed out acquiring provider write lock");
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            return;
+        }
+        closeRetries.set(0);
+        closeCompletionPending = false;
         try {
             interrupted = this.drainAsyncChunkLoads();
             this.closeProvider();
@@ -910,6 +1398,13 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     private void closeProvider() {
+        if (this.enderDragonFight != null) {
+            try {
+                this.enderDragonFight.close();
+            } catch (Exception e) {
+                this.server.getLogger().error("Error closing Ender Dragon fight for level: " + this.getFolderName(), e);
+            }
+        }
         LevelProvider levelProvider = this.provider;
         if (levelProvider == null) {
             return;
@@ -927,6 +1422,26 @@ public class Level implements ChunkManager, Metadatable {
             // Log error but don't propagate exception to ensure cleanup continues
             this.server.getLogger().error("Error closing level provider for: " + this.getName() + ", some resources may leak", e);
         }
+    }
+
+    /**
+     * close() 中止后 1 秒在主线程重试，超次数才真正放弃。
+     * <p>
+     * Retries an aborted close() on the primary thread one second later, up to the attempt budget.
+     */
+    private void scheduleCloseRetry(String reason) {
+        int attempt = closeRetries.incrementAndGet();
+        if (attempt > MAX_CLOSE_RETRIES) {
+            closeCompletionPending = false;
+            server.getLogger().error("Level '" + this.getName() + "' close() giving up after " + MAX_CLOSE_RETRIES
+                    + " retries (" + reason + "); the level remains registered in a half-unloaded state."
+                    + " Resolve the cause and unload it manually.");
+            return;
+        }
+        closeCompletionPending = true;
+        server.getLogger().error("Level '" + this.getName() + "' close() aborted (" + reason + "); retrying "
+                + attempt + "/" + MAX_CLOSE_RETRIES + " in 1s");
+        this.server.getScheduler().scheduleDelayedTask(InternalPlugin.INSTANCE, this::close, 20);
     }
 
     /**
@@ -1297,6 +1812,23 @@ public class Level implements ChunkManager, Metadatable {
 
         this.close();
 
+        if (this.getProvider() != null) {
+            if (this.closeDeferred) {
+                this.server.getLogger().info("Level '" + this.getName()
+                        + "' unload deferred (close was called under its provider read lock); completing on the next primary tick");
+                return true;
+            }
+            if (this.closeCompletionPending) {
+                this.server.getLogger().info("Level '" + this.getName()
+                        + "' unload in progress: close aborted (stuck thread / lock timeout) and bounded retries are scheduled");
+                return true;
+            }
+            // 重试耗尽仍未完成：如实返回失败（世界处于已广播卸载事件但仍注册的半卸载状态）
+            this.server.getLogger().error("Level '" + this.getName()
+                    + "' unload incomplete: close retries exhausted, the level remains registered.");
+            return false;
+        }
+
         return true;
     }
 
@@ -1325,7 +1857,7 @@ public class Level implements ChunkManager, Metadatable {
         Deque<DataPacket> packets = chunkPackets.computeIfAbsent(index, i -> new ConcurrentLinkedDeque<>());
         packets.add(packet);
         try {
-            for (BiConsumer<Long, DataPacket> consumer : this.callbackChunkPacketSend.values()) {
+            for (BiConsumer<Long, DataPacket> consumer : this.callbackChunkPacketSendSnapshot) {
                 consumer.accept(index, packet);
             }
         } catch (Exception e) {
@@ -1341,33 +1873,21 @@ public class Level implements ChunkManager, Metadatable {
         int loaderId = loader.getLoaderId();
         long chunkHash = Level.chunkHash(chunkX, chunkZ);
 
-        Map<Integer, ChunkLoader> map = this.chunkLoaders.get(chunkHash);
-        if (map == null) {
-            Map<Integer, ChunkLoader> newChunkLoader = new HashMap<>();
-            newChunkLoader.put(loaderId, loader);
-            this.chunkLoaders.put(chunkHash, newChunkLoader);
-            Map<Integer, Player> newPlayerLoader = new HashMap<>();
-            if (loader instanceof Player) {
-                newPlayerLoader.put(loaderId, (Player) loader);
+        // loadChunk 可能触发磁盘 IO，放在锁外
+        synchronized (this.chunkLoaderRegistryLock) {
+            Map<Integer, ChunkLoader> map = this.chunkLoaders.computeIfAbsent(chunkHash, k -> new ConcurrentHashMap<>());
+            if (map.putIfAbsent(loaderId, loader) != null) {
+                return;
             }
-            this.playerLoaders.put(chunkHash, newPlayerLoader);
-        } else if (map.containsKey(loaderId)) {
-            return;
-        } else {
-            map.put(loaderId, loader);
             if (loader instanceof Player) {
-                this.playerLoaders.get(chunkHash).put(loaderId, (Player) loader);
+                this.playerLoaders.computeIfAbsent(chunkHash, k -> new ConcurrentHashMap<>()).put(loaderId, (Player) loader);
             }
-        }
 
-        if (!this.loaders.containsKey(loaderId)) {
-            this.loaderCounter.put(loaderId, 1);
             this.loaders.put(loaderId, loader);
-        } else {
-            this.loaderCounter.put(loaderId, this.loaderCounter.get(loaderId) + 1);
-        }
+            this.loaderCounter.merge(loaderId, 1, Integer::sum);
 
-        this.cancelUnloadChunkRequest(chunkHash);
+            this.cancelUnloadChunkRequest(chunkHash);
+        }
 
         if (autoLoad) {
             this.loadChunk(chunkX, chunkZ);
@@ -1377,26 +1897,28 @@ public class Level implements ChunkManager, Metadatable {
     public void unregisterChunkLoader(ChunkLoader loader, int chunkX, int chunkZ) {
         int hash = loader.getLoaderId();
         long index = Level.chunkHash(chunkX, chunkZ);
-        Map<Integer, ChunkLoader> chunkLoadersIndex = this.chunkLoaders.get(index);
-        if (chunkLoadersIndex != null) {
-            ChunkLoader oldLoader = chunkLoadersIndex.remove(hash);
-            if (oldLoader != null) {
-                if (chunkLoadersIndex.isEmpty()) {
-                    this.chunkLoaders.remove(index);
-                    this.playerLoaders.remove(index);
-                    this.releaseLastChunkLoader(index, oldLoader);
-                    this.unloadChunkRequest(chunkX, chunkZ, true);
-                } else {
-                    Map<Integer, Player> playerLoadersIndex = this.playerLoaders.get(index);
-                    playerLoadersIndex.remove(hash);
-                }
+        // 拆除须与注册互斥：unloadChunkRequest 留在锁内
+        synchronized (this.chunkLoaderRegistryLock) {
+            Map<Integer, ChunkLoader> chunkLoadersIndex = this.chunkLoaders.get(index);
+            if (chunkLoadersIndex != null) {
+                ChunkLoader oldLoader = chunkLoadersIndex.remove(hash);
+                if (oldLoader != null) {
+                    if (chunkLoadersIndex.isEmpty()) {
+                        this.chunkLoaders.remove(index, chunkLoadersIndex);
+                        this.playerLoaders.remove(index);
+                        this.releaseLastChunkLoader(index, oldLoader);
+                        this.unloadChunkRequest(chunkX, chunkZ, true);
+                    } else {
+                        Map<Integer, Player> playerLoadersIndex = this.playerLoaders.get(index);
+                        if (playerLoadersIndex != null) {
+                            playerLoadersIndex.remove(hash);
+                        }
+                    }
 
-                int count = this.loaderCounter.get(hash);
-                if (--count == 0) {
-                    this.loaderCounter.remove(hash);
-                    this.loaders.remove(hash);
-                } else {
-                    this.loaderCounter.put(hash, count);
+                    this.loaderCounter.compute(hash, (k, count) -> count == null || count <= 1 ? null : count - 1);
+                    if (!this.loaderCounter.containsKey(hash)) {
+                        this.loaders.remove(hash);
+                    }
                 }
             }
         }
@@ -1679,6 +2201,9 @@ public class Level implements ChunkManager, Metadatable {
     boolean updateEntity(Entity entity, int currentTick) {
         if (entity.closed) {
             return false;
+        }
+        if (entity instanceof Player player && (player.isChangingLevel() || player.getLevel() != this)) {
+            return true;
         }
         if (entity.isActivationThrottled(currentTick)) {
             return true;
@@ -2109,29 +2634,47 @@ public class Level implements ChunkManager, Metadatable {
             return false;
         }
 
-        this.server.getPluginManager().callEvent(new LevelSaveEvent(this));
+        // 大世界全量落盘可远超 Watchdog 阈值：标记进行中，看门狗对存档中的世界线程不误报卡死
+        // A full save of a big world can far exceed the Watchdog threshold: mark it so
+        // the watchdog does not misreport a saving level thread as hung
+        this.saveInProgress = true;
+        try {
+            this.server.getPluginManager().callEvent(new LevelSaveEvent(this));
 
-        LevelProvider levelProvider = requireProvider();
-        levelProvider.setTime(this.time);
-        levelProvider.setRaining(this.raining);
-        levelProvider.setRainTime(this.rainTime);
-        levelProvider.setThundering(this.thundering);
-        levelProvider.setThunderTime(this.thunderTime);
-        levelProvider.setCurrentTick(this.levelCurrentTick);
-        levelProvider.setGameRules(this.gameRules);
-        boolean fightSaved = true;
-        if (this.enderDragonFight != null) {
-            try {
-                this.enderDragonFight.saveForLevel();
-            } catch (RuntimeException e) {
-                fightSaved = false;
-                this.server.getLogger().error("Error saving Ender Dragon fight for level: " + this.getFolderName(), e);
+            LevelProvider levelProvider = requireProvider();
+            levelProvider.setTime(this.time);
+            levelProvider.setRaining(this.raining);
+            levelProvider.setRainTime(this.rainTime);
+            levelProvider.setThundering(this.thundering);
+            levelProvider.setThunderTime(this.thunderTime);
+            levelProvider.setCurrentTick(this.levelCurrentTick);
+            levelProvider.setGameRules(this.gameRules);
+            boolean fightSaved = true;
+            if (this.enderDragonFight != null) {
+                try {
+                    this.enderDragonFight.saveForLevel();
+                } catch (RuntimeException e) {
+                    fightSaved = false;
+                    this.server.getLogger().error("Error saving Ender Dragon fight for level: " + this.getFolderName(), e);
+                }
             }
-        }
-        this.saveChunks();
-        levelProvider.saveLevelData();
+            this.saveChunks();
+            levelProvider.saveLevelData();
 
-        return fightSaved;
+            return fightSaved;
+        } finally {
+            this.saveInProgress = false;
+        }
+    }
+
+    /**
+     * 该世界是否正在世界线程上执行全量存档（供 Watchdog 区分合法长存档与卡死）。
+     * <p>
+     * Whether a full save is currently running on this level's thread (lets the
+     * Watchdog tell a legitimately long save apart from a hang).
+     */
+    public boolean isSaveInProgress() {
+        return this.saveInProgress;
     }
 
     public void saveChunks() {
@@ -3005,7 +3548,7 @@ public class Level implements ChunkManager, Metadatable {
         blockPrevious.layer = layer;
 
         try {
-            for (BiConsumer<Block, Block> callback : this.callbackBlockSet.values()) {
+            for (BiConsumer<Block, Block> callback : this.callbackBlockSetSnapshot) {
                 try {
                     callback.accept(blockPrevious, block);
                 } catch (Exception e) {
@@ -3907,7 +4450,8 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     private static final Entity[] EMPTY_ENTITY_ARR = new Entity[0];
-    private static final Entity[] ENTITY_BUFFER = new Entity[512];
+    // ThreadLocal：并行世界线程并发做附近实体查询，共享静态缓冲会互相覆写
+    private static final ThreadLocal<Entity[]> ENTITY_BUFFER = ThreadLocal.withInitial(() -> new Entity[512]);
 
     private static Iterator<Entity> entityScanIterator(Map<Long, Entity> entities) {
         Iterator<Entity> iterator = BaseFullChunk.nativeEntityScanIterator(entities);
@@ -3934,6 +4478,7 @@ public class Level implements ChunkManager, Metadatable {
             int minZ = NukkitMath.floorDouble((bb.getMinZ() - 2) * 0.0625);
             int maxZ = NukkitMath.floorDouble((bb.getMaxZ() + 2) * 0.0625);
             ArrayList<Entity> overflow = null;
+            Entity[] buffer = ENTITY_BUFFER.get();
             try {
                 for (int x = minX; x <= maxX; ++x) {
                     for (int z = minZ; z <= maxZ; ++z) {
@@ -3941,8 +4486,8 @@ public class Level implements ChunkManager, Metadatable {
                         while (entities.hasNext()) {
                             Entity ent = entities.next();
                             if (ent != entity && ent.boundingBox.intersectsWith(bb)) {
-                                if (index < ENTITY_BUFFER.length) {
-                                    ENTITY_BUFFER[index] = ent;
+                                if (index < buffer.length) {
+                                    buffer[index] = ent;
                                 } else {
                                     if (overflow == null) overflow = new ArrayList<>(1024);
                                     overflow.add(ent);
@@ -3955,19 +4500,19 @@ public class Level implements ChunkManager, Metadatable {
                 if (index == 0) return EMPTY_ENTITY_ARR;
                 Entity[] copy;
                 if (overflow == null) {
-                    copy = Arrays.copyOfRange(ENTITY_BUFFER, 0, index);
+                    copy = Arrays.copyOfRange(buffer, 0, index);
                 } else {
-                    copy = new Entity[ENTITY_BUFFER.length + overflow.size()];
-                    System.arraycopy(ENTITY_BUFFER, 0, copy, 0, ENTITY_BUFFER.length);
+                    copy = new Entity[buffer.length + overflow.size()];
+                    System.arraycopy(buffer, 0, copy, 0, buffer.length);
                     for (int i = 0; i < overflow.size(); i++) {
-                        copy[ENTITY_BUFFER.length + i] = overflow.get(i);
+                        copy[buffer.length + i] = overflow.get(i);
                     }
                 }
                 return copy;
             } finally {
                 // Clear the used prefix on overflow and on exceptional traversal too.
-                // Otherwise the static scratch array keeps Entity -> Level graphs alive.
-                Arrays.fill(ENTITY_BUFFER, 0, Math.min(index, ENTITY_BUFFER.length), null);
+                // Otherwise the scratch buffer keeps Entity -> Level graphs alive.
+                Arrays.fill(buffer, 0, Math.min(index, buffer.length), null);
             }
         } else {
             if (entity == null || entity.getLevel() != this) {
@@ -4415,7 +4960,7 @@ public class Level implements ChunkManager, Metadatable {
         BaseFullChunk chunk = this.requireProvider().getLoadedChunk(index);
         if (chunk == null) {
             chunk = this.forceLoadChunk(index, chunkX, chunkZ, create);
-        } else if (this.server.isPrimaryThread()) {
+        } else if (this.isOwnThread()) {
             // Provider-direct loads bypass mounting. Do not reinitialize entities or fire ChunkLoadEvent.
             // provider 直载绕过挂载流程，不重复初始化实体或触发 ChunkLoadEvent。
             this.replayDeferredChunkWork(chunk);
@@ -4477,16 +5022,53 @@ public class Level implements ChunkManager, Metadatable {
 
     private BaseFullChunk getLoadedChunkForTick(int chunkX, int chunkZ) {
         BaseFullChunk chunk = this.getChunkIfLoaded(chunkX, chunkZ);
-        if (chunk != null) {
-            if (this.server.isPrimaryThread()) {
-                this.replayDeferredChunkWork(chunk);
-            }
+        if (chunk != null && this.isOwnThread()) {
+            this.replayDeferredChunkWork(chunk);
         }
         return chunk;
     }
 
     public void generateChunkCallback(int x, int z, BaseFullChunk chunk) {
         generateChunkCallback(x, z, chunk, true);
+    }
+
+    /**
+     * 生成任务完成回调入口：并行世界投递到其世界线程执行，否则调用线程直调。
+     * Entry point for generation-task completion, hopped to the level thread when parallel-ticked.
+     */
+    public void handleGenerationCallback(int x, int z, BaseFullChunk chunk, boolean isPopulated) {
+        // 保留插件覆写的三参数入口。Preserve virtual dispatch to legacy generation hooks.
+        if (isPopulated) {
+            runGenerationCallbacks(() -> this.generateChunkCallback(x, z, chunk));
+        } else {
+            runGenerationCallbacks(() -> this.generateChunkCallback(x, z, chunk, false));
+        }
+    }
+
+    /**
+     * 多个生成回调须捆绑为单任务投递：逐个投递时世界线程可在邻居回调与中心回调之间
+     * 插入完整 tick，丢失 master 同线程连续执行的序列原子性（setChunk 不合并方块数据，
+     * 区块可被整块替换）。单个回调等价 {@link #handleGenerationCallback}。
+     * <p>
+     * Multiple generation callbacks must be bundled into one scheduled task: offered
+     * one by one, the level thread can run a full tick between the neighbour and center
+     * callbacks, losing master's same-thread sequence atomicity (setChunk does not merge
+     * block data; a chunk can be replaced wholesale). A single callback is equivalent to
+     * {@link #handleGenerationCallback}.
+     */
+    public void runGenerationCallbacks(Runnable callbacks) {
+        if (!this.isParallelTickEnabled()) {
+            callbacks.run();
+            return;
+        }
+        try {
+            this.scheduleSyncTask(callbacks);
+        } catch (RejectedExecutionException full) {
+            // 丢弃回调会泄漏填充锁和在途计数。
+            // Dropping completion would leak population locks and in-flight counts.
+            this.server.getScheduler().scheduleDelayedTask(InternalPlugin.INSTANCE,
+                    () -> this.runGenerationCallbacks(callbacks), 1);
+        }
     }
 
     public final void generateChunkCallback(final int x, final int z, BaseFullChunk chunk, final boolean isPopulated) {
@@ -4948,12 +5530,18 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     public void requestChunk(int x, int z, Player player) {
-        Preconditions.checkState(player.getLoaderId() > 0, player.getName() + " has no chunk loader");
+        int loaderId = player.getLoaderId();
+        Preconditions.checkState(loaderId > 0, player.getName() + " has no chunk loader");
         long index = Level.chunkHash(x, z);
-
-        this.getChunkSendQueue(player.getGameVersion()).computeIfAbsent(index, k ->
-                new Int2ObjectOpenHashMap<>()).put(player.getLoaderId(), player);
-        this.getPendingChunkRequests(player.getGameVersion()).add(index);
+        if (this.isParallelTickEnabled() && !this.isOwnThread()) {
+            this.resumeAcceptedTask(() -> {
+                if (this.isChunkRecipient(player, index)) this.requestChunk(x, z, player);
+            });
+            return;
+        }
+        GameVersion version = player.getGameVersion();
+        this.getChunkSendQueue(version).computeIfAbsent(index, k -> new Int2ObjectOpenHashMap<>()).put(loaderId, player);
+        this.getPendingChunkRequests(version).add(index);
     }
 
     // 多人可能共用一次序列化，只有当前收件人需要等待。
@@ -5053,7 +5641,8 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     private boolean isChunkRecipient(Player player, long index) {
-        return player.isConnected() && player.getLevel() == this && player.usedChunks.containsKey(index);
+        return !player.isChangingLevel() && player.isConnected() && player.getLevel() == this
+                && player.usedChunks.containsKey(index);
     }
 
     private boolean isChunkOwnerCurrent(GameVersion protocol, long index, Int2ObjectMap<Player> owner) {
@@ -5096,7 +5685,10 @@ public class Level implements ChunkManager, Metadatable {
             }
             LongSet tasks = this.getChunkSendTasks(protocolId);
             ConcurrentMap<Long, Int2ObjectMap<Player>> queue = this.getChunkSendQueue(protocolId);
-            for (long index : pending) {
+            // 快照遍历 + 逐项移除：处理期间世界线程/回调仍可能新入队，尾随 clear() 会吞掉这些请求
+            // Snapshot + per-item removal: concurrent enqueues must not be wiped by a trailing clear()
+            for (long index : pending.toLongArray()) {
+                pending.remove(index);
                 // Discard departed recipients before chunk lookup and serialization.
                 if (!this.retainChunkRecipients(protocolId, index, queue.get(index))) {
                     continue;
@@ -5123,7 +5715,6 @@ public class Level implements ChunkManager, Metadatable {
                     tasks.add(index);
                 }
             }
-            pending.clear();
         }
 
         if (chunkRequests != null) {
@@ -5937,7 +6528,7 @@ public class Level implements ChunkManager, Metadatable {
         LevelProvider levelProvider = this.requireProvider();
         if (levelProvider.isChunkLoaded(index)) {
             BaseFullChunk chunk = levelProvider.getLoadedChunk(index);
-            if (chunk != null && this.server.isPrimaryThread()) {
+            if (chunk != null && this.isOwnThread()) {
                 this.replayDeferredChunkWork(chunk);
             }
             return chunk != null;
@@ -6067,11 +6658,14 @@ public class Level implements ChunkManager, Metadatable {
             return pending;
         });
         if (load == null) return false;
-        if (prefetcher == null) {
-            load.prefetchOnly = false;
-        } else {
-            if (load.prefetchers == null) load.prefetchers = new ReferenceArraySet<>();
-            load.prefetchers.add(prefetcher);
+        synchronized (this.chunkLoaderRegistryLock) {
+            if (load.invalidated) return false;
+            if (prefetcher == null) {
+                load.prefetchOnly = false;
+            } else {
+                if (load.prefetchers == null) load.prefetchers = new ReferenceArraySet<>();
+                load.prefetchers.add(prefetcher);
+            }
         }
         return true;
     }
@@ -6108,10 +6702,13 @@ public class Level implements ChunkManager, Metadatable {
     public void cancelChunkPrefetches(Player player) {
         if (this.asyncChunkLoadExecutor == null) return;
         for (PendingChunkLoad pending : this.pendingChunkLoads.values()) {
-            Set<Player> owners = pending.prefetchers;
-            if (owners != null && owners.remove(player) && owners.isEmpty()
-                    && pending.prefetchOnly && !this.isChunkInUse(pending.hash)) {
-                pending.invalidated = true;
+            synchronized (this.chunkLoaderRegistryLock) {
+                Set<Player> owners = pending.prefetchers;
+                if (owners == null || !owners.remove(player)) continue;
+                // isChunkInUse 可被覆写，返回后再检查是否有人接手。Recheck claims after the virtual call.
+                if (!this.isChunkInUse(pending.hash) && pending.prefetchOnly && owners.isEmpty()) {
+                    pending.invalidated = true;
+                }
             }
         }
     }
@@ -6427,11 +7024,12 @@ public class Level implements ChunkManager, Metadatable {
             }
 
             if (populate) {
-                if (!this.chunkPopulationQueue.containsKey(index)) {
-                    this.chunkPopulationQueue.put(index, Boolean.TRUE);
+                if (this.chunkPopulationQueue.putIfAbsent(index, Boolean.TRUE) == null) {
                     for (int xx = -1; xx <= 1; ++xx) {
                         for (int zz = -1; zz <= 1; ++zz) {
-                            this.chunkPopulationLock.put(Level.chunkHash(x + xx, z + zz), index);
+                            // 显式装箱走 put(long, Long) 重载：混用 long/Long 会让 put 重载歧义
+                            // Box explicitly so the put(long, Long) overload is selected unambiguously
+                            this.chunkPopulationLock.put(Level.chunkHash(x + xx, z + zz), Long.valueOf(index));
                         }
                     }
 
@@ -6550,10 +7148,10 @@ public class Level implements ChunkManager, Metadatable {
 
     /**
      * 与 {@link #tryScheduleStructureRelight(int, int, BaseFullChunk)} 相同，并在任务链结束（成功或最终失败）
-     * 时在主线程回调一次，供结构闸门决定是否继续重试。
+     * 时在世界所属线程回调一次，供结构闸门决定是否继续重试。
      * <p>
      * Same as {@link #tryScheduleStructureRelight(int, int, BaseFullChunk)}, and reports the task
-     * chain's final outcome once on the main thread so the structure gate can retry after a failure.
+     * chain's final outcome once on the owning thread so the structure gate can retry after a failure.
      */
     public boolean tryScheduleStructureRelight(int x, int z, BaseFullChunk chunk, Consumer<Boolean> onFinished) {
         if (chunk == null || !chunk.isPopulated()) {
@@ -6616,7 +7214,7 @@ public class Level implements ChunkManager, Metadatable {
     public boolean completeChunkLightRetry(int x, int z, BaseFullChunk chunk, Object receipt) {
         if (this.isChunkLightRetryCurrent(x, z, receipt) && chunk.isLightPopulated()) {
             long index = Level.chunkHash(x, z);
-            if (this.chunkPopulationLock.containsKey(index) && this.chunkPopulationLock.get(index) != index) {
+            if (this.chunkPopulationLock.getOrDefault(index, index) != index) {
                 return false;
             }
             this.generateChunkCallback(x, z, chunk, false, true);
@@ -6635,9 +7233,7 @@ public class Level implements ChunkManager, Metadatable {
         for (int xx = -1; xx <= 1; ++xx) {
             for (int zz = -1; zz <= 1; ++zz) {
                 long index = Level.chunkHash(x + xx, z + zz);
-                if (this.chunkPopulationLock.containsKey(index) && this.chunkPopulationLock.get(index) == owner) {
-                    this.chunkPopulationLock.remove(index);
-                }
+                this.chunkPopulationLock.remove(index, owner);
             }
         }
     }
@@ -6673,8 +7269,7 @@ public class Level implements ChunkManager, Metadatable {
         }
 
         long index = Level.chunkHash(x, z);
-        if (!this.chunkGenerationQueue.containsKey(index)) {
-            this.chunkGenerationQueue.put(index, Boolean.TRUE);
+        if (this.chunkGenerationQueue.putIfAbsent(index, Boolean.TRUE) == null) {
             GenerationTask task = new GenerationTask(this, this.getChunk(x, z, true));
             this.server.getScheduler().scheduleAsyncTask(InternalPlugin.INSTANCE, task);
         }
@@ -7527,7 +8122,10 @@ public class Level implements ChunkManager, Metadatable {
      */
     public int addCallbackBlockSet(BiConsumer<Block, Block> consumer) {
         int id = callbackIdCounter.incrementAndGet();
-        callbackBlockSet.put(id, consumer);
+        synchronized (callbackBlockSet) {
+            callbackBlockSet.put(id, consumer);
+            callbackBlockSetSnapshot = callbackBlockSet.values().toArray(new BiConsumer[0]);
+        }
         return id;
     }
 
@@ -7540,7 +8138,10 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     public void removeCallbackBlockSet(int id) {
-        callbackBlockSet.remove(id);
+        synchronized (callbackBlockSet) {
+            callbackBlockSet.remove(id);
+            callbackBlockSetSnapshot = callbackBlockSet.values().toArray(new BiConsumer[0]);
+        }
     }
 
     /**
@@ -7551,12 +8152,18 @@ public class Level implements ChunkManager, Metadatable {
      */
     public int addCallbackChunkPacketSend(BiConsumer<Long, DataPacket> consumer) {
         int id = callbackIdCounter.incrementAndGet();
-        callbackChunkPacketSend.put(id, consumer);
+        synchronized (callbackChunkPacketSend) {
+            callbackChunkPacketSend.put(id, consumer);
+            callbackChunkPacketSendSnapshot = callbackChunkPacketSend.values().toArray(new BiConsumer[0]);
+        }
         return id;
     }
 
     public void removeCallbackChunkPacketSend(int id) {
-        callbackChunkPacketSend.remove(id);
+        synchronized (callbackChunkPacketSend) {
+            callbackChunkPacketSend.remove(id);
+            callbackChunkPacketSendSnapshot = callbackChunkPacketSend.values().toArray(new BiConsumer[0]);
+        }
     }
 
     public PersistentDataContainer getPersistentDataContainer(Vector3 position) {
@@ -7599,7 +8206,9 @@ public class Level implements ChunkManager, Metadatable {
 
     private LongSet getChunkSendTasks(GameVersion protocol) {
         GameVersion protocolId = this.getChunkProtocol(protocol);
-        return this.chunkSendTasks.computeIfAbsent(protocolId, i -> new LongOpenHashSet());
+        // 同步包装：世界线程与登录/回调线程可能同时判定+入队；复合检查仍由调用方串行
+        // Synchronized wrapper: the level thread and login/callback threads may check-and-add concurrently
+        return this.chunkSendTasks.computeIfAbsent(protocolId, i -> LongSets.synchronize(new LongOpenHashSet()));
     }
 
     private Long2LongOpenHashMap getChunkRequestEpochs(GameVersion protocol) {
@@ -7609,7 +8218,7 @@ public class Level implements ChunkManager, Metadatable {
 
     private LongSet getPendingChunkRequests(GameVersion protocol) {
         GameVersion protocolId = this.getChunkProtocol(protocol);
-        return this.pendingChunkRequests.computeIfAbsent(protocolId, i -> new LongOpenHashSet());
+        return this.pendingChunkRequests.computeIfAbsent(protocolId, i -> LongSets.synchronize(new LongOpenHashSet()));
     }
 
     private GameVersion getChunkProtocol(GameVersion version) {
@@ -7830,4 +8439,6 @@ public class Level implements ChunkManager, Metadatable {
         private Block block;
         private BlockFace neighbor;
     }
+
+    private record SyncPacketEntry(Player player, DataPacket packet) {}
 }

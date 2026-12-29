@@ -311,7 +311,7 @@ public class BlockEntityCommandBlock extends BlockEntitySpawnable
                 commandLine = commandLine.substring(1).stripLeading();
             }
             this.receivedOutputSuccessCount = false;
-            boolean result = this.server.dispatchCommand(this, commandLine);
+            boolean result = this.server.dispatchCommandAndWait(this, commandLine, 10_000);
             if (!this.receivedOutputSuccessCount) {
                 this.successCount = result ? 1 : 0;
             }

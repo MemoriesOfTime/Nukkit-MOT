@@ -47,6 +47,7 @@ class PlayerChunkSendTest {
             field("loadQueue", new LongLinkedOpenHashSet());
             field("pendingChunkRetries", Player.newPendingRetryQueue());
             player.usedChunks.put(index, Boolean.FALSE);
+            doCallRealMethod().when(player).isChunkOwnerThread();
             doCallRealMethod().when(player).sendChunk(anyInt(), anyInt(), any(DataPacket.class));
         }
 
@@ -407,6 +408,27 @@ class PlayerChunkSendTest {
 
     @Nested
     class ChunkRetryQueue {
+        @Test
+        void parallelRetriesAndSnapshotsFollowTheChunkOwner() throws Exception {
+            RetryFixture f = new RetryFixture();
+            long index = Level.chunkHash(7, 8);
+            f.player.usedChunks.put(index, Boolean.FALSE);
+            f.runOnMainThread();
+            when(f.level.isParallelTickEnabled()).thenReturn(true);
+            doReturn(true).when(f.player).isSpawnInitCompleted();
+            f.handle.requestChunkRetry(index);
+            assertThrows(IllegalStateException.class, f.handle::getLoadQueue);
+            assertThrows(IllegalStateException.class, f.handle::getLoadQueueSnapshot);
+            assertTrue(f.player.loadQueue.isEmpty());
+            assertEquals(1, f.pendingRetries.size());
+            when(f.server.isPrimaryThread()).thenReturn(false);
+            when(f.level.isOwnThread()).thenReturn(true);
+            f.drain();
+            var snapshot = f.handle.getLoadQueueSnapshot();
+            assertTrue(snapshot.remove(index));
+            assertTrue(f.handle.getLoadQueue().contains(index));
+        }
+
         @Test
         void asyncProducersOnlyStageRetriesUntilMainThreadDrain() throws Exception {
             RetryFixture f = new RetryFixture();

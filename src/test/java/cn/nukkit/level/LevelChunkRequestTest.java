@@ -28,6 +28,36 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class LevelChunkRequestTest {
+    @Test
+    void joiningPlayerEntersTheActiveCohortOnTheLevelThread() throws Exception {
+        Level level = sendingLevel();
+        set(level, "provider", provider());
+        doReturn(false).when(level).isChunkPopulationBusy(CHUNK_X, CHUNK_Z);
+        doReturn(chunk()).when(level).getChunk(CHUNK_X, CHUNK_Z);
+        Player spawned = player(level);
+        Player joining = player(level);
+        spawned.spawned = true;
+        spawned.usedChunks.put(INDEX, false);
+        joining.usedChunks.put(INDEX, false);
+        when(joining.getLoaderId()).thenReturn(12);
+        GameVersion version = protocol(level);
+        level.requestChunk(CHUNK_X, CHUNK_Z, spawned);
+        doReturn(true).when(level).isParallelTickEnabled();
+        doReturn(false).when(level).isOwnThread();
+        var task = org.mockito.ArgumentCaptor.forClass(Runnable.class);
+        doReturn(true).when(level).tryScheduleSyncTask(task.capture());
+        level.requestChunk(CHUNK_X, CHUNK_Z, joining);
+        assertEquals(1, sendQueues(level).get(version).get(INDEX).size());
+        doReturn(true).when(level).isOwnThread();
+        invokeProcessChunkRequest(level);
+        task.getValue().run();
+        invokeProcessChunkRequest(level);
+        var recipients = sendQueues(level).get(version).get(INDEX);
+        assertSame(spawned, recipients.get(11));
+        assertSame(joining, recipients.get(12));
+        assertTrue(sendTasks(level).get(version).contains(INDEX));
+    }
+
 
     /**
      * 区块请求代次栅栏：一次受理的结果只服务这一次受理的接收者。

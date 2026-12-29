@@ -99,6 +99,12 @@ public class AsyncChunkLoadTest {
         setField(level, "playerLoaders", new Long2ObjectNonBlockingMap<>());
         setField(level, "loaders", new Int2ObjectOpenHashMap<>());
         setField(level, "loaderCounter", new Int2IntOpenHashMap());
+        setField(level, "chunkLoaderRegistryLock", new Object());
+        // mock 不跑字段初始化器：并行 tick 关闭路径依赖的锁/重试计数器/generator 缓存须显式补齐
+        // The mock skips field initializers: the parallel-tick close path needs the lock, retry counter and generator cache
+        setField(level, "lifecycleLock", new Object());
+        setField(level, "closeRetries", new AtomicInteger());
+        setField(level, "generators", new java.util.WeakHashMap<>());
         return level;
     }
 
@@ -519,6 +525,47 @@ public class AsyncChunkLoadTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
+    void cancellingPrefetchKeepsAReadClaimedDuringTheLoaderCheck(boolean prefetch) throws Exception {
+        List<Runnable> tasks = new ArrayList<>();
+        Level level = newLevel(capturingExecutor(tasks));
+        long hash = Level.chunkHash(4, 5);
+        Player leaving = Mockito.mock(Player.class);
+        Player other = Mockito.mock(Player.class);
+        Assertions.assertTrue(level.requestChunkLoadAsync(hash, leaving));
+        Mockito.doAnswer(call -> {
+            Assertions.assertTrue(level.requestChunkLoadAsync(hash, prefetch ? other : null));
+            return false;
+        }).when(level).isChunkInUse(hash);
+
+        level.cancelChunkPrefetches(leaving);
+        Mockito.verify(level).isChunkInUse(hash);
+        Assertions.assertEquals(1, tasks.size());
+        tasks.get(0).run();
+        Mockito.verify(provider).readChunkOffThread(4, 5);
+    }
+
+    @Test
+    void cancelledReadDoesNotAcceptNewOwnersBeforeCompletionDrains() throws Exception {
+        List<Runnable> tasks = new ArrayList<>();
+        Level level = newLevel(capturingExecutor(tasks));
+        long hash = Level.chunkHash(4, 5);
+        Player first = Mockito.mock(Player.class);
+        Player second = Mockito.mock(Player.class);
+        Assertions.assertTrue(level.requestChunkLoadAsync(hash, first));
+        level.cancelChunkPrefetches(first);
+        Assertions.assertFalse(level.requestChunkLoadAsync(hash, second));
+        Assertions.assertFalse(level.requestChunkLoadAsync(4, 5));
+        Assertions.assertEquals(1, tasks.size());
+        tasks.get(0).run();
+        Mockito.verify(provider, Mockito.never()).readChunkOffThread(4, 5);
+        Assertions.assertTrue(level.pendingChunkLoads.remove(hash, level.completedChunkLoads.remove()));
+        Assertions.assertTrue(level.requestChunkLoadAsync(hash, second));
+        tasks.get(1).run();
+        Mockito.verify(provider).readChunkOffThread(4, 5);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
     void switchingWorldAfterAnUnsentChunkChangesReleasesItsViewers(boolean stillPopulating) throws Exception {
         Level level = newLevel(MoreExecutors.newDirectExecutorService());
         PrefetchPlayer player = new PrefetchPlayer(level);
@@ -771,6 +818,10 @@ public class AsyncChunkLoadTest {
         chunk.setPendingBlockUpdates(updates);
 
         chunk.initChunk();
+        Assertions.assertNull(getField(chunk, "pendingBlockUpdates"));
+        chunk.replayDeferredBlockUpdates();
+        chunk.setPendingBlockUpdates(java.util.List.of());
+        chunk.replayDeferredBlockUpdates();
 
         // scheduleUpdate 应在 initChunk 中被调用一次,证明延迟回放到主线程
         // scheduleUpdate must be called exactly once in initChunk, proving deferred replay onto the main thread

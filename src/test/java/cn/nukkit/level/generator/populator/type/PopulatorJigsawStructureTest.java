@@ -85,6 +85,7 @@ class PopulatorJigsawStructureTest {
     void setUp() {
         MockServer.init();
         this.world = mock(Level.class);
+        doCallRealMethod().when(this.world).runGenerationCallbacks(any(Runnable.class));
         this.provider = mock(LevelProvider.class);
         this.scheduler = mock(ServerScheduler.class);
         this.logger = mock(MainLogger.class);
@@ -443,6 +444,33 @@ class PopulatorJigsawStructureTest {
 
         assertEquals(1, writes.size());
         assertEquals(1, this.relights.size(), "the main-thread write must schedule the relight");
+    }
+
+    @Test
+    void parallelLevelQueuesBothWriteAndRelightOnItsTickThread() {
+        this.admitChunks = true;
+        when(this.world.isParallelTickEnabled()).thenReturn(true);
+        List<Runnable> levelTasks = new ArrayList<>();
+        doAnswer(call -> {
+            levelTasks.add(call.getArgument(0));
+            return null;
+        }).when(this.world).scheduleSyncTask(any(Runnable.class));
+
+        BaseFullChunk center = chunk(0, 0);
+        center.setPopulated();
+        List<Level> writes = new ArrayList<>();
+        stubRelightSuccess();
+        new GatePopulator().whenChunksPopulated(new Start(center, 0), bounds(0, 0, 15, 15), writes::add);
+
+        this.retries.get(0).run();
+        assertTrue(writes.isEmpty());
+        levelTasks.remove(0).run();
+        assertEquals(List.of(this.world), writes);
+
+        this.relights.get(0).run();
+        verify(this.world, never()).tryScheduleStructureRelight(anyInt(), anyInt(), any(), any());
+        levelTasks.remove(0).run();
+        verify(this.world).tryScheduleStructureRelight(eq(0), eq(0), eq(center), any());
     }
 
     @Test

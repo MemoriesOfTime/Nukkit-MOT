@@ -47,6 +47,16 @@ public final class PlayerChunkTransfer {
     private record Previous(boolean pull, long sections) { }
     private record Refresh(int tick, long sections, Object receipt) { }
 
+    // 补发只服务原列头。列失效时只需拒绝后来加入的客户端请求。
+    // A fill belongs to one shell. Only client pulls that joined it need a failure on invalidation.
+    public static final class ColumnRefresh extends SubChunkRequestPacket {
+        public final Object receipt;
+
+        public ColumnRefresh(Object receipt) {
+            this.receipt = java.util.Objects.requireNonNull(receipt);
+        }
+    }
+
     private final Player player;
     private final PlayerSubChunkRequestState state;
     private final LongSet loadQueue;
@@ -345,7 +355,7 @@ public final class PlayerChunkTransfer {
                 continue;
             }
             if (current) {
-                if (!refreshSections(index, work.sections)) return;
+                if (!refreshSections(index, work)) return;
             } else if (!clearSections(index, work, early)) {
                 if (refresh.get(index) == work) refresh.getAndMoveToLast(index);
                 return;
@@ -411,10 +421,10 @@ public final class PlayerChunkTransfer {
         }
     }
 
-    private boolean refreshSections(long index, long sections) {
-        long missing = state.prepareColumnRefresh(index, sections);
+    private boolean refreshSections(long index, Refresh work) {
+        long missing = state.prepareColumnRefresh(index, work.sections);
         if (missing == 0) return true;
-        SubChunkRequestPacket request = new SubChunkRequestPacket();
+        ColumnRefresh request = new ColumnRefresh(work.receipt);
         request.dimension = player.getLevel().getDimension();
         request.subChunkPosition = new BlockVector3(Level.getHashX(index), 0, Level.getHashZ(index));
         for (int y = -32; y < 32; y++) {

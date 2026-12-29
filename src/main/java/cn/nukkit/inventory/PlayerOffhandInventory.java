@@ -4,10 +4,8 @@ import cn.nukkit.Player;
 import cn.nukkit.Server;
 import cn.nukkit.entity.EntityHuman;
 import cn.nukkit.entity.EntityHumanType;
-import cn.nukkit.event.entity.EntityInventoryChangeEvent;
 import cn.nukkit.event.player.PlayerOffhandInventoryChangeEvent;
 import cn.nukkit.item.Item;
-import cn.nukkit.item.ItemBlock;
 import cn.nukkit.network.protocol.InventoryContentPacket;
 import cn.nukkit.network.protocol.InventorySlotPacket;
 import cn.nukkit.network.protocol.LevelSoundEventPacket;
@@ -124,85 +122,28 @@ public class PlayerOffhandInventory extends BaseInventory {
 
     @Override
     public boolean setItem(int index, Item item, boolean send) {
-        if (index < 0 || index >= this.size || !this.allowedToAdd(item)) {
-            return false;
-        } else if (item.getId() == 0 || item.getCount() <= 0) {
-            return this.clear(index, send);
-        }
-
-        EntityHuman holder = this.getHolder();
-        Item oldItem = this.getItem(index);
-        EntityInventoryChangeEvent ev = new EntityInventoryChangeEvent(holder, oldItem, item, index);
-        Server.getInstance().getPluginManager().callEvent(ev);
-        if (ev.isCancelled()) {
-            this.sendSlot(index, this.getViewers());
-            if (holder instanceof Player) {
-                this.sendSlot(index, (Player) holder);
-            }
-            return false;
-        }
-        item = ev.getNewItem();
-
-        if (holder instanceof Player) {
-            PlayerOffhandInventoryChangeEvent ev2 = new PlayerOffhandInventoryChangeEvent((Player) holder, oldItem, item);
-            Server.getInstance().getPluginManager().callEvent(ev2);
-            if (ev2.isCancelled()) {
-                this.sendSlot(index, this.getViewers());
-                this.sendSlot(index, (Player) holder);
-                return false;
-            }
-            item = ev2.getNewItem();
-        }
-
-        if (item instanceof cn.nukkit.item.ItemBundle bundle) {
-            ensureUniqueBundleId(index, bundle);
-        }
-
-        Item[] parts = splitOverstack(item);
-        item = parts[0];
-
-        this.slots.put(index, item.clone());
-        this.onSlotChange(index, oldItem, send);
-        this.routeOverflow(parts[1]);
-        return true;
+        if (index < 0 || index >= this.size || !this.allowedToAdd(item)) return false;
+        if (item.isNull()) return this.clear(index, send);
+        return this.changeSlot(index, this.beginChange(index, item), send);
     }
 
     @Override
     public boolean clear(int index, boolean send) {
-        Item old = this.slots.get(index);
-        if (old != null && old.getId() != Item.AIR) {
-            Item item = new ItemBlock(cn.nukkit.block.Block.get(cn.nukkit.block.BlockID.AIR), null, 0);
+        if (index != 0) return false;
+        return this.changeSlot(index, this.beginChange(index, null), send);
+    }
 
-            EntityHuman holder = this.getHolder();
-            EntityInventoryChangeEvent ev = new EntityInventoryChangeEvent(holder, old, item, index);
-            Server.getInstance().getPluginManager().callEvent(ev);
-            if (ev.isCancelled()) {
-                this.sendSlot(index, this.getViewers());
-                if (holder instanceof Player) {
-                    this.sendSlot(index, (Player) holder);
-                }
-                return false;
-            }
-            item = ev.getNewItem();
-
-            if (holder instanceof Player) {
-                PlayerOffhandInventoryChangeEvent ev2 = new PlayerOffhandInventoryChangeEvent((Player) holder, old, item);
-                Server.getInstance().getPluginManager().callEvent(ev2);
-                if (ev2.isCancelled()) {
-                    this.sendSlot(index, this.getViewers());
-                    this.sendSlot(index, (Player) holder);
-                    return false;
-                }
-                item = ev2.getNewItem();
-            }
-
-            if (item.getId() != Item.AIR) {
-                this.slots.put(index, item.clone());
-            } else {
-                this.slots.remove(index);
-            }
-            this.onSlotChange(index, old, send);
+    @Override
+    Item fireSlotChange(int index, SlotChange change, Item item) {
+        Item result = super.fireSlotChange(index, change, item);
+        if (!(change.eventOwner instanceof Player player)) return result;
+        if (result != null) {
+            PlayerOffhandInventoryChangeEvent event = new PlayerOffhandInventoryChangeEvent(player, change.eventBefore, result);
+            Server.getInstance().getPluginManager().callEvent(event);
+            if (!event.isCancelled()) return event.getNewItem();
+            this.sendSlot(index, this.getViewers());
         }
-        return true;
+        this.sendSlot(index, player);
+        return null;
     }
 }

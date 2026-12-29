@@ -55,6 +55,7 @@ public class BlockEntityCommandBlockSaveTest {
         // Required so BlockEntity.saveNBT() can resolve the save id via getSaveId().
         BlockEntity.registerBlockEntity(BlockEntity.COMMAND_BLOCK, BlockEntityCommandBlock.class);
         serverMock = mock(Server.class);
+        doCallRealMethod().when(serverMock).dispatchCommandAndWait(any(BlockEntityCommandBlock.class), anyString(), eq(10_000L));
         pluginManagerMock = mock(PluginManager.class);
         lenient().when(serverMock.getPluginManager()).thenReturn(pluginManagerMock);
         Field instanceField = Server.class.getDeclaredField("instance");

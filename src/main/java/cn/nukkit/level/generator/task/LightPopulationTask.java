@@ -68,10 +68,9 @@ public class LightPopulationTask extends AsyncTask {
     }
 
     /**
-     * 只通知一次任务链的最终结果；调用方全在主线程（onCompletion 与延迟复查任务）。
+     * 完成与延迟重试由世界所属线程串行处理，只通知一次最终结果。
      * <p>
-     * Reports the task chain's final result once; every caller runs on the main thread
-     * ({@code onCompletion} and the delayed re-check tasks).
+     * Completion and delayed retries run on the owning thread and report the final outcome once.
      */
     private void finish(boolean success) {
         if (this.finished) {
@@ -139,7 +138,12 @@ public class LightPopulationTask extends AsyncTask {
             this.finish(false);
             return;
         }
+        // 收据状态、读块与挂载都操作 level 内部状态，并行 tick 下整体回到世界线程执行
+        // Receipt state, chunk reads and mounting touch level state; settle on the level thread under parallel tick
+        level.runGenerationCallbacks(() -> this.settle(server, level));
+    }
 
+    private void settle(Server server, Level level) {
         BaseFullChunk source = this.sourceChunk;
         if (this.populationReceipt != null && source != null
                 && !level.isChunkLightRetryCurrent(source.getX(), source.getZ(), this.populationReceipt)) {
@@ -244,13 +248,16 @@ public class LightPopulationTask extends AsyncTask {
     private void scheduleRetry(Level level, Server server) {
         int delay = this.attempt >= MAX_ATTEMPTS ? LONG_RETRY_DELAY_TICKS : RETRY_DELAY_TICKS;
         try {
-            server.getScheduler().scheduleDelayedTask(InternalPlugin.INSTANCE, () -> {
-                try {
-                    this.retryLoadedChunk(level, server);
-                } catch (RuntimeException | Error failure) {
-                    this.pauseRejectedRetry(level, server, failure);
-                }
-            }, delay);
+            // 延迟任务体同样改 level 状态（收据/锁/异步提交），并行世界须回世界线程执行
+            // The delayed body also mutates level state (receipts/locks/async submit); hop to the level thread
+            server.getScheduler().scheduleDelayedTask(InternalPlugin.INSTANCE, () ->
+                    level.runGenerationCallbacks(() -> {
+                        try {
+                            this.retryLoadedChunk(level, server);
+                        } catch (RuntimeException | Error failure) {
+                            this.pauseRejectedRetry(level, server, failure);
+                        }
+                    }), delay);
         } catch (RuntimeException | Error failure) {
             this.pauseRejectedRetry(level, server, failure);
         }

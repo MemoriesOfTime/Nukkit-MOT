@@ -17,6 +17,7 @@ public class PlayerUIComponent extends BaseInventory {
     PlayerUIComponent(PlayerUIInventory playerUI, int offset, int size) {
         super(playerUI.holder, InventoryType.UI, Collections.emptyMap(), size);
         this.playerUI = playerUI;
+        this.directSlotRead &= playerUI.directSlotRead;
         this.offset = offset;
         this.size = size;
     }
@@ -56,6 +57,11 @@ public class PlayerUIComponent extends BaseInventory {
     @Override
     public Item getItemFast(int index) {
         return this.playerUI.getItemFast(index + this.offset);
+    }
+
+    @Override
+    void bindSlot(SlotChange change, int index) {
+        this.playerUI.bindSlot(change, index + this.offset);
     }
 
     @Override

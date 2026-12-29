@@ -64,6 +64,7 @@ class ExecuteCommandTest {
         var commands = mock(SimpleCommandMap.class);
         when(commands.getCommands()).thenReturn(Map.of("probe", execute));
         when(server.getCommandMap()).thenReturn(commands);
+        doCallRealMethod().when(server).dispatchCommandAndWait(any(), anyString(), eq(10_000L));
         doAnswer(invocation -> {
             CommandSender sender = invocation.getArgument(0);
             String line = invocation.getArgument(1);

@@ -34,23 +34,15 @@ public class BundleInventory extends BaseInventory {
 
     @Override
     public boolean setItem(int index, Item item, boolean send) {
-        if (!canStore(item)) {
-            return false;
-        }
-        if (wouldCreateBundleCycle(item)) {
-            return false;
-        }
-
-        int newWeight = getWeight() - getWeight(this.getItemFast(index)) + getWeight(item);
-        if (newWeight > MAX_FILL) {
-            return false;
-        }
-
+        if (!canStore(item) || wouldCreateBundleCycle(item)) return false;
         boolean changed = super.setItem(index, item, send);
-        if (changed) {
-            getHolder().saveNBT();
-        }
+        if (changed) getHolder().saveNBT();
         return changed;
+    }
+
+    boolean fits(SlotChange change) {
+        Item item = change.requested;
+        return item == null || item.isNull() || getWeight() - getWeight(change.original) + getWeight(item) <= MAX_FILL;
     }
 
     // Force-set still rejects shulker boxes and bundle cycles to keep the
@@ -126,19 +118,20 @@ public class BundleInventory extends BaseInventory {
         if (tag == null || !tag.containsList(ItemBundle.TAG_STORAGE_ITEM_COMPONENT_CONTENT)) {
             return;
         }
+        synchronized (this.slots) {
+            ListTag<CompoundTag> items = tag.getList(ItemBundle.TAG_STORAGE_ITEM_COMPONENT_CONTENT, CompoundTag.class);
+            for (CompoundTag itemTag : items.getAll()) {
+                int slot = itemTag.getByte("Slot") & 0xFF;
+                if (slot < 0 || slot >= this.getSize()) {
+                    continue;
+                }
 
-        ListTag<CompoundTag> items = tag.getList(ItemBundle.TAG_STORAGE_ITEM_COMPONENT_CONTENT, CompoundTag.class);
-        for (CompoundTag itemTag : items.getAll()) {
-            int slot = itemTag.getByte("Slot") & 0xFF;
-            if (slot < 0 || slot >= this.getSize()) {
-                continue;
-            }
-
-            Item item = NBTIO.getItemHelper(itemTag);
-            if (!item.isNull() && canStore(item) && !wouldCreateBundleCycle(item)) {
-                int newWeight = getWeight() + getWeight(item);
-                if (newWeight <= MAX_FILL) {
-                    this.slots.put(slot, item);
+                Item item = NBTIO.getItemHelper(itemTag);
+                if (!item.isNull() && canStore(item) && !wouldCreateBundleCycle(item)) {
+                    int newWeight = getWeight() + getWeight(item);
+                    if (newWeight <= MAX_FILL) {
+                        this.slots.put(slot, item);
+                    }
                 }
             }
         }
@@ -153,7 +146,7 @@ public class BundleInventory extends BaseInventory {
 
     private int getWeight(Set<Integer> visitedBundleIds) {
         int weight = 0;
-        for (Item item : this.slots.values()) {
+        for (Item item : this.getContents().values()) {
             weight += getWeight(item, visitedBundleIds);
         }
         return weight;

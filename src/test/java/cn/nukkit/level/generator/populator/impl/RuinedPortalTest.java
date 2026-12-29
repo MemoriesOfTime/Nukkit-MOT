@@ -104,6 +104,7 @@ class RuinedPortalTest {
         final long worldSeed = seed - 1;
         final TestWorld world = new TestWorld(this.provider, worldSeed, Terrain.PLAINS);
         when(this.level.getProvider()).thenReturn(this.provider);
+        doCallRealMethod().when(this.level).runGenerationCallbacks(any(Runnable.class));
         when(this.level.getGenerator()).thenReturn(mock(cn.nukkit.level.generator.Generator.class));
         when(this.level.getSeed()).thenReturn(worldSeed);
         doAnswer(invocation -> true).when(this.level).populateChunk(anyInt(), anyInt());

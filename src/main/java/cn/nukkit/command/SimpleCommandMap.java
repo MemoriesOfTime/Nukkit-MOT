@@ -15,6 +15,7 @@ import io.netty.util.internal.EmptyArrays;
 import java.lang.reflect.Method;
 import java.util.*;
 import java.util.Map.Entry;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 /**
@@ -23,7 +24,7 @@ import java.util.stream.Collectors;
  */
 public class SimpleCommandMap implements CommandMap {
 
-    protected final Map<String, Command> knownCommands = new HashMap<>();
+    protected final Map<String, Command> knownCommands = new ConcurrentHashMap<>();
 
     private final Server server;
 
@@ -371,10 +372,7 @@ public class SimpleCommandMap implements CommandMap {
 
     @Override
     public Command getCommand(String name) {
-        if (this.knownCommands.containsKey(name)) {
-            return this.knownCommands.get(name);
-        }
-        return null;
+        return name == null ? null : this.knownCommands.get(name);
     }
 
     public Map<String, Command> getCommands() {

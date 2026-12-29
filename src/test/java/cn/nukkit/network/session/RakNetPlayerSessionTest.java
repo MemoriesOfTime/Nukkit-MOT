@@ -3,6 +3,7 @@ package cn.nukkit.network.session;
 import cn.nukkit.GameVersion;
 import cn.nukkit.MockServer;
 import cn.nukkit.Player;
+import cn.nukkit.level.Level;
 import cn.nukkit.network.CompressionProvider;
 import cn.nukkit.network.Network;
 import cn.nukkit.network.RakNetInterface;
@@ -41,6 +42,7 @@ import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -381,6 +383,88 @@ class RakNetPlayerSessionTest {
 
         verify(fixture.player, times(burst)).handleDataPacket(any(DataPacket.class));
         assertEquals(0, fixture.session.queuedInboundPacketCount());
+    }
+
+    @Test
+    void serverTickRoutesLevelSyncPacketsToParallelLevelThread() {
+        SessionFixture fixture = createSession(false);
+        Level parallelLevel = mock(Level.class);
+        when(parallelLevel.isParallelTickEnabled()).thenReturn(true);
+        when(fixture.player.getLevel()).thenReturn(parallelLevel);
+
+        LevelSyncTestPacket syncPacket = new LevelSyncTestPacket();
+        assertTrue(fixture.session.enqueueDecodedBatch(java.util.List.of(syncPacket, new TestPacket())));
+
+        drainServerTick(fixture.session);
+
+        // 白名单包投递所属世界线程队列串行处理，非白名单包仍主线程直接处理
+        // Level-sync packet goes to the owning level's queue; the plain packet is handled inline
+        verify(parallelLevel).addSyncPacketToQueue(fixture.player, syncPacket);
+        verify(fixture.player, never()).handleDataPacket(same(syncPacket));
+        verify(fixture.player, times(1)).handleDataPacket(any(DataPacket.class));
+    }
+
+    @Test
+    void transferBacklogPausesBothLevelAndOtherPackets() {
+        SessionFixture fixture = createSession(false);
+        LevelSyncTestPacket first = new LevelSyncTestPacket();
+        TestPacket second = new TestPacket();
+        when(fixture.player.isPacketProcessingPaused()).thenReturn(true, false);
+        assertTrue(fixture.session.enqueueDecodedBatch(List.of(first, second)));
+
+        drainServerTick(fixture.session);
+        assertEquals(2, fixture.session.queuedInboundPacketCount());
+        verify(fixture.player, never()).handleDataPacket(any());
+        drainServerTick(fixture.session);
+        var order = inOrder(fixture.player);
+        order.verify(fixture.player).handleDataPacket(first);
+        order.verify(fixture.player).handleDataPacket(second);
+        assertEquals(0, fixture.session.queuedInboundPacketCount());
+    }
+
+    @Test
+    void fullLevelQueueLeavesThePacketAtTheHeadOfTheSession() {
+        SessionFixture fixture = createSession(false);
+        Level level = mock(Level.class);
+        when(level.isParallelTickEnabled()).thenReturn(true);
+        when(fixture.player.getLevel()).thenReturn(level);
+        LevelSyncTestPacket first = new LevelSyncTestPacket();
+        TestPacket next = new TestPacket();
+        first.setBuffer(new byte[11]);
+        doThrow(RejectedExecutionException.class).doAnswer(call -> {
+            first.setBuffer(new byte[3]);
+            return null;
+        }).when(level).addSyncPacketToQueue(fixture.player, first);
+        assertTrue(fixture.session.enqueueDecodedBatch(List.of(first, next)));
+
+        drainServerTick(fixture.session);
+        assertEquals(2, fixture.session.queuedInboundPacketCount());
+        assertEquals(12, fixture.session.queuedInboundByteCount());
+        verify(fixture.player, never()).handleDataPacket(any());
+
+        assertEquals(new RakNetPlayerSession.InboundDrain(2, 12), fixture.session.serverTick(2, 12));
+        verify(level, times(2)).addSyncPacketToQueue(fixture.player, first);
+        verify(fixture.player).handleDataPacket(next);
+        assertEquals(0, fixture.session.queuedInboundPacketCount());
+        assertEquals(0, fixture.session.queuedInboundByteCount());
+    }
+
+    @Test
+    void serverTickHandlesLevelSyncPacketsInlineWhenParallelTickDisabled() {
+        SessionFixture fixture = createSession(false);
+        Level plainLevel = mock(Level.class);
+        when(plainLevel.isParallelTickEnabled()).thenReturn(false);
+        when(fixture.player.getLevel()).thenReturn(plainLevel);
+
+        LevelSyncTestPacket syncPacket = new LevelSyncTestPacket();
+        assertTrue(fixture.session.enqueueDecodedBatch(java.util.List.of(syncPacket)));
+
+        drainServerTick(fixture.session);
+
+        // 并行关闭：master 语义，全部包主线程直接处理
+        // Parallel tick off: master semantics, every packet handled inline
+        verify(fixture.player).handleDataPacket(syncPacket);
+        verify(plainLevel, never()).addSyncPacketToQueue(any(), any());
     }
 
     @Test
@@ -830,6 +914,46 @@ class RakNetPlayerSessionTest {
     }
 
     @Test
+    void levelSyncPacketWhitelistIncludesLecternAndLegacyVehiclePackets() {
+        assertTrue(new LecternUpdatePacket().isLevelSyncPacket());
+        assertTrue(new MoveEntityAbsolutePacket().isLevelSyncPacket());
+        assertFalse(new ClientToServerHandshakePacket().isLevelSyncPacket());
+    }
+
+    @Test
+    void levelSyncPacketWhitelistIncludesStateMutatingPackets() {
+        assertTrue(new SubChunkRequestPacket().isLevelSyncPacket());
+        assertTrue(new ClientCacheStatusPacket().isLevelSyncPacket());
+        assertTrue(new ClientCacheBlobStatusPacket().isLevelSyncPacket());
+        assertTrue(new SetLocalPlayerAsInitializedPacket().isLevelSyncPacket());
+        assertTrue(new CommandRequestPacket().isLevelSyncPacket());
+        assertTrue(new TextPacket().isLevelSyncPacket());
+        assertTrue(new PlayerHotbarPacket().isLevelSyncPacket());
+        assertTrue(new BookEditPacket().isLevelSyncPacket());
+        assertTrue(new ModalFormResponsePacket().isLevelSyncPacket());
+        assertTrue(new ServerboundDataStorePacket().isLevelSyncPacket());
+        assertTrue(new ServerboundDataDrivenScreenClosedPacket().isLevelSyncPacket());
+        assertTrue(new NPCRequestPacket().isLevelSyncPacket());
+        assertTrue(new CommandBlockUpdatePacket().isLevelSyncPacket());
+        assertTrue(new ToggleCrafterSlotRequestPacket().isLevelSyncPacket());
+        assertTrue(new SetPlayerGameTypePacket().isLevelSyncPacket());
+        assertTrue(new AdventureSettingsPacket().isLevelSyncPacket());
+        assertTrue(new RequestAbilityPacket().isLevelSyncPacket());
+        assertTrue(new EntityEventPacket().isLevelSyncPacket());
+        assertTrue(new EmotePacket().isLevelSyncPacket());
+        assertTrue(new PlayerSkinPacket().isLevelSyncPacket());
+        assertTrue(new MapInfoRequestPacket().isLevelSyncPacket());
+        assertTrue(new CraftingEventPacket().isLevelSyncPacket());
+        assertTrue(new cn.nukkit.network.protocol.v113.DropItemPacket_v113().isLevelSyncPacket());
+        assertTrue(new cn.nukkit.network.protocol.v113.RemoveBlockPacket_v113().isLevelSyncPacket());
+        assertTrue(new cn.nukkit.network.protocol.v113.UseItemPacket_v113().isLevelSyncPacket());
+        assertTrue(new cn.nukkit.network.protocol.v113.ContainerSetSlotPacket_v113().isLevelSyncPacket());
+        assertTrue(new cn.nukkit.network.protocol.v113.CommandStepPacket_v113().isLevelSyncPacket());
+        assertTrue(new cn.nukkit.network.protocol.netease.SyncSkinPacket().isLevelSyncPacket());
+        assertFalse(new ClientToServerHandshakePacket().isLevelSyncPacket());
+    }
+
+    @Test
     void directWritePrefixFailureDoesNotRunSuccessCallback() {
         // 前缀不可用时批次未写出：DIRECT_WRITE 必须看到失败，否则成功回调会在断连后照常执行
         // The batch is never written when the prefix is unavailable: DIRECT_WRITE must observe failure,
@@ -1021,6 +1145,26 @@ class RakNetPlayerSessionTest {
         public void encode() {
             this.reset();
             this.putByte((byte) 0x7f);
+        }
+    }
+
+    private static final class LevelSyncTestPacket extends DataPacket {
+        @Override
+        public byte pid() {
+            return 0;
+        }
+
+        @Override
+        public void decode() {
+        }
+
+        @Override
+        public void encode() {
+        }
+
+        @Override
+        public boolean isLevelSyncPacket() {
+            return true;
         }
     }
 

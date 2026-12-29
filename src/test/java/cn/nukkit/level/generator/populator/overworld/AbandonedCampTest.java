@@ -146,6 +146,7 @@ class AbandonedCampTest {
         final int[] candidate = firstCandidate(SEED);
         final TestWorld world = new TestWorld(this.provider, SEED, EnumBiome.FOREST.id);
         when(this.level.getProvider()).thenReturn(this.provider);
+        doCallRealMethod().when(this.level).runGenerationCallbacks(any(Runnable.class));
         when(this.level.getGenerator()).thenReturn(mock(cn.nukkit.level.generator.Generator.class));
         when(this.level.getSeed()).thenReturn(SEED);
         doAnswer(invocation -> true).when(this.level).populateChunk(anyInt(), anyInt());

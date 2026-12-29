@@ -3,6 +3,7 @@ package cn.nukkit.network.session;
 import cn.nukkit.Nukkit;
 import cn.nukkit.Player;
 import cn.nukkit.Server;
+import cn.nukkit.level.Level;
 import cn.nukkit.network.CompressionProvider;
 import cn.nukkit.network.NetherNetInterface;
 import cn.nukkit.network.Network;
@@ -30,6 +31,7 @@ import org.cloudburstmc.netty.channel.nethernet.NetherNetChildChannel;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.*;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -289,15 +291,27 @@ public class NetherNetPlayerSession extends SimpleChannelInboundHandler<ByteBuf>
         long handledBytes = 0L;
         int allowedPackets = Math.min(RakNetPlayerSession.MAX_INBOUND_PACKETS_PER_SERVER_TICK, Math.max(packetBudget, 0));
         long allowedBytes = Math.min(RakNetPlayerSession.MAX_INBOUND_BYTES_PER_SERVER_TICK, Math.max(byteBudget, 0L));
-        while (handled < allowedPackets
-                && (packet = this.inbound.peek()) != null
-                && handledBytes + packetBytes(packet) <= allowedBytes) {
+        while (handled < allowedPackets && (packet = this.inbound.peek()) != null) {
+            // 世界线程接收后即可改写缓冲区。Measure before handing the packet to its owner.
+            int packetBytes = packetBytes(packet);
+            if (handledBytes + packetBytes > allowedBytes || this.player.isPacketProcessingPaused()) break;
+            Level level = this.player.getLevel();
+            boolean queued = level != null && level.isParallelTickEnabled() && packet.isLevelSyncPacket();
+            if (queued) {
+                try {
+                    level.addSyncPacketToQueue(this.player, packet);
+                } catch (RejectedExecutionException full) {
+                    // 保留队首和预算计数，下个服务器刻按原顺序重试。
+                    // Leave the head and its budget intact for an ordered retry next tick.
+                    break;
+                }
+            }
             this.inbound.poll();
             this.queuedInboundPackets.decrementAndGet();
-            int packetBytes = packetBytes(packet);
             this.queuedInboundBytes.addAndGet(-packetBytes);
             handled++;
             handledBytes += packetBytes;
+            if (queued) continue;
             try {
                 this.player.handleDataPacket(packet);
             } catch (Throwable e) {

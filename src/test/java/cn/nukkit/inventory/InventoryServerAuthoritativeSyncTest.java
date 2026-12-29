@@ -37,6 +37,53 @@ class InventoryServerAuthoritativeSyncTest {
     }
 
     @Test
+    void emptyAudienceSkipsCopiesButStillInvokesTheSlotHook() {
+        var inventory = new BaseInventory(null, InventoryType.CHEST) {
+            int reads;
+            int notifications;
+
+            @Override
+            public Item getItem(int index) {
+                reads++;
+                return super.getItem(index);
+            }
+
+            @Override
+            public void sendSlot(int index, Player... players) {
+                notifications++;
+                super.sendSlot(index, players);
+            }
+        };
+
+        assertTrue(inventory.setItem(0, Item.get(Item.STONE)));
+        inventory.sendContents(Player.EMPTY_ARRAY);
+        assertEquals(Item.STONE, inventory.getItemFast(0).getId());
+        assertEquals(1, inventory.notifications);
+        assertEquals(0, inventory.reads);
+    }
+
+    @Test
+    void emptyViewerListSkipsSlotCopiesForLegacyPlayers() {
+        Player player = Mockito.mock(Player.class);
+        player.protocol = ProtocolInfo.v1_14_60;
+        PlayerInventory inventory = Mockito.spy(new PlayerInventory(player));
+        inventory.sendSlot(3, Player.EMPTY_ARRAY);
+        Mockito.verify(inventory, Mockito.never()).getItem(Mockito.anyInt());
+        Mockito.verify(player, Mockito.never()).dataPacket(Mockito.any(DataPacket.class));
+    }
+
+    @Test
+    void emptyViewerListStillSendsModernPlayersTheirOwnSlot() {
+        Player player = Mockito.mock(Player.class);
+        player.protocol = ProtocolInfo.v1_21_30;
+        PlayerInventory inventory = Mockito.spy(new PlayerInventory(player));
+        inventory.sendContents(Player.EMPTY_ARRAY);
+        Mockito.verify(inventory, Mockito.never()).getItem(Mockito.anyInt());
+        inventory.sendSlot(3, Player.EMPTY_ARRAY);
+        assertEquals(3, capturePacket(player, InventorySlotPacket.class).slot);
+    }
+
+    @Test
     void baseInventorySyncUsesConcreteContainerName() {
         Player player = Mockito.mock(Player.class);
         player.protocol = ProtocolInfo.v1_21_30;
@@ -98,8 +145,14 @@ class InventoryServerAuthoritativeSyncTest {
 
         assertSame(left.getUnclonedItem(0), doubleChest.getUnclonedItem(0));
         assertSame(right.getUnclonedItem(0), doubleChest.getUnclonedItem(left.getSize()));
+        assertSame(left.getItemFast(0), doubleChest.getItemFast(0));
+        assertSame(right.getItemFast(0), doubleChest.getItemFast(left.getSize()));
         assertEquals(Item.DIRT, doubleChest.getItem(left.getSize()).getId());
 
+        assertEquals(0, doubleChest.addItem(Item.get(Item.DIRT, 0, 3)).length);
+        assertEquals(9, right.getItem(0).getCount());
+        assertEquals(0, doubleChest.removeItem(Item.get(Item.DIRT, 0, 2)).length);
+        assertEquals(7, right.getItem(0).getCount());
         assertTrue(doubleChest.clear(left.getSize(), false));
         assertTrue(right.getItem(0).isNull());
     }
@@ -117,6 +170,9 @@ class InventoryServerAuthoritativeSyncTest {
         DoubleChestInventory doubleChest = new DoubleChestInventory(leftHolder, rightHolder);
         Mockito.when(player.getWindowId(doubleChest)).thenReturn(9);
 
+        Inventory unseen = Mockito.mock(Inventory.class);
+        doubleChest.sendSlot(unseen, 0, Player.EMPTY_ARRAY);
+        Mockito.verify(unseen, Mockito.never()).getItem(Mockito.anyInt());
         doubleChest.sendSlot(right, 0, player);
 
         InventorySlotPacket packet = capturePacket(player, InventorySlotPacket.class);

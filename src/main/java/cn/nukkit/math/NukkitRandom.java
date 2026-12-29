@@ -3,6 +3,7 @@ package cn.nukkit.math;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLongFieldUpdater;
 import java.util.zip.CRC32;
 
 /**
@@ -10,7 +11,11 @@ import java.util.zip.CRC32;
  * Nukkit Project
  */
 public class NukkitRandom {
-    protected long seed;
+    // 保留子类可访问的 seed 字段，避免每次取随机数都锁住插件可见的对象。
+    // Keep the seed field accessible to subclasses without locking the plugin-visible instance on every draw.
+    private static final AtomicLongFieldUpdater<NukkitRandom> SEED =
+            AtomicLongFieldUpdater.newUpdater(NukkitRandom.class, "seed");
+    protected volatile long seed;
 
     public NukkitRandom() {
         this(-1);
@@ -40,7 +45,7 @@ public class NukkitRandom {
         ByteBuffer buffer = ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN);
         buffer.putInt((int) seeds);
         crc32.update(buffer.array());
-        this.seed = crc32.getValue();
+        SEED.set(this, crc32.getValue());
     }
 
     public final long getSeed() {
@@ -55,9 +60,13 @@ public class NukkitRandom {
     }
 
     public int nextSignedInt() {
-        int t = (((int) ((this.seed * 65535) + 31337) >> 8) + 1337);
-        this.seed ^= t;
-        return t;
+        long current;
+        int value;
+        do {
+            current = this.seed;
+            value = ((int) (current * 65535 + 31337) >> 8) + 1337;
+        } while (!SEED.compareAndSet(this, current, current ^ value));
+        return value;
     }
 
     public int nextInt() {

@@ -64,6 +64,8 @@ class LevelClosePendingReadTest {
         set(level, "providerLock", new ReentrantReadWriteLock());
         set(level, "pendingChunkLoads", new ConcurrentHashMap<>());
         set(level, "generators", new HashMap<>());
+        set(level, "lifecycleLock", new Object());
+        set(level, "closeRetries", new AtomicInteger());
         set(level, "autoSave", true);
         set(level, "enderDragonFight", new EnderDragonFight(level));
 
@@ -107,6 +109,7 @@ class LevelClosePendingReadTest {
         set(level, "providerLock", new ReentrantReadWriteLock());
         set(level, "asyncChunkLoadExecutor", executor);
         set(level, "asyncChunkLoadSlots", new Semaphore(32));
+        set(level, "chunkLoaderRegistryLock", new Object());
         set(level, "runningAsyncChunkLoads", new AtomicInteger());
         set(level, "asyncChunkLoadDrainTimeoutMillis", 5000L);
         doAnswer(call -> { drainStarted.countDown(); return call.callRealMethod(); })
@@ -114,6 +117,10 @@ class LevelClosePendingReadTest {
         set(level, "pendingChunkLoads", new ConcurrentHashMap<>());
         set(level, "completedChunkLoads", new ConcurrentLinkedQueue<>());
         set(level, "generators", java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>()));
+        // mock 不跑字段初始化器：并行 tick 关闭路径依赖的锁与重试计数器须显式补齐
+        // The mock skips field initializers: the parallel-tick close path needs its lock and retry counter
+        set(level, "lifecycleLock", new Object());
+        set(level, "closeRetries", new java.util.concurrent.atomic.AtomicInteger());
         set(level, "autoSave", true);
         doReturn(true).when(level).save(true);
 

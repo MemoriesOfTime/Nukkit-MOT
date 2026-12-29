@@ -169,7 +169,7 @@ public class ExecuteCommand extends VanillaCommand {
             case "run" -> {
                 String command = list.getResult(1);
                 if (command.isBlank()) return 0;
-                if (sender.getServer().dispatchCommand(sender, command)) return 1;
+                if (sender.getServer().dispatchCommandAndWait(sender, command, 10_000)) return 1;
                 if (sender instanceof ExecutorCommandSender) {
                     log.addError("commands.execute.failed", command.split(" ", 2)[0], sender.getName()).output();
                 }
@@ -185,7 +185,7 @@ public class ExecuteCommand extends VanillaCommand {
                 Location origin = sender.getLocation();
                 for (Entity executor : executors) {
                     var as = new ExecutorCommandSender(sender, executor, origin);
-                    if (sender.getServer().dispatchCommand(as, chainCommand)) num++;
+                    if (sender.getServer().dispatchCommandAndWait(as, chainCommand, 10_000)) num++;
                 }
                 return num;
             }

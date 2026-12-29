@@ -126,6 +126,8 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
 
@@ -155,8 +157,10 @@ public class Server {
     private final PluginManager pluginManager;
     private final ServerScheduler scheduler;
 
-    private int tickCounter;
-    private long nextTick;
+    private volatile int tickCounter;
+    // Watchdog 跨线程读取；reload/forceShutdown 各等待点的刷新依赖其可见性
+    // Read cross-thread by the Watchdog; the reload/forceShutdown wait-point refreshes rely on its visibility
+    private volatile long nextTick;
     private final float[] tickAverage = {20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20};
     private final float[] useAverage = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     private float maxTick = 20;
@@ -193,7 +197,11 @@ public class Server {
     private int autoTickRateLimit;
     private boolean alwaysTickPlayers;
     private int baseTickRate;
-    private int difficulty;
+    private boolean parallelLevelTick;
+    private volatile boolean levelThreadsStartAllowed;
+    // 受管并行世界线程注册表：区分"世界线程"与真正危险的异步上下文（RCON/异步池等）
+    private final Set<Thread> levelThreads = ConcurrentHashMap.newKeySet();
+    private volatile int difficulty;
     private int defaultGameMode = Integer.MAX_VALUE;
     int c_s_spawnThreshold;
 
@@ -220,8 +228,8 @@ public class Server {
     private final Config properties;
     private volatile ServerConfig serverConfig;
 
-    private final Map<InetSocketAddress, Player> players = new HashMap<>();
-    final Map<UUID, Player> playerList = new HashMap<>();
+    private final Map<InetSocketAddress, Player> players = new ConcurrentHashMap<>();
+    final Map<UUID, Player> playerList = new ConcurrentHashMap<>();
 
     /**
      * Worlds where automatic mob spawning is disabled.
@@ -245,7 +253,7 @@ public class Server {
 
     private final LevelRegistry levels = new LevelRegistry(this);
 
-    private Level[] levelArray = new Level[0];
+    private volatile Level[] levelArray = new Level[0];
     private final ServiceManager serviceManager = new NKServiceManager();
     private Level defaultLevel;
     private ClientCacheBlobStore clientCacheBlobStore;
@@ -645,7 +653,7 @@ public class Server {
     /**
      * Temporary disable world saving to allow safe backup of leveldb worlds.
      */
-    public boolean holdWorldSave;
+    public volatile boolean holdWorldSave;
     /**
      * RakNet cookie mode
      */
@@ -1048,6 +1056,7 @@ public class Server {
         if (loadPlugins) {
             this.enablePlugins(PluginLoadOrder.POSTWORLD);
         }
+        this.allowLevelThreadsAndStartExisting();
 
         EntityProperty.buildPacket();
         EntityProperty.buildPlayerProperty();
@@ -1388,7 +1397,8 @@ public class Server {
         }
 
         for (DataPacket packet : packets) {
-            packet.isEncoded = false; // prevent plugins from being encoded in advance
+            // isEncoded 随克隆继承，置 false 强制每个克隆各自重新编码（历史行为，保持不变）
+            packet.isEncoded = false;
             for (Player player : players) {
                 player.dataPacket(packet);
             }
@@ -1412,6 +1422,30 @@ public class Server {
         }
     }
 
+    private void allowLevelThreadsAndStartExisting() {
+        if (this.hasStopped) {
+            return;
+        }
+        this.levelThreadsStartAllowed = true;
+        this.startDeferredLevelThreads();
+    }
+
+    private void startDeferredLevelThreads() {
+        if (!this.parallelLevelTick || !this.levelThreadsStartAllowed) {
+            return;
+        }
+
+        for (Level level : this.levelArray) {
+            level.startLevelThread();
+        }
+    }
+
+    private void startLevelThreadIfReady(Level level) {
+        if (this.parallelLevelTick && this.levelThreadsStartAllowed) {
+            level.startLevelThread();
+        }
+    }
+
     public void enablePlugin(Plugin plugin) {
         this.pluginManager.enablePlugin(plugin);
     }
@@ -1420,16 +1454,86 @@ public class Server {
         this.pluginManager.disablePlugins();
     }
 
+    // 必须主线程执行的全局生命周期/权限封禁命令（operators/whitelist/difficulty 写非并发 Config，作用面跨全部世界）
+    private static final Set<String> PRIMARY_THREAD_COMMANDS = Set.of(
+            "reload", "reloadpack", "stop", "world", "genworld", "difficulty",
+            "op", "deop", "ban", "ban-ip", "banlist", "pardon", "pardon-ip", "whitelist");
+
     public boolean dispatchCommand(CommandSender sender, String commandLine) throws ServerException {
         // First we need to check if this command is on the main thread or not, if not, warn the user
-        if (!this.isPrimaryThread()) {
+        // 世界线程上的命令派发是并行 tick 的受管路径，与该世界 tick 串行，不属于危险异步
+        if (!this.isPrimaryThread() && !this.isLevelThread()) {
             getLogger().warning("Command Dispatched Async: " + commandLine);
         }
         if (sender == null) {
             throw new ServerException("CommandSender is not valid");
         }
+        // 并行 tick 开启时才转投（异步调用方与世界线程并发写 Config 需串行化）；
+        // 配置关闭时保持 master 语义——调用线程内联执行，控制台/RCON 行为不变
+        // Re-dispatch only when parallel tick is enabled (async callers would race level
+        // threads); with the config off this keeps master semantics - inline execution
+        if (this.parallelLevelTick && !this.isPrimaryThread() && isPrimaryThreadCommand(commandLine)) {
+            this.scheduler.scheduleTask(InternalPlugin.INSTANCE, () -> {
+                try {
+                    this.dispatchCommand(sender, commandLine);
+                } catch (Exception e) {
+                    log.error("Failed to dispatch primary-thread command: " + commandLine, e);
+                }
+            });
+            return true;
+        }
 
         return this.commandMap.dispatch(sender, commandLine);
+    }
+
+    /**
+     * 等待主线程结果。超时撤销未执行的命令，已开始但结果未知时抛出异常。
+     * <p>
+     * Cancel a pending dispatch on timeout. An in-progress dispatch has an unknown outcome.
+     */
+    public boolean dispatchCommandAndWait(CommandSender sender, String commandLine, long timeoutMillis) throws ServerException {
+        if (!this.parallelLevelTick || this.isPrimaryThread() || !isPrimaryThreadCommand(commandLine)) {
+            return dispatchCommand(sender, commandLine);
+        }
+        CompletableFuture<Boolean> result = new CompletableFuture<>();
+        AtomicBoolean pending = new AtomicBoolean(true);
+        this.scheduler.scheduleTask(InternalPlugin.INSTANCE, () -> {
+            if (!pending.compareAndSet(true, false)) return;
+            try {
+                result.complete(this.commandMap.dispatch(sender, commandLine));
+            } catch (Exception e) {
+                log.error("Failed to dispatch primary-thread command: " + commandLine, e);
+                result.complete(false);
+            }
+        });
+        try {
+            return result.get(timeoutMillis, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException | TimeoutException e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            if (pending.compareAndSet(true, false)) return false;
+            if (result.isDone()) return result.join();
+            throw new ServerException("Command already started, outcome unknown: " + commandLine, e);
+        } catch (ExecutionException e) {
+            throw new ServerException("Failed to dispatch " + commandLine, e.getCause());
+        }
+    }
+
+    private boolean isPrimaryThreadCommand(String commandLine) {
+        String name = commandLine == null ? "" : commandLine.trim();
+        if (name.startsWith("/")) {
+            name = name.substring(1);
+        }
+        int space = name.indexOf(' ');
+        if (space >= 0) {
+            name = name.substring(0, space);
+        }
+        if (name.isEmpty()) {
+            return false;
+        }
+        // 经注册表解析别名后比对，插件为这些命令注册的别名同样受主线程约束
+        Command command = this.commandMap.getCommand(name);
+        String resolved = command != null ? command.getName() : name;
+        return PRIMARY_THREAD_COMMANDS.contains(resolved.toLowerCase(Locale.ROOT));
     }
 
     public ConsoleCommandSender getConsoleSender() {
@@ -1445,13 +1549,62 @@ public class Server {
     }
 
     public void reload() {
+        // 与并发 forceShutdown（watchdog/关闭钩子）无互斥：关停已开始则不再 reload，
+        // 否则末尾会重启世界线程、在关停序列中途"复活"它们
+        // No mutual exclusion with a concurrent forceShutdown (watchdog/shutdown hook):
+        // once shutdown has begun, abort so the tail of reload cannot restart level
+        // threads in the middle of the shutdown sequence
+        if (this.hasStopped) {
+            log.warn("Skipping reload: server is shutting down");
+            return;
+        }
         log.info("Reloading...");
 
         log.info("Saving levels...");
+        // reload 经主线程调度任务执行，期间主循环停跳、nextTick 冻结；各等待点刷新防 Watchdog 误杀
+        // reload runs in a scheduled main-thread task so the tick loop stalls; refresh
+        // nextTick at each bounded wait so the Watchdog stays calm
+        this.nextTick = System.currentTimeMillis();
 
+        List<CompletableFuture<java.lang.Void>> saveFutures = new ArrayList<>();
         for (Level level : this.levelArray) {
-            level.save();
+            if (level.isParallelTickEnabled()) {
+                saveFutures.add(level.scheduleSyncTaskAndWait(() -> level.save()));
+            } else {
+                level.save();
+            }
         }
+        // 并发保存汇总为单次 30s 上限，避免逐个等待冻住主线程
+        try {
+            this.nextTick = System.currentTimeMillis();
+            CompletableFuture.allOf(saveFutures.toArray(new CompletableFuture[0])).get(30, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            log.error("Timed out or failed waiting for level saves during reload; continuing", e);
+        }
+
+        this.levelThreadsStartAllowed = false;
+
+        // Stop all level threads before clearing plugins to prevent
+        // concurrent event firing and command dispatch during reload.
+        // 并发停止（join 各自有界 5s），避免串行 N×5s 冻住主线程
+        List<CompletableFuture<java.lang.Void>> stops = new ArrayList<>();
+        for (Level level : this.levelArray) {
+            stops.add(CompletableFuture.runAsync(level::stopLevelThread));
+        }
+        try {
+            this.nextTick = System.currentTimeMillis();
+            CompletableFuture.allOf(stops.toArray(new CompletableFuture[0])).get(35, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            log.error("Timed out or failed stopping level threads during reload; continuing", e);
+        }
+        // 等待期间 watchdog/关闭钩子可能已并发进入 forceShutdown：到此为止，勿重启线程/插件
+        // A watchdog/shutdown hook may have entered forceShutdown concurrently during
+        // the waits: stop here instead of restarting threads and plugins
+        if (this.hasStopped) {
+            log.warn("Aborting reload: server is shutting down");
+            return;
+        }
+        this.nextTick = System.currentTimeMillis();
 
         this.pluginManager.clearPlugins();
         // Drop loaders registered by the plugins that were just disabled; re-enabled
@@ -1500,6 +1653,22 @@ public class Server {
         // are included, and plugin-jar resource packs pick up updated jars.
         log.info("Reloading resource packs...");
         this.resourcePackManager.reloadPacks();
+
+        this.allowLevelThreadsAndStartExisting();
+        // /reload 可能经玩家命令在世界线程上执行，其重启会被跳过；稍后重试一次
+        this.scheduler.scheduleDelayedTask(InternalPlugin.INSTANCE, this::restartStoppedLevelThreads, 40);
+    }
+
+    private void restartStoppedLevelThreads() {
+        if (!this.parallelLevelTick || !this.levelThreadsStartAllowed || this.hasStopped) {
+            return;
+        }
+        for (Level level : this.levelArray) {
+            Thread thread = level.getLevelThread();
+            if (thread == null || !thread.isAlive()) {
+                level.startLevelThread();
+            }
+        }
     }
 
     public void shutdown() {
@@ -1607,6 +1776,25 @@ public class Server {
 
             ServerStopEvent serverStopEvent = new ServerStopEvent();
             pluginManager.callEvent(serverStopEvent);
+
+            // 先停世界线程再关玩家/插件（player.close 含存档）
+            this.levelThreadsStartAllowed = false;
+            // 并发停止（join 各自有界 5s，与 /reload 同策略），避免 N 个卡死世界串行 N×5s 拖延关服
+            List<CompletableFuture<java.lang.Void>> stops = new ArrayList<>();
+            for (Level level : this.levelArray) {
+                stops.add(CompletableFuture.runAsync(level::stopLevelThread));
+            }
+            try {
+                // 停线程等待（≤35s）发生在 nextTick 刷新点之前，先刷新防止 Watchdog 在世界
+                // 存档（unloadLevel）前 System.exit(1) 硬杀
+                // Refresh nextTick before the bounded stop wait so the Watchdog cannot
+                // hard-kill the process before the worlds are saved
+                this.nextTick = System.currentTimeMillis();
+                CompletableFuture.allOf(stops.toArray(new CompletableFuture[0])).get(35, TimeUnit.SECONDS);
+            } catch (Exception e) {
+                log.error("Timed out or failed stopping level threads during shutdown; continuing", e);
+            }
+            this.nextTick = System.currentTimeMillis();
 
             if (this.holdWorldSave) {
                 this.getLogger().warning("World save hold was not released! Any backup currently being taken may be invalid");
@@ -1756,7 +1944,12 @@ public class Server {
                                 offset = (i + lastLevelGC) % levelArray.length;
                                 Level level = levelArray[offset];
                                 if (!level.isBeingConverted) {
-                                    level.doGarbageCollection(allocated - 1);
+                                    if (level.isParallelTickEnabled()) {
+                                        final long alloc = allocated - 1;
+                                        level.tryScheduleSyncTask(() -> level.doGarbageCollection(alloc));
+                                    } else {
+                                        level.doGarbageCollection(allocated - 1);
+                                    }
                                 }
                                 allocated = next - System.currentTimeMillis();
                                 if (allocated <= 0) break;
@@ -1910,12 +2103,23 @@ public class Server {
 
     private void checkTickUpdates(int currentTick) {
         if (this.alwaysTickPlayers) {
-            for (Object p : this.players.values().toArray()) {
-                ((Player) p).onUpdate(currentTick);
+            for (Player p : new ArrayList<>(this.players.values())) {
+                // 并行世界的玩家已由其世界线程 tick，主线程跳过
+                if (p.isChangingLevel() || (p.getLevel() != null && p.getLevel().isParallelTickEnabled())) {
+                    continue;
+                }
+                // 接管点：线程停止期间由主线程 tick 的世界，记录服务器时基并处理域切换
+                if (p.getLevel() != null) {
+                    p.getLevel().noteMainThreadTakeoverTick(currentTick);
+                }
+                p.onUpdate(currentTick);
             }
         }
 
         for (Player p : this.getOnlinePlayers().values()) {
+            if (p.isChangingLevel() || (p.getLevel() != null && p.getLevel().isParallelTickEnabled() && p.isNetworkReady())) {
+                continue;
+            }
             p.resetPacketCounters();
         }
 
@@ -1924,10 +2128,18 @@ public class Server {
             if (level.isBeingConverted) {
                 continue;
             }
+
+            // Parallel tick: skip levels that have their own thread
+            // 门控只看线程存活（isParallelTickEnabled 已含存活判定），与 GC/存档路由一致，
+            // 插件在配置关闭时直调 startLevelThread 也不会造成主线程双 tick
+            if (level.isParallelTickEnabled()) {
+                continue;
+            }
+
             if (level.getTickRate() > this.baseTickRate && --level.tickRateCounter > 0) {
                 if (!this.alwaysTickPlayers) {
                     for (Player player : new ArrayList<>(level.getPlayers().values())) {
-                        if (!player.spawned || player.closed || player.level != level) {
+                        if (!player.spawned || player.closed || player.isChangingLevel() || player.level != level) {
                             continue;
                         }
                         try {
@@ -1947,29 +2159,16 @@ public class Server {
                 if (level.getProvider() == null) {//世界在其他线程上卸载
                     continue;
                 }
+                // 接管点：线程停止期间由主线程 tick 的世界，记录服务器时基并处理域切换
+                level.noteMainThreadTakeoverTick(currentTick);
                 level.doTick(currentTick);
                 int tickMs = (int) (System.currentTimeMillis() - levelTime);
                 level.tickRateTime = tickMs;
 
-                if (this.autoTickRate) {
-                    if (tickMs < 50 && level.getTickRate() > this.baseTickRate) {
-                        int r;
-                        level.setTickRate(r = level.getTickRate() - 1);
-                        if (r > this.baseTickRate) {
-                            level.tickRateCounter = level.getTickRate();
-                        }
-                        this.getLogger().debug("Raising level \"" + level.getName() + "\" tick rate to " + level.getTickRate() + " ticks");
-                    } else if (tickMs >= 50) {
-                        if (level.getTickRate() == this.baseTickRate) {
-                            level.setTickRate(Math.max(this.baseTickRate + 1, Math.min(this.autoTickRateLimit, tickMs / 50)));
-                            this.getLogger().debug("Level \"" + level.getName() + "\" took " + tickMs + "ms, setting tick rate to " + level.getTickRate() + " ticks");
-                        } else if ((tickMs / level.getTickRate()) >= 50 && level.getTickRate() < this.autoTickRateLimit) {
-                            level.setTickRate(level.getTickRate() + 1);
-                            this.getLogger().debug("Level \"" + level.getName() + "\" took " + tickMs + "ms, setting tick rate to " + level.getTickRate() + " ticks");
-                        }
-                        level.tickRateCounter = level.getTickRate();
-                    }
-                }
+                // 与并行路径（Level.levelThreadTick）共用实现，防止两份 autoTickRate 拷贝漂移
+                // Shared with the parallel path (Level.levelThreadTick) so the two
+                // autoTickRate copies cannot drift apart
+                level.adjustAutoTickRate(tickMs);
             } catch (Exception e) {
                 log.error(this.baseLang.translateString("nukkit.level.tickError", new String[]{level.getFolderName(), Utils.getExceptionMessage(e)}));
             } finally {
@@ -1979,20 +2178,26 @@ public class Server {
     }
 
     public void doAutoSave() {
-        if (this.autoSave) {
-            for (Player player : new ArrayList<>(this.players.values())) {
-                if (player.isOnline()) {
-                    player.save(true);
-                } else if (!player.isConnected()) {
-                    this.removePlayer(player);
-                }
+        if (!this.autoSave) return;
+        for (Player player : new ArrayList<>(this.players.values())) {
+            if (!player.isOnline()) {
+                if (!player.isConnected()) this.removePlayer(player);
+                continue;
             }
+            player.saveOnOwner(true).whenComplete((v, error) -> {
+                if (error != null) getLogger().error("Failed to autosave " + player.getName(), error);
+            });
+        }
 
-            for (Level level : this.levelArray) {
-                if (!nonAutoSaveWorlds.contains(level.getName())) {
-                    level.save();
-                }
+        for (Level level : this.levelArray) {
+            if (nonAutoSaveWorlds.contains(level.getName())) continue;
+            if (!level.isParallelTickEnabled()) {
+                level.save();
+                continue;
             }
+            level.scheduleSyncTaskAndWait(level::save).whenComplete((v, error) -> {
+                if (error != null) getLogger().error("Failed to autosave " + level.getName(), error);
+            });
         }
     }
 
@@ -2031,8 +2236,12 @@ public class Server {
 
             this.checkTickUpdates(this.tickCounter);
 
-            for (Object player : this.players.values().toArray()) {
-                ((Player) player).checkNetwork();
+            for (Player player : new ArrayList<>(this.players.values())) {
+                Level current = player.getLevel();
+                if (player.isChangingLevel() || (player.isNetworkReady() && current != null
+                        && current.isParallelTickEnabled())) continue;
+                player.drainTransferPackets();
+                if (!player.isChangingLevel() && player.getLevel() == current && !player.closed) player.checkNetwork();
             }
 
             if ((this.tickCounter & 0b1111) == 0) {
@@ -2063,7 +2272,13 @@ public class Server {
 
             for (Level level : this.levelArray) {
                 if (!level.isBeingConverted && level.isChunkGarbageCollectionTick(this.tickCounter)) {
-                    level.doChunkGarbageCollection();
+                    // 并行世界的区块 GC 须在其世界线程执行
+                    // Chunk GC for parallel levels must run on their own level thread
+                    if (level.isParallelTickEnabled()) {
+                        level.tryScheduleSyncTask(level::doChunkGarbageCollection);
+                    } else {
+                        level.doChunkGarbageCollection();
+                    }
                 }
             }
 
@@ -2384,6 +2599,18 @@ public class Server {
      */
     public int getTick() {
         return tickCounter;
+    }
+
+    public int getBaseTickRate() {
+        return baseTickRate;
+    }
+
+    public boolean isAutoTickRate() {
+        return autoTickRate;
+    }
+
+    public int getAutoTickRateLimit() {
+        return autoTickRateLimit;
     }
 
     /**
@@ -3186,13 +3413,27 @@ public class Server {
             return false;
         }
 
+        // 先完成初始化再发布；失败须关闭防泄漏
+        try {
+            level.initLevel();
+        } catch (Exception e) {
+            log.error(this.baseLang.translateString("nukkit.level.loadError", new String[]{name, e.getMessage()}));
+            try {
+                // 失败的世界不做自动存档（半初始化数据会覆盖正常世界文件），仅释放资源
+                level.setAutoSave(false);
+                level.close();
+            } catch (Exception closeEx) {
+                log.error("Error closing failed level: " + name, closeEx);
+            }
+            return false;
+        }
         this.levels.put(level.getId(), level);
-
-        level.initLevel();
 
         level.setTickRate(this.baseTickRate);
 
         this.pluginManager.callEvent(new LevelLoadEvent(level));
+        this.startLevelThreadIfReady(level);
+
         return true;
     }
 
@@ -3363,19 +3604,24 @@ public class Server {
             provider.getMethod("generate", String.class, String.class, long.class, Class.class, Map.class).invoke(null, path, folderName, seed, generator, options);
 
             level = new Level(this, folderName, path, provider);
-            this.levels.put(level.getId(), level);
-
+            // 先初始化再发布（与 loadLevel 同理，见其注释）/ initialize before publishing (see loadLevel)
             level.initLevel();
             if (level.getGenerator() instanceof Normal normal && normal.getClass() == Normal.class) {
                 OverworldSpawn.initialize(normal, level.requireProvider());
             }
 
             level.setTickRate(this.baseTickRate);
+            this.levels.put(level.getId(), level);
         } catch (Exception e) {
             log.error(this.baseLang.translateString("nukkit.level.generationError", new String[]{name, Utils.getExceptionMessage(e)}));
+            // 构造成功但初始化/发布失败：关闭释放 provider/执行器，不做自动存档
             if (level != null) {
-                level.setAutoSave(false);
-                level.close();
+                try {
+                    level.setAutoSave(false);
+                    level.close();
+                } catch (Exception closeEx) {
+                    log.error("Error closing failed level: " + name, closeEx);
+                }
             }
             return false;
         }
@@ -3389,6 +3635,8 @@ public class Server {
             Position spawn = level.getSpawnLocation();
             level.populateChunk(spawn.getChunkX(), spawn.getChunkZ(), true);
         }
+        this.startLevelThreadIfReady(level);
+
         return true;
     }
 
@@ -3865,6 +4113,18 @@ public class Server {
         return (Thread.currentThread() == currentThread);
     }
 
+    public void registerLevelThread(Thread thread) {
+        this.levelThreads.add(thread);
+    }
+
+    public void unregisterLevelThread(Thread thread) {
+        this.levelThreads.remove(thread);
+    }
+
+    public boolean isLevelThread() {
+        return this.levelThreads.contains(Thread.currentThread());
+    }
+
     /**
      * Get server's primary thread
      *
@@ -4235,6 +4495,11 @@ public class Server {
         this.autoTickRateLimit = config.performanceSettings().autoTickRateLimit();
         this.alwaysTickPlayers = config.performanceSettings().alwaysTickPlayers();
         this.baseTickRate = config.performanceSettings().baseTickRate();
+        this.parallelLevelTick = config.performanceSettings().parallelLevelTick();
+        if (this.parallelLevelTick) {
+            log.warn("Parallel level ticking is enabled (experimental). " +
+                    "Plugins expecting main-thread event execution may behave unexpectedly.");
+        }
         this.doLevelGC = config.performanceSettings().doLevelGc();
         this.enableSpark = config.performanceSettings().enableSpark();
         this.levelDbCache = config.performanceSettings().leveldbCacheMb();
@@ -4468,9 +4733,9 @@ public class Server {
      * <p>
      * Level registry: refreshes the level array and the {@link EnumLevel} slots on mutation.
      * <p>
-     * 只拦截 put/remove；{@link #values()}、{@link #entrySet()}、{@link #clear()} 不触发同步，勿用其增删世界。
+     * 所有写入与快照刷新串行执行。维度槽位仅由 put/remove 更新，勿通过集合视图增删世界。
      * <p>
-     * Only put/remove are intercepted; bulk views and {@link #clear()} bypass the sync.
+     * Serialize writes with snapshot refreshes. Only put/remove update dimension slots. Avoid mutations via views.
      */
     static final class LevelRegistry extends ConcurrentHashMap<Integer, Level> {
 
@@ -4481,7 +4746,7 @@ public class Server {
         }
 
         @Override
-        public Level put(@NotNull Integer key, @NotNull Level value) {
+        public synchronized Level put(@NotNull Integer key, @NotNull Level value) {
             Level previous = super.put(key, value);
             server.onLevelsChanged();
             EnumLevel.onLevelRegistered(server, value);
@@ -4489,7 +4754,7 @@ public class Server {
         }
 
         @Override
-        public boolean remove(Object key, Object value) {
+        public synchronized boolean remove(Object key, Object value) {
             boolean removed = super.remove(key, value);
             server.onLevelsChanged();
             if (removed && value instanceof Level level) {
@@ -4500,12 +4765,73 @@ public class Server {
         }
 
         @Override
-        public Level remove(@NotNull Object key) {
+        public synchronized Level remove(@NotNull Object key) {
             Level removed = super.remove(key);
             server.onLevelsChanged();
             EnumLevel.onLevelClosed(removed);
             clearDefaultLevel(removed);
             return removed;
+        }
+
+        @Override
+        public synchronized Level putIfAbsent(Integer key, Level value) {
+            Level result = super.putIfAbsent(key, value);
+            server.onLevelsChanged();
+            return result;
+        }
+
+        @Override
+        public synchronized boolean replace(Integer key, Level oldValue, Level newValue) {
+            boolean result = super.replace(key, oldValue, newValue);
+            server.onLevelsChanged();
+            return result;
+        }
+
+        @Override
+        public synchronized Level replace(Integer key, Level value) {
+            Level result = super.replace(key, value);
+            server.onLevelsChanged();
+            return result;
+        }
+
+        @Override
+        public synchronized Level computeIfAbsent(Integer key, @NotNull Function<? super Integer, ? extends Level> mappingFunction) {
+            Level result = super.computeIfAbsent(key, mappingFunction);
+            server.onLevelsChanged();
+            return result;
+        }
+
+        @Override
+        public synchronized Level computeIfPresent(Integer key, @NotNull BiFunction<? super Integer, ? super Level, ? extends Level> remappingFunction) {
+            Level result = super.computeIfPresent(key, remappingFunction);
+            server.onLevelsChanged();
+            return result;
+        }
+
+        @Override
+        public synchronized Level compute(Integer key, @NotNull BiFunction<? super Integer, ? super Level, ? extends Level> remappingFunction) {
+            Level result = super.compute(key, remappingFunction);
+            server.onLevelsChanged();
+            return result;
+        }
+
+        @Override
+        public synchronized Level merge(Integer key, Level value, @NotNull BiFunction<? super Level, ? super Level, ? extends Level> remappingFunction) {
+            Level result = super.merge(key, value, remappingFunction);
+            server.onLevelsChanged();
+            return result;
+        }
+
+        @Override
+        public synchronized void putAll(@NotNull Map<? extends Integer, ? extends Level> m) {
+            super.putAll(m);
+            server.onLevelsChanged();
+        }
+
+        @Override
+        public synchronized void clear() {
+            super.clear();
+            server.onLevelsChanged();
         }
 
         /**

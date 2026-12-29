@@ -10,11 +10,11 @@ import java.util.Iterator;
 
 /**
  * 每玩家客户端缓存事务状态：pending 哈希集合 + 每列一个事务 + 无事务独立记账（trackBlob），
- * 三者均有超时强关安全阀。仅主线程。
+ * 三者均有超时强关安全阀。仅玩家所属线程。
  * <p>
  * Per-player client cache transaction state: pending hashes, one transaction per chunk
  * and standalone trackBlob entries — all covered by the timeout force-close valve.
- * Main-thread only.
+ * Only the player's network owner may access this state.
  */
 public class PlayerBlobCacheState {
 

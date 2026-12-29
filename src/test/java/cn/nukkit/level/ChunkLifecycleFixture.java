@@ -14,6 +14,7 @@ import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.longs.LongSet;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 
 import java.lang.reflect.Field;
@@ -125,14 +126,12 @@ final class ChunkLifecycleFixture {
         return (Map<GameVersion, ConcurrentMap<Long, Int2ObjectMap<Player>>>) get(level, "chunkSendQueues");
     }
 
-    @SuppressWarnings("unchecked")
-    static Map<GameVersion, LongOpenHashSet> sendTasks(Level level) throws Exception {
-        return (Map<GameVersion, LongOpenHashSet>) get(level, "chunkSendTasks");
+    static Map<GameVersion, LongSet> sendTasks(Level level) throws Exception {
+        return get(level, "chunkSendTasks");
     }
 
-    @SuppressWarnings("unchecked")
-    static Map<GameVersion, LongOpenHashSet> pending(Level level) throws Exception {
-        return (Map<GameVersion, LongOpenHashSet>) get(level, "pendingChunkRequests");
+    static Map<GameVersion, LongSet> pending(Level level) throws Exception {
+        return get(level, "pendingChunkRequests");
     }
 
     @SuppressWarnings("unchecked")

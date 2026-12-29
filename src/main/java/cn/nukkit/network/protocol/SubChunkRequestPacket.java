@@ -22,6 +22,11 @@ public class SubChunkRequestPacket extends DataPacket {
     public List<BlockVector3> positionOffsets = new ArrayList<>();
 
     @Override
+    public boolean isLevelSyncPacket() {
+        return true;
+    }
+
+    @Override
     public byte pid() {
         return NETWORK_ID;
     }

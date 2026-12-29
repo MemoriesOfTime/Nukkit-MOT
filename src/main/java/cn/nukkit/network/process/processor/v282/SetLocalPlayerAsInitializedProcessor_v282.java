@@ -25,6 +25,8 @@ public class SetLocalPlayerAsInitializedProcessor_v282 extends DataPacketProcess
         playerHandle.doFirstSpawn();
 
         playerHandle.player.getServer().getPluginManager().callEvent(new PlayerLocallyInitializedEvent(playerHandle.player));
+
+        playerHandle.player.publishSpawnInitCompleted();
     }
 
     @Override

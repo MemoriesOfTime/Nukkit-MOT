@@ -24,13 +24,13 @@ import java.util.function.Consumer;
  * every chunk under the structure is populated.
  * <p>
  * 结构区块访问器会按需从 provider 取到尚未生成/填充的空区块，直接写入的方块会被随后的地形生成或
- * population（洞穴、地牢会写空气）覆盖。覆盖区块因此统一在主线程通过 {@link Level#populateChunk}
+ * population（洞穴、地牢会写空气）覆盖。覆盖区块因此统一在世界所属线程通过 {@link Level#populateChunk}
  * 排队/复查，只有全部放行（已 populated 且没有 population/光照任务占用该列）后才写入。没有生成器的
  * 世界不会再生成区块，直接写入不会丢失。
  * <p>
  * The structure accessor resolves provider-created empty chunks that have no terrain or decoration yet;
  * a direct write would be overwritten by the later generation or population pass (caves and dungeons
- * write air). Every covered chunk is therefore re-checked on the main thread through
+ * write air). Every covered chunk is therefore re-checked on the owning thread through
  * {@link Level#populateChunk}, and the write runs once every one is admitted (populated and no
  * population/light task owns the column). A world without a generator never generates chunks again,
  * so writing directly is safe there.
@@ -119,7 +119,8 @@ public abstract class PopulatorJigsawStructure extends Populator {
             return;
         }
         try {
-            server.getScheduler().scheduleDelayedTask(InternalPlugin.INSTANCE, () -> this.retry(key), RETRY_PERIOD_TICKS);
+            server.getScheduler().scheduleDelayedTask(InternalPlugin.INSTANCE,
+                    () -> key.world().runGenerationCallbacks(() -> this.retry(key)), RETRY_PERIOD_TICKS);
         } catch (RuntimeException | Error failure) {
             this.abandon(key, failure);
         }
@@ -207,7 +208,7 @@ public abstract class PopulatorJigsawStructure extends Populator {
         }
         try {
             server.getScheduler().scheduleDelayedTask(InternalPlugin.INSTANCE,
-                    () -> this.relight(key, pending), delay);
+                    () -> key.world().runGenerationCallbacks(() -> this.relight(key, pending)), delay);
         } catch (RuntimeException | Error failure) {
             server.getLogger().error("Failed to schedule relight for jigsaw structure at chunk "
                     + key.chunkX() + ", " + key.chunkZ(), failure);
@@ -344,11 +345,11 @@ public abstract class PopulatorJigsawStructure extends Populator {
 
     /**
      * 一次等待中的写入：未放行的覆盖区块、待补光的覆盖区块、已提交但未回报结果的补光任务、写入动作与
-     * 各自剩余轮数；只在主线程修改这些集合与计数。
+     * 各自剩余轮数；只在世界所属线程修改这些集合与计数。
      * <p>
      * One pending write: covered chunks not yet admitted, covered chunks waiting for a relight, relight
      * tasks submitted but not yet finished, the write action and their remaining budgets; the sets and
-     * counters are mutated on the main thread only.
+     * counters are mutated on the owning thread only.
      */
     private static final class PendingWrite {
         private boolean protectedTerrain;

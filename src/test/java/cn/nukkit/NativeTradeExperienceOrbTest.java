@@ -217,6 +217,8 @@ class NativeTradeExperienceOrbTest {
             // Optional public window-lifecycle fields also need their constructor sentinels.
             setIfPresent(player, "pendingCloseWindowId", Integer.MIN_VALUE);
             setIfPresent(player, "closingWindowId", Integer.MIN_VALUE);
+            // Mockito skips field initializers: the parallel-tick window-id serialization lock must exist
+            setIfPresent(player, "windowIdLock", new Object());
             BiMap<Inventory, Integer> windows = HashBiMap.create();
             set(player, "windows", windows);
             set(player, "windowIndex", windows.inverse());

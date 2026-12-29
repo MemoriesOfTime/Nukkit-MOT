@@ -35,30 +35,30 @@ import java.util.function.Consumer;
 
 /**
  * 子区块按需拉取：客户端请求视野内具体子区块，去重后按 in-flight 额度提交异步序列化
- * （每 level 的 AsyncChunkThread，与整列发送同队列），完成应答经完成队列回主线程
+ * （每 level 的 AsyncChunkThread，与整列发送同队列），完成应答经完成队列回所属线程
  * {@link #tickRequests} 发送（字节/条目账本内，超限推回队头下 tick 继续）。响应按字节
  * 预算与包级缓存一致性拆分为多个包，杜绝数 MB 级单包；队列状态与流量记账见
  * {@link PlayerSubChunkRequestState}。
  * <p>
- * 线程边界：主线程在提交时快照只读引用（section 引用——writeTo 的读锁即一致性边界；
+ * 线程边界：所属线程在提交时快照只读引用（section 引用——writeTo 的读锁即一致性边界；
  * 方块实体 ref 列表——避开 lazy 分节索引的跨线程重建；高度图 short 数组克隆），序列化与
- * NBT 在 worker 执行；blob 跟踪（tryTrackClientCacheBlob 为玩家状态记账）与发送回主线程。
+ * NBT 在 worker 执行；blob 跟踪（tryTrackClientCacheBlob 为玩家状态记账）与发送回所属线程。
  * 应答晚于期间方块更新的窗口与整列异步发送同类，不引入新的正确性类别。
  * <p>
  * On-demand sub-chunk pull: the client requests specific sub-chunks in view; requests are
  * deduplicated and submitted for async serialization under per-player in-flight credit
  * (the per-level AsyncChunkThread, shared with whole-column sends); completed answers return
- * to the main thread via the completion queue and are sent by {@link #tickRequests} within
+ * to the owner thread via the completion queue and are sent by {@link #tickRequests} within
  * the byte/entry ledgers (over-budget answers go back to the head for the next tick).
  * Responses split into multiple packets by byte budget and packet-level cache consistency,
  * ruling out multi-MB single packets; queue state and flow accounting live in
  * {@link PlayerSubChunkRequestState}.
  * <p>
- * Thread edges: the main thread snapshots read-only references at submit (the section
+ * Thread edges: the owner thread snapshots read-only references at submit (the section
  * reference — writeTo's read lock is the consistency boundary; the block-entity reference
  * list — avoiding the lazy per-section index's cross-thread rebuild; a clone of the
  * height-map array); serialization and NBT run on the worker, while blob tracking
- * (tryTrackClientCacheBlob is player-state accounting) and sending return to the main
+ * (tryTrackClientCacheBlob is player-state accounting) and sending return to the owner
  * thread. The window where an answer lands after a block update matches the existing
  * whole-column async send — no new correctness class.
  *
@@ -149,7 +149,7 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
     }
 
     private static void deferOrReject(Player player, PlayerSubChunkRequestState state, SubChunkRequestPacket pk) {
-        if (!state.tryDefer(pk) && !state.tryReject(pk)) {
+        if (!state.tryDefer(pk) && (pk instanceof PlayerChunkTransfer.ColumnRefresh || !state.tryReject(pk))) {
             player.getServer().getLogger().debug(player.getName() + "(" + player.getId() + "): dropped sub-chunk request over queue caps ("
                     + state.deferredPacketCount() + " packets / " + state.deferredOffsetCount() + " offsets queued)");
         }
@@ -223,6 +223,10 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
             return;
         }
         int tick = player.getServer().getTick();
+        // 迭代期间不回调可被插件覆写的位置读取方法。
+        // Keep overridable position lookups outside the queue iterator.
+        long playerX = player.getChunkX();
+        long playerZ = player.getChunkZ();
         state.drain(
                 (pk, budget) -> submitSubChunkRequest(playerHandle, pk, budget),
                 state.remainingInFlightOffsets(),
@@ -231,8 +235,8 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
                         && state.remainingEntryBudget(tick, subChunkEntriesPerTickBudget(player)) > 0,
                 // serve the request nearest the player first
                 pk -> {
-                    long dx = pk.subChunkPosition.x - player.getChunkX();
-                    long dz = pk.subChunkPosition.z - player.getChunkZ();
+                    long dx = pk.subChunkPosition.x - playerX;
+                    long dz = pk.subChunkPosition.z - playerZ;
                     return dx * dx + dz * dz;
                 });
     }
@@ -242,7 +246,7 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
      * 对外的投递节奏（每 tick 条目数/字节数）与原同步路径一致。
      * <p>
      * Per-player per-tick sub-chunk entry budget (live config read, clamped ≥1). With
-     * serialization off the main thread the ledger applies at send time; the delivery
+     * serialization off the owner thread the ledger applies at send time; the delivery
      * pacing (entries/bytes per tick) matches the old synchronous path.
      */
     private static int subChunkEntriesPerTickBudget(Player player) {
@@ -298,12 +302,12 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
     }
 
     /**
-     * 提交至多 {@code maxOffsets} 个 offset 的异步序列化：主线程快照（section 引用/方块
+     * 提交至多 {@code maxOffsets} 个 offset 的异步序列化：所属线程快照（section 引用/方块
      * 实体列表/高度图克隆），worker 构建条目并回传完成队列；未提交的剩余 offset 重排队尾。
      * 提交批次保守钳制到剩余条目预算，保证执行器不可用时同步序列化也有工作量上限。
      * 返回消耗的 in-flight 额度（跨维度迟到请求不占额度，直接空响应）。
      * <p>
-     * Submits up to {@code maxOffsets} offsets for async serialization: the main thread
+     * Submits up to {@code maxOffsets} offsets for async serialization: the owner thread
      * snapshots (section reference / block-entity list / height-map clone), the worker
      * builds entries and returns them via the completion queue; unsubmitted offsets are
      * requeued at the tail. Batches are conservatively capped by the remaining entry
@@ -314,6 +318,7 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
     private static int submitSubChunkRequest(PlayerHandle playerHandle, SubChunkRequestPacket pk, int maxOffsets) {
         Player player = playerHandle.player;
         PlayerSubChunkRequestState state = playerHandle.getSubChunkRequestState();
+        if (retireStaleFill(state, pk)) return 0;
         boolean cacheMode = player.isClientBlobCacheActive();
         Level level = player.getLevel();
         List<BlockVector3> offsets = nearestFirst(subChunkRequestOffsets(pk), pk.subChunkPosition, player);
@@ -334,7 +339,7 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
             // 不可达（handle 守卫与 drain 记账保证 granted ≥ 1），守卫松动时也不丢请求
             // / Unreachable (the handle guard and drain bookkeeping keep granted >= 1);
             // a loosened guard still must not drop the request
-            requeueSubChunkRequestResidual(state, pk, offsets, 0);
+            state.requeue(residualRequest(pk, offsets, 0));
             return 0;
         }
 
@@ -349,7 +354,13 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
             }
             throw failure;
         }
-        // account only after a successful snapshot
+        // 读取区块期间可更换列或世界。换图已重置额度，不能扣减新世界的额度。
+        // Snapshot callbacks may replace the column or world. An epoch change already reset the credits.
+        if (state.epoch() != requestEpoch) return 0;
+        if (player.getLevel() != level || retireStaleFill(state, pk)) {
+            state.releaseInFlightOffsets(granted);
+            return 0;
+        }
         accountSubmittedOffsets(state, pk, offsets, granted);
         ExecutorService executor = executorOverride != null ? executorOverride : level.getAsyncChuckExecutor();
         if (executor == null) {
@@ -368,17 +379,18 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
             }
         }
         if (state.epoch() == requestEpoch && player.getLevel() == level && granted < offsets.size()) {
-            requeueSubChunkRequestResidual(state, pk, offsets, granted);
+            SubChunkRequestPacket residual = residualRequest(pk, offsets, granted);
+            if (!retireStaleFill(state, residual)) state.requeue(residual);
         }
         return granted;
     }
 
     /**
-     * 主线程快照：每个 offset 解析出廉价结果（越界/未加载/全空气）或序列化输入（section
+     * 所属线程快照：每个 offset 解析出廉价结果（越界/未加载/全空气）或序列化输入（section
      * 引用 + 方块实体 ref 列表 + 高度图克隆）；同时冻结提交时 epoch，worker 不再回读状态。
      * 视野检查用原生 long 键（免装箱）。
      * <p>
-     * Main-thread snapshot: per offset, resolves a cheap result (out of bounds / not
+     * Owner-thread snapshot: per offset, resolves a cheap result (out of bounds / not
      * loaded / all air) or the serialization inputs (section reference + block-entity
      * reference list + height-map clone); the submit-time epoch is frozen here too, so the
      * worker never reads state back. The view check uses the native long key (no boxing).
@@ -436,9 +448,7 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
             data[i] = SubChunkOffsetData.serialize(offset, subIndex, sections[storageIndex], heights,
                     chunk.getBlockEntitiesOfSection(worldSectionY));
         }
-        SubChunkRequestPacket frozen = new SubChunkRequestPacket();
-        frozen.dimension = pk.dimension;
-        frozen.subChunkPosition = new BlockVector3(pk.subChunkPosition.x, pk.subChunkPosition.y, pk.subChunkPosition.z);
+        SubChunkRequestPacket frozen = copyRequestHeader(pk);
         Map<Long, Object> receipts = new HashMap<>();
         for (SubChunkOffsetData offset : data) {
             long column = columnHashOf(frozen, offset.offset);
@@ -475,12 +485,12 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
     /**
      * 构建全部条目（worker 或同步兜底）：廉价结果直接落，SUCCESS 条目编码 section +
      * 方块实体 NBT + 高度图；cache 模式额外记录 section 字节与哈希，blobId/data 的最终
-     * 组装在主线程发送时完成。
+     * 组装在所属线程发送时完成。
      * <p>
      * Builds every entry (worker or synchronous fallback): cheap results fall through
      * directly, SUCCESS entries encode section + block-entity NBT + height map; cache
      * mode additionally records the section bytes and hash — blobId/data assembly is
-     * finalized on the main thread at send time.
+     * finalized on the owner thread at send time.
      */
     static PlayerSubChunkRequestState.CompletedSubChunkAnswer buildAnswer(SubChunkTask task) {
         int n = task.offsets.length;
@@ -557,11 +567,11 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
     }
 
     /**
-     * 发送已完成的应答（主线程）：账本内逐应答派发；字节或条目预算耗尽即停（队头保留，
+     * 发送已完成的应答（所属线程）：账本内逐应答派发；字节或条目预算耗尽即停（队头保留，
      * 下 tick 继续）。epoch 不符的在途回包直接丢弃且不归还额度（下线/切维度作废；clear() 已
      * 把计数清零，再减会扣到新 epoch 提交的额度）。
      * <p>
-     * Sends completed answers (main thread): dispatched one by one within the ledgers;
+     * Sends completed answers (owner thread): dispatched one by one within the ledgers;
      * stops once the byte or entry budget is exhausted (the head stays for the next
      * tick). A stale-epoch completion is dropped without releasing credit (invalidated
      * by quit / dimension switch; clear() already zeroed the counter — releasing again
@@ -616,7 +626,7 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
         int stopAt = state.remainingEntryBudget(tick, subChunkEntriesPerTickBudget(player));
         List<SubChunkPacket.SubChunkData> entries = answer.entries;
 
-        if (answer.sourceLevel != null && answer.sourceLevel != sourceLevel) {
+        if ((answer.sourceLevel != null && answer.sourceLevel != sourceLevel) || staleFill(state, answer.request)) {
             state.releaseInFlightOffsets(answer.offsets);
             return true;
         }
@@ -628,6 +638,9 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
         boolean[] settled = new boolean[submitted.size()];
         for (int i = 0; i < entries.size(); i++) entryIndices.put(entries.get(i), i);
         SubChunkResponseBuffer buffer = new SubChunkResponseBuffer(answer.request, answer.cacheMode, packet -> {
+            // 从缓存包切到原始包时，前一包的监听器可能已经替换了列。
+            // A listener on the preceding cache packet may have replaced this shell.
+            if (staleFill(state, answer.request)) return;
             // dataPacket invokes arbitrary listeners; snapshot membership/results before entering them.
             List<SubChunkPacket.SubChunkData> packetEntries = new ArrayList<>(packet.subChunks);
             boolean[] successful = new boolean[packetEntries.size()];
@@ -673,6 +686,7 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
                 if (!currentAnswer(player, state, answer, sourceLevel)) return false;
                 SubChunkPacket.SubChunkData entry = entries.get(sent);
                 if (!currentColumn(state, answer, submitted.get(sent))) {
+                    if (answer.request instanceof PlayerChunkTransfer.ColumnRefresh) continue;
                     // Stale snapshots are answered with a failure entry
                     SubChunkPacket.SubChunkData stale = failureEntry(entry.offset);
                     int staleBytes = subChunkEntryWireBytes(stale);
@@ -742,10 +756,7 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
                 }
                 state.releaseInFlightOffsets(retainedFrom == submitted.size() ? answer.offsets : retainedFrom);
                 if (!retry.isEmpty()) {
-                    SubChunkRequestPacket request = new SubChunkRequestPacket();
-                    request.dimension = answer.request.dimension;
-                    request.subChunkPosition = new BlockVector3(answer.request.subChunkPosition.x,
-                            answer.request.subChunkPosition.y, answer.request.subChunkPosition.z);
+                    SubChunkRequestPacket request = copyRequestHeader(answer.request);
                     request.positionOffsets = retry;
                     deferOrReject(player, state, request);
                 }
@@ -881,21 +892,29 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
         }
     }
 
-    /**
-     * 未答完的剩余 offset 重排队尾。剩余必小于刚出队的请求，无需再做上限检查。
-     * <p>
-     * Requeues unanswered offsets at the queue tail. The residual is always smaller
-     * than the request just dequeued, so cap checks are unnecessary.
-     */
-    private static void requeueSubChunkRequestResidual(PlayerSubChunkRequestState state,
-                                                       SubChunkRequestPacket pk, List<BlockVector3> offsets, int from) {
-        state.requeue(residualRequest(pk, offsets, from));
+    // 出队后，快照或同步发包回调仍可使列失效，此时队列里已找不到这批请求。
+    // Snapshot and synchronous send callbacks can retire a shell while its fill is outside the queue.
+    private static boolean retireStaleFill(PlayerSubChunkRequestState state, SubChunkRequestPacket request) {
+        if (!(request instanceof PlayerChunkTransfer.ColumnRefresh fill) || !staleFill(state, fill)) return false;
+        state.rejectJoinedPulls(fill);
+        return true;
+    }
+
+    private static boolean staleFill(PlayerSubChunkRequestState state, SubChunkRequestPacket request) {
+        return request instanceof PlayerChunkTransfer.ColumnRefresh fill
+                && state.columnReceipt(Level.chunkHash(fill.subChunkPosition.x, fill.subChunkPosition.z)) != fill.receipt;
+    }
+
+    private static SubChunkRequestPacket copyRequestHeader(SubChunkRequestPacket pk) {
+        SubChunkRequestPacket copy = pk instanceof PlayerChunkTransfer.ColumnRefresh fill
+                ? new PlayerChunkTransfer.ColumnRefresh(fill.receipt) : new SubChunkRequestPacket();
+        copy.dimension = pk.dimension;
+        copy.subChunkPosition = new BlockVector3(pk.subChunkPosition.x, pk.subChunkPosition.y, pk.subChunkPosition.z);
+        return copy;
     }
 
     private static SubChunkRequestPacket residualRequest(SubChunkRequestPacket pk, List<BlockVector3> offsets, int from) {
-        SubChunkRequestPacket residual = new SubChunkRequestPacket();
-        residual.dimension = pk.dimension;
-        residual.subChunkPosition = pk.subChunkPosition;
+        SubChunkRequestPacket residual = copyRequestHeader(pk);
         residual.positionOffsets = new ArrayList<>(offsets.subList(from, offsets.size()));
         return residual;
     }
@@ -920,15 +939,15 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
     }
 
     /**
-     * 一次异步序列化任务：提交时（主线程）确定的只读输入。section 不拷贝——writeTo 的
+     * 一次异步序列化任务：提交时（所属线程）确定的只读输入。section 不拷贝——writeTo 的
      * section 读锁（LevelDB readLock / Anvil sectionLock.readLock）即一致性边界；epoch 与
-     * 方块实体列表同为提交时快照，worker 不回读状态（分节索引只在主线程重建）。
+     * 方块实体列表同为提交时快照，worker 不回读状态（分节索引只在所属线程重建）。
      * <p>
-     * One async serialization task: the read-only inputs fixed at submit (main thread).
+     * One async serialization task: the read-only inputs fixed at submit (owner thread).
      * The section is not copied — writeTo's section read lock (LevelDB readLock / Anvil
      * sectionLock.readLock) is the consistency boundary; the epoch and the block-entity
      * list are submit-time snapshots too, so the worker never reads state back (the
-     * per-section index is only rebuilt on the main thread).
+     * per-section index is only rebuilt on the owner thread).
      */
     static final class SubChunkTask {
         final PlayerSubChunkRequestState state;
@@ -1007,13 +1026,13 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
 
     /**
      * 高度图数组的直读版（热路径）：单次取引用循环内直读，替代每条目 256 次虚调用；
-     * {@code heights} 为主线程克隆快照，元素语义与 {@link BaseFullChunk#getHeightMapArray}
+     * {@code heights} 为所属线程克隆快照，元素语义与 {@link BaseFullChunk#getHeightMapArray}
      * 一致（存档值，需加 minSectionY << 4 还原世界 Y）。列高全位于子区块区间之上整图
      * TOO_HIGH、之下整图 TOO_LOW，否则 HAS_DATA 写相对值（列高 − 子区块世界 Y），
      * 区间外标记 16 / -1。
      * <p>
      * Array-direct variant for the hot path: one reference fetch and in-loop array reads
-     * replace 256 virtual calls per entry; {@code heights} is the main-thread clone
+     * replace 256 virtual calls per entry; {@code heights} is the owner-thread clone
      * snapshot with the same element semantics as {@link BaseFullChunk#getHeightMapArray}
      * (stored values; add minSectionY << 4 for world Y). All columns above the sub-chunk's
      * range → TOO_HIGH, all below → TOO_LOW, otherwise HAS_DATA with relative values

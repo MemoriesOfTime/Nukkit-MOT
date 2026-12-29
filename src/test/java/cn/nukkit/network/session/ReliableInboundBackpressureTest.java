@@ -3,6 +3,7 @@ package cn.nukkit.network.session;
 import cn.nukkit.GameVersion;
 import cn.nukkit.MockServer;
 import cn.nukkit.Player;
+import cn.nukkit.level.Level;
 import cn.nukkit.network.CompressionProvider;
 import cn.nukkit.network.NetherNetInterface;
 import cn.nukkit.network.Network;
@@ -34,6 +35,7 @@ import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -53,6 +55,36 @@ class ReliableInboundBackpressureTest {
     @BeforeEach
     void reset() {
         MockServer.reset();
+    }
+
+    @Test
+    void netherNetKeepsPacketOrderAndByteBudgetAcrossTransferAndQueueRejection() {
+        Fixture fixture = fixture(true);
+        NetherNetPlayerSession session = (NetherNetPlayerSession) fixture.session;
+        Level level = mock(Level.class);
+        when(fixture.player.getLevel()).thenReturn(level);
+        when(fixture.player.isPacketProcessingPaused()).thenReturn(true, false);
+        when(level.isParallelTickEnabled()).thenReturn(true);
+        SubChunkRequestPacket first = new SubChunkRequestPacket();
+        PlayStatusPacket second = new PlayStatusPacket();
+        first.setBuffer(new byte[11]);
+        second.setBuffer(new byte[19]);
+        doThrow(RejectedExecutionException.class).doAnswer(call -> {
+            first.setBuffer(new byte[3]);
+            return null;
+        }).when(level).addSyncPacketToQueue(fixture.player, first);
+        assertTrue(session.enqueueDecodedBatch(List.of(first, second)));
+
+        var stalled = new RakNetPlayerSession.InboundDrain(0, 0);
+        assertEquals(stalled, session.serverTick(2, 30));
+        verify(level, never()).addSyncPacketToQueue(any(), any());
+        assertEquals(stalled, session.serverTick(2, 30));
+        verify(fixture.player, never()).handleDataPacket(any());
+        assertEquals(new RakNetPlayerSession.InboundDrain(1, 11), session.serverTick(2, 29));
+        verify(level, times(2)).addSyncPacketToQueue(fixture.player, first);
+        assertEquals(new RakNetPlayerSession.InboundDrain(1, 19), session.serverTick(2, 19));
+        verify(fixture.player).handleDataPacket(second);
+        assertEquals(stalled, session.serverTick(2, 30));
     }
 
     @Test

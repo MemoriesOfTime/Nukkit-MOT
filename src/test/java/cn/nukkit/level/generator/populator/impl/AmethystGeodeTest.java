@@ -293,6 +293,7 @@ class AmethystGeodeTest {
         ServerScheduler scheduler = mock(ServerScheduler.class);
         when(MockServer.get().getScheduler()).thenReturn(scheduler);
         when(this.level.getProvider()).thenReturn(this.provider);
+        doCallRealMethod().when(this.level).runGenerationCallbacks(any(Runnable.class));
         when(this.level.getGenerator()).thenReturn(mock(cn.nukkit.level.generator.Generator.class));
         when(this.level.getSeed()).thenReturn(WORLD_SEED);
         doAnswer(invocation -> true).when(this.level).populateChunk(anyInt(), anyInt());

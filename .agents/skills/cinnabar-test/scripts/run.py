@@ -17,7 +17,7 @@ ROOT = SCRIPTS.parents[3]
 JAR = ROOT / 'target/Nukkit-MOT-SNAPSHOT.jar'
 
 
-def configure(directory):
+def configure(directory, *, smoke=False):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
@@ -29,7 +29,8 @@ language=eng
 level-type=flat
 view-distance=8
 ''')
-    (directory / 'nukkit-mot.yml').write_text('''network-settings:
+    # 冒烟测试逐字节对比地面，雷击会在超平坦世界留下火。/ Lightning can change the bytes compared by the smoke test.
+    (directory / 'nukkit-mot.yml').write_text(f'''network-settings:
   nethernet:
     enabled: false
 custom-block-settings:
@@ -37,6 +38,7 @@ custom-block-settings:
 world-settings:
   nether: false
   end: false
+  do-not-tick-worlds: {"[world]" if smoke else "[]"}
 debug-settings:
   automatic-bug-report: false
   update-notifications: false
@@ -87,7 +89,7 @@ def console(server):
 
 
 def run(directory, binary):
-    port = configure(directory)
+    port = configure(directory, smoke=binary is not None)
     log = directory / 'console.log'
     command = ['java', '-Dterminal.jline=false', '-jar', JAR]
     with log.open('w') as output:

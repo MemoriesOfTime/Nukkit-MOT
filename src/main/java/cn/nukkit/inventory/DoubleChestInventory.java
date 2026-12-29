@@ -34,6 +34,7 @@ public class DoubleChestInventory extends ContainerInventory implements Inventor
 
         this.right = right.getRealInventory();
         this.right.setDoubleInventory(this);
+        this.directSlotRead &= this.left.directSlotRead && this.right.directSlotRead;
 
         Map<Integer, Item> items = new HashMap<>();
         // First we add the items from the left chest
@@ -79,6 +80,13 @@ public class DoubleChestInventory extends ContainerInventory implements Inventor
         return index < this.left.getSize()
                 ? this.left.getUnclonedItem(index)
                 : this.right.getUnclonedItem(index - this.left.getSize());
+    }
+
+    @Override
+    void bindSlot(SlotChange change, int index) {
+        int offset = this.left.getSize();
+        if (index < offset) this.left.bindSlot(change, index);
+        else this.right.bindSlot(change, index - offset);
     }
 
     @Override
@@ -175,12 +183,9 @@ public class DoubleChestInventory extends ContainerInventory implements Inventor
                 }
             } else {
                 Item[] parts = splitOverstack(items.get(i));
-                if (this.setItem(i, parts[0])) {
-                    if (parts[1] != null) {
-                        deferredOverflow.add(parts[1]);
-                    }
-                } else {
-                    this.clear(i);
+                // 写入失败时槽位可能已经被监听器替换。A failed write can mean a listener replaced the stack.
+                if (this.setItem(i, parts[0]) && parts[1] != null) {
+                    deferredOverflow.add(parts[1]);
                 }
             }
         }
@@ -258,6 +263,7 @@ public class DoubleChestInventory extends ContainerInventory implements Inventor
     }
 
     public void sendSlot(Inventory inv, int index, Player... players) {
+        if (players.length == 0) return;
         InventorySlotPacket pk = new InventorySlotPacket();
         pk.slot = inv == this.right ? this.left.getSize() + index : index;
         pk.item = inv.getItem(index).clone();

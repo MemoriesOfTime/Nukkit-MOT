@@ -129,6 +129,7 @@ class PopulatedChunkAdmissionTest {
     @Test
     void populationPublishesOnlyNeighboursChangedOrReplacedDuringThisPass() {
         Level level = mock(Level.class);
+        doCallRealMethod().when(level).runGenerationCallbacks(any());
         Generator generator = mock(Generator.class);
         var manager = new PopChunkManager(1L, DimensionEnum.OVERWORLD::getDimensionData);
         when(level.getGenerator()).thenReturn(generator);
@@ -189,6 +190,12 @@ class PopulatedChunkAdmissionTest {
         doThrow(new IllegalStateException("boom")).when(manager).cleanChunks(anyLong());
         when(level.getGenerator()).thenReturn(generator);
         when(generator.getChunkManager()).thenReturn(manager);
+        // mock 的 runGenerationCallbacks 是空操作；失败收敛须内联执行才能被观察
+        // The mock's runGenerationCallbacks is a no-op; run the failure settlement inline
+        doAnswer(call -> {
+            ((Runnable) call.getArgument(0)).run();
+            return null;
+        }).when(level).runGenerationCallbacks(any());
         PopulationTask task = new PopulationTask(level, chunk);
 
         assertDoesNotThrow(task::onRun, "a throwing population task must not escape its runner");

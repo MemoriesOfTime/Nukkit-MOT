@@ -129,23 +129,23 @@ public final class PlayerHandle {
     }
 
     /**
-     * 仅主线程可访问原始可变队列 / Raw mutable queue, main thread only.
+     * 仅所属线程可访问原始可变队列 / Raw mutable queue, owner thread only.
      *
      * @deprecated 使用 {@link #getLoadQueueSnapshot()} 或 {@link #requestChunkRetry(long)} / Use the snapshot or the semantic retry API.
      */
     @Deprecated
     public LongLinkedOpenHashSet getLoadQueue() {
-        Preconditions.checkState(player.getServer().isPrimaryThread(), "loadQueue is main-thread only");
+        Preconditions.checkState(player.isChunkOwnerThread(), "loadQueue is owner-thread only");
         return player.loadQueue;
     }
 
-    /** 返回主线程队列快照 / Return a main-thread snapshot of the queue. */
+    /** 返回所属线程队列快照 / Return a detached snapshot on the owning thread. */
     public LongLinkedOpenHashSet getLoadQueueSnapshot() {
-        Preconditions.checkState(player.getServer().isPrimaryThread(), "loadQueue is main-thread only");
+        Preconditions.checkState(player.isChunkOwnerThread(), "loadQueue is owner-thread only");
         return new LongLinkedOpenHashSet(player.loadQueue);
     }
 
-    /** 可从任意线程请求重试，由主线程校验并应用 / Thread-safe retry request, validated and applied on the main thread. */
+    /** 可从任意线程请求重试，由所属线程校验并应用 / The owning thread validates and applies retries. */
     public void requestChunkRetry(long index) {
         player.requestChunkRetry(index);
     }

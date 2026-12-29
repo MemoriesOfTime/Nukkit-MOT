@@ -25,45 +25,38 @@ public class ChiseledBookshelfInventory extends BaseInventory {
 
     @Override
     public boolean setItem(int index, Item item, boolean send) {
-        if (index < 0 || index >= this.size || !this.allowedToAdd(item)) {
-            return false;
-        }
-
-        Item old = this.getItem(index);
+        if (index < 0 || index >= this.size || !this.allowedToAdd(item)) return false;
+        SlotChange change = this.beginChange(index, item);
         Item stored = normalizeBook(item);
-        if (stored.isNull()) {
-            this.slots.remove(index);
-        } else {
-            this.slots.put(index, stored);
+        if (stored.isNull()) stored = null;
+        synchronized (this.slots) {
+            if (!this.matchesOriginal(index, change)) return false;
+            this.storeSlot(index, stored);
         }
-
-        this.onSlotChange(index, old, send);
+        this.onSlotChange(index, change.original == null ? air.clone() : change.original, send);
         return true;
     }
 
     public void loadItem(int index, Item item) {
-        if (index < 0 || index >= this.size || !this.allowedToAdd(item)) {
-            return;
-        }
+        synchronized (this.slots) {
+            if (index < 0 || index >= this.size || !this.allowedToAdd(item)) {
+                return;
+            }
 
-        Item stored = normalizeBook(item);
-        if (stored.isNull()) {
-            this.slots.remove(index);
-        } else {
-            this.slots.put(index, stored);
+            Item stored = normalizeBook(item);
+            if (stored.isNull()) {
+                this.slots.remove(index);
+            } else {
+                this.slots.put(index, stored);
+            }
         }
     }
 
     @Override
     public boolean clear(int index, boolean send) {
-        if (index < 0 || index >= this.size) {
-            return false;
-        }
-
+        if (index < 0 || index >= this.size) return false;
         Item old = this.slots.remove(index);
-        if (old != null) {
-            this.onSlotChange(index, old, send);
-        }
+        if (old != null) this.onSlotChange(index, old, send);
         return true;
     }
 
@@ -113,8 +106,7 @@ public class ChiseledBookshelfInventory extends BaseInventory {
 
                 Item stored = item.clone();
                 stored.setCount(1);
-                this.setItem(i, stored);
-                item.setCount(item.getCount() - 1);
+                if (new SlotChange(null, stored).apply(this, i)) item.setCount(item.getCount() - 1);
             }
 
             if (item.getCount() > 0) {
