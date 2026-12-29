@@ -89,18 +89,16 @@ public class BlockBeacon extends BlockTransparent implements BlockEntityHolder<B
 
     @Override
     public boolean place(@NotNull Item item, @NotNull Block block, @NotNull Block target, @NotNull BlockFace face, double fx, double fy, double fz, Player player) {
-        boolean blockSuccess = super.place(item, block, target, face, fx, fy, fz, player);
-
-        if (blockSuccess) {
-            CompoundTag nbt = new CompoundTag("")
-                    .putString("id", BlockEntity.BEACON)
-                    .putInt("x", (int) this.x)
-                    .putInt("y", (int) this.y)
-                    .putInt("z", (int) this.z);
-            BlockEntity.createBlockEntity(BlockEntity.BEACON, this.getChunk(), nbt);
+        CompoundTag data = item.getCustomBlockData();
+        CompoundTag nbt = new CompoundTag();
+        if (data != null) {
+            for (String key : new String[]{"Primary", "Secondary"}) {
+                if (data.containsInt(key) && BlockEntityBeacon.isAllowedEffect(data.getInt(key))) {
+                    nbt.putInt(key, data.getInt(key));
+                }
+            }
         }
-
-        return blockSuccess;
+        return BlockEntityHolder.setBlockAndCreateEntity(this, true, true, nbt) != null;
     }
 
     @Override

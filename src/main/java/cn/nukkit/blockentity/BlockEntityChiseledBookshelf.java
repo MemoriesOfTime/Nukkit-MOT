@@ -173,7 +173,7 @@ public class BlockEntityChiseledBookshelf extends BlockEntitySpawnable implement
         tag.putList(itemList);
     }
 
-    private void refreshBooksStoredBlockState() {
+    public void refreshBooksStoredBlockState() {
         if (this.level == null) {
             return;
         }

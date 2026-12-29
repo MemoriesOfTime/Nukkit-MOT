@@ -70,7 +70,6 @@ public class BlockEntityCommandBlock extends BlockEntitySpawnable
 
     @Override
     protected void initBlockEntity() {
-        super.initBlockEntity();
         this.inventory = new CommandBlockInventory(this);
 
         // Defaults for a freshly-created command block (no persisted NBT yet). See the
@@ -125,6 +124,7 @@ public class BlockEntityCommandBlock extends BlockEntitySpawnable
         if (this.getMode() == ICommandBlock.MODE_REPEATING) {
             this.scheduleUpdate();
         }
+        super.initBlockEntity();
     }
 
     @Override
@@ -133,7 +133,7 @@ public class BlockEntityCommandBlock extends BlockEntitySpawnable
         this.namedTag.putString(ICommandBlock.TAG_COMMAND, this.command);
         this.namedTag.putInt(ICommandBlock.TAG_SUCCESS_COUNT, this.successCount);
         this.namedTag.putString(ICommandBlock.TAG_LAST_OUTPUT, this.lastOutput == null ? "" : this.lastOutput);
-        this.namedTag.putList(new ListTag<>(ICommandBlock.TAG_LAST_OUTPUT_PARAMS));
+        this.namedTag.putList(ICommandBlock.TAG_LAST_OUTPUT_PARAMS, this.lastOutputParams);
         this.namedTag.putBoolean(ICommandBlock.TAG_TRACK_OUTPUT, this.trackOutput);
         this.namedTag.putLong(ICommandBlock.TAG_LAST_EXECUTION, this.lastExecution);
         this.namedTag.putBoolean(ICommandBlock.TAG_AUTO, this.auto);
@@ -148,6 +148,8 @@ public class BlockEntityCommandBlock extends BlockEntitySpawnable
         this.namedTag.putInt(ICommandBlock.TAG_VERSION, ICommandBlock.CURRENT_VERSION);
         if (this.name != null && !this.name.isEmpty()) {
             this.namedTag.putString(ICommandBlock.TAG_CUSTOM_NAME, this.name);
+        } else {
+            this.namedTag.remove(ICommandBlock.TAG_CUSTOM_NAME);
         }
     }
 
@@ -165,6 +167,7 @@ public class BlockEntityCommandBlock extends BlockEntitySpawnable
         tag.putInt(ICommandBlock.TAG_SUCCESS_COUNT, this.successCount);
         if (this.trackOutput && this.lastOutput != null && !this.lastOutput.isEmpty()) {
             tag.putString(ICommandBlock.TAG_LAST_OUTPUT, this.lastOutput);
+            tag.put(ICommandBlock.TAG_LAST_OUTPUT_PARAMS, this.lastOutputParams.copy());
         }
         tag.putBoolean(ICommandBlock.TAG_TRACK_OUTPUT, this.trackOutput);
         tag.putLong(ICommandBlock.TAG_LAST_EXECUTION, this.lastExecution);
@@ -290,12 +293,12 @@ public class BlockEntityCommandBlock extends BlockEntitySpawnable
         if (cmd == null || cmd.trim().isEmpty()) return true;
         if ("Searge".equalsIgnoreCase(cmd)) {
             // JE easter egg
-            this.lastOutput = "#itzlipofutzli";
+            this.setLastOutput("#itzlipofutzli");
             this.successCount = 1;
             return true;
         }
 
-        this.lastOutput = "";
+        this.setLastOutput("");
         CommandBlockExecuteEvent event = new CommandBlockExecuteEvent(levelBlock, cmd);
         this.server.getPluginManager().callEvent(event);
         if (event.isCancelled()) {
@@ -390,10 +393,17 @@ public class BlockEntityCommandBlock extends BlockEntitySpawnable
     public void setOp(boolean value) {
     }
 
+    private void setLastOutput(String message) {
+        this.lastOutput = message;
+        if (!this.lastOutputParams.isEmpty()) {
+            this.lastOutputParams = new ListTag<>();
+        }
+    }
+
     @Override
     public void sendMessage(String message) {
         if (this.trackOutput) {
-            this.lastOutput = message;
+            this.setLastOutput(message);
         }
         if (this.level.getGameRules().getBoolean(GameRule.COMMAND_BLOCK_OUTPUT)) {
             this.server.broadcast("§7§o[" + this.getName() + ": " + message + "]",
@@ -528,12 +538,29 @@ public class BlockEntityCommandBlock extends BlockEntitySpawnable
     @Override
     public boolean isTrackingOutput() { return trackOutput; }
 
-    public void setCommand(String command) { this.command = command == null ? "" : command; this.successCount = 0; this.setDirty(); }
+    public void setCommand(String command) {
+        String updated = command == null ? "" : command;
+        if (!updated.equals(this.command)) {
+            this.setLastOutput("");
+        }
+        this.command = updated;
+        this.successCount = 0;
+        this.setDirty();
+    }
+
     public void setPowered(boolean powered) { this.powered = powered; this.setDirty(); }
     public void setAuto(boolean auto) { this.auto = auto; this.setDirty(); }
     public void setConditional(boolean conditionalMode) { this.conditionalMode = conditionalMode; this.setDirty(); }
     public void setTickDelay(int tickDelay) { this.tickDelay = Math.max(0, tickDelay); this.setDirty(); }
     public void setExecutingOnFirstTick(boolean executingOnFirstTick) { this.executingOnFirstTick = executingOnFirstTick; this.setDirty(); }
-    public void setTrackOutput(boolean trackOutput) { this.trackOutput = trackOutput; this.setDirty(); }
+
+    public void setTrackOutput(boolean trackOutput) {
+        this.trackOutput = trackOutput;
+        if (!trackOutput) {
+            this.setLastOutput("");
+        }
+        this.setDirty();
+    }
+
     public void setSuccessCount(int successCount) { this.successCount = Math.max(0, successCount); }
 }

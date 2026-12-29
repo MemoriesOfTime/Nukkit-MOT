@@ -89,7 +89,12 @@ public class BlockBookshelfChiseled extends BlockSolidMeta implements BlockEntit
                 nbt.put(tag.getKey(), tag.getValue());
             }
         }
-        return BlockEntityHolder.setBlockAndCreateEntity(this, true, true, nbt) != null;
+        BlockEntityChiseledBookshelf bookshelf = BlockEntityHolder.setBlockAndCreateEntity(this, true, true, nbt);
+        if (bookshelf == null) {
+            return false;
+        }
+        bookshelf.refreshBooksStoredBlockState();
+        return true;
     }
 
     @Override

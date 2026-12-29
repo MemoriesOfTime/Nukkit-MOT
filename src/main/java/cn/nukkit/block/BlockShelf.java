@@ -171,8 +171,10 @@ public abstract class BlockShelf extends BlockTransparentMeta implements Faceabl
     public boolean place(@NotNull Item item, @NotNull Block block, @NotNull Block target, @NotNull BlockFace face,
                          double fx, double fy, double fz, @Nullable Player player) {
         this.setBlockFace(player != null ? player.getHorizontalFacing().getOpposite() : BlockFace.SOUTH);
-        this.level.setBlock(this, this, true);
-        this.getOrCreateBlockEntity();
+        this.setPowered(this.isGettingPower());
+        if (BlockEntityHolder.setBlockAndCreateEntity(this, true, true, item.getCustomBlockData()) == null) {
+            return false;
+        }
         this.updateConnection(this);
         return true;
     }

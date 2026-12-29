@@ -115,7 +115,11 @@ public class BlockEntityJukebox extends BlockEntitySpawnable {
 
     @Override
     public CompoundTag getSpawnCompound() {
-        return getDefaultCompound(this, JUKEBOX);
+        CompoundTag tag = getDefaultCompound(this, JUKEBOX);
+        if (!this.recordItem.isNull()) {
+            tag.putCompound("RecordItem", NBTIO.putItemHelper(this.recordItem));
+        }
+        return tag;
     }
 
     @Override

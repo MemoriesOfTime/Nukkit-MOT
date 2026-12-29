@@ -8,6 +8,7 @@ import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemTool;
 import cn.nukkit.level.Level;
 import cn.nukkit.math.BlockFace;
+import cn.nukkit.math.NukkitMath;
 import cn.nukkit.nbt.tag.CompoundTag;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -103,12 +104,17 @@ public class BlockStructureBlock extends BlockSolidMeta implements BlockEntityHo
         if (player == null || !player.isCreative() || !player.isOp()) {
             return false;
         }
-        CompoundTag nbt = new CompoundTag()
-                .putString("id", BlockEntity.STRUCTURE_BLOCK)
-                .putInt("x", this.getFloorX())
-                .putInt("y", this.getFloorY())
-                .putInt("z", this.getFloorZ())
-                .putInt(BlockEntityStructureBlock.TAG_DATA, this.getStructureBlockType());
+        CompoundTag nbt = item.getCustomBlockData();
+        if (nbt == null) {
+            nbt = new CompoundTag()
+                    .putInt(BlockEntityStructureBlock.TAG_REDSTONE_SAVE_MODE, BlockEntityStructureBlock.SAVE_TO_MEMORY);
+            if (this.getStructureBlockType() == TYPE_DATA) {
+                this.setStructureBlockType(TYPE_SAVE);
+            }
+        } else if (nbt.containsInt(BlockEntityStructureBlock.TAG_DATA)) {
+            int type = nbt.getInt(BlockEntityStructureBlock.TAG_DATA);
+            this.setStructureBlockType(NukkitMath.clamp(type, TYPE_DATA, TYPE_EXPORT));
+        }
         return BlockEntityHolder.setBlockAndCreateEntity(this, true, true, nbt) != null;
     }
 
