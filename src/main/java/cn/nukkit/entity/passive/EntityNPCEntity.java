@@ -66,7 +66,11 @@ public class EntityNPCEntity extends EntityLiving implements EntityNPC, EntityIn
 
     @Override
     public String getInteractButtonText(Player player) {
-        return player.isCreative() ? "action.interact.edit" : "action.interact.talk";
+        return canEdit(player) ? "action.interact.edit" : "action.interact.talk";
+    }
+
+    public static boolean canEdit(Player player) {
+        return player.isCreative() && player.isOp();
     }
 
     @Override
@@ -103,6 +107,9 @@ public class EntityNPCEntity extends EntityLiving implements EntityNPC, EntityIn
             }
             if (response.getRequestType() == NPCRequestPacket.RequestType.EXECUTE_ACTION) {
                 ElementDialogButton clickedButton = response.getClickedButton();
+                if (clickedButton == null) {
+                    return;
+                }
                 for (ElementDialogButton.CmdLine line : clickedButton.getData()) {
                     Server.getInstance().dispatchCommand(new NPCCommandSender(this, player), line.cmd_line);
                 }
@@ -141,9 +148,9 @@ public class EntityNPCEntity extends EntityLiving implements EntityNPC, EntityIn
 
     @Override
     public boolean onInteract(Player player, Item item, Vector3 clickedPos) {
-        //对于创造模式玩家，NPC发送过去的dialog的sceneName必须为空，否则客户端会不允许修改对话框内容
-        //另外的，我们不需要记录发送给创造模式玩家的对话框，首先因为我们无法清除，其次没有必要
-        player.showDialogWindow(this.dialog, !player.isCreative());
+        // 客户端仅在 sceneName 为空时打开编辑器。
+        // The client requires an empty scene name to open the editor.
+        player.showDialogWindow(this.dialog, !canEdit(player));
         return true;
     }
 

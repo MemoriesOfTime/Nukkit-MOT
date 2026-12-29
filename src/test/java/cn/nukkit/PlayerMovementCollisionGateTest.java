@@ -577,6 +577,27 @@ class PlayerMovementCollisionGateTest {
         assertEquals(0, player.selfPositionPackets);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void walkingThroughOpenDoubleDoorsDoesNotPullThePlayerBack(boolean allowFlight) {
+        Map<String, Block> blocks = new HashMap<>();
+        for (int z = -12; z <= -11; z++) {
+            for (int x = -11; x <= -5; x++) put(blocks, new BlockStone(), x, -6, z);
+            int hinge = z == -12 ? 0 : BlockDoor.DOOR_HINGE_BIT;
+            put(blocks, new BlockDoorSpruce(BlockDoor.DOOR_OPEN_BIT), -7, -5, z);
+            put(blocks, new BlockDoorSpruce(BlockDoor.DOOR_TOP_BIT | hinge), -7, -4, z);
+        }
+        TestPlayer player = player(blocks);
+        player.place(-5.5, -5, -11);
+        player.setAllowFlight(allowFlight);
+        for (int tick = 1; tick <= 20; tick++) {
+            player.packetStep(-5.5 - tick * 0.25, -5, -11);
+        }
+        assertEquals(0, player.selfPositionPackets);
+        assertEquals(-10.5, player.x, 1.0E-6);
+        assertNull(player.forceMovement);
+    }
+
     @Test
     void rejectsMovementToFreeSpaceBehindAWall() {
         Map<String, Block> blocks = ground(1);
