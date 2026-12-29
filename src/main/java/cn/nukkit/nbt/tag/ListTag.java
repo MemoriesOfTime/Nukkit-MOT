@@ -217,6 +217,7 @@ public class ListTag<T extends Tag> extends Tag {
 
     @Override
     public int hashCode() {
-        return Objects.hash(super.hashCode(), type, list);
+        int result = 31 * typeAndNameHash() + type;
+        return 31 * result + Objects.hashCode(list);
     }
 }

@@ -73,9 +73,7 @@ public class IntArrayTag extends Tag {
 
     @Override
     public int hashCode() {
-        int result = super.hashCode();
-        result = 31 * result + Arrays.hashCode(data);
-        return result;
+        return 31 * typeAndNameHash() + Arrays.hashCode(data);
     }
 
     @Override

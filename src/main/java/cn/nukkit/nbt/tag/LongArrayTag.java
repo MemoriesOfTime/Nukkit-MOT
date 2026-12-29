@@ -5,7 +5,6 @@ import cn.nukkit.nbt.stream.NBTOutputStream;
 
 import java.io.IOException;
 import java.util.Arrays;
-import java.util.Objects;
 
 public class LongArrayTag extends Tag {
 
@@ -87,7 +86,7 @@ public class LongArrayTag extends Tag {
     public int hashCode() {
         // Tag.hashCode() 对数组 parseValue 取身份哈希，这里用内容哈希保持 equals 契约。
         // Tag.hashCode() identity-hashes parseValue(), which is wrong for arrays.
-        return Objects.hash(getId(), getName(), Arrays.hashCode(data));
+        return 31 * typeAndNameHash() + Arrays.hashCode(data);
     }
 
     @Override

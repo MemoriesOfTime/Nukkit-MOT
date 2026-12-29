@@ -1,5 +1,6 @@
 package cn.nukkit.nbt.tag;
 
+import cn.nukkit.level.persistence.ImmutableCompoundTag;
 import cn.nukkit.nbt.stream.NBTInputStream;
 import cn.nukkit.nbt.stream.NBTOutputStream;
 
@@ -438,6 +439,10 @@ public class CompoundTag extends Tag implements Cloneable {
 
     @Override
     public boolean equals(Object obj) {
+        if (obj instanceof ImmutableCompoundTag immutable) {
+            // The wrapper's own name and tags can differ from its delegate's.
+            return immutable.equals(this);
+        }
         if (super.equals(obj)) {
             CompoundTag o = (CompoundTag) obj;
             return tags.entrySet().equals(o.tags.entrySet());
@@ -447,7 +452,7 @@ public class CompoundTag extends Tag implements Cloneable {
 
     @Override
     public int hashCode() {
-        return Objects.hash(super.hashCode(), tags);
+        return 31 * typeAndNameHash() + Objects.hashCode(tags);
     }
 
     /**
