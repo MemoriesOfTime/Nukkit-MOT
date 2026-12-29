@@ -63,6 +63,12 @@ public abstract class Tag {
         return Objects.hash(getId(), parseValue());
     }
 
+    // 与 equals 一样直接读取 name，子类可以重写 getName()。
+    // Match equals by reading name directly because subclasses can override getName().
+    final int typeAndNameHash() {
+        return Objects.hash(getId(), name);
+    }
+
     public void print(PrintStream out) {
         print("", out);
     }

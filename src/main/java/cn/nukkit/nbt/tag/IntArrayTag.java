@@ -5,7 +5,6 @@ import cn.nukkit.nbt.stream.NBTOutputStream;
 
 import java.io.IOException;
 import java.util.Arrays;
-import java.util.Objects;
 
 public class IntArrayTag extends Tag {
 
@@ -74,7 +73,7 @@ public class IntArrayTag extends Tag {
 
     @Override
     public int hashCode() {
-        return Objects.hash(getId(), getName(), Arrays.hashCode(data));
+        return 31 * typeAndNameHash() + Arrays.hashCode(data);
     }
 
     @Override
