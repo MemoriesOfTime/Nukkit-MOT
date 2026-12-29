@@ -112,7 +112,7 @@ public class Scoreboard implements IScoreboard {
     public boolean removeAllLine(boolean send) {
         if (lines.isEmpty()) return false;
         if (send) {
-            this.lines.keySet().forEach(this::removeLine);
+            new ArrayList<>(this.lines.keySet()).forEach(this::removeLine);
         } else {
             this.lines.clear();
         }
