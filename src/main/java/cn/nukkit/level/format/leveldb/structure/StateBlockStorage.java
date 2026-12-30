@@ -676,11 +676,16 @@ public class StateBlockStorage {
     }
 
     private static int networkId(BlockPalette blockPalette, boolean useHash, boolean antiXray, BlockStateSnapshot snapshot) {
-        int fullId = snapshot.getLegacyId() << Block.DATA_BITS | snapshot.getLegacyData();
-        int id = fullId >> Block.DATA_BITS;
+        int id = snapshot.getLegacyId();
         if (antiXray && id >= 0 && id < Block.MAX_BLOCK_ID && Level.xrayableBlocks[id]) {
             return networkId(blockPalette, useHash, true, Block.STONE << Block.DATA_BITS);
         }
+        return getNetworkId(blockPalette, useHash, snapshot);
+    }
+
+    public static int getNetworkId(BlockPalette blockPalette, boolean useHash, BlockStateSnapshot snapshot) {
+        int id = snapshot.getLegacyId();
+        int fullId = id << Block.DATA_BITS | snapshot.getLegacyData();
         // 同版本快照保留完整网络状态；legacy meta 无法表达新增的连接属性。
         // Matching snapshots retain the full network state; legacy meta cannot express newer connection properties.
         if (!snapshot.isCustom() && snapshot.getVersion() == blockPalette.getGameVersion()) {
@@ -691,10 +696,10 @@ public class StateBlockStorage {
             if (blockPalette.getRuntimeId(id, meta) == snapshot.getRuntimeId()) {
                 return blockPalette.getHashId(id, meta);
             }
-            return Hash.hashBlock(toCompoundTag(snapshot.getVanillaState()));
+            return Hash.hashBlock(snapshot.toCompoundTag());
         }
         if (!snapshot.isCustom() && blockPalette.getGameVersion() == GameVersion.V1_26_60 && has12660State(id)) {
-            CompoundTag state = toCompoundTag(snapshot.getVanillaState());
+            CompoundTag state = snapshot.toCompoundTag();
             if (useHash) {
                 return Hash.hashBlock(state);
             }
@@ -708,25 +713,6 @@ public class StateBlockStorage {
 
     private static boolean has12660State(int id) {
         return id == Block.FIRE || id == Block.SOUL_FIRE || id == Block.REDSTONE_WIRE || id == Block.CHORUS_PLANT;
-    }
-
-    private static CompoundTag toCompoundTag(NbtMap state) {
-        CompoundTag states = new CompoundTag();
-        for (var entry : state.getCompound("states").entrySet()) {
-            Object value = entry.getValue();
-            if (value instanceof Byte number) {
-                states.putByte(entry.getKey(), number);
-            } else if (value instanceof Integer number) {
-                states.putInt(entry.getKey(), number);
-            } else if (value instanceof String string) {
-                states.putString(entry.getKey(), string);
-            } else {
-                throw new IllegalArgumentException("Unsupported block state property: " + entry.getKey());
-            }
-        }
-        return new CompoundTag()
-                .putString("name", state.getString("name"))
-                .putCompound("states", states);
     }
 
     private static int networkId(BlockPalette blockPalette, boolean useHash, boolean antiXray, int fullId) {

@@ -204,6 +204,7 @@ public class ModernAnvil extends BaseLevelProvider {
             return;
         }
 
+        if (owner != null) owner.captureBlockChanges(chunk);
         final Chunk chunkClone = chunk.cloneForChunkSending();
         try {
             executor.execute(() -> {
@@ -229,12 +230,12 @@ public class ModernAnvil extends BaseLevelProvider {
     private void requestChunkTaskSync(ObjectSet<GameVersion> protocols, Chunk chunk, long timestamp, int x, int z,
                                       long sequence, Level.ChunkRequestOwner owner) {
         try {
-            NetworkChunkSerializer.serialize(protocols, chunk, callback ->
-                    this.getLevel().chunkRequestCallback(callback.getGameVersion(), timestamp, x, z,
-                            callback.getSubchunks(), callback.getStream().getBuffer(), callback.getSubChunkBlobs(),
-                            callback.getBiomes(), callback.getBlockEntities(), callback.getBorderBlocks(),
-                            sequence, owner),
-                    level.antiXrayEnabled(), this.level.getDimensionData(), this.level.isClientCacheDeliveryWanted());
+            NetworkChunkSerializer.serialize(protocols, chunk, callback -> {
+                if (owner != null) owner.captureBlockChanges(chunk);
+                this.getLevel().chunkRequestCallback(callback.getGameVersion(), timestamp, x, z,
+                        callback.getSubchunks(), callback.getStream().getBuffer(), callback.getSubChunkBlobs(),
+                        callback.getBiomes(), callback.getBlockEntities(), callback.getBorderBlocks(), sequence, owner);
+            }, level.antiXrayEnabled(), this.level.getDimensionData(), this.level.isClientCacheDeliveryWanted());
         } catch (Throwable t) {
             getLevel().getServer().getLogger().error("Sync chunk serialization failed for chunk (" + x + ", " + z + ")", t);
             for (GameVersion gv : protocols) {

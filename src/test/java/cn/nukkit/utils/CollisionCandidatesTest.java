@@ -211,6 +211,14 @@ class CollisionCandidatesTest {
     }
 
     @Test
+    void scanKeepsAMovingBlockWhoseOriginCanReachThePlayer() {
+        CollisionHelper helper = World.flat(BlockID.MOVING_BLOCK, 64).helperAt(4.8, 4.5);
+        AxisAlignedBB box = new SimpleAxisAlignedBB(4.7, 64.1, 4.4, 4.9, 64.9, 4.6);
+        Block[] blocks = helper.getCollisionCandidates(box.addCoord(0.5, 0, 0), box);
+        assertTrue(Arrays.stream(blocks).anyMatch(b -> b.getFloorX() == 5 && b.getId() == BlockID.MOVING_BLOCK));
+    }
+
+    @Test
     void everyNonOverhangShapeStaysInsideItsCell() {
         // The candidate scan relies on it: a block that is neither dynamic nor a fence, gate or wall can
         // only touch a box that overlaps its own cell; fences, gates and walls reach 0.5 above it.

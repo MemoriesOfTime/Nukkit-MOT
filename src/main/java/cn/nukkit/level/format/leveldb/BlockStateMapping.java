@@ -2,13 +2,17 @@ package cn.nukkit.level.format.leveldb;
 
 import cn.nukkit.GameVersion;
 import cn.nukkit.block.Block;
+import cn.nukkit.block.BlockHangingSign;
+import cn.nukkit.level.BlockPalette;
 import cn.nukkit.level.format.leveldb.structure.BlockStateSnapshot;
 import cn.nukkit.level.format.leveldb.updater.BlockStateUpdaterChunker;
 import cn.nukkit.level.format.leveldb.updater.BlockStateUpdaterVanilla;
 import cn.nukkit.level.format.leveldb.updater.BlockStateUpdater_1_26_60;
 import cn.nukkit.level.format.leveldb.updater.BlockStateUpdater_1_26_70;
+import cn.nukkit.math.BlockFace;
 import it.unimi.dsi.fastutil.Hash;
 import it.unimi.dsi.fastutil.ints.Int2IntMap;
+import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectMap;
@@ -247,6 +251,63 @@ public class BlockStateMapping {
             return this.getDefaultState();
         }
         return blockStateSnapshot;
+    }
+
+    /**
+     * 只索引不能从 legacy ID 还原碰撞的原版状态，保持世界读写和插件看到的 ID 不变。
+     * <p>
+     * Index only shapes lost in legacy conversion, leaving world storage and plugin IDs intact.
+     */
+    public Int2IntMap buildCollisionOverrides(BlockPalette palette, boolean hashed) {
+        Int2IntMap shapes = new Int2IntOpenHashMap();
+        for (BlockStateSnapshot state : this.runtime2State.values()) {
+            int shape = collisionOverride(state, palette.getGameVersion());
+            if (shape == -1) continue;
+            int wire;
+            if (hashed) {
+                wire = cn.nukkit.utils.Hash.hashBlock(state.toCompoundTag());
+            } else {
+                wire = palette.getGameVersion() == this.version ? state.getRuntimeId()
+                        : palette.getRuntimeId(state.toCompoundTag());
+            }
+            if (wire != -1) shapes.put(wire, shape);
+        }
+        return shapes;
+    }
+
+    private int collisionOverride(BlockStateSnapshot state, GameVersion target) {
+        NbtMap tag = state.getVanillaState();
+        String name = tag.getString("name");
+        if (!name.startsWith("minecraft:")) return -1;
+        NbtMap properties = tag.getCompound("states");
+        if (name.equals("minecraft:chorus_plant") && (target == this.version || target == GameVersion.V1_26_60)) {
+            int connections = 0;
+            for (BlockFace face : BlockFace.values()) {
+                if (properties.getBoolean("minecraft:connection_" + face.getName())) {
+                    connections |= 1 << face.getIndex();
+                }
+            }
+            return connections == 0 ? -1 : Block.CHORUS_PLANT << Block.DATA_BITS | connections;
+        }
+        if (target != this.version) return -1;
+        if (name.endsWith("_hanging_sign") && !properties.getBoolean("hanging")) {
+            int facing = properties.getInt("facing_direction");
+            int data = state.getLegacyData();
+            int corrected = (data & ~BlockHangingSign.FACING_DIRECTION_MASK) | facing;
+            if (corrected != data) return state.getLegacyId() << Block.DATA_BITS | corrected;
+        }
+        if (this.legacyMapper.runtimeToFullId(state.getRuntimeId()) != -1) return -1;
+        return switch (name) {
+            case "minecraft:frame" -> Block.ITEM_FRAME_BLOCK << Block.DATA_BITS;
+            case "minecraft:glow_frame" -> Block.GLOW_FRAME << Block.DATA_BITS;
+            case "minecraft:melon_stem" -> Block.MELON_STEM << Block.DATA_BITS;
+            case "minecraft:pumpkin_stem" -> Block.PUMPKIN_STEM << Block.DATA_BITS;
+            case "minecraft:chalkboard" -> Block.AIR;
+            case "minecraft:cauldron" -> Block.CAULDRON_BLOCK << Block.DATA_BITS | properties.getInt("fill_level");
+            // 剩下的无映射原版状态有完整碰撞面。单格替换空气时也必须能落脚。
+            // Remaining unmapped vanilla states are cubes, including when sent over air.
+            default -> Block.INFO_UPDATE << Block.DATA_BITS;
+        };
     }
 
     public BlockStateSnapshot getStateUnsafe(NbtMap vanillaState) {

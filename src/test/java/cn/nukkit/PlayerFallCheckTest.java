@@ -7,6 +7,8 @@ import cn.nukkit.event.player.PlayerJumpEvent;
 import cn.nukkit.event.player.PlayerKickEvent;
 import cn.nukkit.event.player.PlayerMoveEvent;
 import cn.nukkit.level.GameRules;
+import cn.nukkit.level.GlobalBlockPalette;
+import cn.nukkit.level.Level;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.math.Vector3f;
 import cn.nukkit.network.process.DataPacketManager;
@@ -473,6 +475,92 @@ class PlayerFallCheckTest {
             player.input(0.5, FLOOR, null);
             reboundUntilLanding(FLOOR, rebound, 1);
             assertEquals(FLOOR, player.y);
+            assertNoCorrection();
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {Block.CAVE_VINES, Block.CAVE_VINES_BODY_WITH_BERRIES, Block.CAVE_VINES_HEAD_WITH_BERRIES,
+                Block.WEEPING_VINES, Block.TWISTING_VINES, Block.WATER, Block.STILL_WATER, Block.LAVA, Block.STILL_LAVA,
+                Block.BUBBLE_COLUMN, Block.POWDER_SNOW})
+        void aVisibleClimbOrFloatEndsWhenTheColumnIsRestored(int id) {
+            putBlock(new BlockAir(), 0, FLOOR + 3);
+            player.usedChunks.put(Level.chunkHash(0, 0), true);
+            var update = new UpdateBlockPacket();
+            update.y = FLOOR + 3;
+            update.blockRuntimeId = GlobalBlockPalette.getOrCreateRuntimeId(player.gameVersion, id, 0);
+            player.getBlockView().onPacketSent(update);
+            player.place(0.5, FLOOR + 3, 0.5);
+            player.onGround = false;
+            hover(205);
+            assertNoCorrection();
+
+            player.getBlockView().onPacketSent(new LevelChunkPacket());
+            hover(210);
+            assertCorrectedAndKicked();
+        }
+
+        @ParameterizedTest
+        @CsvSource({"0,8,5", "1,8,5", "1,9,0", "1,10,4", "1,11,0", "1,415,0"})
+        void hidingTheVisibleFluidRestoresGravity(int layer, int id, int data) {
+            int y = FLOOR + 3;
+            putBlock(layer == 0 ? Block.get(id, data) : Block.get(Block.SEAGRASS), 0, y);
+            Block extra = Block.get(id, data, player.level, 0, y, 0, 1);
+            Mockito.when(player.level.getBlock(Mockito.any(Vector3.class), Mockito.eq(1), Mockito.eq(false)))
+                    .thenAnswer(call -> layer == 1 && call.<Vector3>getArgument(0).getFloorY() == y ? extra : null);
+            player.usedChunks.put(Level.chunkHash(0, 0), true);
+            Mockito.doReturn(player.chunk).when(player.level).getChunkIfLoaded(0, 0);
+            int fluid = GlobalBlockPalette.getOrCreateRuntimeId(player.gameVersion, id, data);
+            Mockito.when(player.chunk.getBlockRuntimeId(player.gameVersion, 0, y, 0, layer)).thenReturn(fluid);
+            player.place(0.5, y, 0.5);
+            player.onGround = false;
+            hover(205);
+            assertNoCorrection();
+            assertFalse(player.onGround);
+
+            var update = new UpdateBlockPacket();
+            update.dataLayer = layer;
+            update.y = y;
+            update.blockRuntimeId = GlobalBlockPalette.getOrCreateRuntimeId(player.gameVersion, Block.AIR, 0);
+            player.getBlockView().onPacketSent(update);
+            hover(210);
+            assertCorrectedAndKicked();
+        }
+
+        @ParameterizedTest
+        @CsvSource({"9,20,0.175", "9,21,0.175", "415,14,0.7", "415,20,0.7", "415,35,0.7",
+                "462,20,-0.0588", "561,22,-0.1176", "30,21,-0.00392"})
+        void fallingAfterLeavingAVisibleBlockUsesTheRemainingVelocity(int id, int ticks, double velocity) {
+            player.usedChunks.put(Level.chunkHash(0, 0), true);
+            Mockito.doReturn(player.chunk).when(player.level).getChunkIfLoaded(0, 0);
+            var update = new UpdateBlockPacket();
+            update.blockRuntimeId = GlobalBlockPalette.getOrCreateRuntimeId(player.gameVersion, id, 0);
+            for (int y = FLOOR + 3; y <= FLOOR + 31; y++) {
+                putBlock(new BlockAir(), 0, y);
+                update.y = y;
+                player.getBlockView().onPacketSent(update);
+            }
+            double y = FLOOR + (velocity < 0 ? 8 : 3);
+            player.place(0.5, y, 0.5);
+            player.onGround = false;
+            for (int i = 0; i < ticks; i++) {
+                y += velocity;
+                player.input(0.5, y, null);
+                player.onUpdate(++TICK[0]);
+            }
+            assertEquals(y, player.y, 0.0001);
+            assertNoCorrection();
+            player.getBlockView().onPacketSent(new LevelChunkPacket());
+            // 气泡柱和游泳保留上浮速度，脱离减速方块后从第一步重力开始下落。
+            // Upward momentum persists. Leaving a slowing block restarts descent at the first gravity step.
+            velocity = Math.max(0, velocity);
+            for (int i = 0; i < 50 && y > FLOOR; i++) {
+                velocity = (velocity - 0.08) * 0.98;
+                y = Math.max(FLOOR, y + velocity);
+                player.input(0.5, y, null);
+                player.onUpdate(++TICK[0]);
+            }
+            assertEquals(FLOOR, player.y, 0.0001);
+            assertTrue(player.isOnGround());
             assertNoCorrection();
         }
 

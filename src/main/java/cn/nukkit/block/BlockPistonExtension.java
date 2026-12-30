@@ -6,10 +6,12 @@ import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
 
 public class BlockPistonExtension extends BlockTransparent {
+    transient PlayerBlockView collisionView;
+
     @Override
     protected AxisAlignedBB recalculateBoundingBox() {
         return level != null && level.getBlockEntityIfLoaded(this) instanceof BlockEntityMovingBlock moving
-                ? moving.getMovingBounds() : null;
+                ? moving.getMovingBounds(collisionView) : null;
     }
 
     @Override

@@ -34,11 +34,7 @@ import cn.nukkit.plugin.PluginManager;
 import cn.nukkit.potion.Effect;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.Arguments;
-import org.junit.jupiter.params.provider.CsvSource;
-import org.junit.jupiter.params.provider.EnumSource;
-import org.junit.jupiter.params.provider.MethodSource;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.*;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
@@ -777,7 +773,7 @@ class PlayerMovementCollisionGateTest {
         arm.extending = true;
         arm.attachedBlocks = List.of(source.asBlockVector3());
         BlockEntityMovingBlock moving = Mockito.mock(BlockEntityMovingBlock.class);
-        Mockito.when(moving.getMovingBounds())
+        Mockito.when(moving.getMovingBounds(player.getBlockView()))
                 .thenReturn(new SimpleAxisAlignedBB(source, source.add(1, 0.5, 1)));
         Mockito.when(player.level.getBlockEntityIfLoaded(source.west())).thenReturn(arm);
         Mockito.when(player.level.getBlockEntityIfLoaded(source.east())).thenReturn(moving);
@@ -880,6 +876,7 @@ class PlayerMovementCollisionGateTest {
             "85,4.766378,idle", "85,4.766378,detached", "85,4.766378,reverse", "85,4.7,drop",
             "85,4.766378,side", "85,4.766378,past", "85,4.766378,hidden", "1,4.766378,solid",
             "85,4.766378,distant", "85,4.766378,corner", "85,4.766378,wrongEdge", "85,4.766378,late",
+            "85,4.766378,masked", "85,4.766378,maskedBase",
             "139,4.5358505,contact", "85,4.2315335,contact", "85,4.00001,contact", "139,4.45747,drop"})
     void fallingInsideTheBaseBeforeTheFirstPullHoldsOnlyThePostContact(int id, double y, String mode) {
         TestPlayer player = startPistonWithRider(Block.get(id), id == 1 ? 5.00001 : 5.50001, true);
@@ -893,6 +890,12 @@ class PlayerMovementCollisionGateTest {
         if (mode.equals("detached")) arm.attachedBlocks = List.of();
         if (mode.equals("reverse")) arm.facing = BlockFace.WEST;
         if (mode.equals("hidden")) put(player.blocks, new BlockAir(), 129, 4, 128);
+        if (mode.startsWith("masked")) {
+            player.usedChunks.put(Level.chunkHash(8, 8), true);
+            int hidden = mode.equals("maskedBase") ? 128 : 129;
+            int visible = mode.equals("maskedBase") ? Block.STONE : Block.AIR;
+            player.getBlockView().retainUntilSent(Block.get(visible, 0, player.level, hidden, 4, 128), null);
+        }
         double target = id == 139 ? 128.95 : mode.equals("wrongEdge") ? 129.1 : 129.075;
         player.step(mode.equals("past") ? 128.2 : target, y, mode.equals("side") ? 128.6 : z);
 
@@ -902,6 +905,22 @@ class PlayerMovementCollisionGateTest {
         boolean contact = mode.equals("contact");
         assertEquals(contact ? 0 : 1, player.selfPositionPackets);
         Mockito.verify(player.getServer().getPluginManager(), Mockito.times(contact ? 0 : 1))
+                .callEvent(Mockito.any(PlayerInvalidMoveEvent.class));
+    }
+
+    @Test
+    void aPullCannotHoldThePlayerAgainstABaseStillVisibleAsAir() {
+        TestPlayer player = startPistonWithRider(new BlockFence(), 5.50001, true);
+        player.place(130, 5.00001, 128.5);
+        player.onGround = true;
+        player.usedChunks.put(Level.chunkHash(8, 8), true);
+        player.getBlockView().retainUntilSent(Block.get(Block.AIR, 0, player.level, 128, 4, 128), null);
+        player.step(129.075, 4.766378, 128.5);
+
+        assertEquals(129.075, player.x, 1.0E-5);
+        assertEquals(4.766378, player.y, 1.0E-5);
+        assertEquals(0, player.selfPositionPackets);
+        Mockito.verify(player.getServer().getPluginManager(), Mockito.never())
                 .callEvent(Mockito.any(PlayerInvalidMoveEvent.class));
     }
 
@@ -944,8 +963,7 @@ class PlayerMovementCollisionGateTest {
     @CsvSource({"0.5,edge,true", "1,edge,true", "0.5,beyond,false", "0.5,stationary,false",
             "1,detached,false", "0.5,wall,false", "1,native,false", "1,skip,false", "1.5,edge,false"})
     void aBatchedPistonPushRequiresTwoMatchingFramesOnTheVisibleTop(float progress, String scene, boolean allowed) {
-        Block top = scene.equals("native") ? Block.get(Block.POPLAR_TRAPDOOR) : new BlockStone();
-        TestPlayer player = startPistonWithRider(top, 5.00001, false);
+        TestPlayer player = startPistonWithRider(Block.get(Block.POPLAR_TRAPDOOR), 5.00001, false);
         if (!scene.equals("native")) {
             player.gameVersion = GameVersion.V1_21_130_NETEASE;
             player.protocol = player.gameVersion.getProtocol();
@@ -971,6 +989,26 @@ class PlayerMovementCollisionGateTest {
             Mockito.verify(player.getServer().getPluginManager(), Mockito.never())
                     .callEvent(Mockito.any(PlayerInvalidMoveEvent.class));
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0.5,4.18251,true", "1,4.18251,true", "0.5,4.18751,false"})
+    void batchedEjectionFromAMovingTrapdoorRequiresTheVisibleTop(float progress, double y, boolean allowed) {
+        TestPlayer player = startPistonWithRider(Block.get(Block.TRAPDOOR), y, false);
+        player.onGround = true;
+        player.usedChunks.put(Level.chunkHash(7, 8), true);
+        player.getBlockView().retainUntilSent(Block.get(Block.AIR, 0, player.level, 127, 4, 128), null);
+        BlockEntityPistonArm arm = (BlockEntityPistonArm) player.level.getBlockEntityIfLoaded(new Vector3(128, 4, 128));
+        arm.progress = progress;
+        arm.lastProgress = progress - 0.5f;
+        player.handleDataPacket(player.movementPacket(126.5, y - 0.0784, 128.5));
+        player.handleDataPacket(player.movementPacket(125.7, y - 0.233632, 128.5));
+        TICK[0]++;
+        player.handleMovement(player.newPosition, 1);
+
+        assertEquals(allowed ? 125.7 : 127.5, player.x, 1.0E-5);
+        assertEquals(allowed ? y - 0.233632 : y, player.y, 1.0E-5);
+        assertEquals(allowed ? 0 : 1, player.selfPositionPackets);
     }
 
     @ParameterizedTest
@@ -1051,7 +1089,7 @@ class PlayerMovementCollisionGateTest {
     @ParameterizedTest
     @CsvSource({"0,0,free", "1,0,free", "2,0,free", "3,0,free", "2,1,free", "2,6,free",
             "2,0,detached", "2,0,ceiling", "2,0,side", "2,0,air", "2,0,off", "2,0,reverse",
-            "2,0,stalled"})
+            "2,0,masked", "2,0,stalled"})
     void pushedComposterCanEjectARiderOntoThePistonBase(int steps, int fill, String scene) {
         var bin = new BlockComposter(fill);
         double y = 4.00001 + bin.getInteriorFloorHeight();
@@ -1078,6 +1116,11 @@ class PlayerMovementCollisionGateTest {
             case "off" -> arm.state = 2;
             case "reverse" -> arm.facing = BlockFace.EAST;
             case "stalled" -> arm.lastProgress = 1;
+            case "masked" -> {
+                player.usedChunks.put(Level.chunkHash(7, 8), true);
+                Block air = Block.get(Block.AIR, 0, player.level, 126, 4, 128);
+                player.getBlockView().retainUntilSent(air, null);
+            }
         }
         player.step(128.550003, scene.equals("air") ? 5.05 : 5.00001, scene.equals("side") ? 128.65 : 128.5);
         if (!scene.equals("free")) {
@@ -1152,9 +1195,9 @@ class PlayerMovementCollisionGateTest {
     @ParameterizedTest
     @ValueSource(ints = {131072, -1048577, 4194304})
     void aBatchedEjectionTestsFootSupportBeforeRoundingTheEdge(int base) {
-        Block stone = new BlockStone();
-        stone.setComponents(base - 1, 4, base);
-        TestPlayer player = startPositionedPiston(stone, 5.00001, false);
+        Block door = Block.get(Block.POPLAR_TRAPDOOR);
+        door.setComponents(base - 1, 4, base);
+        TestPlayer player = startPositionedPiston(door, 5.00001, false);
         player.gameVersion = GameVersion.V1_21_130_NETEASE;
         player.protocol = player.gameVersion.getProtocol();
         player.onGround = true;
@@ -1196,7 +1239,10 @@ class PlayerMovementCollisionGateTest {
         if (!scene.equals("void")) put(player.blocks, new BlockStone(), 125, 3, 128);
         if (scene.equals("ceiling")) put(player.blocks, new BlockStone(), 125, 5, 128);
         if (scene.equals("air") || scene.equals("wall")) {
-            put(player.blocks, scene.equals("wall") ? new BlockStone() : new BlockAir(), 125, 4, 128);
+            player.usedChunks.put(Level.chunkHash(7, 8), true);
+            Block previous = Block.get(scene.equals("wall") ? Block.STONE : Block.AIR, 0, player.level, 125, 4, 128);
+            player.getBlockView().retainUntilSent(previous, null);
+            put(player.blocks, scene.equals("wall") ? new BlockAir() : new BlockStone(), 125, 4, 128);
         }
         if (scene.equals("late")) TICK[0] += 4;
         if (scene.equals("shaftWall")) put(player.blocks, new BlockStone(), 127, 4, 127);
@@ -1335,7 +1381,10 @@ class PlayerMovementCollisionGateTest {
     @ValueSource(booleans = {true, false})
     void delayedPistonExitChecksTheWallVisibleToThisPlayer(boolean visible) {
         TestPlayer player = pullComposter(3);
-        put(player.blocks, visible ? new BlockStone() : new BlockAir(), 129, 5, 129);
+        player.usedChunks.put(Level.chunkHash(8, 8), true);
+        Block previous = Block.get(visible ? Block.STONE : Block.AIR, 0, player.level, 129, 5, 129);
+        player.getBlockView().retainUntilSent(previous, null);
+        put(player.blocks, visible ? new BlockAir() : new BlockStone(), 129, 5, 129);
         player.step(128.699997, 4.00001, 129.300003);
 
         assertEquals(visible ? 129.5 : 128.699997, player.x, 1.0E-6);
@@ -1672,7 +1721,10 @@ class PlayerMovementCollisionGateTest {
     @CsvSource({"0,true", "4,true", "18,true", "19,true", "22,true", "0,false", "18,false", "19,false"})
     void aRestoredCubeResyncsAboveOnlyTheSurfaceAlreadySent(int missing, boolean visible) {
         TestPlayer player = startPostFall(128, BlockFace.NORTH, 0.1f);
-        put(player.blocks, visible ? new BlockStone() : new BlockAir(), 128, 4, 127);
+        player.usedChunks.put(Level.chunkHash(8, 7), true);
+        Block previous = Block.get(visible ? Block.STONE : Block.AIR, 0, player.level, 128, 4, 127);
+        player.getBlockView().retainUntilSent(previous, null);
+        put(player.blocks, visible ? new BlockAir() : new BlockStone(), 128, 4, 127);
         for (int i = 0; i < missing; i++) player.onUpdate(++TICK[0]);
         receiveFallingInput(player, 4.766378f, 127.1f);
         assertEquals(127.1, player.z, 1.0E-5);
@@ -2367,6 +2419,16 @@ class PlayerMovementCollisionGateTest {
     }
 
     @Test
+    void pistonOverlapHandlingExpiresEvenWithoutAnAcknowledgement() {
+        TestPlayer player = pushedPastStone();
+        TICK[0] += 10;
+        player.step(1.7, FLOOR, 0.5);
+        assertEquals(3.31, player.x, 1.0E-6);
+        assertEquals(1, player.selfPositionPackets);
+        Mockito.verify(player.getServer().getPluginManager()).callEvent(Mockito.any(PlayerInvalidMoveEvent.class));
+    }
+
+    @Test
     void longMergedStepUnderCoverIsNotPathChecked() {
         Map<String, Block> blocks = new HashMap<>();
         for (int x = -1; x <= 1; x++) put(blocks, new BlockStone(), x, FLOOR + 3, 0);
@@ -2418,7 +2480,7 @@ class PlayerMovementCollisionGateTest {
                 Arguments.of(new BlockBamboo(), 0.35),
                 Arguments.of(new BlockPointedDripstone(), 0.14),
                 Arguments.of(new BlockSulfurSpike(), 0.14),
-                Arguments.of(new BlockIcicle(), 0.14));
+                Arguments.of(new BlockIcicle(), 0.0125));
     }
 
     @ParameterizedTest
@@ -2436,6 +2498,21 @@ class PlayerMovementCollisionGateTest {
         assertEquals(0, player.selfPositionPackets);
         assertEquals(3.5, player.x, 1.0E-6);
         assertNull(player.forceMovement);
+    }
+
+    @Test
+    void walkingIntoTheCenteredIcicleStopsAtItsEdge() {
+        Map<String, Block> blocks = ground(1);
+        put(blocks, new BlockIcicle(), 2, FLOOR, 0);
+        TestPlayer player = player(blocks);
+        player.gameVersion = GameVersion.V1_26_70;
+        player.protocol = player.gameVersion.getProtocol();
+        player.place(1.9, FLOOR, 0.14);
+        for (int tick = 1; tick <= 5; tick++) {
+            player.packetStep(1.9 + tick * 0.2, FLOOR, 0.14);
+        }
+        assertEquals(1, player.selfPositionPackets);
+        assertEquals(2.1, player.x, 1e-6);
     }
 
     @ParameterizedTest
@@ -3161,8 +3238,10 @@ class PlayerMovementCollisionGateTest {
         player.gameVersion = version;
         player.protocol = version.getProtocol();
         player.getServer().serverAuthoritativeMovementMode = 2;
+        player.usedChunks.put(Level.chunkHash(0, 0), true);
         for (int y = 18; y <= 35; y++) {
-            if (visible) put(blocks, new BlockBubbleColumn(0), 0, y, 0);
+            put(blocks, new BlockBubbleColumn(0), 0, y, 0);
+            if (!visible) player.getBlockView().retainUntilSent(Block.get(Block.AIR, 0, player.level, 0, y, 0), null);
         }
         // 客户端落回气泡柱后再次弹出。两帧一起送达，检查时可能已经离开水面。
         // Recorded positions cross the column twice. Paired inputs can leave the water before the next flight check.
@@ -3211,6 +3290,7 @@ class PlayerMovementCollisionGateTest {
     void longAscentRequiresAnUpwardBubbleColumnAndElapsedTime(String scene, boolean allowed) {
         Map<String, Block> blocks = new HashMap<>();
         TestPlayer player = player(blocks);
+        player.usedChunks.put(Level.chunkHash(0, 0), true);
         int height = switch (scene) {
             case "partial" -> 6;
             case "short", "exit", "lip" -> 10;
@@ -3218,7 +3298,11 @@ class PlayerMovementCollisionGateTest {
         };
         for (int y = FLOOR; y < FLOOR + height; y++) {
             Block column = new BlockBubbleColumn(scene.equals("reverse") ? 1 : 0);
-            put(blocks, scene.equals("air") || scene.equals("hidden") ? new BlockAir() : column, 0, y, 0);
+            if (scene.equals("visible") || scene.equals("hidden")) {
+                int before = scene.equals("visible") ? Block.BUBBLE_COLUMN : Block.AIR;
+                player.getBlockView().retainUntilSent(Block.get(before, 0, player.level, 0, y, 0), null);
+            }
+            put(blocks, scene.equals("air") || scene.equals("visible") ? new BlockAir() : column, 0, y, 0);
         }
         if (scene.equals("ceiling")) put(blocks, new BlockStone(), 0, FLOOR + 6, 0);
         player.enableFood();

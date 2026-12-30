@@ -9,6 +9,7 @@ import cn.nukkit.utils.BinaryStream;
 import cn.nukkit.utils.ChunkException;
 import io.netty.buffer.ByteBuf;
 import it.unimi.dsi.fastutil.ints.*;
+import org.jetbrains.annotations.ApiStatus;
 
 import java.util.Arrays;
 
@@ -248,6 +249,23 @@ public class PalettedBlockStorage {
         for (int id : this.palette) {
             byteBuf.writeIntLE(id);
         }
+    }
+
+    // 网络版调色板使用有符号变长整数，存盘版使用定长小端整数。
+    // Network palettes use signed varints where disk palettes use fixed little-endian ints.
+    @ApiStatus.Internal
+    public static PalettedBlockStorage readFromNetwork(BinaryStream stream) {
+        BitArrayVersion version = BitArrayVersion.get(stream.getByte() >> 1, true);
+        var storage = new PalettedBlockStorage(version, 0);
+        int[] words = storage.bitArray.getWords();
+        for (int i = 0; i < words.length; i++) words[i] = stream.getLInt();
+        int count = version == BitArrayVersion.V0 ? 1 : stream.getVarInt();
+        if (count < 1 || count > version.getMaxEntryValue() + 1) {
+            throw new ChunkException("Invalid network palette size: " + count);
+        }
+        storage.palette.clear();
+        for (int i = 0; i < count; i++) storage.palette.add(stream.getVarInt());
+        return storage;
     }
 
     public void writeTo(BinaryStream stream) {

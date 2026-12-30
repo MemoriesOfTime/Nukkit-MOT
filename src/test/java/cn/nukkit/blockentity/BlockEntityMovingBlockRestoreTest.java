@@ -5,12 +5,15 @@ import cn.nukkit.Player;
 import cn.nukkit.Server;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
+import cn.nukkit.block.PlayerBlockView;
 import cn.nukkit.entity.Entity;
+import cn.nukkit.level.GlobalBlockPalette;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.Position;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseFullChunk;
+import cn.nukkit.level.format.generic.serializer.NetworkChunkSerializer;
 import cn.nukkit.level.vibration.VibrationManager;
 import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
@@ -22,6 +25,7 @@ import cn.nukkit.network.protocol.BlockEntityDataPacket;
 import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.network.protocol.UpdateBlockPacket;
 import cn.nukkit.plugin.PluginManager;
+import cn.nukkit.utils.Hash;
 import cn.nukkit.utils.serverconfig.ServerConfig;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -101,6 +105,105 @@ class BlockEntityMovingBlockRestoreTest {
     }
 
     @Test
+    void originalMovingBlockApiKeepsItsTrapdoorBoundsAndRiderSupport() {
+        BlockEntityMovingBlock actor = movingBlock(BlockID.TRAPDOOR, 0, null);
+        assertEquals(73.1825, actor.getMovingBounds().getMaxY(), 1.0E-6);
+        var feet = new SimpleAxisAlignedBB(-16.8, 73.1874, 31.2, -16.2, 73.1876, 31.8);
+        assertTrue(actor.supportsRider(feet));
+        assertFalse(actor.supportsRider(feet.getOffsetBoundingBox(0, 0.1, 0)));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0,0,0.1825", "4,0.8175,1", "8,0,1"})
+    void movingTrapdoorUsesTheViewersInnerFace(int meta, double bottom, double top) {
+        BlockEntityMovingBlock actor = movingBlock(BlockID.POPLAR_TRAPDOOR, meta, null);
+        var box = new SimpleAxisAlignedBB(-16.8, 73.18251, 31.2, -16.2, 74.98, 31.8);
+        Player current = watcher(actor, GameVersion.V1_26_70, box);
+        Player older = watcher(actor, GameVersion.V1_21_130_NETEASE, box);
+        AxisAlignedBB panel = actor.getMovingBounds(current.getBlockView());
+        assertEquals(73 + bottom, panel.getMinY(), 1.0E-6);
+        assertEquals(73 + top, panel.getMaxY(), 1.0E-6);
+        AxisAlignedBB replacement = actor.getMovingBounds(older.getBlockView());
+        assertEquals(73, replacement.getMinY());
+        assertEquals(74, replacement.getMaxY());
+        if (meta == 0) {
+            assertFalse(panel.intersectsWith(box));
+            assertTrue(replacement.intersectsWith(box));
+            assertEquals(73.1875, actor.getMovingBounds(null).getMaxY());
+            var feet = new SimpleAxisAlignedBB(-16.8, 73.18241, 31.2, -16.2, 73.18261, 31.8);
+            assertTrue(actor.supportsRider(current.getBlockView(), feet));
+            assertFalse(actor.supportsRider(current.getBlockView(), feet.getOffsetBoundingBox(0, 0.005, 0)));
+            assertFalse(actor.supportsRider(older.getBlockView(), feet));
+            assertTrue(actor.supportsRider(older.getBlockView(), feet.getOffsetBoundingBox(0, 0.8175, 0)));
+        }
+    }
+
+    @Test
+    void carriedTrapdoorOnlyPushesThePlayerWhoSeesASolidReplacement() {
+        BlockEntityPistonArm arm = mock(BlockEntityPistonArm.class);
+        arm.facing = BlockFace.WEST;
+        arm.extending = true;
+        arm.state = 1;
+        arm.lastProgress = 0.5f;
+        arm.progress = 1;
+        BlockEntityMovingBlock actor = movingBlock(BlockID.POPLAR_TRAPDOOR, 10, arm);
+        Block moving = Block.get(BlockID.MOVING_BLOCK, 0, actor);
+        var center = new SimpleAxisAlignedBB(-16.8, 73, 31.2, -16.2, 74.8, 31.8);
+        Player current = watcher(actor, GameVersion.V1_26_70, center);
+        Player older = watcher(actor, GameVersion.V1_21_130_NETEASE, center);
+        Entity mob = mock(Entity.class);
+        when(mob.getBoundingBox()).thenReturn(center);
+        when(actor.level.getCollidingEntities(any(AxisAlignedBB.class))).thenReturn(new Entity[]{current, older, mob});
+
+        assertFalse(current.getBlockView().forCollision(moving).collidesWithBB(center));
+        assertTrue(older.getBlockView().forCollision(moving).collidesWithBB(center));
+        assertFalse(moving.collidesWithBB(center));
+        actor.moveCollidedEntities(arm, BlockFace.WEST);
+        verify(arm).moveEntity(older, BlockFace.WEST);
+        verify(arm, never()).moveEntity(current, BlockFace.WEST);
+        verify(arm, never()).moveEntity(mob, BlockFace.WEST);
+        assertEquals(BlockID.POPLAR_TRAPDOOR, actor.getBlock().getId());
+    }
+
+    @Test
+    void stationaryReplacementAtTheDestinationCannotPushOrCarryTheViewer() {
+        BlockEntityPistonArm arm = mock(BlockEntityPistonArm.class);
+        arm.facing = BlockFace.EAST;
+        arm.extending = true;
+        arm.state = 1;
+        arm.progress = 0.5f;
+        BlockEntityMovingBlock actor = movingBlock(BlockID.POPLAR_TRAPDOOR, 10, arm);
+        var body = new SimpleAxisAlignedBB(-17.45, 73.1, 31.2, -17.01, 74.9, 31.8);
+        Player player = watcher(actor, GameVersion.V1_26_70, body);
+        when(player.hasClientChunk(Level.chunkHash(-2, 1))).thenReturn(true);
+        when(actor.level.getCollidingEntities(any(AxisAlignedBB.class))).thenReturn(new Entity[]{player});
+        PlayerBlockView view = player.getBlockView();
+        Block moving = Block.get(BlockID.MOVING_BLOCK, 0, actor);
+        view.retainUntilSent(Block.get(BlockID.STONE, 0, actor), null);
+        assertEquals(BlockID.STONE, view.forCollision(moving).getId());
+        assertFalse(view.forCollision(moving).collidesWithBB(body));
+
+        actor.moveCollidedEntities(arm, BlockFace.EAST);
+        verify(arm, never()).moveEntity(player, BlockFace.EAST);
+        assertNull(actor.getMovingBounds(view));
+        assertFalse(actor.supportsRider(view, new SimpleAxisAlignedBB(-16.8, 73.99, 31.2, -16.2, 74.01, 31.8)));
+        view.clear();
+        AxisAlignedBB visible = actor.getMovingBounds(view);
+        assertNotNull(visible);
+        view.retainUntilSent(moving, null);
+        assertEquals(visible.getMinX(), actor.getMovingBounds(view).getMinX());
+    }
+
+    private static Player watcher(BlockEntityMovingBlock actor, GameVersion version, AxisAlignedBB box) {
+        Player player = mock(Player.class);
+        player.level = actor.level;
+        when(player.getGameVersion()).thenReturn(version);
+        when(player.getBlockView()).thenReturn(new PlayerBlockView(player));
+        when(player.getBoundingBox()).thenReturn(box);
+        return player;
+    }
+
+    @Test
     void aRiderTouchingBothTheArmAndItsLoadMovesOnlyOncePerHalfStep() {
         BlockEntityMovingBlock load = movingBlock(BlockID.STONE, 0, null);
         Level level = load.level;
@@ -155,7 +258,8 @@ class BlockEntityMovingBlockRestoreTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"V1_21_130_NETEASE,shown,true", "V1_21_130_NETEASE,replaced,false",
+    @CsvSource({"V1_21_130_NETEASE,shown,true", "V1_21_130_NETEASE,hidden,false",
+            "V1_21_130_NETEASE,rotated,false", "V1_21_130_NETEASE,replaced,false",
             "V1_21_130_NETEASE,unloaded,false", "V1_21_130_NETEASE,normal,false",
             "V1_21_130,shown,false", "V1_26_70,shown,false"})
     void stickyHeadIsRestoredOnlyForTheAffectedViewAfterExtension(GameVersion version, String scene, boolean resend) {
@@ -165,13 +269,16 @@ class BlockEntityMovingBlockRestoreTest {
         BlockEntityPistonArm arm = new BlockEntityPistonArm(moving.chunk,
                 BlockEntity.getDefaultCompound(new Vector3(-17, 73, 31), BlockEntity.PISTON_ARM)
                         .putInt("facing", BlockFace.EAST.getIndex()).putBoolean("Sticky", sticky));
-        Player player = mock(Player.class);
-        when(player.getGameVersion()).thenReturn(version);
+        Player player = watcher(moving, version, new SimpleAxisAlignedBB(-16, 74, 31, -15, 76, 32));
         when(player.hasClientChunk(Level.chunkHash(-1, 1))).thenReturn(!scene.equals("unloaded"));
         when(level.getChunkPlayers(-1, 1)).thenReturn(Map.of(1, player));
         int id = sticky ? BlockID.PISTON_HEAD_STICKY : BlockID.PISTON_HEAD;
         Block head = Block.get(scene.equals("replaced") ? BlockID.STONE : id, 4, level, -16, 73, 31);
         when(level.getBlock(new Vector3(-16, 73, 31), false)).thenReturn(head);
+        if (scene.equals("hidden") || scene.equals("rotated")) {
+            int previous = scene.equals("hidden") ? BlockID.AIR : id;
+            player.getBlockView().retainUntilSent(Block.get(previous, 5, level, -16, 73, 31), null);
+        }
         when(level.getCollidingEntities(any(AxisAlignedBB.class))).thenReturn(new Entity[0]);
         when(level.getServer().getTick()).thenReturn(10);
         arm.move(true, new ArrayList<>());
@@ -239,6 +346,72 @@ class BlockEntityMovingBlockRestoreTest {
             assertEquals(BlockID.SLAB, legacy.getCompound("movingBlock").getInt("id"));
             assertEquals(8, legacy.getCompound("movingBlock").getInt("meta"));
             assertFalse(legacy.contains("expanding"));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void pistonSendsTheCarriedStateForTheViewersPalette(boolean expanding) throws IOException {
+        BlockEntityPistonArm arm = mock(BlockEntityPistonArm.class);
+        arm.facing = BlockFace.WEST;
+        arm.state = expanding ? 1 : 3;
+        arm.extending = expanding;
+        BlockEntityMovingBlock actor = movingBlock(BlockID.POPLAR_TRAPDOOR, 10, arm);
+        CompoundTag standard = sentActor(actor, GameVersion.V1_21_130);
+        assertEquals(BlockID.INFO_UPDATE, standard.getCompound("movingBlock").getInt("id"));
+        assertEquals(0, standard.getCompound("movingBlock").getInt("meta"));
+        assertFalse(standard.contains("expanding"));
+
+        CompoundTag older = sentActor(actor, GameVersion.V1_21_130_NETEASE);
+        assertEquals("minecraft:info_update", older.getCompound("movingBlock").getString("name"));
+        assertEquals(expanding, older.getBoolean("expanding"));
+        CompoundTag current = sentActor(actor, GameVersion.V1_26_70);
+        assertEquals("minecraft:poplar_trapdoor", current.getCompound("movingBlock").getString("name"));
+        assertEquals(expanding, current.getBoolean("expanding"));
+        assertEquals(BlockID.POPLAR_TRAPDOOR, actor.getBlock().getId());
+        assertEquals(10, actor.getBlock().getDamage());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = GameVersion.class, names = {"V1_2_0", "V1_12_0", "V1_17_0", "V1_21_50_NETEASE"})
+    void numericMovingBlockMatchesTheClientFallback(GameVersion version) throws IOException {
+        BlockEntityMovingBlock actor = movingBlock(BlockID.POPLAR_TRAPDOOR, 10, null);
+        CompoundTag carried = sentActor(actor, version).getCompound("movingBlock");
+        boolean byteId = version == GameVersion.V1_2_0;
+        assertEquals(byteId ? BlockID.POPLAR_TRAPDOOR & 255 : BlockID.INFO_UPDATE, carried.getInt("id"));
+        assertEquals(byteId ? 10 : 0, carried.getInt("meta"));
+        assertFalse(carried.contains("name"));
+    }
+
+    private static CompoundTag sentActor(BlockEntityMovingBlock actor, GameVersion version) throws IOException {
+        Player viewer = mock(Player.class);
+        viewer.protocol = version.getProtocol();
+        when(viewer.getGameVersion()).thenReturn(version);
+        actor.spawnTo(viewer);
+        ArgumentCaptor<BlockEntityDataPacket> packet = ArgumentCaptor.forClass(BlockEntityDataPacket.class);
+        verify(viewer).dataPacket(packet.capture());
+        CompoundTag sent = NBTIO.read(packet.getValue().namedTag, ByteOrder.LITTLE_ENDIAN, true);
+        byte[] chunk = NetworkChunkSerializer.serializeBlockEntities(List.of(actor), version.getProtocol(), version.isNetEase());
+        assertEquals(sent, NBTIO.read(chunk, ByteOrder.LITTLE_ENDIAN, true));
+        return sent;
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void movingStateMatchesTheExactEntryUsedByBlockUpdates(boolean hashed) throws IOException {
+        boolean previous = GlobalBlockPalette.useHashedBlockNetworkIds();
+        try {
+            GlobalBlockPalette.setUseHashedBlockNetworkIds(hashed);
+            int id = BlockID.COBBLED_DEEPSLATE_DOUBLE_SLAB;
+            BlockEntityMovingBlock actor = movingBlock(id, 0, null);
+            for (GameVersion version : List.of(GameVersion.V1_26_60, GameVersion.V1_26_70)) {
+                CompoundTag state = sentActor(actor, version).getCompound("movingBlock");
+                int expected = GlobalBlockPalette.getOrCreateRuntimeId(version, id, 0);
+                int actual = hashed ? Hash.hashBlock(state) : GlobalBlockPalette.getPaletteByProtocol(version).getRuntimeId(state);
+                assertEquals(expected, actual, version::toString);
+            }
+        } finally {
+            GlobalBlockPalette.setUseHashedBlockNetworkIds(previous);
         }
     }
 

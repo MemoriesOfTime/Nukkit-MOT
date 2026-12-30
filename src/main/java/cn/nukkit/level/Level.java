@@ -40,6 +40,7 @@ import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.format.generic.EmptyChunkSection;
 import cn.nukkit.level.format.generic.serializer.NetworkChunkSerializer;
 import cn.nukkit.level.format.leveldb.LevelDBProvider;
+import cn.nukkit.level.format.leveldb.structure.BlockStateSnapshot;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunkSection;
 import cn.nukkit.level.format.modernanvil.ModernAnvil;
@@ -3530,8 +3531,10 @@ public class Level implements ChunkManager, Metadatable {
             return false;
         }
         BaseFullChunk chunk = this.getChunk(x >> 4, z >> 4, true);
-        Block blockPrevious;
-        blockPrevious = chunk.getAndSetBlock(x & 0xF, y, z & 0xF, layer, block);
+        BlockStateSnapshot snapshot = layer == 0 && chunk instanceof LevelDBChunk db && db.isGenerated()
+                && this.isOwnThread() && this.playerLoaders.containsKey(chunkHash(x >> 4, z >> 4))
+                ? db.getBlockStateSnapshot(x, y, z) : null;
+        Block blockPrevious = chunk.getAndSetBlock(x & 0xF, y, z & 0xF, layer, block);
         if (blockPrevious.getFullId() == block.getFullId()) {
             return false;
         }
@@ -3546,6 +3549,7 @@ public class Level implements ChunkManager, Metadatable {
         blockPrevious.z = z;
         blockPrevious.level = this;
         blockPrevious.layer = layer;
+        retainClientBlock(chunk, blockPrevious, snapshot);
 
         try {
             for (BiConsumer<Block, Block> callback : this.callbackBlockSetSnapshot) {
@@ -3605,6 +3609,27 @@ public class Level implements ChunkManager, Metadatable {
             this.setBlock(block, Block.get(Block.AIR));
             Position position = block.add(0.5, 0.5, 0.5);
             this.addParticle(new DestroyBlockParticle(position, block));
+        }
+    }
+
+    private Block previousBlockForViewers(Vector3 pos, int layer) {
+        if (layer < 0 || layer > 1 || this.server == null || !this.isOwnThread()) return null;
+        Map<Integer, Player> viewers = this.playerLoaders.get(chunkHash(pos.getChunkX(), pos.getChunkZ()));
+        return viewers == null || viewers.isEmpty() ? null : this.getBlock(pos, layer, false);
+    }
+
+    private static BlockStateSnapshot previousSnapshot(BaseFullChunk chunk, Block previous) {
+        if (previous == null || previous.layer != 0 || !(chunk instanceof LevelDBChunk db) || !db.isGenerated()) return null;
+        return db.getBlockStateSnapshot(previous.getFloorX(), previous.getFloorY(), previous.getFloorZ());
+    }
+
+    private void retainClientBlock(BaseFullChunk chunk, Block previous, BlockStateSnapshot snapshot) {
+        if (previous == null || this.server == null || !this.isOwnThread()) return;
+        Map<Integer, Player> viewers = this.playerLoaders.get(chunkHash(previous.getChunkX(), previous.getChunkZ()));
+        if (viewers == null) return;
+        chunk.recordBlockChange(previous, snapshot);
+        for (Player viewer : viewers.values()) {
+            viewer.getBlockView().retainUntilSent(previous, snapshot);
         }
     }
 
@@ -4777,9 +4802,13 @@ public class Level implements ChunkManager, Metadatable {
             return;
         }
 
-        this.getChunk(x >> 4, z >> 4, true).setBlockId(x & 0x0f, y, z & 0x0f, layer, id & Block.ID_MASK);
-        addBlockChange(x, y, z);
+        BaseFullChunk chunk = this.getChunk(x >> 4, z >> 4, true);
         temporalVector.setComponents(x, y, z);
+        Block previous = previousBlockForViewers(temporalVector, layer);
+        BlockStateSnapshot snapshot = previousSnapshot(chunk, previous);
+        chunk.setBlockId(x & 0x0f, y, z & 0x0f, layer, id & Block.ID_MASK);
+        retainClientBlock(chunk, previous, snapshot);
+        addBlockChange(x, y, z);
         for (ChunkLoader loader : this.getChunkLoaders(x >> 4, z >> 4)) {
             loader.onBlockChanged(temporalVector);
         }
@@ -4797,13 +4826,16 @@ public class Level implements ChunkManager, Metadatable {
         }
 
         BaseFullChunk chunk = this.getChunk(x >> 4, z >> 4, true);
+        temporalVector.setComponents(x, y, z);
+        Block previous = previousBlockForViewers(temporalVector, layer);
+        BlockStateSnapshot snapshot = previousSnapshot(chunk, previous);
         boolean changed = chunk.setBlockAtLayer(x & 0x0f, y, z & 0x0f, layer, id & Block.ID_MASK, data & Block.DATA_MASK);
         if (!changed) {
             return false;
         }
 
+        retainClientBlock(chunk, previous, snapshot);
         addBlockChange(x, y, z);
-        temporalVector.setComponents(x, y, z);
         for (ChunkLoader loader : this.getChunkLoaders(x >> 4, z >> 4)) {
             loader.onBlockChanged(temporalVector);
         }
@@ -4853,9 +4885,13 @@ public class Level implements ChunkManager, Metadatable {
             return;
         }
 
-        this.getChunk(x >> 4, z >> 4, true).setBlockData(x & 0x0f, y, z & 0x0f, layer, data & Block.DATA_MASK);
-        addBlockChange(x, y, z);
+        BaseFullChunk chunk = this.getChunk(x >> 4, z >> 4, true);
         temporalVector.setComponents(x, y, z);
+        Block previous = previousBlockForViewers(temporalVector, layer);
+        BlockStateSnapshot snapshot = previousSnapshot(chunk, previous);
+        chunk.setBlockData(x & 0x0f, y, z & 0x0f, layer, data & Block.DATA_MASK);
+        retainClientBlock(chunk, previous, snapshot);
+        addBlockChange(x, y, z);
         for (ChunkLoader loader : this.getChunkLoaders(x >> 4, z >> 4)) {
             loader.onBlockChanged(temporalVector);
         }
@@ -5920,11 +5956,12 @@ public class Level implements ChunkManager, Metadatable {
         }
     }
 
-    /** Immutable identity of an accepted request, without retaining departed recipients. */
+    /** Identity of an accepted request, without retaining departed recipients. */
     public static final class ChunkRequestOwner {
         private final WeakReference<Level> level;
         private final long index;
         private final Map<GameVersion, WeakReference<Int2ObjectMap<Player>>> owners;
+        private BaseFullChunk.BlockChanges blockChanges;
 
         private ChunkRequestOwner(Level level, long index,
                                   Map<GameVersion, WeakReference<Int2ObjectMap<Player>>> owners) {
@@ -5933,11 +5970,32 @@ public class Level implements ChunkManager, Metadatable {
             this.owners = Map.copyOf(owners);
         }
 
+        @ApiStatus.Internal
+        public void captureBlockChanges(BaseFullChunk chunk) {
+            this.blockChanges = chunk.trackBlockChanges();
+        }
+
         private boolean isCurrent(Level level, GameVersion protocol, long index) {
             if (this.level.get() != level || this.index != index) return false;
             WeakReference<Int2ObjectMap<Player>> reference = this.owners.get(level.getChunkProtocol(protocol));
             return reference != null && level.isChunkOwnerCurrent(protocol, index, reference.get());
         }
+    }
+
+    // 同一列的所有收件人共用序列化时的起点。插件单独发包时从发包事件开始跟踪。
+    // Recipients share the serialization boundary. Standalone sends start tracking before the send event.
+    @ApiStatus.Internal
+    public BaseFullChunk.BlockChanges captureColumnChanges(long index, boolean fromRequest) {
+        if (fromRequest) {
+            ChunkCallbackContext context = CHUNK_CALLBACK_CONTEXT.get();
+            if (context != null && context.level == this && context.owner != null
+                    && context.owner.index == index && context.owner.blockChanges != null) {
+                return context.owner.blockChanges;
+            }
+        }
+        if (this.getProvider() == null || !this.isOwnThread()) return null;
+        BaseFullChunk chunk = getChunkIfLoaded(getHashX(index), getHashZ(index));
+        return chunk == null || !chunk.isGenerated() ? null : chunk.trackBlockChanges();
     }
 
     /** Main thread only: capture before provider lookup can reenter request processing. */
@@ -5980,8 +6038,9 @@ public class Level implements ChunkManager, Metadatable {
                     }
                     BatchPacket packet = chunk.getChunkPacket(protocol);
                     if (packet != null && owner.isCurrent(this, protocol, index)) {
-                        //this.sendChunk(x, z, index, packet);
-                        this.sendChunkInternal(x, z, index, packet, protocol);
+                        owner.captureBlockChanges(chunk);
+                        this.withChunkCallbackContext(protocol, x, z, 0L, owner,
+                                () -> this.sendChunkInternal(x, z, index, packet, protocol));
                         protocols.remove(protocol);
                     }
                 }
@@ -6278,7 +6337,10 @@ public class Level implements ChunkManager, Metadatable {
             BatchPacket data = Player.getChunkCacheFromData(protocol, x, z, subChunkCount, payload, this.getDimension());
             BaseFullChunk chunk = getChunkIfLoaded(x, z);
             if (!this.isChunkOwnerCurrent(protocol, index, recipients)) return;
+            // 存盘会清零修改计数，不能据此把已被修改的列重新放入缓存。
+            // Saving can reset the dirty count while an obsolete column is still in flight.
             if (chunk != null && chunk.getChanges() <= timestamp
+                    && (scopedOwner == null || scopedOwner.blockChanges == null || scopedOwner.blockChanges.isEmpty())
                     && this.isChunkOwnerCurrent(protocol, index, recipients)) {
                 chunk.setChunkPacket(protocol, data);
             }

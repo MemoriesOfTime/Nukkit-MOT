@@ -2,7 +2,6 @@ package cn.nukkit.blockentity;
 
 import cn.nukkit.Player;
 import cn.nukkit.block.Block;
-import cn.nukkit.level.GlobalBlockPalette;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.network.protocol.UpdateBlockPacket;
@@ -101,19 +100,10 @@ public class BlockEntityCauldron extends BlockEntitySpawnable {
 
         if (color != namedTag.getInt("CustomColor")) {
             namedTag.putInt("CustomColor", color);
-            Block block = getBlock();
-            Player[] pl = level.getChunkPlayers(getChunkX(), getChunkZ()).values().toArray(Player.EMPTY_ARRAY);
-            for (Player p : pl) {
-                UpdateBlockPacket air = new UpdateBlockPacket();
-                air.blockRuntimeId = GlobalBlockPalette.getOrCreateRuntimeId(p.getGameVersion(), 0);
-                air.flags = UpdateBlockPacket.FLAG_ALL_PRIORITY;
-                air.x = (int) x;
-                air.y = (int) y;
-                air.z = (int) z;
-                UpdateBlockPacket self = (UpdateBlockPacket) air.clone();
-                self.blockRuntimeId = GlobalBlockPalette.getOrCreateRuntimeId(p.getGameVersion(), block.getId(), block.getDamage());
-                p.dataPacket(air);
-                p.dataPacket(self);
+            Block[] refresh = {Block.get(Block.AIR, 0, this), getBlock()};
+            Player[] viewers = level.getChunkPlayers(getChunkX(), getChunkZ()).values().toArray(Player.EMPTY_ARRAY);
+            for (Player player : viewers) {
+                level.sendBlocks(player, refresh, UpdateBlockPacket.FLAG_ALL_PRIORITY);
             }
 
             spawnToAll();

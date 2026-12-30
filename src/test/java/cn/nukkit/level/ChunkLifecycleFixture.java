@@ -27,7 +27,7 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 /** Shared fixtures for chunk lifecycle tests. */
-final class ChunkLifecycleFixture {
+public final class ChunkLifecycleFixture {
     static final int CHUNK_X = 3;
     static final int CHUNK_Z = 5;
     static final long INDEX = Level.chunkHash(CHUNK_X, CHUNK_Z);
@@ -164,7 +164,7 @@ final class ChunkLifecycleFixture {
         set(player, "usedChunks", usedChunks);
     }
 
-    static void invokeProcessChunkRequest(Level level) throws Exception {
+    public static void invokeProcessChunkRequest(Level level) throws Exception {
         method("processChunkRequest").invoke(level);
     }
 

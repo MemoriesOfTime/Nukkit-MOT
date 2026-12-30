@@ -4,13 +4,7 @@ import cn.nukkit.AdventureSettings;
 import cn.nukkit.AdventureSettings.Type;
 import cn.nukkit.Player;
 import cn.nukkit.Server;
-import cn.nukkit.block.Block;
-import cn.nukkit.block.BlockCaveVines;
-import cn.nukkit.block.BlockID;
-import cn.nukkit.block.BlockLayer;
-import cn.nukkit.block.BlockTrapdoor;
-import cn.nukkit.block.BlockVinesNether;
-import cn.nukkit.block.BlockWater;
+import cn.nukkit.block.*;
 import cn.nukkit.blockentity.BlockEntityPistonArm;
 import cn.nukkit.entity.custom.CustomEntity;
 import cn.nukkit.entity.custom.EntityDefinition;
@@ -3857,11 +3851,12 @@ public abstract class Entity extends Location implements Metadatable {
 
     public boolean isOnLadder() {
         int blockId;
-        if (this instanceof Player) {
+        if (this instanceof Player player && player.getBlockView() != null) {
             Block here = this.level.getBlock(chunk, this.getFloorX(), this.getFloorY(), this.getFloorZ(), 0, false);
             if (here == null) return false;
-            if (here instanceof BlockCaveVines || here instanceof BlockVinesNether) return true;
-            blockId = here.getId();
+            Block visible = player.getBlockView().forCollision(here);
+            if (visible instanceof BlockCaveVines || visible instanceof BlockVinesNether) return true;
+            blockId = visible.getId();
         } else {
             blockId = this.level.getBlockIdAt(chunk, this.getFloorX(), this.getFloorY(), this.getFloorZ());
         }

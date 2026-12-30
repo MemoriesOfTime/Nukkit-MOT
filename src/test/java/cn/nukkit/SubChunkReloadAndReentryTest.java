@@ -1,6 +1,8 @@
 package cn.nukkit;
 
+import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
+import cn.nukkit.block.PlayerBlockView;
 import cn.nukkit.level.*;
 import cn.nukkit.level.format.generic.serializer.NetworkChunkSerializer;
 import cn.nukkit.level.format.leveldb.LevelDBProvider;
@@ -15,11 +17,15 @@ import cn.nukkit.network.protocol.*;
 import cn.nukkit.network.protocol.regression.PacketBridgeUtil;
 import cn.nukkit.network.protocol.types.AuthInputAction;
 import cn.nukkit.network.protocol.types.SubChunkRequestResult;
+import cn.nukkit.utils.BinaryStream;
 import cn.nukkit.utils.Config;
 import cn.nukkit.utils.XXHash64;
+import cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongSet;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.objects.ObjectLinkedOpenHashSet;
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import org.cloudburstmc.protocol.bedrock.codec.v898.Bedrock_v898;
 import org.junit.jupiter.api.BeforeAll;
@@ -36,6 +42,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -406,6 +413,298 @@ class SubChunkReloadAndReentryTest {
         if (tall) f.terrain.setBlock(0, 312, 0, BlockID.STONE);
         f.sendShell();
         return f;
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void onlyAnAcceptedPullReplacesThePlayersSurface(boolean empty) throws Exception {
+        Fixture f = scheduledFill(GameVersion.V1_26_70, false);
+        f.enableBlockUpdates();
+        var view = f.player.getBlockView();
+        var cancelFirst = new java.util.concurrent.atomic.AtomicBoolean(true);
+        f.useNativePacketEvents(event -> {
+            if (event.getPacket() instanceof SubChunkPacket && cancelFirst.getAndSet(false)) event.setCancelled();
+        });
+        var request = f.request();
+        if (empty) request.subChunkPosition.y++;
+        var cell = Block.get(Block.AIR, 0, f.level, 1, request.subChunkPosition.y << 4, 0);
+        var stone = new UpdateBlockPacket();
+        stone.x = 1;
+        stone.y = cell.getFloorY();
+        stone.blockRuntimeId = GlobalBlockPalette.getOrCreateRuntimeId(f.player.gameVersion, Block.STONE, 0);
+        assertTrue(f.player.dataPacket(stone));
+        assertEquals(Block.STONE, view.forCollision(cell).getId());
+
+        PlayerHandle handle = new PlayerHandle(f.player);
+        SubChunkRequestProcessor.INSTANCE.handle(handle, request);
+        assertFalse(cancelFirst.get());
+        assertEquals(Block.STONE, view.forCollision(cell).getId());
+        SubChunkRequestProcessor.tickRequests(handle);
+        assertEquals(Block.AIR, view.forCollision(cell).getId());
+        var response = (SubChunkPacket) f.sent.get(f.sent.size() - 1);
+        assertEquals(empty ? SubChunkRequestResult.SUCCESS_ALL_AIR : SubChunkRequestResult.SUCCESS,
+                response.subChunks.get(0).result);
+        assertTrue(f.player.dataPacket(stone));
+        assertTrue(f.player.dataPacket(response));
+        assertEquals(Block.STONE, view.forCollision(cell).getId());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void latePullAfterAnEarlyFillDoesNotReplaceTheSameSectionTwice(boolean empty) throws Exception {
+        Fixture f = scheduledFill(GameVersion.V1_26_70, false);
+        f.enableBlockUpdates();
+        f.useNativePacketEvents(event -> {
+            if (event.getPacket() instanceof UpdateBlockPacket) event.setCancelled();
+        });
+        f.networkTick(25);
+        int y = empty ? 48 : 64;
+        Block stone = Block.get(Block.STONE, 0, f.level, 1, y, 0);
+        assertTrue(f.level.setBlock(stone, stone, false, false));
+        f.level.sendBlocks(f.player, new Block[]{stone}, UpdateBlockPacket.FLAG_ALL);
+        var view = f.player.getBlockView();
+        assertEquals(Block.AIR, view.forCollision(stone).getId());
+
+        var request = f.request();
+        request.subChunkPosition.y = y >> 4;
+        long count = successfulEntries(f);
+        SubChunkRequestProcessor.INSTANCE.handle(new PlayerHandle(f.player), request);
+        f.networkTick(26);
+        assertEquals(count + 1, successfulEntries(f), "the late request must still receive a reply");
+        assertEquals(Block.AIR, view.forCollision(stone).getId());
+
+        f.sendShell();
+        SubChunkRequestProcessor.INSTANCE.handle(new PlayerHandle(f.player), request);
+        f.networkTick(27);
+        assertEquals(Block.STONE, view.forCollision(stone).getId(), "a new shell permits replacement");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"V1_21_130_NETEASE,1", "V1_26_70,0"})
+    void updatesAcceptedBeforeTheFirstSectionMatchTheClient(GameVersion version, int expected) throws Exception {
+        Fixture f = scheduledFill(version, false);
+        f.enableBlockUpdates();
+        var view = f.player.getBlockView();
+        Block direct = Block.get(Block.STONE, 0, f.level, 1, 64, 0);
+        Block fake = Block.get(Block.STONE, 0, f.level, 2, 64, 0);
+        Block deferred = Block.get(Block.STONE, 0, f.level, 3, 64, 0);
+        f.useNativePacketEvents(event -> {
+            if (!(event.getPacket() instanceof SubChunkPacket)) return;
+            assertTrue(f.level.setBlock(direct, direct, true, false));
+            f.level.sendBlocks(f.player, new Block[]{fake}, UpdateBlockPacket.FLAG_ALL);
+            assertTrue(f.level.setBlock(deferred, deferred, false, false));
+        });
+        SubChunkRequestProcessor.INSTANCE.handle(new PlayerHandle(f.player), f.request());
+        assertEquals(1, successfulEntries(f));
+        var air = Block.get(Block.AIR, 0, f.level, 2, 64, 0);
+        assertAll(() -> assertEquals(expected, view.forCollision(direct).getId()),
+                () -> assertEquals(expected, view.forCollision(air).getId()),
+                () -> assertEquals(Block.AIR, view.forCollision(deferred).getId()));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"V1_26_70,false,true", "V1_26_70,false,false", "V1_26_70,true,false", "V1_19_10,false,false"})
+    void queuedPullUsesTheBlockAtSerializationTime(GameVersion version, boolean cache, boolean editBeforeWorker) throws Exception {
+        Fixture f = scheduledFill(version, false);
+        if (cache) f.reload(true, true, 64);
+        f.enableBlockUpdates();
+        f.useNativePacketEvents(event -> {});
+        var workers = captureSerialization(f);
+        var handle = new PlayerHandle(f.player);
+        SubChunkRequestProcessor.INSTANCE.handle(handle, f.request());
+        assertEquals(1, workers.size());
+        if (!editBeforeWorker) workers.get(0).run();
+        Block stone = Block.get(Block.STONE, 0, f.level, 1, 64, 0);
+        assertTrue(f.level.setBlock(stone, stone, true, false));
+        if (editBeforeWorker) workers.get(0).run();
+        SubChunkRequestProcessor.tickRequests(handle);
+        assertEquals(1, successfulEntries(f));
+        var response = (SubChunkPacket) f.sent.get(f.sent.size() - 1);
+        assertEquals(cache, response.subChunks.get(0).hasBlobId);
+        var view = f.player.getBlockView();
+        assertEquals(editBeforeWorker ? Block.STONE : Block.AIR, view.forCollision(stone).getId());
+        f.level.sendBlocks(f.player, new Block[]{stone}, UpdateBlockPacket.FLAG_ALL);
+        assertEquals(Block.STONE, view.forCollision(stone).getId());
+        assertFalse(view.hasOverrides());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aPendingSectionKeepsItsSerializedWaterLayer(boolean wasWet) throws Exception {
+        Fixture f = scheduledFill(GameVersion.V1_26_70, false);
+        f.enableBlockUpdates();
+        doReturn(1).when(f.terrain.getProvider()).getMaximumLayer();
+        if (wasWet) f.terrain.setBlockAtLayer(3, 68, 7, 1, Block.WATER, 0);
+        var block = Block.get(Block.AIR, 0, f.level, 3, 68, 7);
+        var extra = Block.get(wasWet ? Block.AIR : Block.WATER, 0, block, 1);
+        f.useNativePacketEvents(event -> {
+            if (event.getPacket() instanceof SubChunkPacket) {
+                assertTrue(f.level.setBlock(extra, 1, extra, true, false));
+            }
+        });
+        SubChunkRequestProcessor.INSTANCE.handle(new PlayerHandle(f.player), f.request());
+        assertEquals(1, successfulEntries(f));
+        var view = f.player.getBlockView();
+        assertEquals(wasWet ? Block.WATER : Block.AIR, view.fluidAt(block));
+        f.level.sendBlocks(new Player[]{f.player}, new Block[]{extra}, UpdateBlockPacket.FLAG_ALL, 1);
+        assertEquals(extra.getId(), view.fluidAt(block));
+        assertFalse(view.hasOverrides());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void pullTracksTheBytesWhenAnEditRacesTheSectionRead(boolean beforeRead) throws Exception {
+        Fixture f = scheduledFill(GameVersion.V1_26_70, false);
+        f.enableBlockUpdates();
+        f.useNativePacketEvents(event -> {});
+        var section = spy(f.terrain.getSection(4));
+        f.terrain.setSection(4, section);
+        var workers = captureSerialization(f);
+        var handle = new PlayerHandle(f.player);
+        Block stone = Block.get(Block.STONE, 0, f.level, 1, 64, 0);
+        var expected = new AtomicReference<byte[]>();
+        doAnswer(call -> {
+            if (beforeRead) assertTrue(f.level.setBlock(stone, stone, true, false));
+            call.callRealMethod();
+            expected.set(call.getArgument(1, BinaryStream.class).getBuffer());
+            if (!beforeRead) assertTrue(f.level.setBlock(stone, stone, true, false));
+            return null;
+        }).when(section).writeTo(eq(f.player.gameVersion), any(), anyBoolean());
+
+        SubChunkRequestProcessor.INSTANCE.handle(handle, f.request());
+        workers.get(0).run();
+        SubChunkRequestProcessor.tickRequests(handle);
+
+        var response = (SubChunkPacket) f.sent.get(f.sent.size() - 1);
+        assertEquals(SubChunkRequestResult.SUCCESS, response.subChunks.get(0).result);
+        assertArrayEquals(expected.get(), response.subChunks.get(0).data);
+        assertEquals(Block.STONE, f.terrain.getBlockId(1, 64, 0));
+        assertEquals(beforeRead ? Block.STONE : Block.AIR, f.player.getBlockView().forCollision(stone).getId());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void queuedColumnUsesTheBlockAtSerializationTime(boolean batch) throws Exception {
+        Fixture f = new Fixture(directory, false);
+        f.prepareChunkRequests();
+        f.reload(false, false);
+        f.server.cacheChunks = batch;
+        f.enableBlockUpdates();
+        f.useNativePacketEvents(event -> {});
+        f.player.usedChunks.put(HASH, false);
+        f.player.subChunkRequestState.onColumnSent(HASH, 0, false);
+        f.level.requestChunk(0, 0, f.player);
+        f.inFlight.putAll(f.pending);
+        f.pending.clear();
+        GameVersion version = f.player.getGameVersion();
+        var protocols = new ObjectOpenHashSet<>(List.of(version));
+        var owner = f.level.captureChunkRequestOwner(protocols, 0, 0);
+        long stamp = f.terrain.getChanges();
+        owner.captureBlockChanges(f.terrain);
+        Block stone = Block.get(Block.STONE, 0, f.level, 1, 64, 0);
+        NetworkChunkSerializer.serialize(protocols, f.terrain.cloneForChunkSending(), result -> {
+            assertTrue(f.level.setBlock(stone, stone, true, false));
+            f.terrain.setChanged(false);
+            f.level.chunkRequestCallback(version, stamp, 0, 0, result.getSubchunks(), result.getStream().getBuffer(),
+                    result.getSubChunkBlobs(), result.getBiomes(), result.getBlockEntities(), 0L, owner);
+        }, false, f.level.getDimensionData(), false);
+
+        assertEquals(Boolean.TRUE, f.player.usedChunks.get(HASH));
+        assertEquals(batch ? BatchPacket.class : LevelChunkPacket.class, f.sent.get(f.sent.size() - 1).getClass());
+        var view = f.player.getBlockView();
+        assertEquals(Block.AIR, view.forCollision(stone).getId());
+        f.level.sendBlocks(f.player, new Block[]{stone}, UpdateBlockPacket.FLAG_ALL);
+        assertEquals(Block.STONE, view.forCollision(stone).getId());
+        assertFalse(view.hasOverrides());
+        assertNull(f.terrain.getChunkPacket(version), "saving the chunk must not make an old batch cacheable again");
+    }
+
+    @Test
+    void aCachedColumnKeepsTheSameSnapshotForBothRecipients() throws Exception {
+        Fixture f = new Fixture(directory, false);
+        f.reload(false, false);
+        f.prepareChunkRequests();
+        f.enableBlockUpdates();
+        f.terrain.setChunkPacket(VERSION, new BatchPacket());
+        doReturn(f.terrain).when(f.level).getChunk(0, 0);
+        Block stone = Block.get(Block.STONE, 0, f.level, 1, 64, 0);
+        f.useNativePacketEvents(event -> {
+            if (event.getPacket() instanceof BatchPacket && f.terrain.getBlockId(1, 64, 0) == Block.AIR) {
+                assertTrue(f.level.setBlock(stone, stone, true, false));
+            }
+        });
+        Player peer = f.secondViewer(VERSION);
+        f.level.requestChunk(0, 0, f.player);
+        f.level.requestChunk(0, 0, peer);
+        ChunkLifecycleFixture.invokeProcessChunkRequest(f.level);
+
+        assertEquals(2, f.sent.stream().filter(BatchPacket.class::isInstance).count());
+        assertEquals(Block.STONE, f.terrain.getBlockId(1, 64, 0));
+        assertEquals(Block.AIR, f.player.getBlockView().forCollision(stone).getId());
+        assertEquals(Block.AIR, peer.getBlockView().forCollision(stone).getId());
+    }
+
+    @Test
+    void synchronousProtocolsReadTheLiveColumnSeparately() throws Exception {
+        Fixture f = new Fixture(directory, false);
+        f.reload(false, false);
+        f.prepareChunkRequests();
+        f.enableBlockUpdates();
+        Block stone = Block.get(Block.STONE, 0, f.level, 1, 64, 0);
+        f.useNativePacketEvents(event -> {
+            if (event.getPacket() instanceof LevelChunkPacket && event.getPlayer() == f.player) {
+                assertTrue(f.level.setBlock(stone, stone, false, false));
+            }
+        });
+        Player peer = f.secondViewer(GameVersion.V1_26_70);
+        f.level.requestChunk(0, 0, f.player);
+        f.level.requestChunk(0, 0, peer);
+        f.inFlight.putAll(f.pending);
+        f.pending.clear();
+        var provider = (LevelDBProvider) f.terrain.getProvider();
+        field(provider, "level", f.level);
+        doReturn(f.server).when(provider).getServer();
+        doReturn(f.terrain).when(provider).getChunk(0, 0, false);
+        var protocols = new ObjectLinkedOpenHashSet<>(List.of(VERSION, peer.gameVersion));
+        doCallRealMethod().when(provider).requestChunkTask(protocols, 0, 0, 0L);
+        provider.requestChunkTask(protocols, 0, 0, 0L);
+
+        assertEquals(2, f.sent.size());
+        assertEquals(Block.STONE, f.terrain.getBlockId(1, 64, 0));
+        assertEquals(Block.AIR, f.player.getBlockView().forCollision(stone).getId());
+        assertEquals(Block.STONE, peer.getBlockView().forCollision(stone).getId());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"pull", "full", "batch"})
+    void sendListenerEditsCannotChangeAnAlreadySerializedSurface(String delivery) throws Exception {
+        Fixture f = delivery.equals("pull") ? scheduledFill(GameVersion.V1_26_70, false) : new Fixture(directory, false);
+        f.enableBlockUpdates();
+        var view = f.player.getBlockView();
+        Block stone = Block.get(Block.STONE, 0, f.level, 1, 64, 0);
+        Block deferred = Block.get(Block.STONE, 0, f.level, 2, 64, 0);
+        f.useNativePacketEvents(event -> {
+            if (event.getPacket() instanceof UpdateBlockPacket update) {
+                if (update.x == 2) event.setCancelled();
+                return;
+            }
+            assertTrue(f.level.setBlock(stone, stone, true, false));
+            assertEquals(Block.STONE, view.forCollision(stone).getId());
+            assertTrue(f.level.setBlock(deferred, deferred, false, false));
+            assertEquals(Block.AIR, view.forCollision(deferred).getId());
+        });
+        if (delivery.equals("pull")) {
+            SubChunkRequestProcessor.INSTANCE.handle(new PlayerHandle(f.player), f.request());
+        } else {
+            var column = new LevelChunkPacket();
+            column.data = new byte[0];
+            f.player.sendChunk(0, 0, delivery.equals("batch") ? new BatchPacket() : column);
+        }
+        assertEquals(Block.STONE, f.terrain.getBlockId(1, 64, 0));
+        assertEquals(Block.AIR, view.forCollision(stone).getId());
+        f.level.sendBlocks(f.player, new Block[]{stone, deferred}, UpdateBlockPacket.FLAG_ALL);
+        assertEquals(Block.STONE, view.forCollision(stone).getId());
+        assertEquals(Block.AIR, view.forCollision(deferred).getId());
     }
 
     @ParameterizedTest
@@ -3889,6 +4188,38 @@ class SubChunkReloadAndReentryTest {
                 sent.add(packet);
                 return true;
             }).when(player).dataPacket(any(DataPacket.class));
+        }
+
+        void enableBlockUpdates() throws Exception {
+            terrain.setGenerated();
+            player.usedChunks.put(HASH, true);
+            field(player, "blockView", new PlayerBlockView(player));
+            doReturn(terrain.getProvider()).when(level).getProvider();
+            doReturn(terrain).when(level).getChunk(0, 0, true);
+            doReturn(true).when(level).isOwnThread();
+            doReturn(new ChunkLoader[0]).when(level).getChunkLoaders(0, 0);
+            var viewers = new Long2ObjectNonBlockingMap<Map<Integer, Player>>();
+            viewers.put(HASH, Map.of(1, player));
+            field(level, "playerLoaders", viewers);
+            field(level, "callbackBlockSetSnapshot", new java.util.function.BiConsumer[0]);
+            field(level, "changedBlocks", new Long2ObjectOpenHashMap<>());
+        }
+
+        Player secondViewer(GameVersion version) throws Exception {
+            Player peer = mock(Player.class, CALLS_REAL_METHODS);
+            for (String name : List.of("server", "level", "connected", "networkSession")) {
+                field(peer, name, field(player, name));
+            }
+            peer.gameVersion = version;
+            peer.protocol = version.getProtocol();
+            field(peer, "usedChunks", new HashMap<>(Map.of(HASH, true)));
+            field(peer, "subChunkRequestState", new PlayerSubChunkRequestState());
+            field(peer, "blockView", new PlayerBlockView(peer));
+            doReturn(2).when(peer).getLoaderId();
+            var viewers = new Long2ObjectNonBlockingMap<Map<Integer, Player>>();
+            viewers.put(HASH, Map.of(1, player, 2, peer));
+            field(level, "playerLoaders", viewers);
+            return peer;
         }
 
         void useNativePacketEvents(java.util.function.Consumer<cn.nukkit.event.server.DataPacketSendEvent> action) throws Exception {

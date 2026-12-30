@@ -14,7 +14,6 @@ import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemBlock;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.particle.DestroyBlockParticle;
-import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.DoubleTag;
@@ -303,11 +302,6 @@ public abstract class BlockSpeleothem extends BlockSolidMeta implements BlockPro
         // 悬挂方向与厚度在放置时重算，物品统一给默认段。
         // Hanging and thickness are recomputed on placement, so the item carries the default.
         return new ItemBlock(Block.get(this.getId()), 0, 1);
-    }
-
-    @Override
-    protected AxisAlignedBB recalculateBoundingBox() {
-        return BlockShapeOffset.apply(this, this, 0.125);
     }
 
     // 碰撞箱宽度按厚度取 6/8/10/12 像素，站立尖端高 11 像素、悬挂尖端自 5 像素起，与原版一致。

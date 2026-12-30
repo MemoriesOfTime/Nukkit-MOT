@@ -17,6 +17,7 @@ import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.leveldb.serializer.EntityNbtAdapter;
 import cn.nukkit.level.format.leveldb.serializer.EntityNbtLoadStatus;
+import cn.nukkit.level.format.leveldb.structure.BlockStateSnapshot;
 import cn.nukkit.level.persistence.PersistentDataContainer;
 import cn.nukkit.math.NukkitMath;
 import cn.nukkit.math.Vector3;
@@ -37,6 +38,7 @@ import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicLongFieldUpdater;
+import java.util.function.BiConsumer;
 
 /**
  * @author MagicDroidX
@@ -52,6 +54,7 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
     private volatile PickupEntityIndex pickupEntityIndex;
 
     private transient volatile WeakReference<BaseFullChunk> lookupReference;
+    private transient WeakReference<BlockChanges> blockChanges;
 
     protected Long2ObjectNonBlockingMap<BlockEntity> tiles;
 
@@ -187,6 +190,7 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
         try {
             chunk = (BaseFullChunk) super.clone();
             chunk.lookupReference = null;
+            chunk.blockChanges = null;
         } catch (CloneNotSupportedException e) {
             return null;
         }
@@ -245,6 +249,7 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
         try {
             chunk = (BaseFullChunk)super.clone();
             chunk.lookupReference = null;
+            chunk.blockChanges = null;
         } catch (CloneNotSupportedException e) {
             return null;
         }
@@ -1232,6 +1237,53 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
     /** 不随存盘清零的修改版本。<p>Modification version that is not reset by saving. */
     public long getModificationVersion() {
         return this.modificationVersion;
+    }
+
+    // 同一快照可以发给多个玩家。仅在途快照持有起点，区块本身不保留历史。
+    // Several players can share a snapshot. Only outstanding sends retain history, never the chunk itself.
+    @ApiStatus.Internal
+    public static final class BlockChanges {
+        private Block previous;
+        private BlockStateSnapshot state;
+        private BlockChanges next;
+
+        private BlockChanges() {
+        }
+
+        public boolean isEmpty() {
+            return next == null;
+        }
+
+        public void forEach(BiConsumer<Block, BlockStateSnapshot> consumer) {
+            for (BlockChanges cursor = this; cursor.next != null; cursor = cursor.next) {
+                consumer.accept(cursor.previous, cursor.state);
+            }
+        }
+    }
+
+    @ApiStatus.Internal
+    public BlockChanges trackBlockChanges() {
+        BlockChanges tail = blockChanges == null ? null : blockChanges.get();
+        if (tail == null) {
+            tail = new BlockChanges();
+            blockChanges = new WeakReference<>(tail);
+        }
+        return tail;
+    }
+
+    @ApiStatus.Internal
+    public void recordBlockChange(Block previous, BlockStateSnapshot state) {
+        if (blockChanges == null) return;
+        BlockChanges tail = blockChanges.get();
+        if (tail == null) {
+            blockChanges = null;
+            return;
+        }
+        tail.previous = previous.clone();
+        tail.previous.level = null;
+        tail.state = state;
+        tail.next = new BlockChanges();
+        blockChanges = new WeakReference<>(tail.next);
     }
 
     @Override

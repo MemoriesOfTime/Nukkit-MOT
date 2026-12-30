@@ -1,6 +1,7 @@
 package cn.nukkit.block;
 
 import cn.nukkit.item.ItemTool;
+import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.utils.BlockColor;
 
 /**
@@ -34,6 +35,11 @@ public class BlockSulfurSpike extends BlockSpeleothem {
     @Override
     public String getIdentifier() {
         return "minecraft:sulfur_spike";
+    }
+
+    @Override
+    protected AxisAlignedBB recalculateBoundingBox() {
+        return BlockShapeOffset.apply(this, this, 0.125);
     }
 
     @Override

@@ -152,6 +152,7 @@ public class Anvil extends BaseLevelProvider {
             return;
         }
 
+        if (owner != null) owner.captureBlockChanges(chunk);
         final Chunk chunkClone = chunk.cloneForChunkSending();
         try {
             executor.execute(() -> {
@@ -191,6 +192,7 @@ public class Anvil extends BaseLevelProvider {
     private void requestChunkTaskSync(ObjectSet<GameVersion> protocols, Chunk chunk, long timestamp, int x, int z, long sequence, Level.ChunkRequestOwner owner) {
         try {
             NetworkChunkSerializer.serialize(protocols, chunk, networkChunkSerializerCallback -> {
+                if (owner != null) owner.captureBlockChanges(chunk);
                 this.getLevel().chunkRequestCallback(networkChunkSerializerCallback.getGameVersion(),
                         timestamp,
                         x,

@@ -47,7 +47,9 @@ public class UpdateBlockPacket extends DataPacket {
             this.putUnsignedVarInt(blockRuntimeId);
             this.putUnsignedVarInt(flags);
         } else {
-            this.putUnsignedVarInt(blockId);
+            // 旧区块只存一个字节的方块 ID，单格更新必须与重新加载后相同。
+            // Legacy chunks store one byte per ID. A single update must agree with a reload.
+            this.putUnsignedVarInt(blockId & 0xff);
             this.putUnsignedVarInt(176 | blockData & 0xf); // (0xb << 4) | blockData & 0xf
         }
         if (protocol > ProtocolInfo.v1_2_13_11) {

@@ -237,13 +237,14 @@ public class BlockEntityPistonArm extends BlockEntitySpawnable {
 
     @OnlyNetEase
     private void syncStickyHead() {
-        // 网易客户端在伸出动画中会清除已收到的黏性活塞头。
-        // NetEase clears the sticky head during extension.
+        // 网易客户端在伸出动画中会清除已收到的黏性活塞头。不能覆盖插件在这期间单独替换的方块。
+        // NetEase clears the sticky head during extension. Preserve any per-player replacements made in the meantime.
         Block head = this.level.getBlock(this.getSide(this.facing), false);
         if (head == null || head.getId() != BlockID.PISTON_HEAD_STICKY) return;
         long column = Level.chunkHash(head.getChunkX(), head.getChunkZ());
         for (Player viewer : this.level.getChunkPlayers(head.getChunkX(), head.getChunkZ()).values()) {
-            if (viewer.getGameVersion() == GameVersion.V1_21_130_NETEASE && viewer.hasClientChunk(column)) {
+            if (viewer.getGameVersion() == GameVersion.V1_21_130_NETEASE && viewer.hasClientChunk(column)
+                    && Block.equals(head, viewer.getBlockView().forCollision(head))) {
                 this.level.sendBlocks(viewer, new Block[]{head}, UpdateBlockPacket.FLAG_ALL);
             }
         }

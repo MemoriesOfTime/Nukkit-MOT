@@ -1684,6 +1684,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 this.chunkOrderDirty = true;
             }
         }
+        if (this.blockView != null) this.blockView.forgetColumn(index);
         if (this.subChunkRequestState != null) this.subChunkRequestState.forgetColumn(index);
         level.unregisterChunkLoader(this, x, z);
         return true;
@@ -1890,6 +1891,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             }
         }
 
+        if (this.blockView != null) this.blockView.clear();
         this.usedChunks.clear();
         this.loadQueue.clear();
     }
@@ -1997,6 +1999,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         boolean submitted = false;
         ChunkSubmissionGuard previousGuard = this.chunkSubmissionGuard;
         ChunkSubmissionGuard guard = new ChunkSubmissionGuard(packet, sourceLevel, sourceEpoch, index, tracked);
+        var changes = this.blockView != null && packet instanceof BatchPacket && sourceLevel != null
+                ? sourceLevel.captureColumnChanges(index, true) : null;
         this.chunkSubmissionGuard = guard;
         try {
             submitted = this.dataPacket(packet);
@@ -2010,6 +2014,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (!submitted || !isChunkSubmissionContextCurrent(sourceLevel, sourceEpoch, index, tracked)) {
             return;
         }
+        if (this.blockView != null && packet instanceof BatchPacket) this.blockView.onColumnSent(index, changes);
         this.usedChunks.put(index, Boolean.TRUE);
         this.chunksSent++;
 
@@ -2960,7 +2965,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (chunkGuard != null && chunkGuard.packet != packet) chunkGuard = null;
         // 发送事件可切图或退订。只检查原有订阅，保留插件主动发送视距外方块的能力。
         // Listeners can switch worlds or unload columns. Explicit sends can start outside the view.
-        boolean terrain = packet instanceof SubChunkPacket || packet instanceof UpdateBlockPacket;
+        boolean terrain = packet instanceof SubChunkPacket || packet instanceof UpdateBlockPacket
+                || packet instanceof UpdateSubChunkBlocksPacket;
         Level sourceLevel = this.level;
         long sourceEpoch = terrain ? this.chunkDeliveryEpoch : 0L;
         long blockIndex = 0L;
@@ -2972,6 +2978,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         packet = packet.clone();
         packet.protocol = this.protocol;
         packet.gameVersion = this.gameVersion;
+        var changes = this.columnChanges(packet, chunkGuard != null);
 
         if (server.callDataPkSendEv) {
             if (packet instanceof UpdateBlockPacket block) {
@@ -3006,8 +3013,24 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             this.pendingWorldPosition = (MovePlayerPacket) packet;
         } else {
             this.networkSession.sendPacket(packet);
+            if (terrain || packet instanceof LevelChunkPacket) recordBlockPacket(packet, changes);
         }
         return true;
+    }
+
+    private BaseFullChunk.BlockChanges columnChanges(DataPacket packet, boolean fromRequest) {
+        if (!(packet instanceof LevelChunkPacket column) || column.requestSubChunks
+                || this.blockView == null || this.level == null) return null;
+        return this.level.captureColumnChanges(Level.chunkHash(column.chunkX, column.chunkZ), fromRequest);
+    }
+
+    private void recordBlockPacket(DataPacket packet, BaseFullChunk.BlockChanges changes) {
+        if (this.blockView == null) return;
+        if (changes != null && packet instanceof LevelChunkPacket column) {
+            this.blockView.onColumnSent(column, changes);
+        } else {
+            this.blockView.onPacketSent(packet);
+        }
     }
 
     private boolean isWorldLandingPosition(MovePlayerPacket move) {
@@ -3049,6 +3072,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     public void forceDataPacket(DataPacket packet, Runnable callback, ImmediatePacketMode mode) {
         packet.protocol = this.protocol;
         packet.gameVersion = this.gameVersion;
+        var changes = this.columnChanges(packet, false);
 
         if (server.callDataPkSendEv) {
             new DataPacketSendEvent(this, packet).call();
@@ -3057,6 +3081,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
         this.networkSession.sendImmediatePacket(packet, (callback == null ? () -> {
         } : callback), mode);
+        recordBlockPacket(packet, changes);
     }
 
     @OnlyNetEase
@@ -4433,7 +4458,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (this.lastPistonPushTick < 0 || this.server.getTick() - this.lastPistonPushTick > IMPULSE_LATENCY_TICKS
                 || this.lastY != this.y || target.y <= this.y || target.y - this.y > 1) return false;
         Block block = level.getBlock(target.getFloorX(), getFloorY(), target.getFloorZ(), false);
-        if (!(block instanceof BlockPistonBase base)
+        if (!(this.blockView.forCollision(block) instanceof BlockPistonBase base)
                 || Math.abs(target.y - base.y - 1) > PISTON_CONTACT_EPSILON) return false;
         BlockFace direction = base.getBlockFace();
         int dx = direction.getXOffset();
@@ -4447,10 +4472,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 || arm.progress != 1 || arm.lastProgress != 0.5f
                 || !arm.attachedBlocks.contains(base.asBlockVector3().getSide(direction))) return false;
         Block moving = level.getBlock(getFloorX(), getFloorY(), getFloorZ(), false);
-        if (!(moving instanceof BlockPistonExtension)
+        if (!(this.blockView.forCollision(moving) instanceof BlockPistonExtension)
                 || !(level.getBlockEntityIfLoaded(moving) instanceof BlockEntityMovingBlock actor)
                 || !(actor.getBlock() instanceof BlockComposter)
-                || !actor.supportsRider(this.clientFeet(this))) return false;
+                || !actor.supportsRider(this.blockView, this.clientFeet(this))) return false;
         AxisAlignedBB body = this.clientBody().offset(0, target.y - this.y, 0);
         return !this.collidesWithSolid(body.addCoord(target.x - this.x, 0, target.z - this.z), null);
     }
@@ -4488,7 +4513,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
         Vector3 dest = source.getSide(direction);
         Block block = level.getBlock(dest.getFloorX(), dest.getFloorY(), dest.getFloorZ(), false);
-        if (!(block instanceof BlockPistonExtension moving)) return false;
+        if (!(this.blockView.forCollision(block) instanceof BlockPistonExtension moving)) return false;
         AxisAlignedBB carried = moving.getCollisionBoundingBox();
         AxisAlignedBB body = this.clientBody();
         if (carried == null || !body.offset(0, -PISTON_CONTACT_EPSILON, 0).intersectsWith(carried)) return false;
@@ -4517,7 +4542,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             if (!matchesPistonContact(alongX ? target.z : target.x, side + Math.copySign(radius, alongX ? dz : dx))) return false;
         }
         AxisAlignedBB feet = this.clientFeet(this).offset(direction.getXOffset(), 0, direction.getZOffset());
-        return actor.supportsRider(feet);
+        return actor.supportsRider(this.blockView, feet);
     }
 
     private boolean isBatchedPistonEjection(Vector3 source, BlockFace direction, Vector3 target) {
@@ -4538,7 +4563,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
         Vector3 dest = source.getSide(direction);
         Block block = level.getBlock(dest.getFloorX(), dest.getFloorY(), dest.getFloorZ(), false);
-        if (!(block instanceof BlockPistonExtension)
+        if (!(this.blockView.forCollision(block) instanceof BlockPistonExtension)
                 || !(level.getBlockEntityIfLoaded(dest) instanceof BlockEntityMovingBlock actor)) return false;
         AxisAlignedBB body = this.clientBody();
         double radius = (body.getMaxX() - body.getMinX()) / 2;
@@ -4546,12 +4571,12 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (!matchesPistonContact(dx == 0 ? target.z : target.x, edge)
                 || this.collidesWithSolid(body.addCoord(target.x - this.x, 0, target.z - this.z), null)) return false;
         AxisAlignedBB feet = this.clientFeet(this).offset(dx, 0, dz);
-        if (!actor.supportsRider(feet)) return false;
+        if (!actor.supportsRider(this.blockView, feet)) return false;
         // 脚底中心和离开前的边沿都必须在同一可见顶面上。
         // Require support both under the rider and just inside the visible leading edge.
         Vector3 contact = new Vector3(dx == 0 ? target.x : edge - dx * PISTON_CONTACT_EPSILON, this.y,
                 dz == 0 ? target.z : edge - dz * PISTON_CONTACT_EPSILON);
-        return actor.supportsRider(this.clientFeet(contact));
+        return actor.supportsRider(this.blockView, this.clientFeet(contact));
     }
 
     private boolean isPistonStarting(Vector3 source, BlockFace direction, boolean pulling) {
@@ -4746,21 +4771,11 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         BlockFace face = pull.getOpposite();
         if (!this.isPistonStarting(base.getSide(face, 2), pull, true)) return false;
         Block block = level.getBlock(base.getFloorX(), base.getFloorY(), base.getFloorZ(), false);
-        if (!(block instanceof BlockPistonSticky piston) || piston.getBlockFace() != face) return false;
+        if (!(this.blockView.forCollision(block) instanceof BlockPistonSticky piston) || piston.getBlockFace() != face) return false;
         Vector3 front = base.getSide(face);
         Block head = level.getBlock(front.getFloorX(), front.getFloorY(), front.getFloorZ(), false);
-        if (!(head instanceof BlockPistonExtension moving)
-                || !(level.getBlockEntityIfLoaded(front) instanceof BlockEntityMovingBlock actor)) return false;
-        Block carried = actor.getBlock();
-        // 开始收回时，立柱还在起点。不能把终点紧靠的底座当成起点的连接臂。
-        // At the start of a pull the post still occupies the source. The base at the destination cannot add a new arm.
-        if (carried instanceof BlockFence && this.protocol >= ProtocolInfo.v1_26_50_27
-                || carried instanceof BlockWall && this.protocol >= ProtocolInfo.v1_16_100) {
-            Block source = carried.clone();
-            source.position(Position.fromObject(front.getSide(face), this.level));
-            return this.touchesPulledPost(source.getCollisionBoundingBox(), pull, travel);
-        }
-        return this.touchesPulledPost(moving.getCollisionBoundingBox(), pull, travel);
+        return this.blockView.forCollision(head) instanceof BlockPistonExtension moving
+                && this.touchesPulledPost(moving.getCollisionBoundingBox(), pull, travel);
     }
 
     private boolean touchesPulledPost(@Nullable AxisAlignedBB post, BlockFace pull, double travel) {
@@ -4799,7 +4814,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         int x = NukkitMath.floorDouble(this.x + (this.x - from.x) * PISTON_CONTACT_EPSILON);
         int z = NukkitMath.floorDouble(this.z + (this.z - from.z) * PISTON_CONTACT_EPSILON);
         Block support = level.getBlock(x, getFloorY() - 1, z, false);
-        if (!(support instanceof BlockPistonSticky base)) return null;
+        if (!(this.blockView.forCollision(support) instanceof BlockPistonSticky base)) return null;
         BlockFace face = base.getBlockFace();
         if (face.getYOffset() != 0 || Math.abs(this.x + face.getXOffset() - from.x) > 1.0E-6
                 || Math.abs(this.z + face.getZOffset() - from.z) > 1.0E-6) return null;
@@ -4932,16 +4947,17 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (!(level.getBlockEntityIfLoaded(dest.getSide(direction)) instanceof BlockEntityPistonArm arm)
                 || arm.extending || arm.facing != direction.getOpposite() || shift != 1 - arm.progress) return false;
         Block block = level.getBlock(dest.getFloorX(), dest.getFloorY(), dest.getFloorZ(), false);
-        if (block instanceof BlockComposter bin) {
+        Block visible = this.blockView.forCollision(block);
+        if (visible instanceof BlockComposter bin) {
             return arm.state == 0 && arm.lastProgress == 0 && shift == 1
                     && Math.abs(bin.y + bin.getInteriorFloorHeight() - origin.y) < PISTON_CONTACT_EPSILON
                     && this.hasFootSupport(this);
         }
         if (!corner || arm.state != 3 || !arm.attachedBlocks.contains(origin.asBlockVector3())
-                || !(block instanceof BlockPistonExtension)
+                || !(visible instanceof BlockPistonExtension)
                 || !(level.getBlockEntityIfLoaded(dest) instanceof BlockEntityMovingBlock actor)) return false;
         AxisAlignedBB feet = this.clientFeet(origin).offset(direction.getXOffset(), 0, direction.getZOffset());
-        return actor.supportsRider(feet);
+        return actor.supportsRider(this.blockView, feet);
     }
 
     private boolean stepsOffPistonHead(Vector3 origin, Vector3 target, double shift) {
@@ -4951,7 +4967,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 || !arm.extending || arm.facing != direction || arm.progress != shift
                 || arm.state != 1 && arm.state != 2) return false;
         Block block = level.getBlock(origin.getFloorX(), origin.getFloorY(), origin.getFloorZ(), false);
-        return block instanceof BlockPistonHead head && head.getBlockFace() == direction
+        return this.blockView.forCollision(block) instanceof BlockPistonHead head && head.getBlockFace() == direction
                 && head.collidesWithBB(this.clientBody().offset(origin.x - this.x, 0, origin.z - this.z))
                 && (this.isPistonFall(origin.y - target.y, 3) || this.hasFootSupport(target));
     }
@@ -5001,9 +5017,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             double limit = edge + (dx + dz) * MOVEMENT_COLLISION_TOLERANCE;
             if (Math.abs(position - edge) > MOVEMENT_COLLISION_TOLERANCE && !matchesPistonContact(position, limit)) continue;
             Block block = level.getBlock(x, getFloorY(), z, false);
-            if (!(block instanceof BlockPistonSticky base)
+            if (!(this.blockView.forCollision(block) instanceof BlockPistonSticky base)
                     || base.getBlockFace() != direction.getOpposite()) continue;
-            return level.getBlock(x - dx, getFloorY(), z - dz, false);
+            return this.blockView.forCollision(level.getBlock(x - dx, getFloorY(), z - dz, false));
         }
         return null;
     }
@@ -5037,10 +5053,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         int dz = this.lastCarriedDirection.getZOffset();
         if (this.x != from.x + dx || this.z != from.z + dz) return false;
         Block block = level.getBlock(getFloorX(), getFloorY(), getFloorZ(), false);
-        if (!(block instanceof BlockComposter bin)
+        if (!(this.blockView.forCollision(block) instanceof BlockComposter bin)
                 || Math.abs(this.y - bin.y - bin.getInteriorFloorHeight()) > PISTON_CONTACT_EPSILON) return false;
         Block source = level.getBlock(getFloorX() - 2 * dx, getFloorY(), getFloorZ() - 2 * dz, false);
-        if (!(source instanceof BlockPistonBase base)
+        if (!(this.blockView.forCollision(source) instanceof BlockPistonBase base)
                 || base.getBlockFace() != this.lastCarriedDirection
                 || !(level.getBlockEntityIfLoaded(base) instanceof BlockEntityPistonArm arm)
                 || !arm.extending || arm.state != 2 || arm.facing != base.getBlockFace()
@@ -5054,7 +5070,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             if (from.distanceSquared(target) > 1 || (dx == 0 ? target.getFloorZ() != from.getFloorZ()
                     : target.getFloorX() != from.getFloorX())) return false;
             Block original = level.getBlock(from.getFloorX(), from.getFloorY(), from.getFloorZ(), false);
-            if (!(original instanceof BlockPistonHead head)
+            if (!(this.blockView.forCollision(original) instanceof BlockPistonHead head)
                     || head.getBlockFace() != this.lastCarriedDirection) return false;
             occupied = head;
             start = from;
@@ -5081,7 +5097,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     private Vector3 restoredComposterFloor(Vector3 target) {
         if (!this.checksMovementCollision()) return null;
         Block block = level.getBlock(getFloorX(), getFloorY(), getFloorZ(), false);
-        if (!(block instanceof BlockComposter bin)) return null;
+        if (!(this.blockView.forCollision(block) instanceof BlockComposter bin)) return null;
         Vector3 floor = bin.add(0.5, bin.getInteriorFloorHeight(), 0.5);
         double rise = floor.y - this.y;
         if (rise < -1.0E-4 || rise > this.getStepHeight()) return null;
@@ -5175,7 +5191,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             if ((current - limit) * sign > 0) continue;
             if (target.y <= getFloorY() + PISTON_CONTACT_EPSILON && !this.continuesPistonFall(current, position)) continue;
             Block block = level.getBlock(getFloorX() + dx, getFloorY(), getFloorZ() + dz, false);
-            return block instanceof BlockPistonSticky base && base.getBlockFace() == face.getOpposite();
+            return this.blockView.forCollision(block) instanceof BlockPistonSticky base && base.getBlockFace() == face.getOpposite();
         }
         return false;
     }
@@ -6146,6 +6162,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         return expectedVelocity < 0 ? -speedY - expectedVelocity : 0;
     }
 
+    // 仅玩家可见的替换方块不会触发世界方块的接触回调。只修正重力推算，不触发伤害或流体效果。
+    // Per-player blocks have no world contact callbacks. Adjust gravity checks without applying damage or fluid effects.
     private boolean hasClientFallModifier(double speedY, double drop) {
         boolean sinking = speedY > 0 && drop > 1.0E-4;
         // 细雪的下落碰撞使用完整宽度，即使擦边时没有触发格内减速。
@@ -6173,16 +6191,11 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     private boolean touchesClientFluid(Block block) {
-        int fluid = block.getId();
-        if (!Block.isWater(fluid) && !Block.isLava(fluid) && fluid != Block.BUBBLE_COLUMN) {
-            Block extra = this.level.getBlock(block, 1, false);
-            if (extra == null) return false;
-            fluid = extra.getId();
-            if (!Block.isWater(fluid) && !Block.isLava(fluid) && fluid != Block.BUBBLE_COLUMN) return false;
-        }
+        int fluid = this.blockView.fluidAt(block);
+        if (fluid == Block.AIR) return false;
         // 流体阻力按探测范围两端所在的格判断，液面高度只影响浸没。
         // Drag includes the cells at both ends of the probe. Fluid height only affects submersion.
-        AxisAlignedBB probe = Block.isLava(fluid) ? this.clientEffectProbe(0.1f, 0.4f) : this.clientEffectProbe(0.001f, 0.401f);
+        AxisAlignedBB probe = fluid == Block.LAVA ? this.clientEffectProbe(0.1f, 0.4f) : this.clientEffectProbe(0.001f, 0.401f);
         return block.x + 1 > probe.getMinX() && block.x <= probe.getMaxX()
                 && block.y + 1 > probe.getMinY() && block.y <= probe.getMaxY()
                 && block.z + 1 > probe.getMinZ() && block.z <= probe.getMaxZ();
@@ -6815,7 +6828,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         // The bin is narrower than the acknowledgement radius. A stale position in the rim cannot confirm a reset.
         if (this.nextPistonResetTick == 0 || !this.checksMovementCollision()) return false;
         Block block = level.getBlock(getFloorX(), getFloorY(), getFloorZ(), false);
-        if (!(block instanceof BlockComposter bin)) return false;
+        if (!(this.blockView.forCollision(block) instanceof BlockComposter bin)) return false;
         AxisAlignedBB body = playerContactBox(this.clientBody(), position.x, position.z);
         return bin.collidesWithBB(body.offset(position.x - this.x, position.y - this.y, position.z - this.z));
     }

@@ -662,6 +662,7 @@ public class LevelDBProvider implements LevelProvider {
             return;
         }
 
+        if (owner != null) owner.captureBlockChanges(chunk);
         final BaseChunk chunkClone = chunk.cloneForChunkSending();
         try {
             executor.execute(() -> {
@@ -701,6 +702,7 @@ public class LevelDBProvider implements LevelProvider {
     private void requestChunkTaskSync(ObjectSet<GameVersion> protocols, BaseChunk chunk, long timestamp, int chunkX, int chunkZ, long sequence, Level.ChunkRequestOwner owner) {
         try {
             NetworkChunkSerializer.serialize(protocols, chunk, networkChunkSerializerCallback -> {
+                if (owner != null) owner.captureBlockChanges(chunk);
                 this.getLevel().chunkRequestCallback(networkChunkSerializerCallback.getGameVersion(),
                         timestamp,
                         chunkX,

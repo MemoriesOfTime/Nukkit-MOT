@@ -47,6 +47,7 @@ public class BlockCopperGolemStatue extends BlockTransparentMeta implements Oxid
 
     @Override
     protected AxisAlignedBB recalculateBoundingBox() {
+        if (collisionView != null) return super.recalculateBoundingBox();
         return new SimpleAxisAlignedBB(x + 0.1875, y, z + 0.1875, x + 0.8125, y + 0.875, z + 0.8125);
     }
 

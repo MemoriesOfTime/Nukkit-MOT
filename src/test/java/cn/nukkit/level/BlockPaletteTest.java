@@ -2,6 +2,7 @@ package cn.nukkit.level;
 
 import cn.nukkit.GameVersion;
 import cn.nukkit.MockServer;
+import cn.nukkit.api.OnlyNetEase;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockLightningRodBase;
 import cn.nukkit.math.BlockFace;
@@ -15,6 +16,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.BufferedInputStream;
@@ -25,6 +27,7 @@ import java.nio.ByteOrder;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -89,6 +92,43 @@ class BlockPaletteTest {
 
         Assertions.assertEquals(fullId, palette.getLegacyFullIdFromHashId(hashId));
         Assertions.assertEquals(fullId, palette.getLegacyFullId(customState));
+    }
+
+    @OnlyNetEase
+    @ParameterizedTest
+    @EnumSource(value = GameVersion.class, names = {"V1_20_50_NETEASE", "V1_21_2_NETEASE", "V1_21_50_NETEASE",
+            "V1_21_93_NETEASE", "V1_21_124_NETEASE"})
+    void netEaseCollisionStatesPreserveTheServerShape(GameVersion version) throws IOException {
+        BlockPalette standard = GlobalBlockPalette.getPaletteByProtocol(GameVersion.byProtocol(version.getProtocol(), false));
+        BlockPalette netEase = GlobalBlockPalette.getPaletteByProtocol(version);
+        Map<Integer, CompoundTag> states = loadRawRuntimeStates(version);
+        Set<Integer> ids = Set.of(Block.CUT_COPPER_SLAB, Block.PALE_OAK_SLAB, Block.RESIN_BRICK_SLAB,
+                Block.PITCHER_CROP, Block.PALE_OAK_HANGING_SIGN, Block.PALE_MOSS_CARPET, Block.RESIN_BRICK_WALL,
+                Block.WOODEN_DOOR_BLOCK, Block.IRON_DOOR_BLOCK, Block.OXIDIZED_COPPER_DOOR, Block.CRIMSON_DOOR_BLOCK,
+                Block.CRIMSON_TRAPDOOR, Block.CRIMSON_FENCE_GATE, Block.WARPED_SLAB, Block.STONE_WALL,
+                Block.PISTON_HEAD_STICKY, Block.SOUL_LANTERN, Block.CHAIN_BLOCK, Block.POWDER_SNOW, Block.RESIN_CLUMP);
+        for (int fullId : standard.getLegacyToRuntimeIdMap().keySet()) {
+            int id = fullId >> Block.DATA_BITS;
+            if (!ids.contains(id) && (id < Block.CANDLE || id > Block.BLACK_CANDLE_CAKE)) continue;
+            int meta = fullId & Block.DATA_MASK;
+            String label = version + " " + id + ":" + meta;
+            int runtimeId = netEase.getRuntimeId(id, meta);
+            CompoundTag sent = states.get(runtimeId);
+            assertNotNull(sent, label);
+            assertEquals(fullId, standard.getLegacyFullId(sent), label);
+            assertEquals(fullId, standard.getLegacyFullIdFromHashId(netEase.getHashId(id, meta)), label);
+            assertEquals(fullId, netEase.getLegacyFullId(runtimeId), label);
+        }
+    }
+
+    @OnlyNetEase
+    @Test
+    void netEase630BeeBlocksDoNotOccupyCopperDoorRuntimeIds() {
+        BlockPalette palette = GlobalBlockPalette.getPaletteByProtocol(GameVersion.V1_20_50_NETEASE);
+        assertEquals(9555, palette.getRuntimeId(Block.BEE_NEST, 0));
+        assertEquals(11253, palette.getRuntimeId(Block.BEEHIVE, 0));
+        assertEquals(14097, palette.getRuntimeId(Block.OXIDIZED_COPPER_DOOR, 0));
+        assertEquals(Block.OXIDIZED_COPPER_DOOR << Block.DATA_BITS, palette.getLegacyFullId(14097));
     }
 
     @Test

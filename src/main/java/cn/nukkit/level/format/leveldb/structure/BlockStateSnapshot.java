@@ -3,6 +3,7 @@ package cn.nukkit.level.format.leveldb.structure;
 import cn.nukkit.GameVersion;
 import cn.nukkit.block.Block;
 import cn.nukkit.level.format.leveldb.BlockStateMapping;
+import cn.nukkit.nbt.tag.CompoundTag;
 import lombok.Builder;
 import lombok.Getter;
 import lombok.ToString;
@@ -47,6 +48,25 @@ public class BlockStateSnapshot {
             this.legacyData = meta;
         }
         return meta;
+    }
+
+    public CompoundTag toCompoundTag() {
+        CompoundTag states = new CompoundTag();
+        for (var entry : vanillaState.getCompound("states").entrySet()) {
+            Object value = entry.getValue();
+            if (value instanceof Byte number) {
+                states.putByte(entry.getKey(), number);
+            } else if (value instanceof Integer number) {
+                states.putInt(entry.getKey(), number);
+            } else if (value instanceof String string) {
+                states.putString(entry.getKey(), string);
+            } else {
+                throw new IllegalArgumentException("Unsupported block state property: " + entry.getKey());
+            }
+        }
+        return new CompoundTag()
+                .putString("name", vanillaState.getString("name"))
+                .putCompound("states", states);
     }
 
     @Deprecated

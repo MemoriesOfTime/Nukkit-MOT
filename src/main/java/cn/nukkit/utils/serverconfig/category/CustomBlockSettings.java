@@ -23,8 +23,8 @@ public class CustomBlockSettings extends OkaeriConfig {
     @Comment({"",
         "Send hashed block network IDs (blockNetworkIdsHashed) to 1.19.80+ clients,",
         "including NetEase clients, instead of legacy runtime IDs. Enabled by default",
-        "even without custom blocks; hashed IDs are persistent across versions.",
-        "No effect on protocol < 1.19.80. Always forced on when custom blocks are registered."})
+        "even without custom blocks. No effect on protocol < 1.19.80.",
+        "Always enabled for NetEase 1.21.130 and when custom blocks are registered."})
     @CustomKey("use-hashed-block-network-ids")
     private boolean useHashedBlockNetworkIds = true;
 }

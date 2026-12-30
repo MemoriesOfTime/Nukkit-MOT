@@ -121,9 +121,8 @@ public class GlobalBlockPalette {
         NETEASE_PALETTE_THRESHOLDS.put(GameVersion.V1_21_50_NETEASE.getProtocol(), GameVersion.V1_21_50_NETEASE);
         NETEASE_PALETTE_THRESHOLDS.put(GameVersion.V1_21_93_NETEASE.getProtocol(), GameVersion.V1_21_93_NETEASE);
         NETEASE_PALETTE_THRESHOLDS.put(GameVersion.V1_21_124_NETEASE.getProtocol(), GameVersion.V1_21_124_NETEASE);
-        // NetEase 898 has no dedicated dat: block network ids go through hash ids (on by default),
-        // so rid ordering never hits the wire; reuse the standard 898 anchor (floors to 844),
-        // switch to V1_21_130_NETEASE once netease_898.dat lands
+        // 借用标准版的状态哈希。网易的数字 ID 顺序不同，必须与下方的发送策略保持一致。
+        // Only state hashes are portable. The borrowed palette's numeric ordering differs on NetEase.
         NETEASE_PALETTE_THRESHOLDS.put(GameVersion.V1_21_130_NETEASE.getProtocol(), GameVersion.V1_21_111);
     }
 
@@ -380,7 +379,12 @@ public class GlobalBlockPalette {
      * Registers a legacy state mapping and records the block state as observed for sparse prototype caching.
      */
     private static void registerLegacyState(Int2IntOpenHashMap map, int dataBits, int id, int data, int runtimeId) {
-        map.put((id << dataBits) | data, runtimeId);
+        // 超出字段宽度的茎朝向只作为别名，不能覆盖原状态或串入相邻方块。
+        // Stem facings beyond the field width are aliases, never replacements for native or neighbouring entries.
+        int mask = (1 << dataBits) - 1;
+        int key = (id << dataBits) | (data & mask);
+        if (data > mask) map.putIfAbsent(key, runtimeId);
+        else map.put(key, runtimeId);
         Block.registerKnownState(id, data);
     }
 
@@ -672,11 +676,7 @@ public class GlobalBlockPalette {
                 int fullId = (legacyId >> dataBits) << Block.DATA_BITS | (legacyId & dataMask);
                 int runtimeId = entry.getIntValue();
                 int previous = reverse.get(runtimeId);
-                // 门的默认朝向和高位别名共用同一编号，不能由哈希表的遍历顺序决定开关状态。
-                // The default door and its aliases share a runtime ID. Iteration order must not open a closed door.
-                if (previous == -1 || fullId < previous && Block.isDoor(legacyId >> dataBits)) {
-                    reverse.put(runtimeId, fullId);
-                }
+                if (previous == -1 || fullId < previous) reverse.put(runtimeId, fullId);
             }
             return reverse;
         });
@@ -769,25 +769,13 @@ public class GlobalBlockPalette {
     }
 
     /**
-     * 检查指定游戏版本是否应该使用哈希方块网络ID
-     * Check if hashed block network IDs should be used for the specified game version
+     * 登录、区块和单方块更新必须使用同一种编码。网易 898 会把借用表中的空气数字 ID 解析成床。
      * <p>
-     * 当启用了哈希网络ID功能且游戏版本 >= 1.19.80时返回true
-     * Returns true when hashed network IDs are enabled and game version >= 1.19.80
-     * <p>
-     * 哈希网络ID是基于方块状态NBT的哈希值，用于支持自定义方块和更灵活的方块状态传输
-     * Hashed network IDs are based on block state NBT hash and used to support custom blocks and more flexible block state transmission
-     * <p>
-     * 默认通过 nukkit-mot.yml 的 use-hashed-block-network-ids 开启（默认 true），无论是否注册自定义方块，
-     * 对标准版与网易版同样生效；注册自定义方块时会被强制开启。
-     * Enabled by default via nukkit-mot.yml use-hashed-block-network-ids (default true), regardless of whether
-     * custom blocks are registered, applies to both standard and NetEase clients; force-enabled when custom blocks are registered.
-     *
-     * @param gameVersion 游戏版本 / game version
-     * @return 是否应该使用哈希方块网络ID / whether hashed block network IDs should be used
+     * Login, chunks and block updates must agree. NetEase 898 decodes the borrowed numeric air ID as a bed.
      */
     public static boolean shouldUseHashedBlockNetworkIds(GameVersion gameVersion) {
-        return useHashedBlockNetworkIds && gameVersion.getProtocol() >= ProtocolInfo.v1_19_80;
+        return gameVersion == GameVersion.V1_21_130_NETEASE
+                || useHashedBlockNetworkIds && gameVersion.getProtocol() >= ProtocolInfo.v1_19_80;
     }
 
     /**

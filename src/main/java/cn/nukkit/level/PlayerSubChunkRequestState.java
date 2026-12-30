@@ -96,9 +96,11 @@ public class PlayerSubChunkRequestState {
         long previousSections;
         long previousWorldSections;
         long deliveredSections;
+        long sentSections;
         long replacementSections;
         long pendingFill;
         Int2ObjectOpenHashMap<BlockVector3> fillCenters;
+        Int2ObjectOpenHashMap<IntOpenHashSet> earlyUpdates;
         boolean clientRequested;
 
         ColumnReceipt(ColumnReceipt old) {
@@ -523,6 +525,30 @@ public class PlayerSubChunkRequestState {
         return this.columnWaitingSince.containsKey(index);
     }
 
+    // 首次请求会重新排队尚未确认的补发，但客户端可能已安装首份区段并忽略重复应答。
+    // The first pull requeues unconfirmed fills. An already installed section ignores duplicate replies.
+    @ApiStatus.Internal
+    public boolean expectsSection(long index, int sectionY) {
+        return hasPullChunk(index) && (this.columnReceipts.get(index).sentSections & sectionBit(sectionY)) == 0;
+    }
+
+    @ApiStatus.Internal
+    public void rememberEarlyUpdate(long index, int sectionY, int key) {
+        if (!expectsSection(index, sectionY)) return;
+        ColumnReceipt receipt = this.columnReceipts.get(index);
+        if (receipt.earlyUpdates == null) receipt.earlyUpdates = new Int2ObjectOpenHashMap<>();
+        receipt.earlyUpdates.computeIfAbsent(sectionY, ignored -> new IntOpenHashSet()).add(key);
+    }
+
+    @ApiStatus.Internal
+    public Set<Integer> takeEarlyUpdates(long index, int sectionY) {
+        ColumnReceipt receipt = this.columnReceipts.get(index);
+        if (receipt == null || receipt.earlyUpdates == null) return Set.of();
+        var sent = receipt.earlyUpdates.remove(sectionY);
+        if (receipt.earlyUpdates.isEmpty()) receipt.earlyUpdates = null;
+        return sent == null ? Set.of() : sent;
+    }
+
     public boolean hasPullChunks() {
         return !this.columnWaitingSince.isEmpty();
     }
@@ -746,6 +772,7 @@ public class PlayerSubChunkRequestState {
         ColumnReceipt receipt = this.columnReceipts.get(index);
         finishFill(receipt, absoluteSectionY);
         receipt.deliveredSections |= sectionBit(absoluteSectionY);
+        receipt.sentSections |= sectionBit(absoluteSectionY);
         if (this.columnUndeliveredSections != null) {
             IntOpenHashSet missing = this.columnUndeliveredSections.get(index);
             if (missing != null && missing.remove(absoluteSectionY) && missing.isEmpty()) clearUndeliveredSections(index);

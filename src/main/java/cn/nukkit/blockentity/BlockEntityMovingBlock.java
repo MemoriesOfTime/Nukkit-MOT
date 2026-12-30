@@ -3,20 +3,13 @@ package cn.nukkit.blockentity;
 import cn.nukkit.GameVersion;
 import cn.nukkit.Player;
 import cn.nukkit.api.OnlyNetEase;
-import cn.nukkit.block.Block;
-import cn.nukkit.block.BlockChest;
-import cn.nukkit.block.BlockID;
-import cn.nukkit.block.BlockTrapdoor;
+import cn.nukkit.block.*;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.level.BlockPalette;
 import cn.nukkit.level.GlobalBlockPalette;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.FullChunk;
-import cn.nukkit.math.AxisAlignedBB;
-import cn.nukkit.math.BlockFace;
-import cn.nukkit.math.BlockVector3;
-import cn.nukkit.math.SimpleAxisAlignedBB;
-import cn.nukkit.math.Vector3;
+import cn.nukkit.math.*;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.network.protocol.ProtocolInfo;
 
@@ -135,8 +128,17 @@ public class BlockEntityMovingBlock extends BlockEntitySpawnable {
         return this.block;
     }
 
+    // 旧插件接口一直使用客户端的活板门厚度，世界碰撞查询则使用服务端厚度。
+    // The original plugin API uses client trapdoor thickness, while world queries use server thickness.
     public AxisAlignedBB getMovingBounds() {
-        AxisAlignedBB bounds = carriedBounds();
+        return sweptBounds(carriedBounds(null, true));
+    }
+
+    public AxisAlignedBB getMovingBounds(PlayerBlockView view) {
+        return sweptBounds(carriedBounds(view, view != null));
+    }
+
+    private AxisAlignedBB sweptBounds(AxisAlignedBB bounds) {
         if (bounds == null || !(level.getBlockEntityIfLoaded(piston.asVector3()) instanceof BlockEntityPistonArm arm)
                 || arm.state != 1 && arm.state != 3) {
             return bounds;
@@ -153,29 +155,44 @@ public class BlockEntityMovingBlock extends BlockEntitySpawnable {
         return arm.facing.getUnitVector().multiply(offset).floor();
     }
 
-    private Block carriedBlock() {
+    private Block carriedBlock(PlayerBlockView view) {
         if (block == null || block.getId() == BlockID.MOVING_BLOCK) return null;
         Block carried = block.clone();
         carried.position(this);
-        return carried.canPassThrough() ? null : carried;
+        if (view != null) carried = view.forCarriedBlock(carried);
+        return carried == null || carried.getId() == BlockID.MOVING_BLOCK || carried.canPassThrough() ? null : carried;
     }
 
     public boolean supportsRider(AxisAlignedBB feet) {
-        Block carried = carriedBlock();
-        if (carried == null) return false;
-        List<AxisAlignedBB> parts = new ArrayList<>();
-        carried.addCollisionBoxesToList(feet, parts);
+        return supportsRider(null, feet);
+    }
+
+    public boolean supportsRider(PlayerBlockView view, AxisAlignedBB feet) {
+        List<AxisAlignedBB> parts = carriedParts(view, view != null, feet);
         for (AxisAlignedBB part : parts) {
             if (part.getMaxY() > feet.getMaxY()) return false;
         }
         return !parts.isEmpty();
     }
 
-    private AxisAlignedBB carriedBounds() {
-        Block carried = carriedBlock();
-        if (carried == null) return null;
+    private List<AxisAlignedBB> carriedParts(PlayerBlockView view, boolean clientThickness, AxisAlignedBB probe) {
+        Block carried = carriedBlock(view);
+        if (carried == null) return List.of();
+        // 移动门板只剩碰撞箱，脚底和推动判定都需要在相交测试前修正厚度。
+        // Moving panels expose only a box. Adjust it before testing both rider support and pushes.
+        if (clientThickness && carried instanceof BlockTrapdoor door && !door.isOpen()) {
+            AxisAlignedBB bounds = door.getOffsetBoundingBox(0, 0, 0);
+            if (door.isTop()) bounds.setMinY(door.y + (1 - BlockTrapdoor.CLIENT_THICKNESS));
+            else bounds.setMaxY(door.y + BlockTrapdoor.CLIENT_THICKNESS);
+            return bounds.intersectsWith(probe) ? List.of(bounds) : List.of();
+        }
         List<AxisAlignedBB> parts = new ArrayList<>();
-        carried.addCollisionBoxesToList(new SimpleAxisAlignedBB(this, add(1, 1.5, 1)), parts);
+        carried.addCollisionBoxesToList(probe, parts);
+        return parts;
+    }
+
+    private AxisAlignedBB carriedBounds(PlayerBlockView view, boolean clientThickness) {
+        List<AxisAlignedBB> parts = carriedParts(view, clientThickness, new SimpleAxisAlignedBB(this, add(1, 1.5, 1)));
         if (parts.isEmpty()) return null;
         AxisAlignedBB bounds = parts.get(0).getOffsetBoundingBox(0, 0, 0);
         for (int i = 1; i < parts.size(); i++) {
@@ -184,23 +201,21 @@ public class BlockEntityMovingBlock extends BlockEntitySpawnable {
                     Math.min(bounds.getMinZ(), part.getMinZ()), Math.max(bounds.getMaxX(), part.getMaxX()),
                     Math.max(bounds.getMaxY(), part.getMaxY()), Math.max(bounds.getMaxZ(), part.getMaxZ()));
         }
-        // 移动后只剩碰撞箱，无法再像静止门板那样在玩家接触时修正内侧面。
-        // Moving blocks expose only a box, so the usual trapdoor contact adjustment cannot run later.
-        if (carried instanceof BlockTrapdoor door && !door.isOpen()) {
-            if (door.isTop()) bounds.setMinY(door.y + (1 - BlockTrapdoor.CLIENT_THICKNESS));
-            else bounds.setMaxY(door.y + BlockTrapdoor.CLIENT_THICKNESS);
-        }
         return bounds;
     }
 
     public void moveCollidedEntities(BlockEntityPistonArm piston, BlockFace moveDirection) {
         double offset = piston.extending ? piston.progress - 1 : -piston.progress;
         Vector3 step = moveDirection.getUnitVector().multiply(offset);
-        AxisAlignedBB bounds = carriedBounds();
-        if (bounds == null) return;
-        bounds.offset(step.x, step.y, step.z);
-        for (Entity entity : this.level.getCollidingEntities(bounds)) {
-            piston.moveEntity(entity, moveDirection);
+        // 薄板在旧客户端可能是整块。先查整格，再按每个玩家看见的形状判断是否受到推力。
+        // A thin panel may be a cube on older clients. Check the whole cell before resolving each player's shape.
+        AxisAlignedBB area = new SimpleAxisAlignedBB(this, add(1, 1.5, 1)).offset(step.x, step.y, step.z);
+        AxisAlignedBB world = carriedBounds(null, false);
+        for (Entity entity : this.level.getCollidingEntities(area)) {
+            AxisAlignedBB bounds = entity instanceof Player player ? carriedBounds(player.getBlockView(), true) : world;
+            if (bounds != null && bounds.intersectsWith(entity.getBoundingBox().getOffsetBoundingBox(-step.x, -step.y, -step.z))) {
+                piston.moveEntity(entity, moveDirection);
+            }
         }
     }
 
@@ -246,15 +261,17 @@ public class BlockEntityMovingBlock extends BlockEntitySpawnable {
         if (version != null && (version == GameVersion.V1_21_130_NETEASE || version.getProtocol() >= ProtocolInfo.v1_26_60)) {
             BlockPalette palette = GlobalBlockPalette.getPaletteByProtocol(version);
             int wire = GlobalBlockPalette.getOrCreateRuntimeId(version, block.getId(), block.getDamage());
-            int fullId = GlobalBlockPalette.shouldUseHashedBlockNetworkIds(version)
-                    ? palette.getLegacyFullIdFromHashId(wire) : palette.getLegacyFullId(wire);
-            CompoundTag state = palette.getBlockStateTag(fullId);
+            CompoundTag state = palette.getNetworkBlockStateTag(wire, GlobalBlockPalette.shouldUseHashedBlockNetworkIds(version));
             if (state != null) {
                 return tag.putBoolean("expanding", namedTag.getBoolean("expanding"))
                         .putCompound("movingBlock", state.copy());
             }
         }
+        // 旧格式也要和同一客户端收到的起点、终点方块一致，不能泄漏服务端的扩展数据位。
+        // The old format must match both endpoint updates, including any loss of server-only metadata.
+        int state = version == null ? -1 : PlayerBlockView.getPaletteState(version, block);
+        if (state == -1) state = block.getFullId();
         return tag.putCompound("movingBlock", new CompoundTag()
-                .putInt("id", block.getId()).putInt("meta", block.getDamage()));
+                .putInt("id", state >> Block.DATA_BITS).putInt("meta", state & Block.DATA_MASK));
     }
 }

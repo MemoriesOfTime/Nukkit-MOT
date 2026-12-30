@@ -19,6 +19,21 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class PalettedBlockStorageIndexTest {
     @Test
+    void networkReaderStopsAtTheNextLayerAndPreservesSignedRuntimeIds() {
+        for (BitArrayVersion width : BitArrayVersion.values()) {
+            int[] ids = ids(width);
+            ids[0] = Integer.MIN_VALUE;
+            var stream = new BinaryStream();
+            stream.put(encoded(width, ids, false));
+            stream.putByte((byte) 99);
+
+            var read = PalettedBlockStorage.readFromNetwork(stream);
+            assertEquivalent(populated(width, ids), read);
+            assertEquals(99, stream.getByte());
+        }
+    }
+
+    @Test
     void sourceCopyAndCopyOfCopyOwnTheirCellsAndPalettesAtEveryWidth() {
         for (BitArrayVersion width : BitArrayVersion.values()) {
             int[] ids = ids(width);

@@ -20,6 +20,7 @@ import cn.nukkit.level.Level;
 import cn.nukkit.level.Location;
 import cn.nukkit.level.Position;
 import cn.nukkit.level.Sound;
+import cn.nukkit.level.generator.math.Mth;
 import cn.nukkit.level.particle.DestroyBlockParticle;
 import cn.nukkit.level.particle.GenericParticle;
 import cn.nukkit.level.particle.Particle;
@@ -27,6 +28,7 @@ import cn.nukkit.level.vibration.VibrationEvent;
 import cn.nukkit.level.vibration.VibrationType;
 import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
+import cn.nukkit.math.NukkitMath;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.DoubleTag;
 import cn.nukkit.nbt.tag.FloatTag;
@@ -478,7 +480,15 @@ public class BlockPointedDripstone extends BlockSolidMeta implements BlockProper
 
     @Override
     protected AxisAlignedBB recalculateBoundingBox() {
+        if (collisionView != null) {
+            int seed = Mth.getSeed(getFloorX(), 0, getFloorZ());
+            return getOffsetBoundingBox(legacyOffset(seed), 0, legacyOffset(seed >>> 8));
+        }
         return BlockShapeOffset.apply(this, this, 0.125);
+    }
+
+    private static double legacyOffset(int bits) {
+        return NukkitMath.clamp((bits & 15) / 30d - 0.25, -0.125, 0.125);
     }
 
     private double collisionHalfWidth() {

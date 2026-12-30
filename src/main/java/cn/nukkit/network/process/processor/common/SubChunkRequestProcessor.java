@@ -666,6 +666,11 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
                             && packet.centerPosition.z == answer.request.subChunkPosition.z
                             && (sentEntry.result == SubChunkRequestResult.SUCCESS || sentEntry.result == SubChunkRequestResult.SUCCESS_ALL_AIR);
                     if (accepted && successful[i] && unchanged) {
+                        if (state.expectsSection(column, sectionY) && player.getBlockView() != null) {
+                            byte[] section = sentEntry.hasBlobId && answer.blobSections != null
+                                    ? answer.blobSections[index] : sentEntry.data;
+                            player.getBlockView().onSubChunkSent(packet, i, section);
+                        }
                         if (state.hasPullChunk(column) || sentEntry.result == SubChunkRequestResult.SUCCESS && player.usedChunks.containsKey(column)) {
                             state.completeOutstandingOffsets(column, 1, sectionY);
                         }

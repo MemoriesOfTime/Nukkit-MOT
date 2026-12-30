@@ -508,6 +508,21 @@ class BlockCollisionShapeTest {
         }
 
         @Test
+        void iciclesStayCenteredAtEveryThicknessWhileSulfurSpikesFollowTheColumn() {
+            double[] radii = {3 / 16d, 4 / 16d, 5 / 16d, 6 / 16d, 3 / 16d};
+            for (int meta = 0; meta < 20; meta++) {
+                Block icicle = new BlockIcicle(meta);
+                icicle.setComponents(-1, 64, 2);
+                double radius = radii[meta >> 2];
+                double bottom = meta == 2 || meta == 3 ? 64.3125 : 64;
+                double top = meta < 2 ? 64.6875 : 65;
+                assertBox(icicle.getBoundingBox(), -0.5 - radius, bottom, 2.5 - radius,
+                        -0.5 + radius, top, 2.5 + radius);
+            }
+            assertBox(new BlockSulfurSpike().getBoundingBox(), 0.220833, 0, 0.254167, 0.595833, 0.6875, 0.629167);
+        }
+
+        @Test
         void bambooSharesTheColumnOffsetAcrossHeightsAndThicknesses() {
             BlockBamboo stalk = new BlockBamboo();
             assertBox(stalk.getBoundingBox(), 0.316667, 0, 0.383333, 0.441667, 1, 0.508333);

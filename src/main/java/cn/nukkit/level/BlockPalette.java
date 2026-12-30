@@ -4,25 +4,23 @@ import cn.nukkit.GameVersion;
 import cn.nukkit.Server;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
+import cn.nukkit.level.format.leveldb.BlockStateMapping;
 import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.*;
+import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.utils.Hash;
 import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
 import it.unimi.dsi.fastutil.ints.Int2IntMap;
 import it.unimi.dsi.fastutil.ints.Int2IntMaps;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
-import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import lombok.extern.log4j.Log4j2;
 
 import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteOrder;
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPInputStream;
 
@@ -44,15 +42,18 @@ public class BlockPalette {
             .expireAfterAccess(5, TimeUnit.MINUTES)
             .build();
 
+    private volatile Int2IntMap collisionByRuntime;
+    private volatile Int2IntMap collisionByHash;
     private volatile boolean locked;
     private volatile long networkVersion;
     private volatile boolean networkMappingReady;
     /**
-     * 旧版方块 ID → 调色板原始 state NBT（name/version/states），仅结构导出需要，首次使用时构建。
+     * 结构导出与移动方块共用的原始状态。
      * <p>
-     * Legacy block id to raw palette state NBT (name/version/states); built on first use, only structure export needs it.
+     * Raw states shared by structure export and moving blocks.
      */
     private volatile Map<Integer, CompoundTag> legacyStateTags;
+    private Map<Integer, CompoundTag> numericStateOverrides;
     /**
      * 方块名 → 调色板状态条目，供跨版本状态回退使用，首次需要时构建。
      * <p>
@@ -75,7 +76,7 @@ public class BlockPalette {
         stateHashToRuntime.defaultReturnValue(-1);
         legacyToHashId.defaultReturnValue(-1);
 
-        loadBlockStates(paletteFor(protocol));
+        loadBlockStates(true);
         this.lock();
     }
 
@@ -147,41 +148,30 @@ public class BlockPalette {
         return null;
     }
 
-    private void loadBlockStates(ListTag<CompoundTag> blockStates) {
-        List<CompoundTag> stateOverloads = new ObjectArrayList<>();
-        for (CompoundTag state : blockStates.getAll()) {
-            if (!this.registerBlockState(state, false)) {
-                stateOverloads.add(state);
-            }
+    private void loadBlockStates(boolean register) {
+        // 首次推动时重新解压调色板会延迟活塞臂，客户端可能预测两次推动。网易 898 复用 1.21.111。
+        // Re-reading NBT on the first push delays the arm and can double the predicted push. NetEase 898 shares 1.21.111.
+        boolean retain = !register || protocol >= ProtocolInfo.v1_26_60
+                || gameVersion == GameVersion.V1_21_111 || gameVersion == GameVersion.V1_21_130_NETEASE;
+        Map<Integer, CompoundTag> tags = retain ? new HashMap<>() : null;
+        Map<Integer, CompoundTag> numeric = new HashMap<>();
+        List<CompoundTag> states = paletteFor(protocol).getAll();
+        // 普通状态先于覆盖项。同一 ID 的哈希表保留第一项，数字表采用最后一项。
+        // Stable order matters. After normal states come overloads. Hashes use the first entry and numeric IDs the last.
+        states.sort(Comparator.comparing(state -> state.getBoolean("stateOverload")));
+        for (CompoundTag state : states) {
+            int id = state.getInt("id");
+            int data = state.getShort("data");
+            int runtimeId = state.getInt("runtimeId");
+            boolean alias = state.getBoolean("stateAlias");
+            state.remove("id").remove("data").remove("runtimeId").remove("stateOverload").remove("stateAlias");
+            if (register) this.registerState(id, data, runtimeId, state, alias);
+            if (!retain || alias) continue;
+            int fullId = id << Block.DATA_BITS | data;
+            if (tags.putIfAbsent(fullId, state) != null) numeric.put(fullId, state);
         }
-
-        for (CompoundTag state : stateOverloads) {
-            log.debug("[{}] Registering block palette overload: {}", this.getProtocol(), state.getString("name"));
-            this.registerBlockState(state, true);
-        }
-    }
-
-    private boolean registerBlockState(CompoundTag state, boolean force) {
-        int id = state.getInt("id");
-        int data = state.getShort("data");
-        int runtimeId = state.getInt("runtimeId");
-        boolean stateOverload = state.getBoolean("stateOverload");
-        // alias 只补全完整 NBT 查找，不得覆盖共享 legacy id/meta 的默认出站状态。
-        // Aliases extend full-NBT lookup without replacing the canonical legacy outbound state.
-        boolean stateAlias = state.getBoolean("stateAlias");
-
-        if (stateOverload && !force) {
-            return false;
-        }
-
-        CompoundTag vanillaState = state
-                .remove("id")
-                .remove("data")
-                .remove("runtimeId")
-                .remove("stateOverload")
-                .remove("stateAlias");
-        this.registerState(id, data, runtimeId, vanillaState, stateAlias);
-        return true;
+        this.numericStateOverrides = numeric;
+        this.legacyStateTags = tags;
     }
 
     public int getProtocol() {
@@ -204,6 +194,8 @@ public class BlockPalette {
     public synchronized void clearStates() {
         this.networkMappingReady = false;
         this.locked = false;
+        this.collisionByHash = null;
+        this.collisionByRuntime = null;
         this.legacyToRuntimeId.clear();
         this.runtimeIdToLegacy.clear();
         this.stateHashToLegacy.clear();
@@ -245,6 +237,8 @@ public class BlockPalette {
 
         this.networkMappingReady = false;
         this.locked = false;
+        this.collisionByHash = null;
+        this.collisionByRuntime = null;
         this.legacyToRuntimeId.clear();
         this.legacyToRuntimeId.putAll(remappedLegacyToRuntime);
         this.runtimeIdToLegacy.clear();
@@ -365,6 +359,16 @@ public class BlockPalette {
             }
         }
         return runtimeId;
+    }
+
+    public int getCollisionOverride(int wireId, boolean hashed) {
+        Int2IntMap shapes = hashed ? this.collisionByHash : this.collisionByRuntime;
+        if (shapes == null) {
+            shapes = BlockStateMapping.get().buildCollisionOverrides(this, hashed);
+            if (hashed) this.collisionByHash = shapes;
+            else this.collisionByRuntime = shapes;
+        }
+        return shapes.getOrDefault(wireId, -1);
     }
 
     public int getLegacyFullId(int runtimeId) {
@@ -505,45 +509,19 @@ public class BlockPalette {
         return this.legacyStateTags().get(legacyFullId);
     }
 
-    private Map<Integer, CompoundTag> legacyStateTags() {
-        Map<Integer, CompoundTag> tags = this.legacyStateTags;
-        if (tags == null) {
-            synchronized (this) {
-                tags = this.legacyStateTags;
-                if (tags == null) {
-                    tags = this.loadLegacyStateTags();
-                    this.legacyStateTags = tags;
-                }
-            }
-        }
-        return tags;
+    public CompoundTag getNetworkBlockStateTag(int wireId, boolean hashed) {
+        int fullId = hashed ? getLegacyFullIdFromHashId(wireId) : getLegacyFullId(wireId);
+        CompoundTag canonical = getBlockStateTag(fullId);
+        return hashed ? canonical : this.numericStateOverrides.getOrDefault(fullId, canonical);
     }
 
-    private Map<Integer, CompoundTag> loadLegacyStateTags() {
-        Map<Integer, CompoundTag> tags = new HashMap<>();
-        // 同一 legacy id 既有 canonical 又有 overload 条目时，canonical 优先
-        // When a legacy id has both canonical and overload entries, keep the canonical one.
-        Map<Integer, Boolean> canonical = new HashMap<>();
-        for (CompoundTag state : paletteFor(this.protocol).getAll()) {
-            if (state.getBoolean("stateAlias")) {
-                continue;
+    private Map<Integer, CompoundTag> legacyStateTags() {
+        if (this.legacyStateTags == null) {
+            synchronized (this) {
+                if (this.legacyStateTags == null) this.loadBlockStates(false);
             }
-            int legacyId = state.getInt("id") << Block.DATA_BITS | state.getShort("data");
-            boolean overload = state.getBoolean("stateOverload");
-            Boolean existingCanonical = canonical.get(legacyId);
-            if (existingCanonical != null && (existingCanonical || overload)) {
-                continue;
-            }
-            CompoundTag copy = state.copy()
-                    .remove("id")
-                    .remove("data")
-                    .remove("runtimeId")
-                    .remove("stateOverload")
-                    .remove("stateAlias");
-            tags.put(legacyId, copy);
-            canonical.put(legacyId, !overload);
         }
-        return tags;
+        return this.legacyStateTags;
     }
 
     /**

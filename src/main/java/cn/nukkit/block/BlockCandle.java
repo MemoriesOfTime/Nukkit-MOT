@@ -35,6 +35,9 @@ public class BlockCandle extends BlockFlowable {
 
     @Override
     protected AxisAlignedBB recalculateBoundingBox() {
+        if (collisionView != null) {
+            return new SimpleAxisAlignedBB(x + 0.2, y, z + 0.2, x + 0.8, y + 0.375, z + 0.8);
+        }
         return switch (this.getCandles()) {
             case 0 -> new SimpleAxisAlignedBB(x + 0.4375, y, z + 0.4375, x + 0.5625, y + 0.375, z + 0.5625);
             case 1 -> new SimpleAxisAlignedBB(x + 0.3125, y, z + 0.4375, x + 0.6875, y + 0.375, z + 0.625);

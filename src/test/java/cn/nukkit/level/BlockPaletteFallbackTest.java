@@ -30,6 +30,26 @@ class BlockPaletteFallbackTest {
     }
 
     @Test
+    void borrowedNumericOrderIsNeverSentToNetEase130() {
+        boolean original = GlobalBlockPalette.useHashedBlockNetworkIds();
+        try {
+            GlobalBlockPalette.setUseHashedBlockNetworkIds(false);
+            GameVersion netEase = GameVersion.V1_21_130_NETEASE;
+            GameVersion standard = GameVersion.V1_21_130;
+            BlockPalette palette = GlobalBlockPalette.getPaletteByProtocol(netEase);
+            Assertions.assertTrue(GlobalBlockPalette.shouldUseHashedBlockNetworkIds(netEase));
+            Assertions.assertFalse(GlobalBlockPalette.shouldUseHashedBlockNetworkIds(standard));
+            Assertions.assertFalse(GlobalBlockPalette.shouldUseHashedBlockNetworkIds(GameVersion.V1_21_124_NETEASE));
+            for (int id : new int[]{BlockID.AIR, BlockID.GLASS_PANE, BlockID.CANDLE_CAKE, BlockID.POPLAR_TRAPDOOR}) {
+                Assertions.assertEquals(palette.getHashId(id, 0), GlobalBlockPalette.getOrCreateRuntimeId(netEase, id, 0));
+                Assertions.assertEquals(palette.getRuntimeId(id, 0), GlobalBlockPalette.getOrCreateRuntimeId(standard, id, 0));
+            }
+        } finally {
+            GlobalBlockPalette.setUseHashedBlockNetworkIds(original);
+        }
+    }
+
+    @Test
     void stairsKeepOrientationOnOlderPalettes() {
         for (GameVersion version : new GameVersion[]{GameVersion.V1_26_40, GameVersion.V1_26_30, GameVersion.V1_26_10}) {
             BlockPalette palette = GlobalBlockPalette.getPaletteByProtocol(version);

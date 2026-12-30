@@ -317,9 +317,9 @@ public record CollisionHelper(Entity entity, CollisionHelper.ScanCache scanCache
 
     private static byte shapeFlag(Block prototype) {
         if (prototype == null || prototype instanceof BlockUnknown || prototype instanceof BlockBell
-                || prototype instanceof BlockPitcherCrop) {
-            // 铃的触碰范围和伸入耕地的根部都可能越过本格。
-            // Bell contact padding and roots in farmland can reach outside their cell.
+                || prototype instanceof BlockPitcherCrop || prototype instanceof BlockPistonExtension) {
+            // 铃的触碰范围、伸入耕地的根部和移动中的方块都可能越过本格。
+            // Bell contact padding, roots in farmland and blocks in transit can reach outside their cell.
             return SHAPE_UNKNOWN;
         }
         byte flag = prototype.hasDynamicCollision() ? SHAPE_DYNAMIC : 0;
@@ -1190,7 +1190,7 @@ public record CollisionHelper(Entity entity, CollisionHelper.ScanCache scanCache
         // Only the built-in filter is known to reject air; a caller-supplied predicate may well be
         // looking for it, so the fast path stays off for anything else.
         PlayerBlockView view = entity instanceof Player p ? p.getBlockView() : null;
-        boolean skipAir = condition == NOT_AIR;
+        boolean skipAir = condition == NOT_AIR && (view == null || !view.hasOverrides());
         FullChunk hint = entity != null && entity.getLevel() == level ? entity.chunk : null;
 
         if (targetFirst) {
@@ -1271,13 +1271,14 @@ public record CollisionHelper(Entity entity, CollisionHelper.ScanCache scanCache
         }
 
         PlayerBlockView view = entity instanceof Player p ? p.getBlockView() : null;
+        boolean skipAir = view == null || !view.hasOverrides();
         FullChunk hint = entity != null && entity.getLevel() == level ? entity.chunk : null;
         for (int z = minZ; z <= maxZ; ++z) {
             for (int x = minX; x <= maxX; ++x) {
                 FullChunk chunk = chunkAt(level, hint, x, z);
                 for (int y = clampedMinY; y <= clampedMaxY; ++y) {
                     // Air passes through and owns no bounding box, so it never reached `return true`.
-                    if (isAirAt(chunk, x, y, z)) continue;
+                    if (skipAir && isAirAt(chunk, x, y, z)) continue;
 
                     Block block = level.getBlock(chunk, x, y, z, 0, false);
                     if (view != null) block = view.forCollision(block);
@@ -1350,6 +1351,7 @@ public record CollisionHelper(Entity entity, CollisionHelper.ScanCache scanCache
         }
 
         PlayerBlockView view = entity instanceof Player p ? p.getBlockView() : null;
+        boolean skipAir = view == null || !view.hasOverrides();
         FullChunk hint = entity != null && entity.getLevel() == level ? entity.chunk : null;
         boolean player = entity instanceof Player;
         List<AxisAlignedBB> shapes = null;
@@ -1357,7 +1359,7 @@ public record CollisionHelper(Entity entity, CollisionHelper.ScanCache scanCache
             for (int x = minX; x <= maxX; ++x) {
                 FullChunk chunk = chunkAt(level, hint, x, z);
                 for (int y = clampedMinY; y <= clampedMaxY; ++y) {
-                    if (isAirAt(chunk, x, y, z)) continue;
+                    if (skipAir && isAirAt(chunk, x, y, z)) continue;
                     Block block = level.getBlock(chunk, x, y, z, 0, false);
                     if (view != null) block = view.forFootSupport(block);
                     if (block == null || view == null && block.canPassThrough()) continue;
@@ -1489,13 +1491,14 @@ public record CollisionHelper(Entity entity, CollisionHelper.ScanCache scanCache
         }
 
         PlayerBlockView view = entity instanceof Player p ? p.getBlockView() : null;
+        boolean skipAir = view == null || !view.hasOverrides();
         FullChunk hint = entity != null && entity.getLevel() == level ? entity.chunk : null;
         for (int z = minZ; z <= maxZ; ++z) {
             for (int x = minX; x <= maxX; ++x) {
                 FullChunk chunk = chunkAt(level, hint, x, z);
                 for (int y = clampedMinY; y <= clampedMaxY; ++y) {
                     // Air is neither a barrier nor solid: it contributed no cube here.
-                    if (isAirAt(chunk, x, y, z)) continue;
+                    if (skipAir && isAirAt(chunk, x, y, z)) continue;
 
                     Block block = level.getBlock(chunk, x, y, z, 0, false);
                     if (view != null) block = view.forCollision(block);
