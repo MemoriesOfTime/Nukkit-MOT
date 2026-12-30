@@ -1,6 +1,7 @@
 package cn.nukkit;
 
 import cn.nukkit.block.Block;
+import cn.nukkit.block.BlockLiquid;
 import cn.nukkit.event.level.LevelEvent;
 import cn.nukkit.event.level.LevelInitEvent;
 import cn.nukkit.event.level.LevelLoadEvent;
@@ -190,8 +191,11 @@ class GeneratorSpawnTest {
         assertTrue(chunk.isGenerated());
         int[] ground = chunk.getBlockState(x, y - 1, z);
         assertTrue(level.isFullBlock(Block.get(ground[0], ground[1])));
-        assertEquals(Block.AIR, chunk.getBlockId(x, y, z));
-        assertEquals(Block.AIR, chunk.getBlockId(x, y + 1, z));
+        for (int offset = 0; offset < 2; offset++) {
+            // 草木可以长在出生点上，水不行。Plants may grow on the spawn block, water may not.
+            Block space = Block.get(chunk.getBlockId(x, y + offset, z));
+            assertTrue(space.canPassThrough() && !(space instanceof BlockLiquid), space.getName());
+        }
     }
 
 }

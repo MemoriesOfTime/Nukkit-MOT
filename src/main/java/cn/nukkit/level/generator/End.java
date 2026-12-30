@@ -209,13 +209,13 @@ public class End extends Generator {
     @Override
     public void populateChunk(int chunkX, int chunkZ) {
         BaseFullChunk chunk = level.getChunk(chunkX, chunkZ);
-        this.nukkitRandom.setSeed(0xdeadbeef ^ ((long) chunkX << 8) ^ chunkZ ^ this.level.getSeed());
+        NukkitRandom random = new ChunkRandom(this.level.getSeed(), chunkX, chunkZ);
         Biome biome = EnumBiome.getBiome(chunk.getBiomeId(7, 7));
         for (Populator populator : this.populators) {
-            populator.populate(this.level, chunkX, chunkZ, this.nukkitRandom, chunk);
+            populator.populate(this.level, chunkX, chunkZ, random, chunk);
         }
         this.populateStructure(chunkX, chunkZ);
-        biome.populateChunk(this.level, chunkX, chunkZ, this.nukkitRandom);
+        biome.populateChunk(this.level, chunkX, chunkZ, random);
     }
 
     /**

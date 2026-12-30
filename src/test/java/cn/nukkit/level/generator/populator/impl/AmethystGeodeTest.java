@@ -7,7 +7,9 @@ import cn.nukkit.level.Level;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
+import cn.nukkit.level.generator.ChunkRandom;
 import cn.nukkit.level.generator.SimpleChunkManager;
+import cn.nukkit.level.generator.populator.type.PopulatorJigsawStructure;
 import cn.nukkit.math.BlockFace;
 import cn.nukkit.math.NukkitRandom;
 import cn.nukkit.plugin.InternalPlugin;
@@ -275,6 +277,31 @@ class AmethystGeodeTest {
             }
         }
         assertTrue(acrossChunks, "the generated neighbour chunks must keep the geode's blocks");
+    }
+
+    @Test
+    void geodeDrawnFromTheDecorationStreamIsReplayedFromItsSavedState() {
+        when(MockServer.get().getScheduler()).thenReturn(mock(ServerScheduler.class));
+        when(this.level.getProvider()).thenReturn(this.provider);
+        when(this.level.getGenerator()).thenReturn(mock(cn.nukkit.level.generator.Generator.class));
+        PopulatorAmethystGeode geode = new PopulatorAmethystGeode();
+        ChunkMapManager world = new ChunkMapManager(WORLD_SEED, MIN_BLOCK_Y, MAX_BLOCK_Y);
+        int geodes = 0;
+        for (int x = 0; x < 20 * RARITY; x++) {
+            BaseFullChunk chunk = emptyChunk(x, 0);
+            geode.populate(world, x, 0, new ChunkRandom(WORLD_SEED, x, 0), chunk);
+            Map<String, Long> saved = chunk.getPendingStructures();
+            if (saved.isEmpty()) continue;
+            geodes++;
+            PopulatorJigsawStructure.onLevelClosed(this.level);
+
+            BaseFullChunk restored = emptyChunk(x, 0);
+            geode.populate(world, x, 0, NukkitRandom.fromState(saved.values().iterator().next()), restored);
+            PopulatorJigsawStructure.onLevelClosed(this.level);
+
+            assertEquals(saved, restored.getPendingStructures(), "the saved state must win the rarity draw again");
+        }
+        assertEquals(20, geodes, 12, "about one in " + RARITY + " chunks carries a geode");
     }
 
     /**

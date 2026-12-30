@@ -328,15 +328,15 @@ public class OldNormal extends Generator {
 
     @Override
     public void populateChunk(int chunkX, int chunkZ) {
-        this.nukkitRandom.setSeed(0xdeadbeef ^ (chunkX << 8) ^ chunkZ ^ this.level.getSeed());
+        NukkitRandom random = new ChunkRandom(this.level.getSeed(), chunkX, chunkZ);
         for (Populator populator : this.populators) {
-            populator.populate(this.level, chunkX, chunkZ, this.nukkitRandom, level.getChunk(chunkX, chunkZ));
+            populator.populate(this.level, chunkX, chunkZ, random, level.getChunk(chunkX, chunkZ));
         }
 
         this.populateStructure(chunkX, chunkZ);
 
         Biome biome = EnumBiome.getBiome(level.getChunk(chunkX, chunkZ).getBiomeId(7, 7));
-        biome.populateChunk(this.level, chunkX, chunkZ, this.nukkitRandom);
+        biome.populateChunk(this.level, chunkX, chunkZ, random);
     }
 
     @Override

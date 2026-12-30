@@ -184,14 +184,14 @@ public class Normal extends Generator {
 
     @Override
     public void populateChunk(int chunkX, int chunkZ) {
-        this.nukkitRandom.setSeed(0xdeadbeef ^ (chunkX << 8) ^ chunkZ ^ this.level.getSeed());
+        NukkitRandom random = new ChunkRandom(this.level.getSeed(), chunkX, chunkZ);
         for (Populator populator : this.populators) {
-            populator.populate(this.level, chunkX, chunkZ, this.nukkitRandom, level.getChunk(chunkX, chunkZ));
+            populator.populate(this.level, chunkX, chunkZ, random, level.getChunk(chunkX, chunkZ));
         }
 
         this.populateStructure(chunkX, chunkZ);
 
-        EnumBiome.populateOverworld(level, level.getChunk(chunkX, chunkZ), nukkitRandom);
+        EnumBiome.populateOverworld(level, level.getChunk(chunkX, chunkZ), random);
     }
 
     @Override

@@ -4,6 +4,7 @@ import cn.nukkit.block.BlockID;
 import cn.nukkit.level.ChunkManager;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.generic.BaseFullChunk;
+import cn.nukkit.level.generator.ChunkRandom;
 import cn.nukkit.level.generator.SimpleChunkManager;
 import cn.nukkit.level.generator.populator.type.PopulatorJigsawStructure;
 import cn.nukkit.level.generator.structure.StructureBoundingBox;
@@ -51,7 +52,11 @@ public class PopulatorAmethystGeode extends PopulatorJigsawStructure {
     private static final int CLUSTER_PERCENT = 18;
 
     @Override
-    public void populate(ChunkManager level, int chunkX, int chunkZ, NukkitRandom random, FullChunk chunk) {
+    public void populate(ChunkManager level, int chunkX, int chunkZ, NukkitRandom decoration, FullChunk chunk) {
+        // 恢复未完成的洞时从保存的状态重放，只有 NukkitRandom 能由该状态还原，因此改用从装饰流派生的独立流。
+        // An unfinished geode is replayed from its saved state, and only a NukkitRandom can be restored from one.
+        // Draw from a separate stream derived from the decoration stream instead.
+        NukkitRandom random = decoration instanceof ChunkRandom ? NukkitRandom.seeded(decoration.nextSignedInt()) : decoration;
         long randomState = random.getSeed();
         if (random.nextBoundedInt(RARITY) != 0) {
             return;

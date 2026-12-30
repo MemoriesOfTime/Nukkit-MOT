@@ -145,17 +145,17 @@ public class Nether extends Generator {
     @Override
     public void populateChunk(final int chunkX, final int chunkZ) {
         final BaseFullChunk chunk = level.getChunk(chunkX, chunkZ);
-        nukkitRandom.setSeed(0xdeadbeef ^ (long) chunkX << 8 ^ chunkZ ^ level.getSeed());
+        final NukkitRandom random = new ChunkRandom(level.getSeed(), chunkX, chunkZ);
 
         final Biome biome = EnumBiome.getBiome(chunk.getBiomeId(7, 7));
 
         for (final Populator populator : populators) {
-            populator.populate(level, chunkX, chunkZ, nukkitRandom, chunk);
+            populator.populate(level, chunkX, chunkZ, random, chunk);
         }
 
         this.populateStructure(chunkX, chunkZ);
 
-        biome.populateChunk(level, chunkX, chunkZ, nukkitRandom);
+        biome.populateChunk(level, chunkX, chunkZ, random);
     }
 
     @Override
