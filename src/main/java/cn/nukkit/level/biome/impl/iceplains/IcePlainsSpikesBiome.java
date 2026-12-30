@@ -2,6 +2,7 @@ package cn.nukkit.level.biome.impl.iceplains;
 
 import cn.nukkit.block.Block;
 import cn.nukkit.level.ChunkManager;
+import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.generator.populator.type.Populator;
 import cn.nukkit.math.NukkitRandom;
@@ -35,13 +36,14 @@ public class IcePlainsSpikesBiome extends IcePlainsBiome {
      * <p>
      * Please excuse this mess, but it runs way faster than the correct method
      */
-    private static class PopulatorIceSpikes extends Populator {
+    public static class PopulatorIceSpikes extends Populator {
 
         @Override
         public void populate(ChunkManager level, int chunkX, int chunkZ, NukkitRandom random, FullChunk chunk) {
             for (int i = 0; i < 8; i++) {
                 int x = (chunkX << 4) + random.nextBoundedInt(16);
                 int z = (chunkZ << 4) + random.nextBoundedInt(16);
+                if (!EnumBiome.canPlant(this, chunk.getBiomeId(x & 15, z & 15), level)) continue;
                 boolean isTall = random.nextBoundedInt(16) == 0;
                 int height = 10 + random.nextBoundedInt(16) + (isTall ? random.nextBoundedInt(31) : 0);
                 int startY = getHighestWorkableBlock(x, z, chunk);

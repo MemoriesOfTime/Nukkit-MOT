@@ -1,5 +1,6 @@
 package cn.nukkit.level.biome;
 
+import cn.nukkit.level.Level;
 import cn.nukkit.level.generator.Normal;
 import cn.nukkit.level.generator.noise.ClimateNoise;
 import cn.nukkit.math.NukkitMath;
@@ -26,6 +27,9 @@ final class OverworldClimate {
     private static final double[] EROSION = {-0.78, -0.375, -0.2225, 0.05, 0.45, 0.55};
     // Quantized vanilla spawn-target ranges (x10000): continents start at inland, the rest span the full range.
     private static final long FULL_MIN = -10_000, FULL_MAX = 10_000, INLAND_MIN = -1_100, RIVER_CLEARANCE = 1_600;
+    // 格点中心的最大偏移（格）与边界弯曲幅度（4 格为单位）。
+    // Largest offset of a cell centre, in cells, and how far borders bend, in quarter-resolution blocks.
+    private static final double EDGE_JITTER = 0.45, BEND = 24;
     private static final EnumBiome[] OCEANS = {NEW_FROZEN_OCEAN, COLD_OCEAN, OCEAN, LUKEWARM_OCEAN, WARM_OCEAN};
     private static final EnumBiome[] DEEP_OCEANS = {DEEP_FROZEN_OCEAN, DEEP_COLD_OCEAN, DEEP_OCEAN, DEEP_LUKEWARM_OCEAN, WARM_OCEAN};
     private static final EnumBiome[][] MIDDLE = {
@@ -63,6 +67,8 @@ final class OverworldClimate {
     private final ClimateNoise continentalnessNoise;
     private final ClimateNoise erosionNoise;
     private final ClimateNoise weirdnessNoise;
+    private final ClimateNoise bendNoise;
+    private final long edgeSeed;
 
     OverworldClimate(long seed) {
         SplittableRandom random = new SplittableRandom(seed);
@@ -72,6 +78,63 @@ final class OverworldClimate {
         continentalnessNoise = new ClimateNoise(random, -9, 1, 1, 2, 2, 2, 1, 1, 1, 1);
         erosionNoise = new ClimateNoise(random, -9, 1, 1, 0, 1, 1);
         weirdnessNoise = new ClimateNoise(random, -7, 1, 2, 1, 0, 0, 0);
+        bendNoise = new ClimateNoise(random, -6, 1, 1, 1);
+        edgeSeed = random.nextLong();
+    }
+
+    /**
+     * 方块所在的列。气候每 4×4 格采样一次，方块归入抖动后最近的格点，边界因此像原版一样参差，而不是光滑的曲线。
+     * <p>
+     * The column that owns a block. Climate is sampled once per 4×4 cell and a block takes the cell whose jittered
+     * centre is closest, which gives borders the uneven vanilla outline instead of a smooth curve.
+     */
+    Column columnAt(int x, int z) {
+        long cell = cellAt(x, z);
+        return sample(Level.getHashX(cell) << 2, Level.getHashZ(cell) << 2);
+    }
+
+    /** 整个区块的 {@link #columnAt}，按 x << 4 | z 排列。<p>{@link #columnAt} for a whole chunk, ordered by x << 4 | z. */
+    Column[] columnsOf(int chunkX, int chunkZ) {
+        Column[] columns = new Column[256];
+        // 抖动最多取到区块外一格，6×6 个气候格即可覆盖。Jitter reaches at most one cell beyond the chunk.
+        Column[] cells = new Column[36];
+        for (int i = 0; i < columns.length; i++) {
+            long cell = cellAt(chunkX << 4 | i >> 4, chunkZ << 4 | i & 15);
+            int cellX = Level.getHashX(cell), cellZ = Level.getHashZ(cell);
+            int index = (cellX - (chunkX << 2) + 1) * 6 + cellZ - (chunkZ << 2) + 1;
+            if (cells[index] == null) cells[index] = sample(cellX << 2, cellZ << 2);
+            columns[i] = cells[index];
+        }
+        return columns;
+    }
+
+    private long cellAt(int x, int z) {
+        int cellX = (x - 2) >> 2, cellZ = (z - 2) >> 2;
+        double dx = ((x - 2) & 3) * 0.25, dz = ((z - 2) & 3) * 0.25;
+        long nearest = 0;
+        double best = Double.POSITIVE_INFINITY;
+        for (int i = 0; i < 4; i++) {
+            long cell = Level.chunkHash(cellX + (i >> 1), cellZ + (i & 1));
+            long hash = mix(cell ^ edgeSeed);
+            double distanceX = (i >> 1) - dx + jitter((int) hash);
+            double distanceZ = (i & 1) - dz + jitter((int) (hash >>> 32));
+            double distance = distanceX * distanceX + distanceZ * distanceZ;
+            if (distance < best) {
+                best = distance;
+                nearest = cell;
+            }
+        }
+        return nearest;
+    }
+
+    private static double jitter(int hash) {
+        return hash * (EDGE_JITTER * 0x1p-31);
+    }
+
+    private static long mix(long value) {
+        value = (value ^ value >>> 30) * 0xBF58476D1CE4E5B9L;
+        value = (value ^ value >>> 27) * 0x94D049BB133111EBL;
+        return value ^ value >>> 31;
     }
 
     Column sample(int x, int z) {
@@ -121,10 +184,15 @@ final class OverworldClimate {
         private final int humidityBand;
         private final int erosionBand;
         private final boolean variant;
+        private Caves caves;
 
         private Column(double x, double z) {
-            temperature = temperatureNoise.sample(x, z);
-            humidity = humidityNoise.sample(x, z);
+            // 温湿度只有极低频，边界会沿坐标轴笔直延伸数百格。只弯曲这两项的取样位置，地形高度不依赖它们。
+            // Temperature and humidity only carry very low frequencies, so their borders can run dead straight along an
+            // axis for hundreds of blocks. Bend the lookup of these two alone. Terrain height depends on neither.
+            double bentX = x + BEND * bendNoise.sample(x, z), bentZ = z + BEND * bendNoise.sample(z, -x);
+            temperature = temperatureNoise.sample(bentX, bentZ);
+            humidity = humidityNoise.sample(bentX, bentZ);
             continentalness = continentalnessNoise.sample(x, z);
             erosion = erosionNoise.sample(x, z);
             weirdness = weirdnessNoise.sample(x, z);
@@ -150,6 +218,12 @@ final class OverworldClimate {
                     + spawnCost(continentalness, INLAND_MIN, FULL_MAX)
                     + spawnCost(erosion, FULL_MIN, FULL_MAX)
                     + river;
+        }
+
+        /** 该列的地下群系；没有独立洞穴群系的高度为 null。<p>The biome below this column, or null where the surface biome wins. */
+        EnumBiome caveAt(int y) {
+            if (caves == null) caves = new Caves(this);
+            return caves.at(y);
         }
 
         // 高度由连续气候决定，只有插件对默认高度的调整随群系叠加。
@@ -281,7 +355,7 @@ final class OverworldClimate {
         }
     }
 
-    static final class Caves {
+    private static final class Caves {
         private final double referenceY;
         private final EnumBiome nearest;
         private final double caveDistance;

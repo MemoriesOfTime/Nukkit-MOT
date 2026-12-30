@@ -147,6 +147,19 @@ class BiomeTransitionTest {
         assertTrue(plants > 0, "missing desert vegetation");
     }
 
+    @Test
+    void iceSpikesGrowOnTheirOwnSideOfAMixedChunk() {
+        var chunk = mixedGround(EnumBiome.PLAINS, EnumBiome.ICE_PLAINS_SPIKES, BlockID.SNOW_BLOCK);
+        int spikes = 0;
+        for (int i = 0; i < 256; i++) {
+            // 冰刺半径最大 4 格，可以越过边界。Spikes are up to 4 blocks wide on each side and may lean over the border.
+            boolean ice = chunk.getBlockId(i >> 4, 62, i & 15) == BlockID.PACKED_ICE;
+            assertFalse(ice && i >> 4 < 4, "column " + i);
+            if (ice) spikes++;
+        }
+        assertTrue(spikes > 0, "missing ice spikes");
+    }
+
     private static FullChunk mixedGround(EnumBiome center, EnumBiome side, int ground) {
         var world = new PopChunkManager(0, DimensionEnum.OVERWORLD::getDimensionData);
         var chunk = LevelDBChunk.getEmptyChunk(0, 0, provider);

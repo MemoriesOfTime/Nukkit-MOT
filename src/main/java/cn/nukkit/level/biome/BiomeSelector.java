@@ -1,7 +1,6 @@
 package cn.nukkit.level.biome;
 
 import cn.nukkit.block.BlockID;
-import cn.nukkit.level.biome.OverworldClimate.Caves;
 import cn.nukkit.level.biome.OverworldClimate.Column;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.generator.Normal;
@@ -64,7 +63,7 @@ public class BiomeSelector {
     public Biome pickBiome(int x, int z) {
         // 旧插件可只覆写带版本的重载。/ Legacy subclasses may override only the versioned overload.
         if (usesLegacyBiomes()) return pickBiome(x, z, 0);
-        return this.climate.sample(x, z).surface.biome;
+        return this.climate.columnAt(x, z).surface.biome;
     }
 
     public record Terrain(float baseHeight, float variation) {
@@ -96,15 +95,15 @@ public class BiomeSelector {
      */
     public Biome pickBiomeAt(int x, int y, int z) {
         if (usesLegacyBiomes()) return pickBiome(x, z);
-        Column column = this.climate.sample(x, z);
-        EnumBiome cave = new Caves(column).at(y);
+        Column column = this.climate.columnAt(x, z);
+        EnumBiome cave = column.caveAt(y);
         return (cave == null ? column.surface : cave).biome;
     }
 
     /** 无独立洞穴群系时返回 null。<p>Returns null where the surface biome wins. */
     public Biome pickUndergroundBiome(int x, int y, int z) {
         if (usesLegacyBiomes()) return null;
-        EnumBiome cave = new Caves(this.climate.sample(x, z)).at(y);
+        EnumBiome cave = this.climate.columnAt(x, z).caveAt(y);
         return cave == null ? null : cave.biome;
     }
 
@@ -123,25 +122,17 @@ public class BiomeSelector {
      * Run after base terrain generation. Replaces all existing biome data in the chunk.
      */
     public void fillBiomes(FullChunk chunk, int minY) {
-        int baseX = chunk.getX() << 4;
-        int baseZ = chunk.getZ() << 4;
         byte[] surface = new byte[256];
-        Column[] columns = usesLegacyBiomes() ? null : new Column[256];
+        Column[] columns = usesLegacyBiomes() ? null : this.climate.columnsOf(chunk.getX(), chunk.getZ());
         for (int i = 0; i < surface.length; i++) {
-            int x = baseX | (i >> 4), z = baseZ | (i & 15);
-            if (columns == null) {
-                surface[i] = (byte) pickBiome(x, z).getId();
-            } else {
-                columns[i] = this.climate.sample(x, z);
-                surface[i] = (byte) columns[i].surface.id;
-            }
+            surface[i] = (byte) (columns == null
+                    ? pickBiome(chunk.getX() << 4 | i >> 4, chunk.getZ() << 4 | i & 15).getId() : columns[i].surface.id);
         }
         chunk.initializeBiomeColumns(surface);
         if (columns == null || !chunk.has3dBiomes()) return;
 
         for (int i = 0; i < columns.length; i++) {
             int x = i >> 4, z = i & 15;
-            Caves caves = new Caves(columns[i]);
             int top = chunk.getHighestBlockAt(x, z, false);
             // 水面下的海床也要保留地表群系。
             // Preserve the seabed as well as the water column.
@@ -151,7 +142,7 @@ public class BiomeSelector {
                 top--;
             }
             for (int y = minY; y <= top - 4; y++) {
-                EnumBiome cave = caves.at(y);
+                EnumBiome cave = columns[i].caveAt(y);
                 if (cave != null) {
                     chunk.setBiomeId(x, y, z, cave.id);
                 }

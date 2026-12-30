@@ -2,6 +2,7 @@ package cn.nukkit.level.generator.populator.impl;
 
 import cn.nukkit.block.BlockID;
 import cn.nukkit.level.ChunkManager;
+import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.generator.OldNormal;
 import cn.nukkit.level.generator.populator.helper.PopulatorHelpers;
@@ -36,6 +37,7 @@ public class PopulatorUnderwaterFloor extends PopulatorCount {
 
         int sourceX = (chunkX << 4) + random.nextBoundedInt(16);
         int sourceZ = (chunkZ << 4) + random.nextBoundedInt(16);
+        if (!EnumBiome.canPlant(this, chunk.getBiomeId(sourceX & 15, sourceZ & 15), level)) return;
         int sourceY = getHighestWorkableBlock(level, sourceX, sourceZ, chunk) - 1;
         if (sourceY < radiusY) {
             return;

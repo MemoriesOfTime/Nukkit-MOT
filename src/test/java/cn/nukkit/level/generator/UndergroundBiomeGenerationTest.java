@@ -22,8 +22,8 @@ import static org.mockito.Mockito.when;
 class UndergroundBiomeGenerationTest {
 
     private static final long SEED = 0L;
-    private static final int X = -4080;
-    private static final int Z = 2688;
+    private static final int X = -1024;
+    private static final int Z = -128;
 
     @BeforeAll
     static void initServer() {
