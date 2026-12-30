@@ -44,6 +44,8 @@ public class Normal extends Generator {
             new PopulatorDeepslate(BEDROCK_LAYER),
             new PopulatorGroundCover()
     );
+    private final PopulatorNoiseCaves noiseCaves = new PopulatorNoiseCaves();
+    private final PopulatorRavines ravines = new PopulatorRavines();
     private final Populator caveDecoration = new PopulatorCaveDecoration();
     private List<Populator> populators = ImmutableList.of(
             new PopulatorCaveStone(),
@@ -76,8 +78,8 @@ public class Normal extends Generator {
             // A geode writes across chunks, so it runs in the population pass; writing it during
             // generation lets the later neighbour-generation overwrite the columns
             new PopulatorAmethystGeode(),
-            new PopulatorSpring(BlockID.WATER, BlockID.STONE, 15, 8, 255),
-            new PopulatorSpring(BlockID.LAVA, BlockID.STONE, 10, 16, 255),
+            new PopulatorSpring(BlockID.WATER, BlockID.STONE, 6, 8, 255),
+            new PopulatorSpring(BlockID.LAVA, BlockID.STONE, 4, 16, 255),
             new PopulatorBedrock(BEDROCK_LAYER)
     );
     public static final int seaHeight = 64; // should be 62
@@ -190,6 +192,8 @@ public class Normal extends Generator {
         for (Populator populator : this.generationPopulators) {
             populator.populate(this.level, chunkX, chunkZ, this.nukkitRandom, chunk);
         }
+        this.noiseCaves.carve(this.level, chunk, seam::opennessAt);
+        this.ravines.carve(this.level, chunk, seam::opennessAt, this.selector::predictElevation);
         this.selector.blendSnow(chunk);
         chunk.setTerrainVersion(TERRAIN_VERSION);
     }

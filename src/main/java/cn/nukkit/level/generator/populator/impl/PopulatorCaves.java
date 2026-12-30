@@ -40,6 +40,7 @@ public class PopulatorCaves extends Populator {
     protected int checkAreaSize = 8;
 
     private Random random;
+    private ChunkManager level;
 
     public static int caveRarity = 7;
     public static int caveFrequency = 40;
@@ -56,6 +57,7 @@ public class PopulatorCaves extends Populator {
 
     @Override
     public void populate(ChunkManager level, int chunkX, int chunkZ, NukkitRandom random, FullChunk chunk) {
+        this.level = level;
         this.random = new Random();
         this.random.setSeed(level.getSeed());
         long worldLong1 = this.random.nextLong();
@@ -153,16 +155,21 @@ public class PopulatorCaves extends Populator {
     }
 
     private boolean carve(FullChunk chunk, Vector3 center, Vector3 radius) {
-        BlockVector3 min = new BlockVector3(
-                Math.max(0, MathHelper.floor(center.x - radius.x) - 1),
+        BlockVector3 from = new BlockVector3(
+                MathHelper.floor(center.x - radius.x) - 1,
                 Math.max(bedrockLayer + 1, MathHelper.floor(center.y - radius.y) - 1),
-                Math.max(0, MathHelper.floor(center.z - radius.z) - 1));
-        BlockVector3 max = new BlockVector3(
-                Math.min(16, MathHelper.floor(center.x + radius.x) + 1),
+                MathHelper.floor(center.z - radius.z) - 1);
+        BlockVector3 to = new BlockVector3(
+                MathHelper.floor(center.x + radius.x) + 1,
                 Math.min(worldHeightCap - 8, MathHelper.floor(center.y + radius.y) + 1),
-                Math.min(16, MathHelper.floor(center.z + radius.z) + 1));
+                MathHelper.floor(center.z + radius.z) + 1);
+        BlockVector3 min = new BlockVector3(Math.max(0, from.x), from.y, Math.max(0, from.z));
+        BlockVector3 max = new BlockVector3(Math.min(16, to.x), to.y, Math.min(16, to.z));
         if (min.x >= max.x || min.z >= max.z) return true;
-        if (touchesWater(chunk, min, max)) return false;
+        // 连同相邻区块一起检查，否则一侧停下、另一侧照挖，洞穴会沿区块边界断成平面，或在邻区的水边敞开。
+        // Look at neighbouring chunks as well. If one side stops while the other keeps digging, the cave ends in a flat
+        // wall along the chunk border or opens right next to water on the other side.
+        if (touchesWater(chunk, from, to)) return false;
 
         int depth = max.z - min.z;
         int columns = (max.x - min.x) * depth;
@@ -190,14 +197,16 @@ public class PopulatorCaves extends Populator {
         return true;
     }
 
-    private static boolean touchesWater(FullChunk chunk, BlockVector3 min, BlockVector3 max) {
+    private boolean touchesWater(FullChunk chunk, BlockVector3 min, BlockVector3 max) {
         int depth = max.z - min.z;
         int columns = (max.x - min.x) * depth;
         for (int i = 0; i < columns; i++) {
             int x = min.x + i / depth, z = min.z + i % depth;
             boolean side = x == min.x || x == max.x - 1 || z == min.z || z == max.z - 1;
+            FullChunk column = (x | z) >> 4 == 0 ? chunk : level.getChunk(chunk.getX() + (x >> 4), chunk.getZ() + (z >> 4));
+            if (column == null) continue;
             for (int y = max.y + 1; y >= min.y - 1; y--) {
-                int block = chunk.getBlockId(x, y, z);
+                int block = column.getBlockId(x & 15, y, z & 15);
                 if (block == Block.WATER || block == Block.STILL_WATER) return true;
                 if (!side && y > min.y - 1) y = min.y;
             }

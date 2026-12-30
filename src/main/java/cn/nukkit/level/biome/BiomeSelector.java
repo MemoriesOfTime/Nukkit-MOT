@@ -92,6 +92,11 @@ public class BiomeSelector {
         return new Terrain(elevation / OverworldClimate.HEIGHT_SCALE, variation);
     }
 
+    /** 预测的地面高出海面的格数，不含地形噪声。<p>How far the ground is expected to lie above the sea, without terrain noise. */
+    public float predictElevation(int x, int z) {
+        return sampleTerrain(x, z).baseHeight() * OverworldClimate.HEIGHT_SCALE;
+    }
+
     /**
      * 预测指定方块的气候群系。已生成区块应通过 Level 查询，以包含实际地表裁剪和插件修改。
      * <p>

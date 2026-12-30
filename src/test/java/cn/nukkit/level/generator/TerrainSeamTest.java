@@ -194,6 +194,20 @@ class TerrainSeamTest {
     }
 
     @Test
+    void cavesCloseBeforeAnExploredChunk() {
+        World world = World.overworld();
+        for (int z = -7; z < 24 + 7; z++) world.explored(X, z, 72, EnumBiome.PLAINS);
+        int open = 0;
+        for (int z = 0; z < 24; z++) {
+            BaseFullChunk chunk = world.generate(X + 1, z);
+            for (int i = 0; i < 16; i++) for (int y = -60; y < 40; y++) assertNotEquals(BlockID.AIR, chunk.getBlockId(0, y, i));
+            BaseFullChunk further = world.generate(X + 3, z);
+            for (int i = 0; i < 256; i++) for (int y = -50; y < 40; y++) if (further.getBlockId(i >> 4, y, i & 15) == BlockID.AIR) open++;
+        }
+        assertTrue(open > 0, "there are caves further away");
+    }
+
+    @Test
     void worldsOfUnknownGeneratorsContinueWithTheCurrentTerrain() {
         assertSame(Normal.class, Generator.getGenerator("from_a_removed_plugin"));
         assertSame(Normal.class, Generator.getGenerator(-100));
