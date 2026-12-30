@@ -514,7 +514,8 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
                         stream.reset();
                         od.section.writeTo(task.gameVersion, stream, task.antiXray);
                         byte[] sectionBytes = task.cacheMode ? stream.getBuffer() : null;
-                        byte[] entityBytes = NetworkChunkSerializer.serializeBlockEntities(od.blockEntities, task.gameVersion.getProtocol());
+                        byte[] entityBytes = NetworkChunkSerializer.serializeBlockEntities(
+                                od.blockEntities, task.gameVersion.getProtocol(), task.gameVersion.isNetEase());
                         computeHeightMap(entry, od.heights, od.subIndex, task.minSectionY);
                         entry.result = SubChunkRequestResult.SUCCESS;
                         stream.put(entityBytes);

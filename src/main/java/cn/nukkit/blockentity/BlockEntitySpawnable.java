@@ -38,7 +38,10 @@ public abstract class BlockEntitySpawnable extends BlockEntity {
     }
 
     public BlockEntityDataPacket createSpawnPacket(int protocol) {
-        CompoundTag tag = this.getSpawnCompound(protocol);
+        return createSpawnPacket(this.getSpawnCompound(protocol));
+    }
+
+    protected BlockEntityDataPacket createSpawnPacket(CompoundTag tag) {
         BlockEntityDataPacket pk = new BlockEntityDataPacket();
         pk.x = (int) this.x;
         pk.y = (int) this.y;

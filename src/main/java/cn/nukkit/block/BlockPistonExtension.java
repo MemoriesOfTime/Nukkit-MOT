@@ -1,8 +1,22 @@
 package cn.nukkit.block;
 
+import cn.nukkit.blockentity.BlockEntityMovingBlock;
 import cn.nukkit.item.Item;
+import cn.nukkit.math.AxisAlignedBB;
+import cn.nukkit.math.BlockFace;
 
 public class BlockPistonExtension extends BlockTransparent {
+    @Override
+    protected AxisAlignedBB recalculateBoundingBox() {
+        return level != null && level.getBlockEntityIfLoaded(this) instanceof BlockEntityMovingBlock moving
+                ? moving.getMovingBounds() : null;
+    }
+
+    @Override
+    public boolean isSideFull(BlockFace face) {
+        // Adjacent moving fences must not recursively resolve each other's carried shapes.
+        return false;
+    }
 
     @Override
     public int getId() {

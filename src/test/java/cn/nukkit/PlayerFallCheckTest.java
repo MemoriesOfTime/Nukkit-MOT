@@ -980,6 +980,71 @@ class PlayerFallCheckTest {
             assertCorrectedAndKicked();
         }
 
+        @ParameterizedTest
+        @ValueSource(ints = {Block.LADDER, Block.VINES, Block.CAVE_VINES, Block.CAVE_VINES_BODY_WITH_BERRIES,
+                Block.CAVE_VINES_HEAD_WITH_BERRIES, Block.WEEPING_VINES, Block.TWISTING_VINES})
+        void onlyTheClimbableBlockAtTheFeetSuspendsGravity(int id) {
+            int y = FLOOR + 3;
+            putBlock(Block.get(id), 0, y);
+            player.place(0.5, y, 0.5);
+            player.onGround = false;
+            hover(205);
+            assertNoCorrection();
+
+            putBlock(new BlockAir(), 0, y);
+            putBlock(Block.get(id), 0, y + 1);
+            hover(210);
+            assertCorrectedAndKicked();
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {0, 5, 10, 15, 20, 21, 22, 23})
+        void delayedGravityAfterRevokingFlightDoesNotInterruptTheFall(int delay) {
+            double y = FLOOR + 64;
+            player.setAllowFlight(true);
+            player.place(0.5, y, 0.5);
+            player.onGround = false;
+            for (int i = 0; i < 180; i++) {
+                player.input(0.5, y, null);
+                player.onUpdate(++TICK[0]);
+            }
+            player.setAllowFlight(false);
+            for (int i = 0; i < delay; i++) {
+                player.input(0.5, y, null);
+                player.onUpdate(++TICK[0]);
+            }
+            double velocity = 0;
+            while (y > FLOOR) {
+                velocity = (velocity - 0.08) * 0.98;
+                y = Math.max(FLOOR, y + velocity);
+                player.input(0.5, y, null);
+                player.onUpdate(++TICK[0]);
+            }
+            assertTrue(player.isOnGround());
+            assertNoCorrection();
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {true, false})
+        void flightPermissionGraceExpiresDespiteRepeatedFlightRequests(boolean serverWide) {
+            if (serverWide) Mockito.when(player.getServer().getAllowFlight()).thenReturn(true);
+            else player.setAllowFlight(true);
+            hover(180);
+            if (serverWide) Mockito.when(player.getServer().getAllowFlight()).thenReturn(false);
+            else player.setAllowFlight(false);
+            for (int i = 0; i < 210 && kick == null; i++) {
+                if (!serverWide && i % 10 == 0) player.setAllowFlight(false);
+                if (i == 90) {
+                    assertEquals(1, player.motionPackets);
+                    assertNull(kick);
+                }
+                player.input(0.5, FLOOR + 3, AuthInputAction.START_FLYING);
+                player.onUpdate(++TICK[0]);
+            }
+            assertFalse(player.getAllowFlight());
+            assertCorrectedAndKicked();
+        }
+
         @Test
         void revokingPersonalFlightAllowsLandingButNotContinuedHover() {
             player.setAllowFlight(true);

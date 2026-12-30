@@ -225,6 +225,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     private static final int IMPULSE_LATENCY_TICKS = 3;
     private static final int IMPULSE_EXPIRY_TICKS = 40;
     private static final double MOVEMENT_COLLISION_TOLERANCE = 0.1;
+    private static final double PISTON_CONTACT_EPSILON = 0.001;
     private static final double LOW_PROFILE_HEIGHT = 0.6;
     private static final double STANDING_HEIGHT = 1.8;
     private static final double MOVEMENT_DESYNC_LIMIT_SQUARED = 9;
@@ -519,6 +520,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     private int horizontalCarryStartTick;
     private Vector3 horizontalImpulse;
     private int horizontalImpulseTick;
+    private int lastPistonPushTick = -1;
+    private int nextPistonResetTick;
+    private BlockFace lastCarriedDirection;
     private int movementBlockedSinceTick = -1;
 
     private PermissibleBase perm;
@@ -845,11 +849,15 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     public void setAllowFlight(boolean value) {
+        boolean changed = this.getAllowFlight() != value;
         this.adventureSettings.set(Type.ALLOW_FLIGHT, value);
         if (!value && (this.gamemode == SURVIVAL || this.gamemode == ADVENTURE)) {
             this.adventureSettings.set(Type.FLYING, false);
         }
-        this.adventureSettings.update();
+        // 同一权限的重发不能清空已经积累的悬空样本。
+        // Resending an unchanged permission must not erase existing hover samples.
+        this.adventureSettings.update(changed);
+        if (changed && !value && !this.onGround) this.startAirTicks = FLIGHT_SAMPLE_GAP_TICKS;
     }
 
     public boolean getAllowFlight() {
@@ -1954,6 +1962,15 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         }
 
         return false;
+    }
+
+    @ApiStatus.Internal
+    public boolean hasClientChunk(long index) {
+        // 重发排队和首次发送均标记为 false，但重发期间客户端仍持有旧列。
+        // Both first sends and queued resends are false. A resend leaves the previous column visible.
+        Boolean sent = this.usedChunks.get(index);
+        return sent == Boolean.TRUE || sent == Boolean.FALSE && this.subChunkRequestState != null
+                && this.subChunkRequestState.hasSentColumn(index);
     }
 
     public void sendChunk(int x, int z, DataPacket packet) {
@@ -3909,6 +3926,11 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         double dz = target.z - this.z;
         AxisAlignedBB box = this.boundingBox.getOffsetBoundingBox(dx, dy, dz);
         double tolerance = this.movementCollisionTolerance(box);
+        // 贴墙漂移的宽容量在远处可能超过整根细柱，收回时要保留柱心的阻挡。
+        // At distance the wall-slide allowance can hide an entire narrow post during a pull.
+        if (dy < 0 && this.lastPistonPushTick >= 0 && this.server.getTick() - this.lastPistonPushTick <= FLIGHT_SAMPLE_GAP_TICKS) {
+            tolerance = Math.min(tolerance, MOVEMENT_COLLISION_TOLERANCE);
+        }
         AxisAlignedBB probe = box.shrink(tolerance, 0, tolerance);
         if (this.blocksBothPoses(probe, box.getMinY(), null)) return true;
 
@@ -4218,6 +4240,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         int ticks = tick - this.lastHorizontalTick;
         double elapsed = this.lastHorizontalTime == 0 ? HORIZONTAL_CATCH_UP_TICKS : Math.min(HORIZONTAL_CATCH_UP_TICKS, gap);
         double distance = this.unassistedDistance(target.x - this.x, target.z - this.z, elapsed);
+        if (distance > HORIZONTAL_BURST && this.exitsComposterOntoPiston(target)) {
+            distance = this.unassistedDistance(target.x - this.lastX, target.z - this.lastZ, elapsed);
+        }
         // 基础上限已包含疾跑跳，不能再叠加一次疾跑修饰符。
         // The base limit already includes sprint jumps, so do not count the sprint modifier twice.
         double speed = this.speedToSend;
@@ -4373,6 +4398,169 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         return Math.sqrt(dx * dx + dz * dz);
     }
 
+    @Override
+    public void onPushByPiston(BlockEntityPistonArm piston, BlockFace direction) {
+        double x = this.x;
+        double y = this.y;
+        double z = this.z;
+        super.onPushByPiston(piston, direction);
+        // 收回的方块在最后一步恢复，即便玩家已被底座挡住，碰撞也会改变。
+        // The pulled block reappears on the last step even if the base stops the player.
+        boolean pulling = piston.state == 3 && !piston.extending && piston.facing == direction.getOpposite();
+        // 玩家可能已贴住底座。服务端的窄碰撞箱不应再把玩家往底座里推半个宽差。
+        // A player already flush with the base must not be nudged inward by the narrower server box.
+        if (pulling && y == this.y && (x != this.x || z != this.z)
+                && Math.abs(Math.hypot(this.x - x, this.z - z) - (0.6 - this.getWidth()) / 2) <= PISTON_CONTACT_EPSILON
+                && this.alignsWithPistonBase(new Vector3(x, y, z))) {
+            this.setComponents(x, y, z);
+            this.recalculateBoundingBox(false);
+        }
+        if ((pulling && piston.progress == 0) || this.x != x || this.y != y || this.z != z) {
+            this.lastPistonPushTick = this.server.getTick();
+            // 恢复方块时活塞会清空附着列表。迟到的挤出仍须来自脚下同一方块。
+            // The arm clears its list on restoration. A late exit must still match the rider's original block.
+            boolean pushing = piston.state == 1 && piston.extending && piston.facing == direction;
+            this.lastCarriedDirection = (pulling || pushing) && piston.attachedBlocks != null && piston.attachedBlocks.contains(
+                    this.temporalVector.setComponents(this.lastX, this.lastY, this.lastZ).asBlockVector3()) ? direction : null;
+        }
+    }
+
+    private boolean exitsComposterOntoPiston(Vector3 target) {
+        // 客户端可能已被挤回底座顶面，服务端却已推进两次。只扣除同一堆肥桶的实际推移。
+        // Both half-pushes may precede the client's exit onto the base. Discount only that composter's actual push.
+        if (this.lastPistonPushTick < 0 || this.server.getTick() - this.lastPistonPushTick > IMPULSE_LATENCY_TICKS
+                || this.lastY != this.y || target.y <= this.y || target.y - this.y > 1) return false;
+        Block block = level.getBlock(target.getFloorX(), getFloorY(), target.getFloorZ(), false);
+        if (!(block instanceof BlockPistonBase base)
+                || Math.abs(target.y - base.y - 1) > PISTON_CONTACT_EPSILON) return false;
+        BlockFace direction = base.getBlockFace();
+        int dx = direction.getXOffset();
+        int dz = direction.getZOffset();
+        if (direction.getYOffset() != 0 || Math.abs(this.x - this.lastX - dx) > PISTON_CONTACT_EPSILON
+                || Math.abs(this.z - this.lastZ - dz) > PISTON_CONTACT_EPSILON
+                || getFloorX() != base.x + 2 * dx || getFloorZ() != base.z + 2 * dz
+                || (dx == 0 && this.x != target.x) || (dz == 0 && this.z != target.z)) return false;
+        if (!(level.getBlockEntityIfLoaded(base) instanceof BlockEntityPistonArm arm)
+                || !arm.extending || arm.state != 1 || arm.facing != direction
+                || arm.progress != 1 || arm.lastProgress != 0.5f
+                || !arm.attachedBlocks.contains(base.asBlockVector3().getSide(direction))) return false;
+        Block moving = level.getBlock(getFloorX(), getFloorY(), getFloorZ(), false);
+        if (!(moving instanceof BlockPistonExtension)
+                || !(level.getBlockEntityIfLoaded(moving) instanceof BlockEntityMovingBlock actor)
+                || !(actor.getBlock() instanceof BlockComposter)
+                || !actor.supportsRider(this.clientFeet(this))) return false;
+        AxisAlignedBB body = this.clientBody().offset(0, target.y - this.y, 0);
+        return !this.collidesWithSolid(body.addCoord(target.x - this.x, 0, target.z - this.z), null);
+    }
+
+    private static boolean matchesPistonContact(double coordinate, double face) {
+        // 远处的贴面坐标在网络上传输为 float。只补上精确的舍入结果，不扩大允许的穿入距离。
+        // A distant contact is sent as a float. Match that exact rounding without widening the allowed penetration.
+        return Math.abs(coordinate - face) <= PISTON_CONTACT_EPSILON || coordinate == (float) face;
+    }
+
+    private boolean isPistonEjection(Vector3 target, boolean towardBase) {
+        double dx = target.x - this.x;
+        double dz = target.z - this.z;
+        double dy = target.y - this.y;
+        boolean diagonal = dx != 0 && dz != 0;
+        if (!this.onGround || dy < -0.5 || dy > 1
+                || towardBase && (diagonal || Math.abs(dy) > PISTON_CONTACT_EPSILON && !this.isPistonFall(-dy, 1))) return false;
+
+        // 客户端可能在服务端首次推进前就被挤到前缘，或暂时退到原方块背面。
+        // Before the first server push the client may reach the leading face or briefly exit through the back.
+        boolean alongX = Math.abs(dx) > Math.abs(dz);
+        BlockFace direction = alongX ? (dx > 0 ? BlockFace.EAST : BlockFace.WEST)
+                : (dz > 0 ? BlockFace.SOUTH : BlockFace.NORTH);
+        if (towardBase) direction = direction.getOpposite();
+        Vector3 source = new Vector3(getFloorX(), NukkitMath.floorDouble(this.y - PISTON_CONTACT_EPSILON), getFloorZ());
+        if (towardBase && target.y >= source.y + 1 - PISTON_CONTACT_EPSILON) return false;
+        if (!this.isPistonStarting(source, direction, false)) {
+            if (!towardBase && !diagonal && this.isBatchedPistonEjection(source, direction, target)) return true;
+            // 收回时正前方是底座，玩家只能到达底座顶面或从侧面挤出。
+            // A retraction leads into the base. Only its top and the side exits are reachable.
+            if (towardBase || !this.isPistonStarting(source, direction, true)) return false;
+            if (!diagonal && (Math.abs(target.y - source.y - 1) > PISTON_CONTACT_EPSILON
+                    || !this.hasFootSupport(target))) return false;
+        }
+
+        Vector3 dest = source.getSide(direction);
+        Block block = level.getBlock(dest.getFloorX(), dest.getFloorY(), dest.getFloorZ(), false);
+        if (!(block instanceof BlockPistonExtension moving)) return false;
+        AxisAlignedBB carried = moving.getCollisionBoundingBox();
+        AxisAlignedBB body = this.clientBody();
+        if (carried == null || !body.offset(0, -PISTON_CONTACT_EPSILON, 0).intersectsWith(carried)) return false;
+        double radius = (body.getMaxX() - body.getMinX()) / 2;
+        double position = alongX ? target.x : target.z;
+        double edge = alongX ? (dx > 0 ? carried.getMaxX() : carried.getMinX())
+                : (dz > 0 ? carried.getMaxZ() : carried.getMinZ());
+        double sign = Math.signum(alongX ? dx : dz);
+        double gap = (position - edge) * sign;
+        boolean flush = matchesPistonContact(position, edge + sign * (radius + (towardBase ? 0 : 1)));
+        if (Math.abs(carried.getMaxY() - this.y) <= PISTON_CONTACT_EPSILON) return flush && !diagonal && dy <= 0.5;
+        if (!(level.getBlockEntityIfLoaded(dest) instanceof BlockEntityMovingBlock actor)) return false;
+
+        // 凹面内起步时，第一帧下落可能仍与前沿相交。斜向挤出则必须同时贴住前沿和侧沿。
+        // A rider falling out of a recess can still overlap the leading edge. A diagonal exit must touch both edges.
+        double gravity = this.getGravity() * (1 - this.getDrag());
+        if (!flush && (towardBase || diagonal || gap < 1 || gap > 1 + radius
+                || Math.abs(dy + gravity) > PISTON_CONTACT_EPSILON)) return false;
+        if (dy > 0.5) {
+            double drop = carried.getMaxY() - target.y;
+            if (Math.abs(drop) > PISTON_CONTACT_EPSILON && Math.abs(drop - gravity) > PISTON_CONTACT_EPSILON) return false;
+        }
+        if (diagonal) {
+            double side = alongX ? (dz > 0 ? carried.getMaxZ() : carried.getMinZ())
+                    : (dx > 0 ? carried.getMaxX() : carried.getMinX());
+            if (!matchesPistonContact(alongX ? target.z : target.x, side + Math.copySign(radius, alongX ? dz : dx))) return false;
+        }
+        AxisAlignedBB feet = this.clientFeet(this).offset(direction.getXOffset(), 0, direction.getZOffset());
+        return actor.supportsRider(feet);
+    }
+
+    private boolean isBatchedPistonEjection(Vector3 source, BlockFace direction, Vector3 target) {
+        if (this.pendingMovementPath == null || this.pendingMovementPath.size() != 1) return false;
+        // 客户端先随方块前进一格，再从前缘挤出。两帧同刻到达时，活塞可能已推进半格。
+        // A rider can advance one block then exit at the leading face. When both frames arrive together the arm may have advanced.
+        int dx = direction.getXOffset();
+        int dz = direction.getZOffset();
+        double first = this.getGravity() * (1 - this.getDrag());
+        double second = (first + this.getGravity()) * (1 - this.getDrag());
+        if (this.pendingMovementPath.get(0).distanceSquared(this.add(dx, -first, dz)) > PISTON_CONTACT_EPSILON * PISTON_CONTACT_EPSILON
+                || Math.abs(target.y - this.y + first + second) > PISTON_CONTACT_EPSILON) return false;
+        Vector3 base = source.getSide(direction.getOpposite());
+        if (!(level.getBlockEntityIfLoaded(base) instanceof BlockEntityPistonArm arm)
+                || arm.state != 1 || !arm.extending || arm.facing != direction
+                || (arm.progress != 0.5f && arm.progress != 1) || arm.progress - arm.lastProgress != 0.5f
+                || !arm.attachedBlocks.contains(source.asBlockVector3())) return false;
+
+        Vector3 dest = source.getSide(direction);
+        Block block = level.getBlock(dest.getFloorX(), dest.getFloorY(), dest.getFloorZ(), false);
+        if (!(block instanceof BlockPistonExtension)
+                || !(level.getBlockEntityIfLoaded(dest) instanceof BlockEntityMovingBlock actor)) return false;
+        AxisAlignedBB body = this.clientBody();
+        double radius = (body.getMaxX() - body.getMinX()) / 2;
+        double edge = dx == 0 ? dest.z + 0.5 + dz * (0.5 + radius) : dest.x + 0.5 + dx * (0.5 + radius);
+        if (!matchesPistonContact(dx == 0 ? target.z : target.x, edge)
+                || this.collidesWithSolid(body.addCoord(target.x - this.x, 0, target.z - this.z), null)) return false;
+        AxisAlignedBB feet = this.clientFeet(this).offset(dx, 0, dz);
+        if (!actor.supportsRider(feet)) return false;
+        // 脚底中心和离开前的边沿都必须在同一可见顶面上。
+        // Require support both under the rider and just inside the visible leading edge.
+        Vector3 contact = new Vector3(dx == 0 ? target.x : edge - dx * PISTON_CONTACT_EPSILON, this.y,
+                dz == 0 ? target.z : edge - dz * PISTON_CONTACT_EPSILON);
+        return actor.supportsRider(this.clientFeet(contact));
+    }
+
+    private boolean isPistonStarting(Vector3 source, BlockFace direction, boolean pulling) {
+        Vector3 base = source.getSide(direction, pulling ? 2 : -1);
+        if (!(level.getBlockEntityIfLoaded(base) instanceof BlockEntityPistonArm arm)) return false;
+        boolean starting = pulling
+                ? arm.state == 3 && !arm.extending && arm.progress == 1 && arm.facing == direction.getOpposite()
+                : arm.state == 1 && arm.extending && arm.progress == 0 && arm.facing == direction;
+        return starting && arm.attachedBlocks.contains(source.asBlockVector3());
+    }
+
     private static boolean canMissFloor(float center, float radius) {
         // 客户端会逐帧平移碰撞箱。跨过精度边界后，两侧仍可在后续的整格坐标上舍入到同一点。
         // The client translates the retained box. Its faces can round together on later whole blocks past the boundary.
@@ -4470,6 +4658,542 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         this.handleStationaryInput();
     }
 
+    private boolean handleMovementCollision(Location from, Vector3 target, int tickDiff) {
+        // 活塞每次推进半格。旧输入不能撤销推力或把短暂的方块重叠计为超速。
+        // A late pre-push sample must not undo a half-step or turn a brief piston overlap into a speed violation.
+        if (this.lastPistonPushTick >= 0) {
+            int age = this.server.getTick() - this.lastPistonPushTick;
+            double previousDistance = target.distanceSquared(from);
+            double currentDistance = target.distanceSquared(this);
+            BlockPistonSticky base = age <= FLIGHT_SAMPLE_GAP_TICKS && target.y <= this.y ? this.pulledOntoBase(from) : null;
+            if (base != null && this.canLandAtBaseFace(base, target)) {
+                if (target.y - base.y <= PISTON_CONTACT_EPSILON) return false;
+                this.handleStationaryInput();
+                return true;
+            }
+            if (base != null && this.holdPistonTop(from, target, base)) return true;
+            // 活塞可能在移动结算后才收回。只为已经开始的下落保留短时断流窗口。
+            // Retraction can finish after movement settles. Keep the flight gap only for a fall already in progress.
+            boolean falling = target.y < this.y && this.wasFallingAtPistonPush();
+            int limit = falling ? FLIGHT_SAMPLE_GAP_TICKS : HORIZONTAL_CATCH_UP_TICKS;
+            Vector3 surface = falling && currentDistance <= 4 ? this.restoredPullSurface(target, age) : null;
+            if (surface != null) {
+                this.correctPistonOverlap(surface);
+                return true;
+            }
+            if (age <= limit && previousDistance <= 4 && currentDistance <= 9) {
+                boolean stale = age <= IMPULSE_LATENCY_TICKS && previousDistance <= 1.0E-8 && currentDistance > 1.0E-8;
+                boolean sinking = target.y < this.y && target.getFloorX() == getFloorX() && target.getFloorZ() == getFloorZ()
+                        && this.restoredComposterFloor(target) != null;
+                if (!stale && !sinking && !this.isMovementBlocked(target) && !this.overlapsPistonBase(target)) return false;
+                if (!stale && previousDistance <= 1 && currentDistance <= 4 && this.canExitPistonSideways(from, target)) return false;
+                // 贴着柱子落地时，不能把活塞已完成的半格推移算进玩家的下落距离。
+                // A landing beside the post need not cover the half-step the piston has already applied.
+                boolean nearby = currentDistance <= 1 || previousDistance <= 1 && currentDistance <= 4;
+                if (!stale && nearby && (age <= IMPULSE_LATENCY_TICKS || falling) && this.canLandBesidePiston(target)) return false;
+                boolean approachingFloor = falling && age < limit && target.y > target.getFloorY() + PISTON_CONTACT_EPSILON
+                        && (this.canLandBesidePiston(new Vector3(target.x, target.getFloorY(), target.z))
+                            || target.getFloorY() == getFloorY()
+                            && this.canLandBesidePiston(new Vector3(this.x, getFloorY(), this.z)));
+                if (age <= IMPULSE_LATENCY_TICKS || approachingFloor) this.handleStationaryInput();
+                else this.correctPistonOverlap(this.pistonOverlapLanding(target));
+                return true;
+            }
+        }
+        // 底座也可能被判为可踏上的台阶，不能把短暂的反向挤出当成向底座移动。
+        // The base can qualify as a step. Wait for the push without applying a transient position inside it.
+        if (target.distanceSquared(this) > MAXIMUM_SPEED && this.checksHorizontalSpeed() && this.isPistonEjection(target, true)) {
+            this.handleStationaryInput();
+            return true;
+        }
+        if (!this.isMovementBlocked(target) || this.canExitMovingBlock(this, target)) return false;
+        this.handleBlockedMovement(from, target, tickDiff);
+        return true;
+    }
+
+    private boolean holdStartingPull(Vector3 target) {
+        // 回拉前的下落可能与底座重叠。先验证柱子前缘，贴墙修正会抹掉这个接触点。
+        // A fall before retraction can overlap the base. Check the post's leading edge before wall clipping erases it.
+        if (!this.onGround || target.y >= this.y || this.y - getFloorY() > PISTON_CONTACT_EPSILON
+                || !this.isPistonFall(this.y - target.y, 5) || !this.checksHorizontalSpeed() || !this.checksMovementCollision()) return false;
+        double dx = target.x - this.x;
+        double dz = target.z - this.z;
+        double distanceSquared = dx * dx + dz * dz;
+        boolean vertical = distanceSquared <= 1.0E-8;
+        if (distanceSquared > 1.5 * 1.5 || !vertical && dx != 0 && dz != 0) return false;
+        for (BlockFace pull : BlockFace.Plane.HORIZONTAL) {
+            double travel = vertical ? 0 : dx * pull.getXOffset() + dz * pull.getZOffset();
+            if (!vertical && travel <= 0) continue;
+            // 脚底距底座中心约 1.2 到 1.5 格，浮点舍入后可缩到 1 格。
+            // Feet are 1.2 to 1.5 blocks from the base center, as little as one after rounding.
+            Vector3 base = this.add(pull.getUnitVector().multiply(1.25)).floor().down();
+            // 相邻两列的中心可能编码成同一个浮点数。
+            // The centers of two adjacent columns may encode to the same float.
+            boolean alongX = pull.getXOffset() != 0;
+            double side = alongX ? this.z : this.x;
+            if (this.isRetractingPost(base, pull, travel)
+                    || (float) (side - 0.5) == side && this.isRetractingPost(alongX ? base.north() : base.west(), pull, travel)) {
+                this.handleStationaryInput();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean isRetractingPost(Vector3 base, BlockFace pull, double travel) {
+        BlockFace face = pull.getOpposite();
+        if (!this.isPistonStarting(base.getSide(face, 2), pull, true)) return false;
+        Block block = level.getBlock(base.getFloorX(), base.getFloorY(), base.getFloorZ(), false);
+        if (!(block instanceof BlockPistonSticky piston) || piston.getBlockFace() != face) return false;
+        Vector3 front = base.getSide(face);
+        Block head = level.getBlock(front.getFloorX(), front.getFloorY(), front.getFloorZ(), false);
+        if (!(head instanceof BlockPistonExtension moving)
+                || !(level.getBlockEntityIfLoaded(front) instanceof BlockEntityMovingBlock actor)) return false;
+        Block carried = actor.getBlock();
+        // 开始收回时，立柱还在起点。不能把终点紧靠的底座当成起点的连接臂。
+        // At the start of a pull the post still occupies the source. The base at the destination cannot add a new arm.
+        if (carried instanceof BlockFence && this.protocol >= ProtocolInfo.v1_26_50_27
+                || carried instanceof BlockWall && this.protocol >= ProtocolInfo.v1_16_100) {
+            Block source = carried.clone();
+            source.position(Position.fromObject(front.getSide(face), this.level));
+            return this.touchesPulledPost(source.getCollisionBoundingBox(), pull, travel);
+        }
+        return this.touchesPulledPost(moving.getCollisionBoundingBox(), pull, travel);
+    }
+
+    private boolean touchesPulledPost(@Nullable AxisAlignedBB post, BlockFace pull, double travel) {
+        if (post == null || post.getMaxY() <= this.y) return false;
+        boolean alongX = pull.getXOffset() != 0;
+        double side = alongX ? this.z : this.x;
+        double min = alongX ? post.getMinZ() : post.getMinX();
+        double max = alongX ? post.getMaxZ() : post.getMaxX();
+        double radius = 0.3 * this.getScale();
+        if ((side + radius <= min || side - radius >= max) && side != (float) ((min + max) * 0.5)) return false;
+        double edge = switch (pull) {
+            case EAST -> post.getMaxX();
+            case WEST -> post.getMinX();
+            case SOUTH -> post.getMaxZ();
+            case NORTH -> post.getMinZ();
+            default -> throw new IllegalArgumentException("Horizontal pull required");
+        };
+        double position = alongX ? this.x : this.z;
+        int sign = pull.getXOffset() + pull.getZOffset();
+        double gap = (position - edge) * sign;
+        // 先分别舍入两个接触点。跨浮点精度边界时，它们之间未必相差整整一格。
+        // Round both contacts separately. Across a precision boundary they may not be exactly a block apart.
+        double contact = edge + sign * radius;
+        if (gap > 0.5 || (gap < radius - PISTON_CONTACT_EPSILON && position != (float) contact)) return false;
+        return travel == 0 || Math.abs(position + sign * travel - (float) (contact + sign)) <= PISTON_CONTACT_EPSILON;
+    }
+
+    @Nullable
+    private BlockPistonSticky pulledOntoBase(Vector3 from) {
+        // 两次推移可先于客户端反馈。只保护沿活塞方向恰好被拉到底座顶面的玩家。
+        // Two pushes can precede client feedback. Only guard a full pull from the head onto the same base.
+        if (from.y != this.y || this.y - getFloorY() > PISTON_CONTACT_EPSILON
+                || Math.abs(from.distanceSquared(this) - 1) > PISTON_CONTACT_EPSILON || !this.checksMovementCollision()) return null;
+        // 恰好压在方块边界时，沿拉力方向取底座所在格。
+        // On an exact cell boundary, sample toward the base.
+        int x = NukkitMath.floorDouble(this.x + (this.x - from.x) * PISTON_CONTACT_EPSILON);
+        int z = NukkitMath.floorDouble(this.z + (this.z - from.z) * PISTON_CONTACT_EPSILON);
+        Block support = level.getBlock(x, getFloorY() - 1, z, false);
+        if (!(support instanceof BlockPistonSticky base)) return null;
+        BlockFace face = base.getBlockFace();
+        if (face.getYOffset() != 0 || Math.abs(this.x + face.getXOffset() - from.x) > 1.0E-6
+                || Math.abs(this.z + face.getZOffset() - from.z) > 1.0E-6) return null;
+        return base;
+    }
+
+    private boolean canLandAtBaseFace(BlockPistonSticky base, Vector3 target) {
+        if (this.getScale() != 1 || target.getFloorY() != base.getFloorY()) return false;
+        BlockFace face = base.getBlockFace();
+        double x = face.getXOffset() == 0 ? this.x : base.x + 0.5 + face.getXOffset() * 0.8;
+        double z = face.getZOffset() == 0 ? this.z : base.z + 0.5 + face.getZOffset() * 0.8;
+        if (!matchesPistonContact(target.x, x) || !matchesPistonContact(target.z, z)
+                || !this.hasFootSupport(new Vector3(target.x, base.y, target.z))) return false;
+
+        // 客户端可能先落地，细柱随后在身边恢复。贴住底座下落时只允许这一根柱子重叠。
+        // The client can land before the post returns. A descent flush with the base may overlap only that post.
+        AxisAlignedBB path = playerContactBox(this.clientBody(), target.x, target.z);
+        path.offset(target.x - this.x, 0, target.z - this.z);
+        path.setMinY(base.y + PISTON_CONTACT_EPSILON);
+        List<Block> contacts = CollisionHelper.getCollisionBlocks(this.level, path, this, false, true,
+                block -> blocksPlayerContact(block, path));
+        if (contacts.size() != 1) return false;
+        Block post = contacts.get(0);
+        return post.y == base.y && post.x == base.x + face.getXOffset() && post.z == base.z + face.getZOffset()
+                && (post instanceof BlockFence || post instanceof BlockWall && post.getId() != Block.BORDER_BLOCK);
+    }
+
+    private boolean isPistonFall(double drop, int frames) {
+        // 回拉开始前可能合并了整格下落，正常重力下第 5 帧触及底面。
+        // A full block of falling can be batched before the first pull. Normal gravity reaches the floor on frame five.
+        double speed = 0;
+        double distance = 0;
+        for (int i = 0; i < frames; i++) {
+            speed = (speed + this.getGravity()) * (1 - this.getDrag());
+            distance += speed;
+            if (Math.abs(drop - Math.min(distance, 1)) <= PISTON_CONTACT_EPSILON) return true;
+        }
+        return false;
+    }
+
+    private boolean holdPistonTop(Vector3 from, Vector3 target, BlockPistonSticky base) {
+        // 宽柱可能让客户端在原处多下落一帧，再短暂报到底座内。不能将水平位移计作超速。
+        // A wide post may add a second falling frame before the client briefly reports inside the base.
+        double drop = this.y - target.y;
+        if (target.x == from.x && target.z == from.z) {
+            if (drop > PISTON_CONTACT_EPSILON && !this.isPistonFall(drop, 2)) return false;
+        } else if (target.x < base.x || target.x > base.x + 1 || target.z < base.z || target.z > base.z + 1
+                || target.getFloorY() != base.getFloorY() || drop <= PISTON_CONTACT_EPSILON) {
+            return false;
+        }
+        if (drop <= this.getStepHeight()) {
+            this.handleStationaryInput();
+        } else {
+            this.revertMovement(this.getLocation());
+            this.nextPistonResetTick = this.server.getTick();
+        }
+        return true;
+    }
+
+    private boolean overlapsPistonBase(Vector3 target) {
+        if (target.y > this.y || !this.checksMovementCollision()) return false;
+        // 回拉时客户端可能先报底座内部的坐标，下一帧才站到顶面。踏步容差不能把这一帧当成水平超速。
+        // A pull can place the feet inside the base one frame before stepping up. Do not charge the blocked step as speed.
+        AxisAlignedBB feet = playerContactBox(this.clientBody(), target.x, target.z);
+        feet.offset(target.x - this.x, target.y - this.y, target.z - this.z);
+        feet.setMaxY(target.y + this.getStepHeight());
+        return !CollisionHelper.getCollisionBlocks(this.level, feet, this, true, true,
+                block -> block instanceof BlockPistonBase && blocksPlayerContact(block, feet)).isEmpty();
+    }
+
+    private boolean canExitMovingBlock(Vector3 origin, Vector3 target) {
+        double dx = target.x - origin.x;
+        double dz = target.z - origin.z;
+        if (target.y > origin.y) return false;
+        boolean alongX;
+        if (origin == this) {
+            if (dx == 0 || dz == 0 || dx * dx + dz * dz <= 1 || !this.isPistonEjection(target, false)) return false;
+            alongX = Math.abs(dx) > Math.abs(dz);
+        } else {
+            // 斜向挤出的两段贴面坐标分别舍入，合起来可能超出单帧的距离和速度上限。
+            // Independently rounded contacts can exceed both the distance and speed limits in one frame.
+            if (this.lastCarriedDirection == null || this.lastCarriedDirection.getYOffset() != 0
+                    || this.server.getTick() - this.lastPistonPushTick > IMPULSE_LATENCY_TICKS
+                    || target.distanceSquared(origin) <= 1.0E-8 || target.distanceSquared(this) > 9) return false;
+            if (this.exitsRestoredComposter(origin, target)) return true;
+            alongX = this.lastCarriedDirection.getXOffset() != 0;
+            if (!this.followsCarriedBlock(origin, target, alongX)) return false;
+        }
+
+        // 客户端可能先侧移再往底座方向移动，直线会切过底座。两段都不能穿过新障碍。
+        // The client can exit sideways before travelling toward the base. Check both legs around the corner.
+        double sx = alongX ? 0 : dx;
+        double sz = alongX ? dz : 0;
+        double dy = target.y - origin.y;
+        AxisAlignedBB body = playerContactBox(this.clientBody(), target.x, target.z)
+                .offset(origin.x - this.x, 0, origin.z - this.z);
+        if (this.collidesWithSolid(body.addCoord(sx, dy, sz), body)) return false;
+        body.offset(sx, dy, sz);
+        return !this.collidesWithSolid(body.addCoord(dx - sx, 0, dz - sz), null);
+    }
+
+    private boolean followsCarriedBlock(Vector3 origin, Vector3 target, boolean alongX) {
+        BlockFace direction = this.lastCarriedDirection;
+        if (origin.y != this.y || target.y < origin.getFloorY() || (alongX ? origin.z != this.z : origin.x != this.x)) return false;
+        if (origin.y - target.y > 0.5 && (target.y - origin.getFloorY() > PISTON_CONTACT_EPSILON
+                || !this.hasFootSupport(target))) return false;
+        double shift = (this.x - origin.x) * direction.getXOffset() + (this.z - origin.z) * direction.getZOffset();
+        if (shift != 0.5 && shift != 1) return false;
+
+        Vector3 dest = origin.floor().getSide(direction);
+        double edge = 0.5 + 0.3 * this.getScale();
+        double axis = alongX ? target.x : target.z;
+        double other = alongX ? target.z : target.x;
+        double center = (alongX ? dest.x : dest.z) + 0.5;
+        double across = (alongX ? dest.z : dest.x) + 0.5;
+        int sign = direction.getXOffset() + direction.getZOffset();
+        boolean side = matchesPistonContact(other, across + Math.copySign(edge, other - across));
+        // 活塞头占据原方块时，客户端可能已从门板侧边迈出并下落。
+        // The client may step off the side of a panel as the extending head takes its place.
+        if (side && axis == (alongX ? origin.x : origin.z) && target.y < origin.y
+                && this.stepsOffPistonHead(origin, target, shift)) return true;
+        boolean corner = side && matchesPistonContact(axis, center + sign * edge);
+        // 方块恢复前，客户端也可能从原方块侧边或背面离开。
+        // Before restoration the client may also exit along the side or back of the original block.
+        boolean near = side && (matchesPistonContact(axis, center + sign * (edge - 1))
+                || axis == (alongX ? origin.x : origin.z));
+        boolean back = matchesPistonContact(axis, center - sign * (1 + edge))
+                && other == (alongX ? origin.z : origin.x);
+        if (!corner && !near && !back) return false;
+        if (!(level.getBlockEntityIfLoaded(dest.getSide(direction)) instanceof BlockEntityPistonArm arm)
+                || arm.extending || arm.facing != direction.getOpposite() || shift != 1 - arm.progress) return false;
+        Block block = level.getBlock(dest.getFloorX(), dest.getFloorY(), dest.getFloorZ(), false);
+        if (block instanceof BlockComposter bin) {
+            return arm.state == 0 && arm.lastProgress == 0 && shift == 1
+                    && Math.abs(bin.y + bin.getInteriorFloorHeight() - origin.y) < PISTON_CONTACT_EPSILON
+                    && this.hasFootSupport(this);
+        }
+        if (!corner || arm.state != 3 || !arm.attachedBlocks.contains(origin.asBlockVector3())
+                || !(block instanceof BlockPistonExtension)
+                || !(level.getBlockEntityIfLoaded(dest) instanceof BlockEntityMovingBlock actor)) return false;
+        AxisAlignedBB feet = this.clientFeet(origin).offset(direction.getXOffset(), 0, direction.getZOffset());
+        return actor.supportsRider(feet);
+    }
+
+    private boolean stepsOffPistonHead(Vector3 origin, Vector3 target, double shift) {
+        BlockFace direction = this.lastCarriedDirection;
+        Vector3 base = origin.floor().getSide(direction.getOpposite());
+        if (!(level.getBlockEntityIfLoaded(base) instanceof BlockEntityPistonArm arm)
+                || !arm.extending || arm.facing != direction || arm.progress != shift
+                || arm.state != 1 && arm.state != 2) return false;
+        Block block = level.getBlock(origin.getFloorX(), origin.getFloorY(), origin.getFloorZ(), false);
+        return block instanceof BlockPistonHead head && head.getBlockFace() == direction
+                && head.collidesWithBB(this.clientBody().offset(origin.x - this.x, 0, origin.z - this.z))
+                && (this.isPistonFall(origin.y - target.y, 3) || this.hasFootSupport(target));
+    }
+
+    // 重发恢复方块内部的坐标会使客户端不断被拉回。只在原列验证并结算真实表面。
+    // Resending a position inside a restored block can loop. Resolve only a verified surface in the original column.
+    private Vector3 restoredPullSurface(Vector3 target, int age) {
+        double top = getFloorY() + 1;
+        if (!this.checksMovementCollision() || this.getScale() != 1 || !this.isPistonFall(top - this.y, 4)
+                || !this.isPistonFall(top - target.y, 5)) return null;
+        Block block = this.restoredBlockAlongPull(target);
+        if (block == null) return null;
+
+        AxisAlignedBB body = playerContactBox(this.clientBody(), this.x, this.z);
+        if (block instanceof BlockFence || block instanceof BlockWall && block.getId() != Block.BORDER_BLOCK) {
+            if (age < FLIGHT_SAMPLE_GAP_TICKS
+                    || age == FLIGHT_SAMPLE_GAP_TICKS && target.y <= getFloorY() + PISTON_CONTACT_EPSILON) return null;
+            if (target.x == this.x && target.z == this.z && !this.isMovementBlocked(target)) return null;
+            AxisAlignedBB path = body.addCoord(target.x - this.x, 0, target.z - this.z);
+            if (!block.collidesWithBB(path)) return null;
+            Vector3 floor = new Vector3(this.x, getFloorY(), this.z);
+            return this.canLandBesidePiston(floor) ? floor : null;
+        }
+
+        if (!blocksPlayerContact(block, body)) return null;
+        List<AxisAlignedBB> shapes = new ArrayList<>();
+        block.addCollisionBoxesToList(body, shapes);
+        if (shapes.size() != 1) return null;
+        AxisAlignedBB box = shapes.get(0);
+        if (box.getMinY() != block.y || box.getMaxY() != top || box.getMaxX() - box.getMinX() != 1
+                || box.getMaxZ() - box.getMinZ() != 1) return null;
+        body.offset(0, top - this.y, 0);
+        return this.collidesWithSolid(body, null) ? null : new Vector3(this.x, top, this.z);
+    }
+
+    private Block restoredBlockAlongPull(Vector3 target) {
+        for (BlockFace direction : BlockFace.Plane.HORIZONTAL) {
+            int dx = direction.getXOffset();
+            int dz = direction.getZOffset();
+            if (dx == 0 && target.x != this.x || dz == 0 && target.z != this.z) continue;
+            double travel = dx * (target.x - this.x) + dz * (target.z - this.z);
+            if (travel < 0 || travel > 1.5) continue;
+            int x = NukkitMath.floorDouble(this.x + dx * 1.5);
+            int z = NukkitMath.floorDouble(this.z + dz * 1.5);
+            double edge = (dx == 0 ? z : x) + 0.5 - (dx + dz) * 1.5;
+            double position = dx == 0 ? this.z : this.x;
+            double limit = edge + (dx + dz) * MOVEMENT_COLLISION_TOLERANCE;
+            if (Math.abs(position - edge) > MOVEMENT_COLLISION_TOLERANCE && !matchesPistonContact(position, limit)) continue;
+            Block block = level.getBlock(x, getFloorY(), z, false);
+            if (!(block instanceof BlockPistonSticky base)
+                    || base.getBlockFace() != direction.getOpposite()) continue;
+            return level.getBlock(x - dx, getFloorY(), z - dz, false);
+        }
+        return null;
+    }
+
+    private Vector3 pistonOverlapLanding(Vector3 target) {
+        Vector3 landing = new Vector3(this.x, target.y, this.z);
+        if ((target.x == this.x && target.z == this.z) || !this.canLandBesidePiston(landing)) {
+            return this.restoredComposterFloor(target);
+        }
+        return landing;
+    }
+
+    private void correctPistonOverlap(@Nullable Vector3 landing) {
+        if (landing != null) {
+            this.setComponents(landing);
+            this.recalculateBoundingBox(false);
+            this.updateMovementGround();
+        }
+        this.revertMovement(this.getLocation());
+        // 客户端分帧插值到安全落点，旧坐标不能每帧触发重发。
+        // The client interpolates to the safe landing. Do not resend the reset on each intermediate frame.
+        if (landing != null) this.nextPistonResetTick = this.server.getTick() + FLIGHT_SAMPLE_GAP_TICKS;
+    }
+
+    private boolean exitsRestoredComposter(Vector3 from, Vector3 target) {
+        // 两次推移后，客户端可能在桶壁恢复时才报出落点。必须核实脚下的桶和刚完成的推移。
+        // A landing can arrive after the rim reappears. Check the bin underfoot and the completed push.
+        if (this.getScale() != 1 || this.y != from.y || this.y <= target.y || this.y - target.y > this.getStepHeight()
+                || Math.abs(target.y - getFloorY()) > PISTON_CONTACT_EPSILON) return false;
+        int dx = this.lastCarriedDirection.getXOffset();
+        int dz = this.lastCarriedDirection.getZOffset();
+        if (this.x != from.x + dx || this.z != from.z + dz) return false;
+        Block block = level.getBlock(getFloorX(), getFloorY(), getFloorZ(), false);
+        if (!(block instanceof BlockComposter bin)
+                || Math.abs(this.y - bin.y - bin.getInteriorFloorHeight()) > PISTON_CONTACT_EPSILON) return false;
+        Block source = level.getBlock(getFloorX() - 2 * dx, getFloorY(), getFloorZ() - 2 * dz, false);
+        if (!(source instanceof BlockPistonBase base)
+                || base.getBlockFace() != this.lastCarriedDirection
+                || !(level.getBlockEntityIfLoaded(base) instanceof BlockEntityPistonArm arm)
+                || !arm.extending || arm.state != 2 || arm.facing != base.getBlockFace()
+                || arm.progress != 1 || arm.lastProgress != 1 || !this.hasFootSupport(target)) return false;
+        boolean sideways = dx == 0 ? this.x != target.x : this.z != target.z;
+        Block occupied;
+        Vector3 start;
+        if (sideways) {
+            // 侧移从推移前的位置开始。只能从活塞杆旁离开，不能穿过头部或底座。
+            // Side exits start before the push. Allow leaving the shaft, never crossing the plate or base.
+            if (from.distanceSquared(target) > 1 || (dx == 0 ? target.getFloorZ() != from.getFloorZ()
+                    : target.getFloorX() != from.getFloorX())) return false;
+            Block original = level.getBlock(from.getFloorX(), from.getFloorY(), from.getFloorZ(), false);
+            if (!(original instanceof BlockPistonHead head)
+                    || head.getBlockFace() != this.lastCarriedDirection) return false;
+            occupied = head;
+            start = from;
+        } else {
+            if (this.x != bin.x + 0.5 || this.z != bin.z + 0.5) return false;
+            double position = dx == 0 ? target.z : target.x;
+            double center = dx == 0 ? this.z : this.x;
+            int sign = dx + dz;
+            if (position != center + sign && !matchesPistonContact(position, center + 0.8 * sign)) return false;
+            occupied = bin;
+            start = this;
+        }
+
+        AxisAlignedBB body = playerContactBox(this.clientBody(), target.x, target.z)
+                .offset(start.x - this.x, 0, start.z - this.z);
+        if (sideways && !occupied.collidesWithBB(body)) return false;
+        Vector3 travel = target.subtract(start);
+        if (occupied.collidesWithBB(body.getOffsetBoundingBox(travel.x, travel.y, travel.z))) return false;
+        AxisAlignedBB path = body.addCoord(travel.x, travel.y, travel.z);
+        return CollisionHelper.getCollisionBlocks(this.level, path, this, true, true,
+                hit -> !hit.equals(occupied) && blocksPlayerContact(hit, path)).isEmpty();
+    }
+
+    private Vector3 restoredComposterFloor(Vector3 target) {
+        if (!this.checksMovementCollision()) return null;
+        Block block = level.getBlock(getFloorX(), getFloorY(), getFloorZ(), false);
+        if (!(block instanceof BlockComposter bin)) return null;
+        Vector3 floor = bin.add(0.5, bin.getInteriorFloorHeight(), 0.5);
+        double rise = floor.y - this.y;
+        if (rise < -1.0E-4 || rise > this.getStepHeight()) return null;
+        AxisAlignedBB body = playerContactBox(this.clientBody(), floor.x, floor.z);
+        // 脚底已到桶底高度时，收回的桶壁仍可能与玩家重叠。不要把玩家纠正回桶壁内。
+        // The restored rim can overlap a player already at floor height. Do not send them back into the rim.
+        if (rise <= 0 && !bin.collidesWithBB(body)) {
+            if (target.y >= floor.y - 1.0E-4) return null;
+            floor.setComponents(this.x, floor.y, this.z);
+        }
+        if (!this.hasFootSupport(floor)) return null;
+        body.offset(floor.x - this.x, rise, floor.z - this.z);
+        return this.collidesWithSolid(body, null) ? null : floor;
+    }
+
+    private boolean wasFallingAtPistonPush() {
+        return this.inAirTicks > 0 && this.lastFlightSampleTick >= this.lastPistonPushTick - 1;
+    }
+
+    private boolean continuesPistonFall(double current, double position) {
+        if (this.wasFallingAtPistonPush() || this.x != this.lastX || this.z != this.lastZ) return true;
+        // 没有下落样本或实际推移时，贴面只能补偿碰撞箱宽差及其浮点舍入。
+        // Without a fall sample or actual push, accept only the width adjustment and its float rounding.
+        double offset = (0.6 - this.getWidth()) * this.getScale() / 2;
+        return Math.abs(position - current) <= offset + PISTON_CONTACT_EPSILON
+                || position == (float) (current + Math.copySign(offset, position - current));
+    }
+
+    private boolean canLandBesidePiston(Vector3 target) {
+        // 已落地的输入经浮点往返后可能相差不到万分之一格。
+        // A grounded input can differ by less than 1e-4 after a float round trip.
+        if (target.y >= this.y && target.distanceSquared(this) > 1.0E-8) return false;
+        // 柱子恢复时可能漏掉前两帧，较大的落差必须符合起始下落或已有的空中样本。
+        // The restored post can hide the first two frames. Larger drops need that initial fall or a recent airborne sample.
+        if (this.y - target.y > this.getStepHeight() && !this.isPistonFall(getFloorY() + 1 - this.y, 2)
+                && !this.wasFallingAtPistonPush()) return false;
+        boolean straight = Math.abs(target.x - this.x) <= 1.0E-6 && Math.abs(target.z - this.z) <= 1.0E-6
+                && (this.y - target.y <= this.getStepHeight()
+                    || target.getFloorY() == getFloorY() && !this.overlapsPistonBase(target));
+        if (!straight && !this.alignsWithPistonBase(target)) return false;
+        boolean supported = this.hasFootSupport(target);
+        if (!supported) {
+            // 柱子恢复时，玩家可能已经在柱内下落。只接受从顶部到台阶高度内的重力轨迹。
+            // The post can return around a falling player. Follow gravity from the top to within one step of the floor.
+            double top = getFloorY() + 1;
+            if (target.getFloorY() != getFloorY() || !this.isPistonFall(top - this.y, 2)
+                    || !this.isPistonFall(top - target.y, 3)
+                    || !this.hasFootSupport(new Vector3(target.x, getFloorY(), target.z))) return false;
+        }
+
+        // 收回的细柱可能与玩家重叠。只能落到裸露地面，不能进入新碰撞面或穿过整块。
+        // A retracted post may overlap the player. Land on exposed ground without crossing a new face.
+        AxisAlignedBB path = playerContactBox(this.boundingBox, target.x, target.z);
+        // 玩家原先已陷入底座时，沿脱离后的垂直路径检查，避免底座本身挡住出口。
+        // When already embedded, test the vertical path at contact so the base itself cannot block escape.
+        if (!straight && this.overlapsPistonBase(this) && !this.overlapsPistonBase(target)) {
+            path.offset(target.x - this.x, 0, target.z - this.z);
+        } else {
+            path = path.addCoord(target.x - this.x, 0, target.z - this.z);
+        }
+        path.setMinY(target.y + PISTON_CONTACT_EPSILON);
+        // 第一帧下落后柱顶可能只比脚高 0.58 格，检查范围不应要求柱子高于其实际顶面。
+        // After the first falling frame a post can be only 0.58 blocks above the feet. Stop at its actual top.
+        path.setMaxY(Math.min(this.y + this.getStepHeight(), getFloorY() + 1.5));
+        List<AxisAlignedBB> contacts = CollisionHelper.getCollisionCubes(this.level, this, path);
+        for (AxisAlignedBB shape : contacts) {
+            if (!shape.intersectsWith(this.boundingBox) || shape.getMinY() > path.getMinY() || shape.getMaxY() < path.getMaxY()
+                    || shape.getMaxX() - shape.getMinX() >= 1 && shape.getMaxZ() - shape.getMinZ() >= 1) return false;
+        }
+        // 客户端先报到底座内时，柱子可能尚未恢复。只沿原列结算已到达的地面。
+        // An inside-base report may precede the post. Settle only a clear vertical descent in the original column.
+        return !contacts.isEmpty() || straight && supported && !this.isMovementBlocked(target);
+    }
+
+    // 收回时可以退出与底座的浅重叠。超出宽差的横移本身不能证明下落。
+    // Retraction can clear a shallow overlap. A sideways step beyond the width difference cannot establish a fall.
+    private boolean alignsWithPistonBase(Vector3 target) {
+        if (target.getFloorY() != this.getFloorY() || this.getScale() != 1) return false;
+        for (BlockFace face : BlockFace.Plane.HORIZONTAL) {
+            int dx = face.getXOffset();
+            int dz = face.getZOffset();
+            if (dx == 0 && target.x != this.x || dz == 0 && target.z != this.z) continue;
+            double center = (dx == 0 ? getFloorZ() : getFloorX()) + 0.5;
+            int sign = dx + dz;
+            double position = dx == 0 ? target.z : target.x;
+            double current = dx == 0 ? this.z : this.x;
+            if (!matchesPistonContact(position, center + 0.2 * sign) || (current - center) * sign < 0) continue;
+            // 浮点舍入可能超过允许的嵌入深度，须从真实贴面计算上限。
+            // Measure penetration from the physical face. Wire rounding alone can exceed the limit.
+            double limit = center + (0.2 + MOVEMENT_COLLISION_TOLERANCE) * sign;
+            if ((current - limit) * sign > 0) continue;
+            if (target.y <= getFloorY() + PISTON_CONTACT_EPSILON && !this.continuesPistonFall(current, position)) continue;
+            Block block = level.getBlock(getFloorX() + dx, getFloorY(), getFloorZ() + dz, false);
+            return block instanceof BlockPistonSticky base && base.getBlockFace() == face.getOpposite();
+        }
+        return false;
+    }
+
+    private boolean canExitPistonSideways(Vector3 from, Vector3 target) {
+        if (from.y != this.y || from.y != target.y) return false;
+        boolean sideways = this.x != from.x && target.x == from.x || this.z != from.z && target.z == from.z;
+        if (!sideways) return false;
+
+        // 客户端可能从原位置向侧面挤出。两端各自的落点之间的斜线会穿过新推入的方块。
+        // A client may exit sideways from its original position. The chord between the two exits cuts through the block.
+        AxisAlignedBB start = playerContactBox(this.boundingBox, target.x, target.z)
+                .offset(from.x - this.x, 0, from.z - this.z);
+        double dx = target.x - from.x;
+        double dz = target.z - from.z;
+        return this.blocksBothPoses(start.clone(), from.y, null)
+                && !this.collidesWithSolid(start.getOffsetBoundingBox(dx, 0, dz), null)
+                && !this.collidesWithSolid(start.addCoord(dx, 0, dz), start);
+    }
+
     private void handleBlockedMovement(Location from, Vector3 target, int tickDiff) {
         int tick = this.server.getTick();
         if (this.movementBlockedSinceTick < 0) this.movementBlockedSinceTick = tick;
@@ -4523,6 +5247,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         double distanceSquared = clientPos.distanceSquared(this);
         if (distanceSquared == 0) {
             if (this.inAirTicks > 0 && this.hasJumpSupport(clientPos, gap)) this.recordTakeoff(0, 0);
+            this.lastPistonPushTick = -1;
             this.movementBlockedSinceTick = -1;
             this.handleStationaryInput();
             return;
@@ -4543,17 +5268,16 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             this.holdCollapsedFall(corrected, fall);
             return;
         }
+        if (this.holdStartingPull(landing)) return;
         Vector3 target = this.resolveWallContact(landing);
-        if (this.isMovementBlocked(target)) {
-            this.handleBlockedMovement(from, target, tickDiff);
-            return;
-        }
+        boolean ejected = this.lastPistonPushTick >= 0 && this.canExitMovingBlock(from, target);
+        if (!ejected && this.handleMovementCollision(from, target, tickDiff)) return;
         double dy = target.y - this.y;
         double dx = target.x - this.x, dz = target.z - this.z;
         double horizontalSquared = dx * dx + dz * dz;
         gap = this.accountForBatchDelay(target, gap);
         double excess = this.horizontalTravelExcess(target, gap);
-        if (excess > HORIZONTAL_BURST && this.shouldRevertInvalidMove()) {
+        if (excess > HORIZONTAL_BURST && !ejected && !this.isPistonEjection(target, false) && this.shouldRevertInvalidMove()) {
             this.revertExcessMovement(from, excess, distanceSquared);
             return;
         }
@@ -4564,6 +5288,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         boolean takeoff = boostSpeed > 0 || jumpInput && rise > 1.0E-4 && this.hasFootSupport(origin)
                 || (jumpInput || this.inAirTicks > 0) && this.hasJumpSupport(target, gap);
         boolean jumping = jumpInput && this.onGround && this.pendingMovementSteps == 1 && dy >= -1.0E-4;
+        int pushTick = this.pistonFallTick(from, target, horizontalSquared);
         boolean accepted = this.applyClientMovement(target, tickDiffSq, excess > HORIZONTAL_BURST);
         // 起跳与上台阶同时发生时，客户端在下一帧才着地。
         // A jump onto a step stays airborne until the following frame.
@@ -4573,16 +5298,29 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         }
         Location to = this.getLocation();
         if (!accepted || !this.publishMovement(from, to)) {
-            this.revertMovement(from);
+            // 受阻时 fastMove 保留了推移后的位置。回到原处可能落入已恢复的方块。
+            // A blocked fastMove keeps the pushed position. The original point may now contain a restored block.
+            this.revertMovement(!accepted && this.lastPistonPushTick >= 0 ? to : from);
             return;
         }
 
         this.recordHorizontalSample(now, excess);
-        boolean contact = landing.x != corrected.x || landing.z != corrected.z || target.y > landing.y;
+        boolean contact = landing.x != corrected.x || landing.z != corrected.z || this.shouldSyncWallContact(landing, target, dy);
         this.syncMovementPosition(clientPos.y, corrected.y, contact || fall);
         this.recordMovementSample(from, to, tickDiff);
         if (takeoff) this.recordTakeoff(Math.max(0, rise), boostSpeed);
         this.finishMovement(horizontalSquared, dy, jumpInput && takeoff);
+        if (!this.onGround) this.lastPistonPushTick = pushTick;
+    }
+
+    private boolean shouldSyncWallContact(Vector3 landing, Vector3 target, double dy) {
+        if (target == landing) return false;
+        if (target.y > landing.y) return true;
+        // 收回时客户端可能落到底座内。及时同步明显的偏差，但不能因贴墙舍入打断移动。
+        // A pull can end inside the base on the client. Correct a substantial overlap without interrupting wall slides.
+        return this.lastPistonPushTick >= 0 && this.onGround && dy < 0
+                && landing.distanceSquared(target) > MOVEMENT_COLLISION_TOLERANCE * MOVEMENT_COLLISION_TOLERANCE
+                && this.overlapsPistonBase(landing);
     }
 
     private void revertExcessMovement(Location from, double excess, double distanceSquared) {
@@ -4592,6 +5330,34 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         from.setComponents(this.x, this.y, this.z);
         this.firstMove = false;
         this.revertMovement(from);
+    }
+
+    private int pistonFallTick(Vector3 from, Vector3 target, double shift) {
+        int tick = this.lastPistonPushTick;
+        if (tick < 0 || target.y >= this.y) return -1;
+        int age = this.server.getTick() - tick;
+        if (age >= FLIGHT_SAMPLE_GAP_TICKS) return -1;
+
+        // 客户端可能先贴住底座，柱子随后才在身边恢复。沿推力轴的正常下落不续期。
+        // The client may reach the base before the post returns around it. Keep the deadline for a fall along the push axis.
+        double offset = (0.6 - this.getWidth()) * this.getScale() / 2 + PISTON_CONTACT_EPSILON;
+        if (age < IMPULSE_LATENCY_TICKS && shift <= offset * offset) return tick;
+        if (shift > 1 || target.x != this.x && target.z != this.z) return -1;
+        double top = getFloorY() + 1;
+        boolean alongX = target.x != this.x;
+        if (this.isPistonFall(top - this.y, 2) && this.isPistonFall(top - target.y, 4)
+                && this.continuesPistonFall(alongX ? this.x : this.z, alongX ? target.x : target.z)) return tick;
+        if (age >= IMPULSE_LATENCY_TICKS || this.y != from.y || this.x != from.x && this.z != from.z
+                || Math.abs(this.distanceSquared(from) - 0.25) > 1.0E-6) return -1;
+        double start = this.x == from.x ? from.z : from.x;
+        double end = this.x == from.x ? target.z : target.x;
+        // 在远处，容差对应的贴面坐标也会被舍入。
+        // At distance the contact limit itself rounds to a wire coordinate.
+        double limit = Math.copySign(MOVEMENT_COLLISION_TOLERANCE, end - start);
+        if (Math.abs(end - start) > MOVEMENT_COLLISION_TOLERANCE && end != (float) (start + limit)) return -1;
+        // 半格推移后，首批输入可能已合并落地前的几帧。仍从原来的推移时刻计时。
+        // The first batch after a half-step can include several falling frames. Preserve the original push deadline.
+        return this.isPistonFall(this.y - target.y, 4) ? tick : -1;
     }
 
     private void finishMovement(double horizontalSquared, double dy, boolean jumped) {
@@ -4895,6 +5661,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         // 坐标没变的输入可能跳过 handleMovement，仍需结算时间，避免站立积攒位移。
         // Unchanged coordinates can skip handleMovement. Settle their time too so idling cannot bank travel.
         if (this.pendingInputTime != 0 && (this.newPosition == null || this.newPosition.equals(this))) {
+            this.lastPistonPushTick = -1;
             this.delayedBatchTicks = 0;
             this.recordHorizontalSample(this.pendingInputTime, Math.max(0, this.horizontalExcess - HORIZONTAL_SPEED_PER_TICK));
         }
@@ -4910,6 +5677,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     protected void resetClientMovement() {
         this.clearMovementInputs();
         if (this.forceMovement != null) this.delayedBatchTicks = 0;
+        this.lastPistonPushTick = -1;
+        this.nextPistonResetTick = 0;
         this.pendingJumpTick = -1;
         this.movementBlockedSinceTick = -1;
     }
@@ -5329,6 +6098,13 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             double lift = Math.min(limit, -this.speed.y + 0.2 * limit);
             this.effectAscentVelocity = Math.max(this.effectAscentVelocity, lift);
         }
+        // 收回飞行权限时，在途位置仍可能是悬停。只从服务端最后一次允许飞行时起留出一秒。
+        // In-flight reports may still show hovering. Allow one second from the last server-authorized flight tick.
+        if (this.server.getAllowFlight() || this.getAllowFlight()) {
+            this.startAirTicks = Math.max(this.startAirTicks, this.inAirTicks + FLIGHT_SAMPLE_GAP_TICKS);
+            this.resetFlightCheck();
+            return true;
+        }
         if (this.inAirTicks <= 20) {
             if (fresh) {
                 double speedY = stationary ? 0 : this.speed.y;
@@ -5343,7 +6119,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             }
             return true;
         }
-        if (span > FLIGHT_SAMPLE_GAP_TICKS || !this.checkMovement || this.server.getAllowFlight() || this.getAllowFlight()
+        if (span > FLIGHT_SAMPLE_GAP_TICKS || !this.checkMovement
                 || this.isGliding() || this.isSwimming() || this.isInPowderSnow() || this.isSleeping() || this.isImmobile()
                 || this.isLockMovementInput() || this.teleportPosition != null || this.forceMovement != null
                 || this.riptideTicks > 0 || this.riding != null
@@ -5352,9 +6128,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             this.resetFlightCheck();
             return true;
         }
-        if (!fresh || span == 0) {
-            return true;
-        }
+        if (!fresh || span == 0) return true;
         if (this.isOnLadder()) {
             this.resetFallDistance();
             return true;
@@ -6034,8 +6808,29 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         return horizontalCorrectionErrorSquared(position, target) + dy * dy <= 0.1;
     }
 
+    private boolean overlapsRestoredComposter(Vector3 position) {
+        // 桶内的可移动范围比位置确认半径小，留在桶壁内的旧输入不能确认纠正。
+        // The bin is narrower than the acknowledgement radius. A stale position in the rim cannot confirm a reset.
+        if (this.nextPistonResetTick == 0 || !this.checksMovementCollision()) return false;
+        Block block = level.getBlock(getFloorX(), getFloorY(), getFloorZ(), false);
+        if (!(block instanceof BlockComposter bin)) return false;
+        AxisAlignedBB body = playerContactBox(this.clientBody(), position.x, position.z);
+        return bin.collidesWithBB(body.offset(position.x - this.x, position.y - this.y, position.z - this.z));
+    }
+
     private boolean acceptsMovementPosition(Vector3 position, boolean revert) {
-        if (this.forceMovement == null || !revert && matchesCorrection(position, this.forceMovement)) return true;
+        if (this.forceMovement == null || !revert && matchesCorrection(position, this.forceMovement)
+                && !this.overlapsRestoredComposter(position)) {
+            this.nextPistonResetTick = 0;
+            return true;
+        }
+        // 回拉到底座顶面后，尚在途中的下落包不应连续打断客户端。仍拒绝旧坐标，超时重发。
+        // After a piston correction, reject in-flight positions without resetting every frame. Retry on timeout.
+        if (!revert && this.nextPistonResetTick != 0) {
+            int tick = this.server.getTick();
+            if (tick < this.nextPistonResetTick) return false;
+            this.nextPistonResetTick = tick + FLIGHT_SAMPLE_GAP_TICKS;
+        }
         this.sendPosition(this.forceMovement, MovePlayerPacket.MODE_RESET);
         return false;
     }

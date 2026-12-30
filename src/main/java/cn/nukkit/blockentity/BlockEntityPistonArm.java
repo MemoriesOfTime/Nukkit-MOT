@@ -1,10 +1,14 @@
 package cn.nukkit.blockentity;
 
+import cn.nukkit.GameVersion;
+import cn.nukkit.Player;
+import cn.nukkit.api.OnlyNetEase;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockAir;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.event.entity.EntityMoveByPistonEvent;
+import cn.nukkit.level.Level;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
@@ -13,10 +17,13 @@ import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.IntTag;
 import cn.nukkit.nbt.tag.ListTag;
+import cn.nukkit.network.protocol.UpdateBlockPacket;
 import cn.nukkit.utils.Faceable;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * @author CreeperFace
@@ -26,14 +33,16 @@ public class BlockEntityPistonArm extends BlockEntitySpawnable {
     public static final float MOVE_STEP = 0.5f;
 
     public float progress;
-    public float lastProgress = 1;
+    public float lastProgress;
     public BlockFace facing;
     public boolean extending;
     public boolean sticky;
     public int state;
-    public int newState = 1;
+    public int newState;
     public List<BlockVector3> attachedBlocks;
     public boolean powered;
+    private int movementStartTick = -1;
+    private Set<Entity> pushedThisStep;
 
     public BlockEntityPistonArm(FullChunk chunk, CompoundTag nbt) {
         super(chunk, nbt);
@@ -41,16 +50,16 @@ public class BlockEntityPistonArm extends BlockEntitySpawnable {
 
     @Override
     protected void initBlockEntity() {
+        // 父类构造器先调用此方法，字段初始化器会覆盖刚恢复的进度。
+        // The superclass calls this before field initializers, which would overwrite the restored step.
         this.state = this.namedTag.getByte("State");
-        this.newState = this.namedTag.getByte("NewState");
+        this.newState = this.namedTag.contains("NewState") ? this.namedTag.getByte("NewState") : 1;
 
         if (namedTag.contains("Progress")) {
             this.progress = namedTag.getFloat("Progress");
         }
 
-        if (namedTag.contains("LastProgress")) {
-            this.lastProgress = namedTag.getFloat("LastProgress");
-        }
+        this.lastProgress = namedTag.contains("LastProgress") ? namedTag.getFloat("LastProgress") : 1;
 
         this.sticky = namedTag.getBoolean("Sticky");
         this.extending = namedTag.getBoolean("Extending");
@@ -114,21 +123,20 @@ public class BlockEntityPistonArm extends BlockEntitySpawnable {
             }
         }
 
-        AxisAlignedBB bb = new SimpleAxisAlignedBB(0, 0, 0, 1, 1, 1).getOffsetBoundingBox(
-                this.x + (pushDir.getXOffset() * progress),
-                this.y + (pushDir.getYOffset() * progress),
-                this.z + (pushDir.getZOffset() * progress)
-        );
+        // 只有被拉回的方块反向移动，活塞臂始终在底座前方。
+        // Only the pulled blocks reverse direction. The arm stays in front of its base.
+        AxisAlignedBB bb = new SimpleAxisAlignedBB(this, add(1, 1, 1))
+                .offset(facing.getXOffset() * progress, facing.getYOffset() * progress, facing.getZOffset() * progress);
 
         Entity[] entities = this.level.getCollidingEntities(bb);
 
         for (Entity entity : entities) {
-            this.moveEntity(entity, pushDir);
+            this.moveEntity(entity, facing);
         }
     }
 
     void moveEntity(Entity entity, BlockFace moveDirection) {
-        if (!entity.canBePushed()) {
+        if (!entity.canBePushed() || pushedThisStep != null && !pushedThisStep.add(entity)) {
             return;
         }
 
@@ -142,12 +150,19 @@ public class BlockEntityPistonArm extends BlockEntitySpawnable {
 
     public void move(boolean extending, List<BlockVector3> attachedBlocks) {
         this.extending = extending;
-        this.progress = extending ? 0 : 1;
+        this.lastProgress = this.progress = extending ? 0 : 1;
         this.state = this.newState = extending ? 1 : 3;
         this.attachedBlocks = attachedBlocks;
         this.movable = false;
+        this.movementStartTick = this.server.getTick();
 
-        this.level.addChunkPacket(this.getChunkX(), this.getChunkZ(), this.createSpawnPacket());
+        this.spawnToAll();
+        BlockFace direction = extending ? facing : facing.getOpposite();
+        for (BlockVector3 pos : attachedBlocks) {
+            if (level.getBlockEntityIfLoaded(pos.getSide(direction).asVector3()) instanceof BlockEntityMovingBlock moving) {
+                moving.spawnAfterArmStarts();
+            }
+        }
         // Do NOT call moveCollidedEntities() here — it would push entities an extra time.
         this.lastProgress = extending ? -MOVE_STEP : 1 + MOVE_STEP;
         this.scheduleUpdate();
@@ -155,6 +170,9 @@ public class BlockEntityPistonArm extends BlockEntitySpawnable {
 
     @Override
     public boolean onUpdate() {
+        // 同刻推进会使客户端少一刻来推动玩家。
+        // Advancing on the start tick leaves the client one tick short to push players.
+        if (this.server.getTick() == this.movementStartTick) return true;
         boolean hasUpdate = true;
 
         if (this.extending) {
@@ -165,9 +183,16 @@ public class BlockEntityPistonArm extends BlockEntitySpawnable {
             this.lastProgress = Math.max(0, this.lastProgress - MOVE_STEP);
         }
 
-        this.moveCollidedEntities();
-
-        if (this.progress == this.lastProgress) {
+        // 活塞臂和多个移动方块可能同时触及同一玩家。每半步只推一次，结束帧没有位移。
+        // The head and several carried blocks may overlap one player. Push once per half-step and never on the final idle frame.
+        if (this.progress != this.lastProgress) {
+            if (!this.attachedBlocks.isEmpty()) this.pushedThisStep = new HashSet<>();
+            try {
+                this.moveCollidedEntities();
+            } finally {
+                this.pushedThisStep = null;
+            }
+        } else {
             this.state = this.newState = extending ? 2 : 0;
 
             BlockFace pushDir = this.extending ? facing : facing.getOpposite();
@@ -195,6 +220,8 @@ public class BlockEntityPistonArm extends BlockEntitySpawnable {
                     this.level.setBlock(this.getSide(facing), new BlockAir());
                 }
                 this.movable = true;
+            } else if (this.sticky) {
+                this.syncStickyHead();
             }
 
             this.level.updateAroundObserver(this);
@@ -206,6 +233,20 @@ public class BlockEntityPistonArm extends BlockEntitySpawnable {
 
         this.level.addChunkPacket(getChunkX(), getChunkZ(), this.createSpawnPacket());
         return super.onUpdate() || hasUpdate;
+    }
+
+    @OnlyNetEase
+    private void syncStickyHead() {
+        // 网易客户端在伸出动画中会清除已收到的黏性活塞头。
+        // NetEase clears the sticky head during extension.
+        Block head = this.level.getBlock(this.getSide(this.facing), false);
+        if (head == null || head.getId() != BlockID.PISTON_HEAD_STICKY) return;
+        long column = Level.chunkHash(head.getChunkX(), head.getChunkZ());
+        for (Player viewer : this.level.getChunkPlayers(head.getChunkX(), head.getChunkZ()).values()) {
+            if (viewer.getGameVersion() == GameVersion.V1_21_130_NETEASE && viewer.hasClientChunk(column)) {
+                this.level.sendBlocks(viewer, new Block[]{head}, UpdateBlockPacket.FLAG_ALL);
+            }
+        }
     }
 
     private float getExtendedProgress(float progress) {

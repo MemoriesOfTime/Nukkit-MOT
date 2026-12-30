@@ -3,6 +3,7 @@ package cn.nukkit.level.format.generic.serializer;
 import cn.nukkit.GameVersion;
 import cn.nukkit.Server;
 import cn.nukkit.blockentity.BlockEntity;
+import cn.nukkit.blockentity.BlockEntityMovingBlock;
 import cn.nukkit.blockentity.BlockEntitySpawnable;
 import cn.nukkit.level.DimensionData;
 import cn.nukkit.level.Level;
@@ -27,6 +28,7 @@ import java.io.IOException;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -91,7 +93,7 @@ public class NetworkChunkSerializer {
             if (chunk.getBlockEntities().isEmpty()) {
                 blockEntities = new byte[0];
             } else {
-                blockEntities = serializeEntities(chunk, protocolId);
+                blockEntities = serializeBlockEntities(chunk.getBlockEntities().values(), protocolId, gameVersion.isNetEase());
             }
 
             int subChunkCount = 0;
@@ -292,19 +294,8 @@ public class NetworkChunkSerializer {
         }
     }
 
-    private static byte[] serializeEntities(BaseChunk chunk, int protocol) {
-        List<CompoundTag> tagList = new ObjectArrayList<>();
-        for (BlockEntity blockEntity : chunk.getBlockEntities().values()) {
-            if (blockEntity instanceof BlockEntitySpawnable) {
-                tagList.add(((BlockEntitySpawnable) blockEntity).getSpawnCompound(protocol));
-            }
-        }
-
-        try {
-            return NBTIO.write(tagList, ByteOrder.LITTLE_ENDIAN, true);
-        } catch (IOException e) {
-            throw new RuntimeException(e);
-        }
+    public static byte[] serializeBlockEntities(List<BlockEntity> blockEntities, int protocol) {
+        return serializeBlockEntities(blockEntities, protocol, false);
     }
 
     /**
@@ -315,14 +306,15 @@ public class NetworkChunkSerializer {
      * thread); the async sub-chunk path passes the snapshot directly instead of touching
      * the chunk's lazy per-section index (rebuilt on the main thread only).
      */
-    public static byte[] serializeBlockEntities(List<BlockEntity> blockEntities, int protocol) {
+    public static byte[] serializeBlockEntities(Collection<BlockEntity> blockEntities, int protocol, boolean netEase) {
         List<CompoundTag> tagList = null;
         for (BlockEntity blockEntity : blockEntities) {
-            if (blockEntity instanceof BlockEntitySpawnable) {
+            if (blockEntity instanceof BlockEntitySpawnable spawnable) {
                 if (tagList == null) {
                     tagList = new ObjectArrayList<>();
                 }
-                tagList.add(((BlockEntitySpawnable) blockEntity).getSpawnCompound(protocol));
+                tagList.add(netEase && spawnable instanceof BlockEntityMovingBlock moving
+                        ? moving.getSpawnCompound(GameVersion.byProtocol(protocol, true)) : spawnable.getSpawnCompound(protocol));
             }
         }
         if (tagList == null) {

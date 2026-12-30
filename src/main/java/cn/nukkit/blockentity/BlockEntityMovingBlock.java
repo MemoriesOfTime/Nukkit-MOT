@@ -1,15 +1,27 @@
 package cn.nukkit.blockentity;
 
+import cn.nukkit.GameVersion;
+import cn.nukkit.Player;
+import cn.nukkit.api.OnlyNetEase;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockChest;
 import cn.nukkit.block.BlockID;
+import cn.nukkit.block.BlockTrapdoor;
 import cn.nukkit.entity.Entity;
+import cn.nukkit.level.BlockPalette;
+import cn.nukkit.level.GlobalBlockPalette;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
 import cn.nukkit.math.BlockVector3;
+import cn.nukkit.math.SimpleAxisAlignedBB;
+import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
+import cn.nukkit.network.protocol.ProtocolInfo;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Created by CreeperFace on 11.4.2017.
@@ -123,22 +135,71 @@ public class BlockEntityMovingBlock extends BlockEntitySpawnable {
         return this.block;
     }
 
-    public void moveCollidedEntities(BlockEntityPistonArm piston, BlockFace moveDirection) {
-        AxisAlignedBB bb = block.getBoundingBox();
-
-        if (bb == null) {
-            return;
+    public AxisAlignedBB getMovingBounds() {
+        AxisAlignedBB bounds = carriedBounds();
+        if (bounds == null || !(level.getBlockEntityIfLoaded(piston.asVector3()) instanceof BlockEntityPistonArm arm)
+                || arm.state != 1 && arm.state != 3) {
+            return bounds;
         }
+        // 基岩版按前后两次进度分别向下取整，覆盖这一步经过的格子。
+        // Bedrock floors each endpoint separately and collides with both cells of the step.
+        Vector3 previous = cellOffset(arm, arm.lastProgress);
+        Vector3 step = cellOffset(arm, arm.progress).subtract(previous);
+        return bounds.offset(previous.x, previous.y, previous.z).addCoord(step.x, step.y, step.z);
+    }
 
-        bb = bb.getOffsetBoundingBox(
-                this.x + (piston.progress * moveDirection.getXOffset()) - moveDirection.getXOffset(),
-                this.y + (piston.progress * moveDirection.getYOffset()) - moveDirection.getYOffset(),
-                this.z + (piston.progress * moveDirection.getZOffset()) - moveDirection.getZOffset()
-        );
+    private static Vector3 cellOffset(BlockEntityPistonArm arm, float progress) {
+        double offset = Math.max(0, Math.min(1, progress)) - (arm.extending ? 1 : 0);
+        return arm.facing.getUnitVector().multiply(offset).floor();
+    }
 
-        Entity[] entities = this.level.getCollidingEntities(bb);
+    private Block carriedBlock() {
+        if (block == null || block.getId() == BlockID.MOVING_BLOCK) return null;
+        Block carried = block.clone();
+        carried.position(this);
+        return carried.canPassThrough() ? null : carried;
+    }
 
-        for (Entity entity : entities) {
+    public boolean supportsRider(AxisAlignedBB feet) {
+        Block carried = carriedBlock();
+        if (carried == null) return false;
+        List<AxisAlignedBB> parts = new ArrayList<>();
+        carried.addCollisionBoxesToList(feet, parts);
+        for (AxisAlignedBB part : parts) {
+            if (part.getMaxY() > feet.getMaxY()) return false;
+        }
+        return !parts.isEmpty();
+    }
+
+    private AxisAlignedBB carriedBounds() {
+        Block carried = carriedBlock();
+        if (carried == null) return null;
+        List<AxisAlignedBB> parts = new ArrayList<>();
+        carried.addCollisionBoxesToList(new SimpleAxisAlignedBB(this, add(1, 1.5, 1)), parts);
+        if (parts.isEmpty()) return null;
+        AxisAlignedBB bounds = parts.get(0).getOffsetBoundingBox(0, 0, 0);
+        for (int i = 1; i < parts.size(); i++) {
+            AxisAlignedBB part = parts.get(i);
+            bounds.setBounds(Math.min(bounds.getMinX(), part.getMinX()), Math.min(bounds.getMinY(), part.getMinY()),
+                    Math.min(bounds.getMinZ(), part.getMinZ()), Math.max(bounds.getMaxX(), part.getMaxX()),
+                    Math.max(bounds.getMaxY(), part.getMaxY()), Math.max(bounds.getMaxZ(), part.getMaxZ()));
+        }
+        // 移动后只剩碰撞箱，无法再像静止门板那样在玩家接触时修正内侧面。
+        // Moving blocks expose only a box, so the usual trapdoor contact adjustment cannot run later.
+        if (carried instanceof BlockTrapdoor door && !door.isOpen()) {
+            if (door.isTop()) bounds.setMinY(door.y + (1 - BlockTrapdoor.CLIENT_THICKNESS));
+            else bounds.setMaxY(door.y + BlockTrapdoor.CLIENT_THICKNESS);
+        }
+        return bounds;
+    }
+
+    public void moveCollidedEntities(BlockEntityPistonArm piston, BlockFace moveDirection) {
+        double offset = piston.extending ? piston.progress - 1 : -piston.progress;
+        Vector3 step = moveDirection.getUnitVector().multiply(offset);
+        AxisAlignedBB bounds = carriedBounds();
+        if (bounds == null) return;
+        bounds.offset(step.x, step.y, step.z);
+        for (Entity entity : this.level.getCollidingEntities(bounds)) {
             piston.moveEntity(entity, moveDirection);
         }
     }
@@ -150,13 +211,50 @@ public class BlockEntityMovingBlock extends BlockEntitySpawnable {
 
     @Override
     public CompoundTag getSpawnCompound() {
-        return getDefaultCompound(this, MOVING_BLOCK)
+        return getSpawnCompound(ProtocolInfo.CURRENT_PROTOCOL);
+    }
+
+    @Override
+    public CompoundTag getSpawnCompound(int protocol) {
+        return getSpawnCompound(GameVersion.byProtocol(protocol, false));
+    }
+
+    @Override
+    public void spawnTo(Player player) {
+        if (closed) return;
+        GameVersion version = player.getGameVersion();
+        // 网易端收到移动方块时就查找活塞臂，标准端则需要在原方块消失前收到移动方块。
+        // NetEase resolves the arm on arrival. Standard clients need the moving block before the source disappears.
+        if (version == GameVersion.V1_21_130_NETEASE
+                && level.getBlockEntityIfLoaded(piston.asVector3()) instanceof BlockEntityPistonArm arm
+                && (arm.state == 0 || arm.state == 2)) return;
+        player.dataPacket(createSpawnPacket(getSpawnCompound(version)));
+    }
+
+    @OnlyNetEase
+    void spawnAfterArmStarts() {
+        for (Player player : level.getChunkPlayers(getChunkX(), getChunkZ()).values()) {
+            if (player.spawned && player.getGameVersion() == GameVersion.V1_21_130_NETEASE) spawnTo(player);
+        }
+    }
+
+    public CompoundTag getSpawnCompound(GameVersion version) {
+        CompoundTag tag = getDefaultCompound(this, MOVING_BLOCK)
                 .putInt("pistonPosX", this.piston.x)
                 .putInt("pistonPosY", this.piston.y)
-                .putInt("pistonPosZ", this.piston.z)
-                .putCompound("movingBlock", new CompoundTag()
-                        .putInt("id", this.block.getId())
-                        .putInt("meta", this.block.getDamage())
-                );
+                .putInt("pistonPosZ", this.piston.z);
+        if (version != null && (version == GameVersion.V1_21_130_NETEASE || version.getProtocol() >= ProtocolInfo.v1_26_60)) {
+            BlockPalette palette = GlobalBlockPalette.getPaletteByProtocol(version);
+            int wire = GlobalBlockPalette.getOrCreateRuntimeId(version, block.getId(), block.getDamage());
+            int fullId = GlobalBlockPalette.shouldUseHashedBlockNetworkIds(version)
+                    ? palette.getLegacyFullIdFromHashId(wire) : palette.getLegacyFullId(wire);
+            CompoundTag state = palette.getBlockStateTag(fullId);
+            if (state != null) {
+                return tag.putBoolean("expanding", namedTag.getBoolean("expanding"))
+                        .putCompound("movingBlock", state.copy());
+            }
+        }
+        return tag.putCompound("movingBlock", new CompoundTag()
+                .putInt("id", block.getId()).putInt("meta", block.getDamage()));
     }
 }
