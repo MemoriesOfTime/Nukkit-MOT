@@ -1198,14 +1198,24 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
         return natural == null ? !this.structureProtected : natural != UNTRACKED;
     }
 
-    protected final void recordBlockEdit(int x, int y, int z, int layer) {
-        if (!this.isPopulated()) return;
-        GeneratedEdits natural = NATURAL_UPDATE.get();
-        if (natural != null) {
-            natural.record(this, x, y, z, layer);
-        } else if (!this.structureProtected) {
+    /**
+     * 供不提供坐标的子类使用，自然更新中的改动不会被收集。
+     * <p>
+     * For subclasses that pass no position. Edits made by natural updates are not collected.
+     */
+    protected final void recordBlockEdit() {
+        if (this.isPopulated() && NATURAL_UPDATE.get() == null && !this.structureProtected) {
             this.structureProtected = true;
             this.setChanged();
+        }
+    }
+
+    protected final void recordBlockEdit(int x, int y, int z, int layer) {
+        GeneratedEdits natural = NATURAL_UPDATE.get();
+        if (natural == null) {
+            this.recordBlockEdit();
+        } else if (this.isPopulated()) {
+            natural.record(this, x, y, z, layer);
         }
     }
 

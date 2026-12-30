@@ -942,7 +942,7 @@ class PopulatedChunkAdmissionTest {
             doAnswer(call -> {
                 chunks.put(Level.chunkHash(call.getArgument(0), call.getArgument(1)), call.getArgument(2));
                 return null;
-            }).when(level).setChunk(anyInt(), anyInt(), any(BaseFullChunk.class), anyBoolean());
+            }).when(level).mountChunk(anyInt(), anyInt(), any(BaseFullChunk.class), anyBoolean(), anyBoolean());
             when(scheduler.scheduleAsyncTask(any(Plugin.class), any(AsyncTask.class))).thenAnswer(call -> {
                 tasks.add(call.getArgument(1));
                 return null;

@@ -4275,6 +4275,9 @@ class SubChunkReloadAndReentryTest {
             server.chunksPerTick = perTick;
             doReturn(false).when(level).isAsyncChunkLoadEnabled();
             doReturn(true).when(level).populateChunk(anyInt(), anyInt());
+            // 只有落脚列已加载。Only the landing column is loaded.
+            doReturn(null).when(level).getChunkIfLoaded(anyInt(), anyInt());
+            doReturn(terrain).when(level).getChunkIfLoaded(0, 0);
             doNothing().when(level).registerChunkLoader(any(), anyInt(), anyInt(), anyBoolean());
             doReturn(mock(cn.nukkit.plugin.PluginManager.class)).when(server).getPluginManager();
         }

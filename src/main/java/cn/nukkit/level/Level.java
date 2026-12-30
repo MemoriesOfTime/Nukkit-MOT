@@ -389,8 +389,6 @@ public class Level implements ChunkManager, Metadatable {
     private final Long2ObjectOpenHashMap<SoftReference<IntSet>> changedBlocks = new Long2ObjectOpenHashMap<>();
     // 生成线程移交、世界线程下发的列改动。Column edits handed over by generation and announced on the level thread.
     private volatile Queue<GeneratedEdits> generatedEdits;
-    // 正在挂载的补光副本，地形与被替换的区块相同。The relit copy being mounted. Its terrain equals the chunk it replaces.
-    private volatile BaseFullChunk relitChunk;
 
     /**
      * Hard ceiling on how many normal block updates one tick is allowed to perform.
@@ -5195,11 +5193,9 @@ public class Level implements ChunkManager, Metadatable {
                 return false;
             }
             chunk.setProvider(levelProvider);
-            this.relitChunk = chunk;
-            this.setChunk(x, z, chunk, false);
+            this.mountChunk(x, z, chunk, false, true);
             return true;
         } finally {
-            this.relitChunk = null;
             this.providerLock.readLock().unlock();
         }
     }
@@ -5268,6 +5264,13 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     public void setChunk(int chunkX, int chunkZ, BaseFullChunk chunk, boolean unload) {
+        this.mountChunk(chunkX, chunkZ, chunk, unload, false);
+    }
+
+    /**
+     * @param relit 与被替换的区块相比是否只有光照不同 / whether the chunk differs from the one it replaces only in its light
+     */
+    void mountChunk(int chunkX, int chunkZ, BaseFullChunk chunk, boolean unload, boolean relit) {
         if (chunk == null) {
             return;
         }
@@ -5292,7 +5295,6 @@ public class Level implements ChunkManager, Metadatable {
         if (!this.isChunkInUse(index)) {
             this.unloadChunkRequest(chunkX, chunkZ);
         } else {
-            boolean relit = chunk == this.relitChunk;
             for (ChunkLoader loader : this.getChunkLoaders(chunkX, chunkZ)) {
                 if (relit) {
                     loader.onChunkRelit(chunk);
