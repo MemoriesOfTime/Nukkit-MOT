@@ -1,59 +1,47 @@
 package cn.nukkit.level.generator;
 
-import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.level.ChunkManager;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.biome.Biome;
+import cn.nukkit.level.biome.BiomeCells;
 import cn.nukkit.level.biome.EnumBiome;
-import cn.nukkit.level.biome.impl.nether.NetherBiome;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.generator.noise.ClimateNoise;
-import cn.nukkit.level.generator.noise.nukkit.f.SimplexF;
-import cn.nukkit.level.generator.object.ore.OreType;
 import cn.nukkit.level.generator.populator.impl.*;
-import cn.nukkit.level.generator.populator.nether.PopulatorBastion;
-import cn.nukkit.level.generator.populator.nether.PopulatorGlowStone;
-import cn.nukkit.level.generator.populator.nether.PopulatorNetherFortress;
+import cn.nukkit.level.generator.populator.nether.*;
 import cn.nukkit.level.generator.populator.type.Populator;
 import cn.nukkit.math.NukkitRandom;
 import cn.nukkit.math.Vector3;
-import cn.nukkit.utils.Utils;
 import com.google.common.collect.ImmutableList;
 
-import java.util.*;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.SplittableRandom;
 
 public class Nether extends Generator {
-    private final int lavaHeight = 32;
+    /** 地形的版本，见 {@link Normal#TERRAIN_VERSION}。<p>Version of the terrain, see {@link Normal#TERRAIN_VERSION}. */
+    public static final int TERRAIN_VERSION = 1;
+
     private final List<Populator> generationPopulators = ImmutableList.of(
         new PopulatorBedrock()
     );
     private final List<Populator> populators = ImmutableList.of(
-        new PopulatorLava() {{
-            setBaseAmount(1);
-            setRandomAmount(2);
-        }},
+        PopulatorOreVeins.nether(),
+        new PopulatorSpring(BlockID.LAVA, BlockID.NETHERRACK, 10, 10, 117),
         new PopulatorGlowStone(),
-        new PopulatorOre(BlockID.NETHERRACK, new OreType[]{
-            new OreType(Block.get(BlockID.QUARTZ_ORE), 20, 16, 0, 117, BlockID.NETHERRACK),
-            new OreType(Block.get(BlockID.SOUL_SAND), 1, 64, 30, /*31*/ 105, BlockID.NETHERRACK),
-            new OreType(Block.get(BlockID.GRAVEL), 2, 64, 5, /*41*/ 105, BlockID.NETHERRACK),
-            new OreType(Block.get(BlockID.LAVA), 32, 1, 0, lavaHeight, BlockID.NETHERRACK),
-            new OreType(Block.get(BlockID.MAGMA), 32, 16, 26, lavaHeight + 1, BlockID.NETHERRACK),
-            new OreType(Block.get(BlockID.NETHER_GOLD_ORE), 5, 16, 10, 117, BlockID.NETHERRACK),
-            new OreType(Block.get(BlockID.ANCIENT_DEBRIS), 2, 2, 8, 119, BlockID.NETHERRACK),
-            new OreType(Block.get(BlockID.ANCIENT_DEBRIS), 1, 3, 8, 22, BlockID.NETHERRACK),
-        }),
         new PopulatorNetherWart(),
         new PopulatorNetherFire(FIRE, NETHERRACK)
     );
-    private final SimplexF[] noiseGen = new SimplexF[3];
     private ChunkManager level;
     private NukkitRandom nukkitRandom;
+    private NetherTerrain terrain;
+    private NetherSurface surface;
     private ClimateNoise temperature;
     private ClimateNoise humidity;
-    private long localSeed1;
-    private long localSeed2;
+    private BiomeCells cells;
 
     public Nether() {
         this(Collections.emptyMap());
@@ -82,17 +70,11 @@ public class Nether extends Generator {
         this.level = level;
         nukkitRandom = random;
         nukkitRandom.setSeed(this.level.getSeed());
-
-        for (int i = 0; i < noiseGen.length; i++) {
-            noiseGen[i] = new SimplexF(nukkitRandom, 4, 1 / 4f, 1 / 64f);
-        }
-
+        terrain = new NetherTerrain(nukkitRandom);
+        surface = new NetherSurface(level.getSeed());
         temperature = new ClimateNoise(new SplittableRandom(level.getSeed()), -7, 1, 1);
         humidity = new ClimateNoise(new SplittableRandom(level.getSeed() + 1), -7, 1, 1);
-
-        nukkitRandom.setSeed(this.level.getSeed());
-        localSeed1 = Utils.random.nextLong();
-        localSeed2 = Utils.random.nextLong();
+        cells = new BiomeCells(ChunkRandom.mix(level.getSeed()));
     }
 
     @Override
@@ -102,44 +84,28 @@ public class Nether extends Generator {
 
     @Override
     public void generateChunk(final int chunkX, final int chunkZ) {
-        final int baseX = chunkX << 4;
-        final int baseZ = chunkZ << 4;
-        nukkitRandom.setSeed(chunkX * localSeed1 ^ chunkZ * localSeed2 ^ level.getSeed());
-
         final BaseFullChunk chunk = level.getChunk(chunkX, chunkZ);
+        final NukkitRandom random = new ChunkRandom(level.getSeed(), chunkX, chunkZ);
+        NetherSeam seam = NetherSeam.of(chunk, level);
+        boolean[] rock = terrain.generate(chunkX, chunkZ, seam);
+        boolean[] solid = surface.fillSolid(chunk, rock);
         byte[] columns = new byte[256];
         for (int column = 0; column < columns.length; column++) {
             int x = column >> 4, z = column & 15;
-            final NetherBiome biome = (NetherBiome) pickBiome(baseX + x, baseZ + z).biome;
-            columns[column] = (byte) biome.getId();
-
-            chunk.setBlockId(x, 0, z, BlockID.BEDROCK);
-            for (int i = 0; i < nukkitRandom.nextBoundedInt(6); i++) {
-                chunk.setBlockId(x, 126 - i, z, biome.getMiddleBlock());
-            }
-            chunk.setBlockId(x, 126, z, biome.getMiddleBlock());
+            int biome = seam.biomeAt(column, pickBiome(chunkX << 4 | x, chunkZ << 4 | z).id);
+            columns[column] = (byte) biome;
+            surface.fill(chunk, rock, solid, column, biome);
             chunk.setBlockId(x, 127, z, BlockID.BEDROCK);
-            for (int y = 1; y < 127; ++y) {
-                if (getNoise(baseX | x, y, baseZ | z) > 0) {
-                    chunk.setBlockId(x, y, z, biome.getMiddleBlock());
-                    continue;
-                }
-                if (y <= lavaHeight) {
-                    chunk.setBlockId(x, y, z, BlockID.LAVA);
-                    chunk.setBlockLight(x, y + 1, z, 15);
-                }
-            }
-            for (int y = 1; y < 127; ++y) {
-                if (getNoise(baseX | x, y, baseZ | z) > 0 && chunk.getBlockId(x, y + 1, z) == 0) {
-                    chunk.setBlockId(x, y, z, biome.getCoverBlock());
-                }
+            for (int i = 1; i < 5; i++) {
+                if (random.nextBoundedInt(5) >= i) chunk.setBlockId(x, 127 - i, z, BlockID.BEDROCK);
             }
         }
 
         chunk.initializeBiomeColumns(columns);
         for (final Populator populator : generationPopulators) {
-            populator.populate(level, chunkX, chunkZ, nukkitRandom, chunk);
+            populator.populate(level, chunkX, chunkZ, random, chunk);
         }
+        chunk.setTerrainVersion(TERRAIN_VERSION);
     }
 
     @Override
@@ -147,15 +113,21 @@ public class Nether extends Generator {
         final BaseFullChunk chunk = level.getChunk(chunkX, chunkZ);
         final NukkitRandom random = new ChunkRandom(level.getSeed(), chunkX, chunkZ);
 
-        final Biome biome = EnumBiome.getBiome(chunk.getBiomeId(7, 7));
-
         for (final Populator populator : populators) {
             populator.populate(level, chunkX, chunkZ, random, chunk);
         }
 
         this.populateStructure(chunkX, chunkZ);
 
-        biome.populateChunk(level, chunkX, chunkZ, random);
+        // 区块内的每个群系都要装饰，否则植被会沿区块边界笔直中断。
+        // Decorate for every biome in the chunk. Vegetation would end in a straight line along chunk borders otherwise.
+        boolean[] done = new boolean[Biome.MAX_BIOMES];
+        for (int i = 0; i < 256; i++) {
+            int id = chunk.getBiomeId(i >> 4, 64, i & 15) & 0xff;
+            if (done[id]) continue;
+            done[id] = true;
+            EnumBiome.getBiome(id).populateChunk(level, chunkX, chunkZ, random);
+        }
     }
 
     @Override
@@ -178,16 +150,10 @@ public class Nether extends Generator {
         return level;
     }
 
-    public float getNoise(final int x, final int y, final int z) {
-        float val = 0f;
-        for (int i = 0; i < noiseGen.length; i++) {
-            val += noiseGen[i].noise3D(x >> i, y, z >> i, true);
-        }
-        return val;
-    }
-
     public EnumBiome pickBiome(final int x, final int z) {
-        return selectBiome(temperature.sample(x * 0.25, z * 0.25), humidity.sample(x * 0.25, z * 0.25));
+        long cell = cells.cellAt(x, z);
+        int cellX = Level.getHashX(cell), cellZ = Level.getHashZ(cell);
+        return selectBiome(temperature.sample(cellX, cellZ), humidity.sample(cellX, cellZ));
     }
 
     // 原版下界仅采样两个水平参数，偏移也计入距离平方。

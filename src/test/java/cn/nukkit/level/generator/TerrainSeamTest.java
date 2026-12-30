@@ -208,6 +208,28 @@ class TerrainSeamTest {
     }
 
     @Test
+    void cavernsOfTheNetherContinuePastAnExploredChunk() {
+        World world = new World(new Nether(), DimensionEnum.NETHER);
+        for (int z = -3; z <= 3; z++) {
+            LevelDBChunk chunk = LevelDBChunk.getEmptyChunk(X, Z + z, world.provider);
+            // 旧区块只有 Y 50 到 80 是空的。The old chunk is only open from Y 50 to 80.
+            for (int i = 0; i < 256; i++) {
+                for (int y = 0; y < 128; y++) if (y < 50 || y > 80) chunk.setBlockId(i >> 4, y, i & 15, BlockID.NETHERRACK);
+            }
+            chunk.setGenerated();
+            world.setChunk(X, Z + z, chunk);
+        }
+        BaseFullChunk next = world.generate(X + 1, Z);
+        for (int z = 0; z < 16; z++) {
+            for (int y = 36; y < 120; y++) {
+                if (Math.abs(y - 50) < 4 || Math.abs(y - 80) < 4) continue;
+                assertEquals(y > 50 && y < 80, next.getBlockId(0, y, z) == BlockID.AIR, "at Y " + y);
+            }
+        }
+        assertEquals(Nether.TERRAIN_VERSION, next.getTerrainVersion());
+    }
+
+    @Test
     void worldsOfUnknownGeneratorsContinueWithTheCurrentTerrain() {
         assertSame(Normal.class, Generator.getGenerator("from_a_removed_plugin"));
         assertSame(Normal.class, Generator.getGenerator(-100));

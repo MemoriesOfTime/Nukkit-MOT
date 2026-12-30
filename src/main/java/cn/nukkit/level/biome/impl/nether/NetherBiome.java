@@ -7,8 +7,4 @@ public abstract class NetherBiome extends Biome {
     public boolean canRain() {
         return false;
     }
-
-    public abstract int getCoverBlock();
-
-    public abstract int getMiddleBlock();
 }
