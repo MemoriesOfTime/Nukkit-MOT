@@ -17,6 +17,8 @@ import org.jetbrains.annotations.NotNull;
  */
 public class BlockEndGateway extends BlockSolid implements BlockEntityHolder<BlockEntityEndGateway> {
 
+    transient boolean solidForClient;
+
     @Override
     public String getName() {
         return "End Gateway";
@@ -54,16 +56,9 @@ public class BlockEndGateway extends BlockSolid implements BlockEntityHolder<Blo
 
     @Override
     public boolean canPassThrough() {
-        if (this.getLevel() == null) {
-            return false;
-        }
-
-        if (this.getLevel().getDimension() == Level.DIMENSION_THE_END) {
-            if (this.getLevel().getBlockEntity(this) instanceof BlockEntityEndGateway entityEndGateway) {
-                return !entityEndGateway.isTeleportCooldown();
-            }
-        }
-        return false;
+        // 末地的冷却只限制传送。网易端在其他维度把折跃门当作实心方块。
+        // Cooldown only gates teleportation in the End. NetEase treats gateways as solid in other dimensions.
+        return !solidForClient;
     }
 
     @Override

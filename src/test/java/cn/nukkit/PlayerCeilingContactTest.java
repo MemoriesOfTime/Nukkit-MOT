@@ -169,6 +169,19 @@ class PlayerCeilingContactTest {
         assertAccepted(player, processQueued(player));
     }
 
+    @Test
+    void anUnconnectedPaneStillBlocksTheSamePathDespiteTheNorthernStone() {
+        Map<String, Block> blocks = corridor(64, false, false, 3);
+        putBlock(blocks, new BlockGlassPane(), 1, 64, 0);
+        putBlock(blocks, new BlockStone(), 1, 64, -1);
+        TestPlayer player = createPlayer(level(blocks), ProtocolInfo.v1_26_70, 1, 64);
+        player.moveTo(0.5, 64, 0.81);
+        player.lastZ = player.z;
+        queueThreeSteps(player, 1.55, 64, 0.81);
+        processQueued(player);
+        assertCorrected(player, 0.5, 64, 0.81);
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void crawlingFitsExactlyBetweenALecternAndAnUpperSlab(boolean penetrateCeiling) {

@@ -2,6 +2,7 @@ package cn.nukkit;
 
 import cn.nukkit.block.*;
 import cn.nukkit.blockentity.BlockEntity;
+import cn.nukkit.blockentity.BlockEntityEndGateway;
 import cn.nukkit.blockentity.BlockEntityMovingBlock;
 import cn.nukkit.blockentity.BlockEntityPistonArm;
 import cn.nukkit.event.EventPriority;
@@ -2413,6 +2414,7 @@ class PlayerMovementCollisionGateTest {
                 Arguments.of(new BlockDriedGhast(), -0.14),
                 Arguments.of(new BlockCopperGolemStatue(), -0.14),
                 Arguments.of(new BlockConduit(), -0.08),
+                Arguments.of(new BlockChorusPlant(), -0.18),
                 Arguments.of(new BlockBamboo(), 0.35),
                 Arguments.of(new BlockPointedDripstone(), 0.14),
                 Arguments.of(new BlockSulfurSpike(), 0.14),
@@ -2496,6 +2498,39 @@ class PlayerMovementCollisionGateTest {
         }
         put(blocks, floor, 2, FLOOR, 0);
         assertCrawlThrough(player(blocks), FLOOR + snowDepth / 8d, 0.5);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0,false", "1,false", "2,true", "2,false"})
+    void endGatewayCooldownControlsTeleportationWithoutCreatingAWall(int dimension, boolean cooldown) {
+        Map<String, Block> blocks = ground(1);
+        BlockEndGateway gateway = new BlockEndGateway();
+        put(blocks, gateway, 2, FLOOR, 0);
+        TestPlayer player = player(blocks);
+        BlockEntityEndGateway actor = Mockito.mock(BlockEntityEndGateway.class);
+        Mockito.when(player.level.getDimension()).thenReturn(dimension);
+        Mockito.when(player.level.getBlockEntity(gateway)).thenReturn(actor);
+        Mockito.when(actor.isTeleportCooldown()).thenReturn(cooldown);
+        for (int i = 1; i <= 8; i++) player.packetStep(0.5 + 0.25 * i, FLOOR, 0.5);
+        assertEquals(2.5, player.x, 1.0E-6);
+        assertEquals(0, player.selfPositionPackets);
+        gateway.onEntityCollide(player);
+        boolean teleports = dimension == Level.DIMENSION_THE_END && !cooldown;
+        Mockito.verify(actor, Mockito.times(teleports ? 1 : 0)).teleportEntity(player);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {6, 7})
+    void legacyLightAliasesDoNotBlockPlayersLikeEndRods(int meta) {
+        Map<String, Block> blocks = ground(1);
+        Block light = Block.get(BlockID.END_ROD, meta);
+        put(blocks, light, 2, FLOOR, 0);
+        TestPlayer player = player(blocks);
+        for (int i = 1; i <= 12; i++) player.packetStep(0.5 + 0.25 * i, FLOOR, 0.5);
+        assertEquals(3.5, player.x, 1.0E-6);
+        assertEquals(0, player.selfPositionPackets);
+        assertTrue(light.canPassThrough());
+        assertNull(light.getBoundingBox());
     }
 
     @ParameterizedTest
@@ -3249,7 +3284,6 @@ class PlayerMovementCollisionGateTest {
         Map<String, Block> blocks = new HashMap<>();
         put(blocks, new BlockStone(), x, FLOOR - 1, 0);
         int meta = id == Block.FENCE ? BlockFence.FLAG_CONNECTION_WEST : 0;
-        if (id == Block.FENCE) put(blocks, new BlockFence(), x - 1, FLOOR + 1, 0);
         put(blocks, Block.get(id, meta), x, FLOOR + 1, 0);
         TestPlayer player = player(blocks);
         player.protocol = ProtocolInfo.v1_26_70;

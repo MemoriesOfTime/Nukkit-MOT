@@ -79,6 +79,7 @@ class BlockCollisionShapeTest {
         BlockCocoa cocoa = new BlockCocoa(direction);
         for (int age = 0; age <= 2; age++) {
             cocoa.setDamage(direction | (age << 2));
+            assertEquals(support, cocoa.getBlockFace());
             AxisAlignedBB box = cocoa.getBoundingBox();
             assertTrue(box.isVectorInside(0.5 + support.getXOffset() * 0.4, 0.5, 0.5 + support.getZOffset() * 0.4));
             assertFalse(box.isVectorInside(0.5 - support.getXOffset() * 0.4, 0.5, 0.5 - support.getZOffset() * 0.4));
@@ -426,8 +427,18 @@ class BlockCollisionShapeTest {
             }
         }
 
+        @ParameterizedTest
+        @ValueSource(ints = {6, 7})
+        void invisibleLightAliasesHaveNoEndRodCollision(int data) {
+            BlockEndRod rod = new BlockEndRod(data);
+            assertTrue(rod.canPassThrough());
+            assertNull(rod.getBoundingBox());
+            assertNull(rod.getCollisionBoundingBox());
+        }
+
         @Test
         void smallBlocksRetainTheirSolidCenters() {
+            assertBox(new BlockChorusPlant().getBoundingBox(), 0.125, 0.125, 0.125, 0.875, 0.875, 0.875);
             assertBox(new BlockConduit().getBoundingBox(), 0.25, 0, 0.25, 0.75, 0.5, 0.75);
             assertBox(new BlockDriedGhast(15).getBoundingBox(), 0.1875, 0, 0.1875, 0.8125, 0.625, 0.8125);
             assertBox(new BlockCopperGolemStatue(3).getBoundingBox(), 0.1875, 0, 0.1875, 0.8125, 0.875, 0.8125);

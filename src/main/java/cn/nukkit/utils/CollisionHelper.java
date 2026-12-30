@@ -1189,6 +1189,7 @@ public record CollisionHelper(Entity entity, CollisionHelper.ScanCache scanCache
 
         // Only the built-in filter is known to reject air; a caller-supplied predicate may well be
         // looking for it, so the fast path stays off for anything else.
+        PlayerBlockView view = entity instanceof Player p ? p.getBlockView() : null;
         boolean skipAir = condition == NOT_AIR;
         FullChunk hint = entity != null && entity.getLevel() == level ? entity.chunk : null;
 
@@ -1200,6 +1201,7 @@ public record CollisionHelper(Entity entity, CollisionHelper.ScanCache scanCache
                         if (skipAir && isAirAt(chunk, x, y, z)) continue;
 
                         Block block = level.getBlock(chunk, x, y, z, 0, false);
+                        if (view != null) block = view.forCollision(block);
                         if (block != null && condition.test(block) &&
                                 (ignoreCollidesCheck || block.collidesWithBB(boundingBox))) {
                             return Collections.singletonList(block);
@@ -1216,6 +1218,7 @@ public record CollisionHelper(Entity entity, CollisionHelper.ScanCache scanCache
                         if (skipAir && isAirAt(chunk, x, y, z)) continue;
 
                         Block block = level.getBlock(chunk, x, y, z, 0, false);
+                        if (view != null) block = view.forCollision(block);
                         if (block != null && condition.test(block) &&
                                 (ignoreCollidesCheck || block.collidesWithBB(boundingBox))) {
                             collides.add(block);
@@ -1267,6 +1270,7 @@ public record CollisionHelper(Entity entity, CollisionHelper.ScanCache scanCache
             return false;
         }
 
+        PlayerBlockView view = entity instanceof Player p ? p.getBlockView() : null;
         FullChunk hint = entity != null && entity.getLevel() == level ? entity.chunk : null;
         for (int z = minZ; z <= maxZ; ++z) {
             for (int x = minX; x <= maxX; ++x) {
@@ -1276,6 +1280,7 @@ public record CollisionHelper(Entity entity, CollisionHelper.ScanCache scanCache
                     if (isAirAt(chunk, x, y, z)) continue;
 
                     Block block = level.getBlock(chunk, x, y, z, 0, false);
+                    if (view != null) block = view.forCollision(block);
                     if (block != null &&
                             (!checkCanPassThrough || !block.canPassThrough()) &&
                             block.collidesWithBB(boundingBox)) {
@@ -1344,7 +1349,9 @@ public record CollisionHelper(Entity entity, CollisionHelper.ScanCache scanCache
             return false;
         }
 
+        PlayerBlockView view = entity instanceof Player p ? p.getBlockView() : null;
         FullChunk hint = entity != null && entity.getLevel() == level ? entity.chunk : null;
+        boolean player = entity instanceof Player;
         List<AxisAlignedBB> shapes = null;
         for (int z = minZ; z <= maxZ; ++z) {
             for (int x = minX; x <= maxX; ++x) {
@@ -1352,10 +1359,11 @@ public record CollisionHelper(Entity entity, CollisionHelper.ScanCache scanCache
                 for (int y = clampedMinY; y <= clampedMaxY; ++y) {
                     if (isAirAt(chunk, x, y, z)) continue;
                     Block block = level.getBlock(chunk, x, y, z, 0, false);
-                    if (block == null || block.canPassThrough() && !(entity instanceof Player && block instanceof BlockEndPortal)) continue;
+                    if (view != null) block = view.forFootSupport(block);
+                    if (block == null || view == null && block.canPassThrough()) continue;
 
                     if (shapes == null) shapes = new ArrayList<>(4);
-                    if (entity instanceof Player) addPlayerSupport(block, boundingBox, shapes);
+                    if (player) addPlayerSupport(block, boundingBox, shapes);
                     else block.addCollisionBoxesToList(boundingBox, shapes);
                 }
             }
@@ -1376,7 +1384,7 @@ public record CollisionHelper(Entity entity, CollisionHelper.ScanCache scanCache
     private static void addPlayerSupport(Block block, AxisAlignedBB feet, List<AxisAlignedBB> shapes) {
         AxisAlignedBB top;
         if (block instanceof BlockWall wall && feet.getMaxY() >= block.y + 1.5) {
-            top = wall.getBoundingBox();
+            top = wall.getSupportBoundingBox(feet);
         } else if (block instanceof BlockEndPortalFrame && (block.getDamage() & 4) != 0 && feet.getMaxY() >= block.y + 1) {
             top = new SimpleAxisAlignedBB(block.x + 0.3125, block.y + 0.8125, block.z + 0.3125,
                     block.x + 0.6875, block.y + 1, block.z + 0.6875);
@@ -1480,6 +1488,7 @@ public record CollisionHelper(Entity entity, CollisionHelper.ScanCache scanCache
             return collides;
         }
 
+        PlayerBlockView view = entity instanceof Player p ? p.getBlockView() : null;
         FullChunk hint = entity != null && entity.getLevel() == level ? entity.chunk : null;
         for (int z = minZ; z <= maxZ; ++z) {
             for (int x = minX; x <= maxX; ++x) {
@@ -1489,6 +1498,7 @@ public record CollisionHelper(Entity entity, CollisionHelper.ScanCache scanCache
                     if (isAirAt(chunk, x, y, z)) continue;
 
                     Block block = level.getBlock(chunk, x, y, z, 0, false);
+                    if (view != null) block = view.forCollision(block);
                     if (block instanceof BlockBarrier && entity.canPassThroughBarrier()) {
                         continue;
                     }

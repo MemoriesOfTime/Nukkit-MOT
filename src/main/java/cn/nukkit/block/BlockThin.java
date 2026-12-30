@@ -141,6 +141,11 @@ public abstract class BlockThin extends BlockTransparentMeta {
         CrossCollisionShape.addColliding(this.collisionParts(), bb, collidingBoxes);
     }
 
+    private boolean connectsForCollision(BlockFace face) {
+        if (collisionView != null && collisionView.usesConnectionStates()) return isConnectedTo(face);
+        return canConnect(collisionSide(face));
+    }
+
     @Override
     protected AxisAlignedBB recalculateBoundingBox() {
         double f = 0.4375;
@@ -148,10 +153,10 @@ public abstract class BlockThin extends BlockTransparentMeta {
         double f2 = 0.4375;
         double f3 = 0.5625;
         try {
-            boolean flag = this.canConnect(this.north());
-            boolean flag1 = this.canConnect(this.south());
-            boolean flag2 = this.canConnect(this.west());
-            boolean flag3 = this.canConnect(this.east());
+            boolean flag = connectsForCollision(BlockFace.NORTH);
+            boolean flag1 = connectsForCollision(BlockFace.SOUTH);
+            boolean flag2 = connectsForCollision(BlockFace.WEST);
+            boolean flag3 = connectsForCollision(BlockFace.EAST);
             if (flag2 && flag3) {
                 f = 0;
                 f1 = 1;

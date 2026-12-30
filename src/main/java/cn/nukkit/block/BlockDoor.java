@@ -67,11 +67,11 @@ public abstract class BlockDoor extends BlockTransparentMeta implements Faceable
         int up;
         int down;
         if (isTop()) {
-            down = this.down().getDamage();
+            down = this.collisionSide(BlockFace.DOWN).getDamage();
             up = this.getDamage();
         } else {
             down = this.getDamage();
-            up = this.up().getDamage();
+            up = this.collisionSide(BlockFace.UP).getDamage();
         }
 
         return (down & (DOOR_DIRECTION_BIT | DOOR_OPEN_BIT))
@@ -80,150 +80,21 @@ public abstract class BlockDoor extends BlockTransparentMeta implements Faceable
 
     @Override
     protected AxisAlignedBB recalculateBoundingBox() {
-
-        double f = 0.1875;
+        // 客户端碰撞比服务端放置用的门板薄 0.005 格。
+        // Bedrock player collision is 0.005 blocks thinner than the placement box.
+        double thickness = collisionView == null ? 0.1875 : 0.1825;
         int damage = this.getFullDamage();
-
-        AxisAlignedBB bb = new SimpleAxisAlignedBB(
-                this.x,
-                this.y,
-                this.z,
-                this.x + 1,
-                this.y + 2,
-                this.z + 1
-        );
-
-        int j = damage & DOOR_DIRECTION_BIT;
-        boolean isOpen = ((damage & DOOR_OPEN_BIT) > 0);
-        boolean isRight = this.isRightHinged();
-
-        if (j == 0) {
-            if (isOpen) {
-                if (!isRight) {
-                    bb.setBounds(
-                            this.x,
-                            this.y,
-                            this.z,
-                            this.x + 1,
-                            this.y + 1,
-                            this.z + f
-                    );
-                } else {
-                    bb.setBounds(
-                            this.x,
-                            this.y,
-                            this.z + 1 - f,
-                            this.x + 1,
-                            this.y + 1,
-                            this.z + 1
-                    );
-                }
-            } else {
-                bb.setBounds(
-                        this.x,
-                        this.y,
-                        this.z,
-                        this.x + f,
-                        this.y + 1,
-                        this.z + 1
-                );
-            }
-        } else if (j == 1) {
-            if (isOpen) {
-                if (!isRight) {
-                    bb.setBounds(
-                            this.x + 1 - f,
-                            this.y,
-                            this.z,
-                            this.x + 1,
-                            this.y + 1,
-                            this.z + 1
-                    );
-                } else {
-                    bb.setBounds(
-                            this.x,
-                            this.y,
-                            this.z,
-                            this.x + f,
-                            this.y + 1,
-                            this.z + 1
-                    );
-                }
-            } else {
-                bb.setBounds(
-                        this.x,
-                        this.y,
-                        this.z,
-                        this.x + 1,
-                        this.y + 1,
-                        this.z + f
-                );
-            }
-        } else if (j == 2) {
-            if (isOpen) {
-                if (!isRight) {
-                    bb.setBounds(
-                            this.x,
-                            this.y,
-                            this.z + 1 - f,
-                            this.x + 1,
-                            this.y + 1,
-                            this.z + 1
-                    );
-                } else {
-                    bb.setBounds(
-                            this.x,
-                            this.y,
-                            this.z,
-                            this.x + 1,
-                            this.y + 1,
-                            this.z + f
-                    );
-                }
-            } else {
-                bb.setBounds(
-                        this.x + 1 - f,
-                        this.y,
-                        this.z,
-                        this.x + 1,
-                        this.y + 1,
-                        this.z + 1
-                );
-            }
-        } else if (j == 3) {
-            if (isOpen) {
-                if (!isRight) {
-                    bb.setBounds(
-                            this.x,
-                            this.y,
-                            this.z,
-                            this.x + f,
-                            this.y + 1,
-                            this.z + 1
-                    );
-                } else {
-                    bb.setBounds(
-                            this.x + 1 - f,
-                            this.y,
-                            this.z,
-                            this.x + 1,
-                            this.y + 1,
-                            this.z + 1
-                    );
-                }
-            } else {
-                bb.setBounds(
-                        this.x,
-                        this.y,
-                        this.z + 1 - f,
-                        this.x + 1,
-                        this.y + 1,
-                        this.z + 1
-                );
-            }
+        int side = damage & DOOR_DIRECTION_BIT;
+        if ((damage & DOOR_OPEN_BIT) != 0) {
+            boolean right = collisionView == null ? this.isRightHinged() : (damage & DOOR_HINGE_BIT) != 0;
+            side = (side + (right ? -1 : 1)) & DOOR_DIRECTION_BIT;
         }
-
-        return bb;
+        return switch (side) {
+            case 0 -> new SimpleAxisAlignedBB(x, y, z, x + thickness, y + 1, z + 1);
+            case 1 -> new SimpleAxisAlignedBB(x, y, z, x + 1, y + 1, z + thickness);
+            case 2 -> new SimpleAxisAlignedBB(x + 1 - thickness, y, z, x + 1, y + 1, z + 1);
+            default -> new SimpleAxisAlignedBB(x, y, z + 1 - thickness, x + 1, y + 1, z + 1);
+        };
     }
 
     @Override

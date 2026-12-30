@@ -114,12 +114,17 @@ public class BlockFence extends BlockTransparentMeta {
         CrossCollisionShape.addColliding(this.collisionParts(), bb, collidingBoxes);
     }
 
+    private boolean connectsForCollision(BlockFace face) {
+        if (collisionView != null && collisionView.usesConnectionStates()) return isConnectedTo(face);
+        return canConnect(collisionSide(face));
+    }
+
     @Override
     protected AxisAlignedBB recalculateBoundingBox() {
-        boolean north = this.canConnect(this.north());
-        boolean south = this.canConnect(this.south());
-        boolean west = this.canConnect(this.west());
-        boolean east = this.canConnect(this.east());
+        boolean north = connectsForCollision(BlockFace.NORTH);
+        boolean south = connectsForCollision(BlockFace.SOUTH);
+        boolean west = connectsForCollision(BlockFace.WEST);
+        boolean east = connectsForCollision(BlockFace.EAST);
         double n = north ? 0 : 0.375;
         double s = south ? 1 : 0.625;
         double w = west ? 0 : 0.375;
@@ -165,7 +170,8 @@ public class BlockFence extends BlockTransparentMeta {
             // 原版边界方块只有栅栏不连 / vanilla border blocks refuse fence connections
             return false;
         }
-        return ConnectionSupport.providesFullSupport(block, neighborFace);
+        return collisionView != null && collisionView.connectsFenceToStickyHead(block, neighborFace)
+                || ConnectionSupport.providesFullSupport(block, neighborFace);
     }
 
     /**

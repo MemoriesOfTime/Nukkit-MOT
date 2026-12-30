@@ -3,6 +3,7 @@ package cn.nukkit.level;
 import cn.nukkit.GameVersion;
 import cn.nukkit.Server;
 import cn.nukkit.block.Block;
+import cn.nukkit.block.BlockDoor;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.CompoundTag;
@@ -269,7 +270,8 @@ public class GlobalBlockPalette {
         BinaryStream table361 = new BinaryStream();
         table361.putUnsignedVarInt(entries361.size());
         for (TableEntry entry : entries361) {
-            registerLegacyState(legacyToRuntimeId361, 4, entry.id, entry.data, runtimeIdAllocator361.getAndIncrement());
+            registerLegacyState(legacyToRuntimeId361, legacyDataBits(ProtocolInfo.v1_12_0),
+                    entry.id, entry.data, runtimeIdAllocator361.getAndIncrement());
             table361.putString(entry.name);
             table361.putLShort(entry.data);
             table361.putLShort(entry.id);
@@ -464,28 +466,26 @@ public class GlobalBlockPalette {
         }
 
         if (protocol < 223) throw new IllegalArgumentException("Tried to get block runtime id for unsupported protocol version: " + protocol);
-        // 连接/角落位 meta 可达 0xFF，超出 4/6 位 meta 字段；先按字段宽掩码，防止高位溢出污染 id 位
-        // Meta carrying connection/corner bits can reach 0xFF, beyond the 4/6-bit field; mask to the
-        // field width first so the excess bits never bleed into the id bits
-        int legacyId = protocol >= 388 ? ((id << 6) | (meta & 0x3F)) : ((id << 4) | (meta & 0xF));
+        // 旧门的上半部用最低位表示铰链。直接截断 0x10 会丢失朝向，甚至选中下半部。
+        // Older upper halves use bit zero for the hinge. Truncating 0x10 can even select a lower half.
+        if (protocol != ProtocolInfo.v1_12_0 && (meta & BlockDoor.DOOR_HINGE_BIT) != 0 && Block.isDoor(id)) {
+            meta = (meta & 0x0f) | ((meta & BlockDoor.DOOR_TOP_BIT) >> 3);
+        }
         Int2IntOpenHashMap table = legacyStateTable(protocol);
         if (table == null) {
             throw new IllegalArgumentException("Tried to get legacyToRuntimeIdMap for unsupported protocol version: " + protocol);
         }
-        int runtimeId;
-        if (protocol >= 388) {
-            runtimeId = table.get(legacyId);
-            if (runtimeId == -1) runtimeId = maskedLegacyLookup(table, id, meta, 6);
-            if (runtimeId == -1) {
-                runtimeId = table.get(id << 6);
-                if (runtimeId == -1) runtimeId = table.get(BlockID.INFO_UPDATE << 6);
-            }
-            return runtimeId;
-        }
-        runtimeId = table.get(legacyId);
-        if (runtimeId == -1) runtimeId = maskedLegacyLookup(table, legacyId >> 4, legacyId & 15, 4);
-        if (runtimeId == -1) runtimeId = table.get(BlockID.INFO_UPDATE << 4);
+        int bits = legacyDataBits(protocol);
+        int runtimeId = maskedLegacyLookup(table, id, meta & ((1 << bits) - 1), bits);
+        if (runtimeId == -1 && protocol >= ProtocolInfo.v1_13_0) runtimeId = table.get(id << bits);
+        if (runtimeId == -1) runtimeId = table.get(BlockID.INFO_UPDATE << bits);
         return runtimeId;
+    }
+
+    private static int legacyDataBits(int protocol) {
+        // 同一张表中，门铰链需要 5 位，瓜茎朝向需要 6 位，不能让高位覆盖方块 ID。
+        // The same table needs five bits for door hinges and six for stem facings. Keep both out of the block ID.
+        return protocol >= ProtocolInfo.v1_12_0 ? 6 : 4;
     }
 
     /**
@@ -510,7 +510,7 @@ public class GlobalBlockPalette {
         if (meta < 0 || meta >= 1 << 4) {
             return true;
         }
-        return table.containsKey((id << 4) | meta);
+        return table.containsKey((id << legacyDataBits(protocol)) | meta);
     }
 
     private static Int2IntOpenHashMap legacyStateTable(int protocol) {
@@ -627,10 +627,7 @@ public class GlobalBlockPalette {
                 if (runtimeId == -1) runtimeId = legacyToRuntimeId354.get(BlockID.INFO_UPDATE << 4);
                 return runtimeId;
             case 361:
-                runtimeId = legacyToRuntimeId361.get(legacyId);
-                if (runtimeId == -1) runtimeId = maskedLegacyLookup(legacyToRuntimeId361, legacyId >> 4, legacyId & 15, 4);
-                if (runtimeId == -1) runtimeId = legacyToRuntimeId361.get(BlockID.INFO_UPDATE << 4);
-                return runtimeId;
+                return getOrCreateRuntimeId(gameVersion, legacyId >> 4, legacyId & 15);
             default: // 388+
                 return getOrCreateRuntimeId(gameVersion, legacyId >> Block.DATA_BITS, legacyId & Block.DATA_MASK);
         }
@@ -664,16 +661,22 @@ public class GlobalBlockPalette {
         if (forward == null) {
             return null;
         }
-        int dataBits = protocol >= ProtocolInfo.v1_13_0 ? 6 : 4;
+        int dataBits = legacyDataBits(protocol);
         int dataMask = (1 << dataBits) - 1;
-        // Repack legacy palette keys (id << 4/6 | meta) into Block full ids.
+        // Repack legacy palette keys into Block full ids.
         return legacyRuntimeToState.computeIfAbsent(legacyPaletteKey(protocol), key -> {
             Int2IntOpenHashMap reverse = new Int2IntOpenHashMap(forward.size());
             reverse.defaultReturnValue(-1);
             for (Int2IntMap.Entry entry : forward.int2IntEntrySet()) {
                 int legacyId = entry.getIntKey();
                 int fullId = (legacyId >> dataBits) << Block.DATA_BITS | (legacyId & dataMask);
-                reverse.putIfAbsent(entry.getIntValue(), fullId);
+                int runtimeId = entry.getIntValue();
+                int previous = reverse.get(runtimeId);
+                // 门的默认朝向和高位别名共用同一编号，不能由哈希表的遍历顺序决定开关状态。
+                // The default door and its aliases share a runtime ID. Iteration order must not open a closed door.
+                if (previous == -1 || fullId < previous && Block.isDoor(legacyId >> dataBits)) {
+                    reverse.put(runtimeId, fullId);
+                }
             }
             return reverse;
         });

@@ -1,8 +1,17 @@
 package cn.nukkit.block;
 
+import cn.nukkit.math.BlockFace;
+
 public abstract class BlockMeta extends Block {
 
     private int meta;
+    transient PlayerBlockView collisionView;
+
+    Block collisionSide(BlockFace face) {
+        if (collisionView == null || level == null) return this.getSide(face);
+        Block side = this.getSideIfLoadedOrNull(face);
+        return side == null ? Block.get(AIR) : collisionView.project(side);
+    }
 
     protected BlockMeta(int meta) {
         this.meta = meta;

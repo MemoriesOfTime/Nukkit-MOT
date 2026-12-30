@@ -87,7 +87,7 @@ public abstract class BlockStairs extends BlockSolidMeta implements Faceable {
         BlockFace facing = this.getStairsFacing();
         boolean upsideDown = this.isUpsideDown();
 
-        Block behind = this.getSide(facing);
+        Block behind = this.collisionSide(facing);
         if (behind instanceof BlockStairs && ((BlockStairs) behind).isUpsideDown() == upsideDown) {
             BlockFace behindFacing = ((BlockStairs) behind).getStairsFacing();
             if (behindFacing.getAxis() != facing.getAxis() && this.canTakeShape(behindFacing.getOpposite())) {
@@ -95,7 +95,7 @@ public abstract class BlockStairs extends BlockSolidMeta implements Faceable {
             }
         }
 
-        Block front = this.getSide(facing.getOpposite());
+        Block front = this.collisionSide(facing.getOpposite());
         if (front instanceof BlockStairs && ((BlockStairs) front).isUpsideDown() == upsideDown) {
             BlockFace frontFacing = ((BlockStairs) front).getStairsFacing();
             if (frontFacing.getAxis() != facing.getAxis() && this.canTakeShape(frontFacing)) {
@@ -107,7 +107,7 @@ public abstract class BlockStairs extends BlockSolidMeta implements Faceable {
     }
 
     private boolean canTakeShape(BlockFace face) {
-        Block side = this.getSide(face);
+        Block side = this.collisionSide(face);
         if (side instanceof BlockStairs) {
             BlockStairs stairs = (BlockStairs) side;
             return stairs.getStairsFacing() != this.getStairsFacing() || stairs.isUpsideDown() != this.isUpsideDown();

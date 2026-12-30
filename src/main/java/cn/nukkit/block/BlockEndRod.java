@@ -58,12 +58,19 @@ public class BlockEndRod extends BlockTransparentMeta implements Faceable {
     }
 
     @Override
+    public boolean canPassThrough() {
+        // 旧调色板中 208:6 和 208:7 是亮度 14 的隐形光源。
+        // Legacy states 208:6 and 208:7 are aliases for an invisible level-14 light block.
+        return getDamage() == 6 || getDamage() == 7;
+    }
+
+    @Override
     protected AxisAlignedBB recalculateBoundingBox() {
+        if (canPassThrough()) return null;
         return switch (getDamage()) {
             case 2, 3 -> new SimpleAxisAlignedBB(x + 0.375, y + 0.375, z, x + 0.625, y + 0.625, z + 1);
             case 4, 5 -> new SimpleAxisAlignedBB(x, y + 0.375, z + 0.375, x + 1, y + 0.625, z + 0.625);
-            case 0, 1 -> new SimpleAxisAlignedBB(x + 0.375, y, z + 0.375, x + 0.625, y + 1, z + 0.625);
-            default -> new SimpleAxisAlignedBB(this.x + 0.4, this.y, this.z + 0.4, this.x + 0.6, this.y + 1, this.z + 0.6);
+            default -> new SimpleAxisAlignedBB(x + 0.375, y, z + 0.375, x + 0.625, y + 1, z + 0.625);
         };
     }
 

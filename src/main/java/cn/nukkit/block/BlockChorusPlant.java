@@ -6,12 +6,16 @@ import cn.nukkit.item.ItemID;
 import cn.nukkit.item.ItemTool;
 import cn.nukkit.item.enchantment.Enchantment;
 import cn.nukkit.level.Level;
+import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
+import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.utils.BlockColor;
 import cn.nukkit.utils.Utils;
 import org.jetbrains.annotations.NotNull;
 
 public class BlockChorusPlant extends BlockTransparent {
+
+    transient int connections;
 
     @Override
     public int getId() {
@@ -21,6 +25,17 @@ public class BlockChorusPlant extends BlockTransparent {
     @Override
     public String getName() {
         return "Chorus Plant";
+    }
+
+    @Override
+    protected AxisAlignedBB recalculateBoundingBox() {
+        return new SimpleAxisAlignedBB(
+                x + inset(BlockFace.WEST), y + inset(BlockFace.DOWN), z + inset(BlockFace.NORTH),
+                x + 1 - inset(BlockFace.EAST), y + 1 - inset(BlockFace.UP), z + 1 - inset(BlockFace.SOUTH));
+    }
+
+    private double inset(BlockFace face) {
+        return (connections & 1 << face.getIndex()) == 0 ? 0.125 : 0;
     }
 
     @Override

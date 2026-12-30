@@ -387,6 +387,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     private final int loaderId;
 
     public final Map<Long, Boolean> usedChunks = new ConcurrentHashMap<>();
+    @Getter
+    private final PlayerBlockView blockView = new PlayerBlockView(this);
 
     private int chunksSent = 0;
     // 异步回调读取代次，只有所属线程写入。Async callbacks read the epochs, only the owner writes.

@@ -49,10 +49,6 @@ public class BlockCocoa extends BlockTransparentMeta implements Faceable {
 
     private static final AxisAlignedBB[][] BOXES = {SOUTH, WEST, NORTH, EAST};
 
-    private static final short[] faces2 = new short[]{
-            3, 4, 2, 5, 3, 4, 2, 5, 3, 4, 2, 5
-    };
-
     public BlockCocoa() {
         this(0);
     }
@@ -92,8 +88,7 @@ public class BlockCocoa extends BlockTransparentMeta implements Faceable {
     @Override
     public int onUpdate(int type) {
         if (type == Level.BLOCK_UPDATE_NORMAL) {
-            int damage = this.getSafeDamage();
-            Block side = this.getSide(BlockFace.fromIndex(faces2[damage]));
+            Block side = this.getSide(getBlockFace());
 
             if (side.getId() != Block.WOOD || (side.getDamage() & 0x03) != BlockWood.JUNGLE) {
                 this.getLevel().useBreakOn(this);
@@ -119,10 +114,6 @@ public class BlockCocoa extends BlockTransparentMeta implements Faceable {
         }
 
         return 0;
-    }
-
-    private int getSafeDamage() {
-        return Math.max(0, Math.min(this.getDamage(), faces2.length - 1));
     }
 
     @Override
@@ -212,6 +203,6 @@ public class BlockCocoa extends BlockTransparentMeta implements Faceable {
 
     @Override
     public BlockFace getBlockFace() {
-        return BlockFace.fromHorizontalIndex(this.getDamage() & 0x7);
+        return BlockFace.fromHorizontalIndex(this.getDamage() & 3);
     }
 }

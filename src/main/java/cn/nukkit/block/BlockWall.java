@@ -449,11 +449,15 @@ public class BlockWall extends BlockTransparentMeta implements BlockPropertiesHe
         return false;
     }
 
-    /** Post and arms instead of one stretched box; see {@link CrossCollisionShape}. */
     private AxisAlignedBB[] collisionParts() {
         AxisAlignedBB bounds = this.getBoundingBox();
         if (bounds == null) {
             return new AxisAlignedBB[0];
+        }
+        // 玩家可站在墙角的整个顶面，侧面也止于同一边界。
+        // Players stop at the same outer edge that supports them on top of a wall corner.
+        if (collisionView != null && collisionView.usesWallStates()) {
+            return new AxisAlignedBB[]{bounds};
         }
         return CrossCollisionShape.parts(bounds, this.x + 0.5, this.z + 0.5, CrossCollisionShape.WALL_POST, CrossCollisionShape.WALL_ARM);
     }
@@ -473,13 +477,27 @@ public class BlockWall extends BlockTransparentMeta implements BlockPropertiesHe
         CrossCollisionShape.addColliding(this.collisionParts(), bb, collidingBoxes);
     }
 
+    public AxisAlignedBB getSupportBoundingBox(AxisAlignedBB feet) {
+        AxisAlignedBB bounds = getBoundingBox();
+        if (bounds == null || feet.intersectsWith(bounds)) return bounds;
+        // 缺少立柱和连接位时只对落脚兼容邻居推断，不扩大侧面阻挡。
+        // With neither post nor arms encoded, accept inferred support without extending side collisions.
+        if (collisionView != null && collisionView.usesWallStates() && !isWallPost() && !hasConnections()) {
+            return wallBounds(false);
+        }
+        return bounds;
+    }
+
     @Override
     protected AxisAlignedBB recalculateBoundingBox() {
+        return wallBounds(collisionView != null && collisionView.usesWallStates());
+    }
 
-        boolean north = this.canConnect(this.getSide(BlockFace.NORTH));
-        boolean south = this.canConnect(this.getSide(BlockFace.SOUTH));
-        boolean west = this.canConnect(this.getSide(BlockFace.WEST));
-        boolean east = this.canConnect(this.getSide(BlockFace.EAST));
+    private AxisAlignedBB wallBounds(boolean encoded) {
+        boolean north = encoded ? isConnected(BlockFace.NORTH) : canConnect(collisionSide(BlockFace.NORTH));
+        boolean south = encoded ? isConnected(BlockFace.SOUTH) : canConnect(collisionSide(BlockFace.SOUTH));
+        boolean west = encoded ? isConnected(BlockFace.WEST) : canConnect(collisionSide(BlockFace.WEST));
+        boolean east = encoded ? isConnected(BlockFace.EAST) : canConnect(collisionSide(BlockFace.EAST));
 
         double n = north ? 0 : 0.25;
         double s = south ? 1 : 0.75;

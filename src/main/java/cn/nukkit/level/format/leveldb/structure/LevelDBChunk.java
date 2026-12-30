@@ -45,6 +45,13 @@ public class LevelDBChunk extends BaseChunk {
 
     private List<PreservedEntityActor> preservedEntityActors = Collections.emptyList();
 
+    @Nullable
+    public BlockStateSnapshot getBlockStateSnapshot(int x, int y, int z) {
+        if (!(getSection(y >> 4) instanceof LevelDBChunkSection section)) return null;
+        StateBlockStorage[] layers = section.getStorages();
+        return layers.length == 0 ? null : layers[0].getBlockState(x & 15, y & 15, z & 15);
+    }
+
     public LevelDBChunk(@Nullable LevelProvider level, int chunkX, int chunkZ) {
         this(level, chunkX, chunkZ, new LevelDBChunkSection[0], new int[SUB_CHUNK_2D_SIZE], null, null, null, null, ChunkState.NEW);
     }
