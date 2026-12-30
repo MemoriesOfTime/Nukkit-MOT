@@ -214,6 +214,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     // 实测连续疾跑跳的起跳帧可达 0.6122 格，远处的单精度坐标可将其舍入为 0.625。
     // A sprint takeoff reaches 0.6122 blocks in the recorded trace and can round to 0.625 at distance.
     private static final double SPRINT_TAKEOFF_STRIDE = 0.625;
+    // 两格高通道中每三刻落地再起跳，实测起跳帧接近 0.679 格。
+    // Repeated three-tick jumps under a two-block ceiling reach almost 0.679 blocks on takeoff.
+    private static final double LOW_CEILING_TAKEOFF_STRIDE = 0.68;
     private static final int HORIZONTAL_CATCH_UP_TICKS = 8;
     private static final int HORIZONTAL_CARRY_TICKS = 3;
     // 超过一秒的卡顿会合并近两秒的跑跳输入。仅扩大逐段检查的范围，不按包数补时间。
@@ -315,6 +318,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     private int pendingLandingStep;
     private int pendingMovementSteps;
     private List<Vector3> pendingMovementPath;
+    // 合包中的跳跃输入只对应所在帧，不能用于其他帧。
+    // Keep jump inputs tied to their own frames within a batch.
+    private long pendingSprintJumpMask;
     private boolean irregularMovementInput;
     private long lastClientMovementTick;
     private int lastFlightSampleTick = -1;
@@ -517,8 +523,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     private long pendingInputTime;
     private double horizontalExcess;
     private int delayedBatchTicks;
+    private int delayedSprintTicks;
     private boolean singleInputDelay;
     private int lastWholeStepAxes;
+    private double lastStepDrop;
     private int horizontalCarryStartTick;
     private Vector3 horizontalImpulse;
     private int horizontalImpulseTick;
@@ -989,7 +997,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         int size = this.pendingMovementPath.size();
         boolean queued = this.newPosition == target;
         int count = size + (queued ? 1 : 2);
-        if (count > MAX_MOVEMENT_PATH_STEPS || queued && (size == 0 || !this.hasMovementTime(count))) return false;
+        if (count > MAX_MOVEMENT_PATH_STEPS || queued && size == 0) return false;
         if (Math.abs(target.y - this.y) > NORMAL_JUMP_HEIGHT) {
             // 最后一帧可能刚好漏过地板。只有触及精度边界的短步下落能等到结算时修正。
             // A short final drop at a precision boundary may need to be clipped to the floor at settlement.
@@ -998,7 +1006,14 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             if (target.y > this.y || drop <= 0 || drop > this.getStepHeight()
                     || this.y - previous.y > NORMAL_JUMP_HEIGHT || !this.canMissFloor(target)) return false;
         }
-        return minimumRoundedTravel(this, target, count) <= HORIZONTAL_SPEED_PER_TICK * count + HORIZONTAL_BURST;
+        double travel = minimumRoundedTravel(this, target, count);
+        double limit = HORIZONTAL_SPEED_PER_TICK * count + HORIZONTAL_BURST;
+        boolean timed = this.hasMovementTime(count);
+        if (travel <= limit && (!queued || timed)) return true;
+        if (this.pendingSprintJumpMask == 0) return false;
+        if (!timed && (this.delayedSprintTicks == 0 || !this.hasMovementTime(Math.max(1, count - this.delayedSprintTicks)))) return false;
+        double extra = this.lowCeilingSprintExtra(this.newPosition, HORIZONTAL_SPEED_PER_TICK);
+        return extra > 0 && travel <= limit + extra;
     }
 
     private boolean allowsVerticalMovement(Vector3 target, int steps) {
@@ -4078,7 +4093,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             if (stride > maxStride + 1.0E-4) {
                 double step = Math.hypot(minimumAxisStep(previous.x, point.x), minimumAxisStep(previous.z, point.z));
                 if (step > maxStride + 1.0E-4 && !(dy >= 0.4 && step <= SPRINT_TAKEOFF_STRIDE
-                        && this.hasFootSupport(previous))) return false;
+                        && this.hasFootSupport(previous)) && this.lowCeilingTakeoffStride(previous, point, i) == 0) return false;
             }
             remaining -= stride >= 1 ? minimumRoundedTravel(previous, point, 1) : stride;
             if (remaining < 0 || !aerial && (point.y > ceiling || dy > maxRise || dy < -terminalSpeed)) return false;
@@ -4235,16 +4250,29 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     private double accountForBatchDelay(Vector3 target, double gap) {
         int delay = this.delayedBatchTicks;
+        int sprintDelay = this.delayedSprintTicks;
         this.delayedBatchTicks = 0;
-        if (this.lastHorizontalTime == 0 || gap <= HORIZONTAL_CATCH_UP_TICKS && delay == 0) return gap;
-        double distance = target.maxPlainDistance(this);
+        this.delayedSprintTicks = 0;
+        if (this.lastHorizontalTime == 0) return gap;
         int steps = this.pendingMovementPath == null ? 1 : this.pendingMovementPath.size() + 1;
-        if (steps > MAX_MOVEMENT_PATH_STEPS || distance <= 1.0E-4 || steps == 1 && distance > HORIZONTAL_SPEED_PER_TICK
+        int spare = (int) gap - steps;
+        if (spare <= 0 && sprintDelay == 0 && delay == 0) return gap;
+        double distance = target.maxPlainDistance(this);
+        if (steps > MAX_MOVEMENT_PATH_STEPS || distance <= 1.0E-4
                 || !this.checksMovementCollision() || !this.checksHorizontalSpeed() || this.isCreative()) return gap;
+
+        // 同一段顶头连跳的输入可能分多批到达。只结转服务端实际多等的整刻，每批先扣除已使用的时间。
+        // Consecutive ceiling jumps may arrive in several batches. Carry only unused whole ticks of server time.
+        if ((spare > 0 || sprintDelay > 0) && gap <= MAX_MOVEMENT_PATH_STEPS
+                && this.isLowCeilingSprintBatch(target, steps)) {
+            int remaining = Math.max(0, sprintDelay + spare);
+            this.delayedSprintTicks = Math.min(remaining, Math.max(HORIZONTAL_CATCH_UP_TICKS, spare));
+            return Math.min(gap + sprintDelay, steps);
+        }
+        if (steps == 1 && distance > HORIZONTAL_SPEED_PER_TICK) return gap;
 
         // 仅相邻两批移动可以分摊实际等待时间，单帧之后只有经过逐步检查的长合包才能补用。
         // Share unused time once. After one late input only a fully checked long batch may catch up.
-        int spare = (int) gap - steps;
         if (spare > 0 && gap > HORIZONTAL_CATCH_UP_TICKS && spare <= HORIZONTAL_CARRY_TICKS + HORIZONTAL_CATCH_UP_TICKS
                 && (steps == 1 || this.hasClearMovementPath(target, HORIZONTAL_SPEED_PER_TICK))) {
             this.delayedBatchTicks = Math.min(spare, HORIZONTAL_CATCH_UP_TICKS);
@@ -4256,6 +4284,65 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             return Math.min(steps, gap + delay);
         }
         return gap;
+    }
+
+    private boolean isLowCeilingSprintBatch(Vector3 target, int steps) {
+        if (!this.isSprinting()) return false;
+        double rise = 2 - STANDING_HEIGHT;
+        double fall = this.getGravity() * (1 - this.getDrag());
+        Vector3 previous = this;
+        double lastDrop = this.lastStepDrop;
+        for (int i = 0; i < steps; i++) {
+            Vector3 point = i == steps - 1 ? target : this.pendingMovementPath.get(i);
+            double drop = previous.y - point.y;
+            if (drop < 0) {
+                if (this.lowCeilingTakeoffStride(previous, point, i) == 0) return false;
+            } else {
+                boolean first = Math.abs(lastDrop + rise) <= 1.0E-4 && Math.abs(drop - fall) <= 1.0E-4;
+                boolean landing = Math.abs(lastDrop - fall) <= 1.0E-4 && Math.abs(drop - (rise - fall)) <= 1.0E-4;
+                if (!first && !landing) return false;
+                if (Math.hypot(point.x - previous.x, point.z - previous.z) > HORIZONTAL_SPEED_PER_TICK) return false;
+                if (i == 0 && !this.hasTwoBlockClearance(previous.add(0, first ? -rise : fall - rise, 0))) return false;
+            }
+            lastDrop = drop;
+            previous = point;
+        }
+        return steps == 1 || this.hasClearMovementPath(target, HORIZONTAL_SPEED_PER_TICK);
+    }
+
+    private double lowCeilingTakeoffStride(Vector3 from, Vector3 to, int index) {
+        double rise = 2 - STANDING_HEIGHT;
+        if ((this.pendingSprintJumpMask & (1L << index)) == 0 || this.getScale() != 1
+                || this.getHeight() != (float) STANDING_HEIGHT || Math.abs(to.y - from.y - rise) > 1.0E-4) return 0;
+
+        // 顶头后先下落 0.0784 格，再落地。只接受平地起跳或该落地帧后的起跳。
+        // A ceiling hit drops 0.0784 blocks before landing. Require a level step or that landing before takeoff.
+        double drop = index == 0 ? this.lastStepDrop : (index == 1 ? this : this.pendingMovementPath.get(index - 2)).y - from.y;
+        double landingDrop = rise - this.getGravity() * (1 - this.getDrag());
+        if (Math.abs(drop) > 1.0E-4 && Math.abs(drop - landingDrop) > 1.0E-4) return 0;
+        double stride = Math.hypot(to.x - from.x, to.z - from.z);
+        return stride > 0 && stride <= LOW_CEILING_TAKEOFF_STRIDE && this.hasTwoBlockClearance(from) ? stride : 0;
+    }
+
+    private boolean hasTwoBlockClearance(Vector3 from) {
+        if (!this.hasFootSupport(from)) return false;
+        // 客户端先解算 Y，顶面接触应在起跳点。排除侧墙和原本已占据的方块。
+        // Bedrock resolves Y first. Check the underside at takeoff, excluding walls and existing overlaps.
+        AxisAlignedBB head = this.clientFeet(from).offset(0, 2, 0);
+        return this.hasBlockingContact(head, head, head.getOffsetBoundingBox(0, -0.001, 0));
+    }
+
+    private double lowCeilingSprintExtra(Vector3 target, double rate) {
+        int size = this.pendingMovementPath == null ? 0 : this.pendingMovementPath.size();
+        if (size >= MAX_MOVEMENT_PATH_STEPS) return 0;
+        double extra = 0;
+        Vector3 previous = this;
+        for (int i = 0; i <= size; i++) {
+            Vector3 point = i == size ? target : this.pendingMovementPath.get(i);
+            extra += Math.max(0, this.lowCeilingTakeoffStride(previous, point, i) - rate);
+            previous = point;
+        }
+        return extra;
     }
 
     private double horizontalTravelExcess(Vector3 target, double gap) {
@@ -4292,6 +4379,14 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 && this.hasClearMovementPath(target, HORIZONTAL_SPEED_PER_TICK)) {
             elapsed = Math.min(gap, steps + HORIZONTAL_CARRY_TICKS);
             allowed = Math.max(allowed, HORIZONTAL_SPEED_PER_TICK * elapsed);
+        }
+        // 只抵扣本批已验证的起跳增量，不消除已有超速，也不为后续移动积攒额度。
+        // Offset only verified takeoff travel in this batch. Never erase prior excess or bank a bonus.
+        if (distance > allowed && this.pendingSprintJumpMask != 0 && steps <= elapsed + 1) {
+            double extra = this.lowCeilingSprintExtra(target, HORIZONTAL_SPEED_PER_TICK * multiplier);
+            if (extra > 0 && (steps == 1 || this.hasClearMovementPath(target, Double.POSITIVE_INFINITY))) {
+                allowed = Math.min(distance, allowed + extra);
+            }
         }
         if (distance > allowed && this.onSlipperySurface()) {
             allowed = Math.max(allowed, ICE_SPEED_PER_TICK * elapsed);
@@ -4398,6 +4493,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         this.lastHorizontalTime = time;
         this.horizontalExcess = excess > HORIZONTAL_BURST ? 0 : excess;
         this.lastWholeStepAxes = 0;
+        this.lastStepDrop = 0;
     }
 
     private boolean onSlipperySurface() {
@@ -5520,7 +5616,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (this.speed == null) this.speed = new Vector3();
         int size = this.pendingMovementPath == null ? 0 : this.pendingMovementPath.size();
         while (size > 0 && this.pendingMovementPath.get(size - 1).equals(to)) size--;
-        this.lastWholeStepAxes = wholeStepAxes(size == 0 ? from : this.pendingMovementPath.get(size - 1), to);
+        Vector3 previous = size == 0 ? from : this.pendingMovementPath.get(size - 1);
+        this.lastWholeStepAxes = wholeStepAxes(previous, to);
+        this.lastStepDrop = previous.y - to.y;
         this.speed.setComponents(from.x - to.x, from.y - to.y, from.z - to.z);
         this.speedSampleTick = this.server.getTick();
         this.speedSampleTicks = Math.max(1, tickDiff);
@@ -5658,13 +5756,17 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         this.pendingLandingStep = steps;
     }
 
-    private void recordMovementInput(long clientTick) {
+    private void recordMovementInput(long clientTick, boolean jump) {
         // 主线程可能在收包后、结算前卡顿。此时积压的输入会在下一次收包才到达。
         // A stall after receipt delays settlement. The queued frames only arrive in the next input pass.
         this.pendingInputTime = this.movementTimeNanos();
         if (this.newPosition != null) {
             if (this.pendingMovementPath == null) this.pendingMovementPath = new ArrayList<>(MAX_MOVEMENT_PATH_STEPS);
             if (this.pendingMovementPath.size() < MAX_MOVEMENT_PATH_STEPS) this.pendingMovementPath.add(this.newPosition);
+        }
+        if (jump && this.isSprinting()) {
+            int index = this.pendingMovementPath == null ? 0 : this.pendingMovementPath.size();
+            this.pendingSprintJumpMask |= 1L << index;
         }
         this.rememberPendingLanding();
         // 旧协议没有输入时钟。客户端时钟只能标记缺帧，不能决定宽限时长。
@@ -5681,6 +5783,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (this.pendingInputTime != 0 && (this.newPosition == null || this.newPosition.equals(this))) {
             this.lastPistonPushTick = -1;
             this.delayedBatchTicks = 0;
+            this.delayedSprintTicks = 0;
             this.recordHorizontalSample(this.pendingInputTime, Math.max(0, this.horizontalExcess - HORIZONTAL_SPEED_PER_TICK));
         }
         this.newPosition = null;
@@ -5689,12 +5792,16 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         this.pendingLandingStep = 0;
         this.pendingMovementSteps = 0;
         if (this.pendingMovementPath != null) this.pendingMovementPath.clear();
+        this.pendingSprintJumpMask = 0;
         this.irregularMovementInput = false;
     }
 
     protected void resetClientMovement() {
         this.clearMovementInputs();
-        if (this.forceMovement != null) this.delayedBatchTicks = 0;
+        if (this.forceMovement != null) {
+            this.delayedBatchTicks = 0;
+            this.delayedSprintTicks = 0;
+        }
         this.lastPistonPushTick = -1;
         this.nextPistonResetTick = 0;
         this.pendingJumpTick = -1;
@@ -7824,7 +7931,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
                 if (this.forceMovement == null && this.newPosition == null && dis == 0
                         && movePlayerPacket.yaw % 360 == this.yaw && movePlayerPacket.pitch % 360 == this.pitch) {
-                    this.recordMovementInput(0);
+                    this.recordMovementInput(0, false);
                     break;
                 }
 
@@ -7857,7 +7964,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                     }
 
                     this.setRotation(movePlayerPacket.yaw, movePlayerPacket.pitch, movePlayerPacket.headYaw);
-                    this.recordMovementInput(0);
+                    this.recordMovementInput(0, this.pendingJumpTick == this.server.getTick());
                     this.newPosition = newPos;
                     this.forceMovement = null;
                 }
@@ -8239,7 +8346,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 // A bounce returning to the start must replace the pending intermediate position.
                 if (this.forceMovement == null && this.newPosition == null && distSqrt == 0.0
                         && authPacket.getYaw() % 360 == this.yaw && authPacket.getPitch() % 360 == this.pitch) {
-                    if (!ignoreCoordinateMove) this.recordMovementInput(authPacket.getTick());
+                    if (!ignoreCoordinateMove) this.recordMovementInput(authPacket.getTick(), false);
                     this.handleAuthInputHoldToUse(authPacket);
                     break;
                 }
@@ -8270,10 +8377,11 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
                     this.setRotation(yaw, pitch, headYaw);
                     if (!ignoreCoordinateMove) {
-                        this.recordMovementInput(authPacket.getTick());
+                        boolean jump = authPacket.getInputData().contains(AuthInputAction.START_JUMPING)
+                                || authPacket.getInputData().contains(AuthInputAction.JUMPING);
+                        this.recordMovementInput(authPacket.getTick(), jump);
                         this.newPosition = clientPosition;
-                        if (authPacket.getInputData().contains(AuthInputAction.START_JUMPING)
-                                || authPacket.getInputData().contains(AuthInputAction.JUMPING)) {
+                        if (jump) {
                             this.pendingJumpTick = this.server.getTick();
                         }
                     }

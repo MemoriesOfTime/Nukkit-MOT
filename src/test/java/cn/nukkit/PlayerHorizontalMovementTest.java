@@ -27,6 +27,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.Random;
 
 import static cn.nukkit.PlayerMovementCollisionGateTest.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -110,6 +111,202 @@ class PlayerHorizontalMovementTest {
         assertEquals(0.5, player.z);
         assertNotNull(player.forceMovement);
         assertEquals(1, player.selfPositionPackets);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"V1_26_70,1", "V1_21_130_NETEASE,1", "V1_21_130_NETEASE,2", "V1_26_70,3",
+            "V1_26_70,6", "V1_26_70,12", "V1_21_130_NETEASE,24", "V1_2_0,1"})
+    void sprintJumpOnEveryLandingUnderTwoBlockCeiling(GameVersion version, int batch) {
+        // 两端实测，起点 Z=100.5。原判定在第 22 刻回拉，之后用稳定步长继续跑。
+        // Both clients started at Z=100.5 and were corrected at tick 22. Continue at steady strides.
+        float[] z = {
+                100.8274f, 101.03164f, 101.24298f, 101.7627f, 102.07195f, 102.378845f,
+                102.98552f, 103.34225f, 103.692345f, 104.33833f, 104.71652f, 105.08616f,
+                105.74992f, 106.13782f, 106.51628f, 107.18809f, 107.580376f, 107.96284f,
+                108.638275f, 109.03255f, 109.41681f, 110.09389f
+        };
+        double[] stride = {0.67844, 0.3959, 0.38576};
+        double[] height = {0.2, 0.1216, 0};
+        player.gameVersion = version;
+        player.protocol = version.getProtocol();
+        player.setSprinting(true, false);
+        for (int x = 0; x <= 80; x++) put(new BlockStone(), x, FLOOR + 2);
+        double x = 0.5;
+        move(x);
+        for (int i = 0; i < 120; i++) {
+            int phase = i % 3;
+            x = i < z.length ? z[i] - 100.0 : x + stride[phase];
+            input(x, FLOOR + height[phase], phase == 0);
+            if ((i + 1) % batch != 0) continue;
+            assertTrue(player.onUpdate(TICK[0] += batch));
+            assertEquals(x, player.x, 0.0001, "tick " + (i + 1));
+            assertEquals(FLOOR + height[phase], player.y, 0.0001);
+        }
+        assertEquals(0, player.selfPositionPackets);
+        assertEquals(0, player.motionPackets);
+        Mockito.verify(player.getServer().getPluginManager(), Mockito.never())
+                .callEvent(Mockito.any(PlayerInvalidMoveEvent.class));
+    }
+
+    @Test
+    void lowCeilingSprintWithOneGroundStepBetweenJumpsDoesNotAccumulateExcess() {
+        player.setSprinting(true);
+        for (int x = 0; x <= 80; x++) put(new BlockStone(), x, FLOOR + 2);
+        double[] stride = {0.5592, 0.3308, 0.3265, 0.4245};
+        double[] height = {0.2, 0.1216, 0, 0};
+        for (int i = 0; i < 160; i++) {
+            int phase = i % 4;
+            double x = player.x + stride[phase];
+            input(x, FLOOR + height[phase], phase == 0);
+            assertTrue(player.onUpdate(++TICK[0]));
+            assertEquals(x, player.x, 0.0001, "tick " + (i + 1));
+        }
+        assertEquals(0, player.selfPositionPackets);
+    }
+
+    private double queueLowCeilingJumps(int start, int count) {
+        double[] stride = {0.67844, 0.3959, 0.38576};
+        double[] height = {0.2, 0.1216, 0};
+        double x = player.x;
+        for (int i = start; i < start + count; i++) {
+            int phase = i % 3;
+            x += stride[phase];
+            input(x, FLOOR + height[phase], phase == 0);
+        }
+        return x;
+    }
+
+    @ParameterizedTest
+    @CsvSource({"6,1", "6,2", "6,3", "1,2", "1,4", "1,6", "1,8", "1,12", "1,20"})
+    void lowCeilingJumpsCatchUpAfterUnevenDelivery(int firstBatch, int delay) {
+        player.setSprinting(true);
+        for (int x = 0; x <= 80; x++) put(new BlockStone(), x, FLOOR + 2);
+        move(0.5);
+        int frame = 0;
+        // 输入按 20 Hz 产生。第一批迟到，第二批赶上，服务端在等待期间仍逐刻更新。
+        // Inputs stay at 20 Hz. Keep ticking the server while one batch lags and the next catches up.
+        for (int batch = 0; frame < 100; batch++) {
+            int size = batch % 2 == 0 ? firstBatch : Math.max(firstBatch, delay + 1);
+            int wait = size + (batch % 2 == 0 ? delay : -delay);
+            for (int i = 1; i < wait; i++) player.onUpdate(++TICK[0]);
+            double x = queueLowCeilingJumps(frame, size);
+            frame += size;
+            assertTrue(player.onUpdate(++TICK[0]));
+            assertEquals(x, player.x, 0.0001, "frame " + frame);
+            assertEquals(0, player.selfPositionPackets);
+        }
+        assertEquals(0, player.motionPackets);
+        Mockito.verify(player.getServer().getPluginManager(), Mockito.never())
+                .callEvent(Mockito.any(PlayerInvalidMoveEvent.class));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"2,3", "4,2", "8,5"})
+    void jitteredLowCeilingInputsKeepTheirOrder(int maxDelay, int seed) {
+        player.setSprinting(true);
+        for (int x = 0; x <= 80; x++) put(new BlockStone(), x, FLOOR + 2);
+        move(0.5);
+        Random random = new Random(seed);
+        int[] arrival = new int[121];
+        for (int i = 1; i < arrival.length; i++) {
+            arrival[i] = Math.max(arrival[i - 1], i + random.nextInt(maxDelay + 1));
+        }
+        int received = 0;
+        while (received < 120) {
+            int next = received + 1;
+            while (next < 120 && arrival[next + 1] == arrival[next]) next++;
+            for (int i = arrival[received] + 1; i < arrival[next]; i++) player.onUpdate(++TICK[0]);
+            double x = queueLowCeilingJumps(received, next - received);
+            assertTrue(player.onUpdate(++TICK[0]));
+            assertEquals(x, player.x, 0.0001, "frame " + next);
+            received = next;
+        }
+        assertEquals(0, player.selfPositionPackets);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"repeat", "idle", "early", "flat"})
+    void delayedTakeoffCannotPayForUnrelatedOrEarlyTravel(String route) {
+        player.setSprinting(true);
+        for (int x = 0; x <= 24; x++) put(new BlockStone(), x, FLOOR + 2);
+        move(0.5);
+        int delay = route.equals("early") ? 8 : 12;
+        for (int i = 0; i < delay; i++) player.onUpdate(++TICK[0]);
+        double takeoff = queueLowCeilingJumps(0, 1);
+        assertTrue(player.onUpdate(++TICK[0]));
+        assertEquals(takeoff, player.x, 0.0001);
+        if (route.equals("idle")) {
+            input(player.x, player.y, false);
+            player.onUpdate(++TICK[0]);
+        }
+        if (route.equals("repeat")) {
+            double x = queueLowCeilingJumps(1, 13);
+            assertTrue(player.onUpdate(++TICK[0]));
+            assertEquals(x, player.x, 0.0001);
+        }
+        double before = player.x;
+        if (route.equals("flat")) {
+            for (int i = 1; i <= 13; i++) input(before + 0.35 * i, FLOOR, false);
+        } else {
+            queueLowCeilingJumps(route.equals("repeat") ? 14 : 1, 13);
+        }
+        player.onUpdate(++TICK[0]);
+        assertNotNull(player.forceMovement);
+        assertEquals(before, player.x);
+        assertEquals(1, player.selfPositionPackets);
+    }
+
+    @Test
+    void lowCeilingTakeoffPreservesEarlierExcess() {
+        player.setSprinting(true);
+        for (int x = 0; x <= 4; x++) put(new BlockStone(), x, FLOOR + 2);
+        move(0.55);
+        move(1.5);
+        move(2.45);
+
+        // 先累计 1.10 格超速，合法起跳后再多走 0.15 格就应触发 1.20 格上限。
+        // A valid takeoff between 1.10 and 0.15 blocks of excess must preserve the 1.20-block limit.
+        double takeoff = 2.45 + 0.67844;
+        input(takeoff, FLOOR + 0.2, true);
+        assertTrue(player.onUpdate(++TICK[0]));
+        assertEquals(takeoff, player.x, 0.0001);
+        assertNull(player.forceMovement);
+        input(takeoff + 0.55, FLOOR + 0.1216, false);
+        assertTrue(player.onUpdate(++TICK[0]));
+        assertNotNull(player.forceMovement);
+        assertEquals(takeoff, player.x, 0.0001);
+        assertEquals(1, player.selfPositionPackets);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"open", "unsupported", "noJump", "noSprint", "flat", "fastJump", "fastFall",
+            "earlyBatch", "wrongFrame", "wrongHeight", "twoTicks"})
+    void lowCeilingDoesNotExemptSustainedSpeed(String route) {
+        if (!route.equals("noSprint")) player.setSprinting(true);
+        for (int x = 0; x <= 80; x++) {
+            if (!route.equals("open")) put(new BlockStone(), x, FLOOR + 2);
+            if (route.equals("unsupported")) blocks.remove(x + ":" + (FLOOR - 1) + ":0");
+        }
+        double[] stride = {0.67844, 0.3959, 0.38576};
+        if (route.equals("fastJump")) stride[0] = 0.8;
+        if (route.equals("fastFall")) stride[1] = stride[2] = 0.5;
+        double[] height = {0.2, 0.1216, 0};
+        if (route.equals("wrongHeight")) height[0] = 0.16;
+        if (route.equals("twoTicks")) height = new double[]{0.2, 0};
+        int jumpPhase = route.equals("wrongFrame") ? 1 : 0;
+        int batch = route.equals("earlyBatch") || route.equals("wrongFrame") ? 3 : 1;
+        int elapsed = route.equals("earlyBatch") ? 1 : batch;
+        double x = player.x;
+        move(x);
+        for (int i = 0; i < 60 && player.forceMovement == null; i++) {
+            int phase = i % height.length;
+            x += stride[phase];
+            input(x, FLOOR + (route.equals("flat") ? 0 : height[phase]), phase == jumpPhase && !route.equals("noJump"));
+            if ((i + 1) % batch == 0) player.onUpdate(TICK[0] += elapsed);
+        }
+        assertNotNull(player.forceMovement);
+        assertEquals(1, player.selfPositionPackets);
+        Mockito.verify(player.getServer().getPluginManager()).callEvent(Mockito.any(PlayerInvalidMoveEvent.class));
     }
 
     @ParameterizedTest
