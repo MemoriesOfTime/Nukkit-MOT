@@ -9,6 +9,7 @@ import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
+import cn.nukkit.level.generator.ChunkRandom;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -21,9 +22,9 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 /**
- * 洞穴、地下湖与峡谷。每个用例都从 Y 70 以下的实心岩石开始。
+ * 洞穴、地下湖、峡谷与矿脉。每个用例都从 Y 70 以下的实心岩石开始。
  * <p>
- * Caves, underground lakes and ravines. Each case starts from solid rock below Y 70.
+ * Caves, underground lakes, ravines and ores. Each case starts from solid rock below Y 70.
  */
 class UndergroundFeaturesTest {
     private static final long SEED = 951897;
@@ -176,5 +177,91 @@ class UndergroundFeaturesTest {
         double[] changes = world.changes(-20, GROUND);
         assertTrue(changes[1] > 0, "there are ravines");
         assertTrue(changes[0] < changes[1] * 1.5, "at chunk borders " + changes[0] + ", inside " + changes[1]);
+    }
+
+    private static World ores(int size, EnumBiome biome, PopulatorOreVeins veins, Consumer<BaseFullChunk> first) {
+        World world = new World(size, biome).each(first);
+        return world.each(chunk -> veins.populate(world, chunk.getX(), chunk.getZ(),
+                new ChunkRandom(SEED, chunk.getX(), chunk.getZ()), chunk));
+    }
+
+    @Test
+    void oresPeakAtTheirBestHeight() {
+        World world = ores(8, EnumBiome.PLAINS, PopulatorOreVeins.overworld(), chunk -> {
+        });
+        int diamond = BlockID.DEEPSLATE_DIAMOND_ORE, lapis = BlockID.DEEPSLATE_LAPIS_ORE;
+        assertTrue(world.count(diamond, -64, -49) > 1.2 * world.count(diamond, -20, -5), "diamonds are most common at the bottom");
+        assertTrue(world.count(diamond, -64, -49) > 5 * world.count(BlockID.DIAMOND_ORE, 0, 15));
+        assertEquals(0, world.count(BlockID.DIAMOND_ORE, 20, GROUND));
+        assertTrue(world.count(lapis, -16, -1) > world.count(lapis, -56, -41), "lapis peaks around Y 0");
+        assertTrue(world.count(BlockID.IRON_ORE, 8, 23) > 2 * world.count(BlockID.IRON_ORE, 48, 63), "iron peaks at Y 16");
+        assertTrue(world.count(BlockID.COPPER_ORE, 40, 55) > 2 * world.count(BlockID.COPPER_ORE, 0, 15), "copper peaks at Y 48");
+        assertEquals(0, world.count(BlockID.GOLD_ORE, 34, GROUND), "no gold near the surface outside of badlands");
+        assertEquals(0, world.count(BlockID.COAL_ORE, -64, -9) + world.count(BlockID.IRON_ORE, -64, -9), "deepslate has its own ores");
+    }
+
+    @Test
+    void emeraldsOnlyLieUnderMountains() {
+        PopulatorOreVeins emeralds = (PopulatorOreVeins) EnumBiome.MEADOW.biome.getPopulators().stream()
+                .filter(PopulatorOreVeins.class::isInstance).findFirst().orElseThrow();
+        // 半个区块是山地草甸，半个是平原。Half of each chunk is meadow and half is plains.
+        World world = ores(8, EnumBiome.MEADOW, emeralds, chunk -> {
+            for (int i = 0; i < 256; i++) if (i >> 4 >= 8) chunk.setBiomeId(i >> 4, i & 15, EnumBiome.PLAINS.id);
+        });
+        int[] found = new int[2];
+        world.each(chunk -> {
+            for (int i = 0; i < 256; i++) {
+                for (int y = -16; y <= GROUND; y++) {
+                    int block = chunk.getBlockId(i >> 4, y, i & 15);
+                    // 矿脉可越过边界一两格。A vein may cross the border by a block or two.
+                    if ((block == BlockID.EMERALD_ORE || block == BlockID.DEEPSLATE_EMERALD_ORE) && (i >> 4 < 8 || i >> 4 >= 10 && i >> 4 < 14)) found[i >> 4 < 8 ? 0 : 1]++;
+                }
+            }
+        });
+        assertTrue(found[0] > 0);
+        assertEquals(0, found[1]);
+    }
+
+    @Test
+    void badlandsHaveGoldNearTheSurface() {
+        World world = ores(4, EnumBiome.MESA, PopulatorOreVeins.badlands(), chunk -> {
+        });
+        assertTrue(world.count(BlockID.GOLD_ORE, 40, GROUND) > 0);
+    }
+
+    @Test
+    void hiddenOresNeverShowInCaves() {
+        // 每隔 8 格掏空一层。Hollow out one layer in eight.
+        World world = ores(8, EnumBiome.PLAINS, PopulatorOreVeins.nether(), chunk -> {
+            for (int i = 0; i < 256; i++) {
+                for (int y = 0; y <= GROUND; y++) chunk.setBlockId(i >> 4, y, i & 15, y % 8 == 0 ? BlockID.AIR : BlockID.NETHERRACK);
+            }
+        });
+        int hidden = 0;
+        for (int x = 0; x < 128; x++) {
+            for (int z = 0; z < 128; z++) {
+                for (int y = 1; y < GROUND; y++) {
+                    if (world.getBlockIdAt(x, y, z) != BlockID.ANCIENT_DEBRIS) continue;
+                    hidden++;
+                    assertNotEquals(BlockID.AIR, world.getBlockIdAt(x, y - 1, z));
+                    assertNotEquals(BlockID.AIR, world.getBlockIdAt(x, y + 1, z));
+                }
+            }
+        }
+        assertTrue(hidden > 0);
+    }
+
+    @Test
+    void veinsLeaveNeighboursAloneOncePlayersHaveBuiltThere() {
+        World world = new World(3, EnumBiome.PLAINS);
+        BaseFullChunk built = world.getChunk(2, 1);
+        built.setPopulated();
+        built.setBlock(8, GROUND + 1, 8, BlockID.PLANKS);
+        assertTrue(built.isStructureProtected());
+        long version = built.getModificationVersion();
+        PopulatorOreVeins veins = PopulatorOreVeins.overworld();
+        for (int i = 0; i < 30; i++) veins.populate(world, 1, 1, new ChunkRandom(i, 1, 1), world.getChunk(1, 1));
+        assertEquals(version, built.getModificationVersion());
+        assertTrue(world.getChunk(0, 1).getModificationVersion() > 0, "other neighbours do receive parts of a vein");
     }
 }

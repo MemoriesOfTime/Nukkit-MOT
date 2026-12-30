@@ -44,6 +44,7 @@ import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.generator.populator.impl.MushroomPopulator;
 import cn.nukkit.level.generator.populator.impl.PopulatorBambooForest;
 import cn.nukkit.level.generator.populator.impl.PopulatorFallenTree;
+import cn.nukkit.level.generator.populator.impl.PopulatorOreVeins;
 import cn.nukkit.level.generator.populator.impl.PopulatorPumpkin;
 import cn.nukkit.level.generator.populator.impl.PopulatorTree;
 import cn.nukkit.level.generator.populator.impl.PopulatorUnderwaterFloor;
@@ -174,7 +175,7 @@ public enum EnumBiome {
                         || feature instanceof SwampTreePopulator || feature instanceof WaterIcePopulator
                         || feature instanceof PopulatorUnderwaterFloor || feature instanceof MushroomPopulator
                         || feature instanceof PopulatorFallenTree || feature instanceof PopulatorPumpkin
-                        || feature instanceof PopulatorIceSpikes) {
+                        || feature instanceof PopulatorIceSpikes || feature instanceof PopulatorOreVeins) {
                     COLUMN_FEATURES.put(feature, type.biome);
                 }
             }

@@ -2,6 +2,7 @@ package cn.nukkit.level.biome.impl.cherry;
 
 import cn.nukkit.level.biome.type.GrassyBiome;
 import cn.nukkit.level.generator.object.tree.ObjectCherryTree;
+import cn.nukkit.level.generator.populator.impl.PopulatorOreVeins;
 import cn.nukkit.level.generator.populator.impl.tree.PopulatorTreeFeature;
 
 /**
@@ -13,6 +14,8 @@ public class CherryGroveBiome extends GrassyBiome {
 
     public CherryGroveBiome() {
         super();
+        this.addPopulator(PopulatorOreVeins.mountains());
+
         PopulatorTreeFeature trees = new PopulatorTreeFeature(random -> new ObjectCherryTree());
         trees.setBaseAmount(3);
         trees.setRandomAmount(2);

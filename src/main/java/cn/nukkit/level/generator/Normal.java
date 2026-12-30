@@ -1,15 +1,12 @@
 package cn.nukkit.level.generator;
 
-import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
-import cn.nukkit.block.BlockStone;
 import cn.nukkit.level.ChunkManager;
 import cn.nukkit.level.biome.Biome;
 import cn.nukkit.level.biome.BiomeSelector;
 import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.generator.noise.vanilla.f.NoiseGeneratorOctavesF;
-import cn.nukkit.level.generator.object.ore.OreType;
 import cn.nukkit.level.generator.populator.impl.*;
 import cn.nukkit.level.generator.populator.overworld.*;
 import cn.nukkit.level.generator.populator.type.Populator;
@@ -46,34 +43,12 @@ public class Normal extends Generator {
     );
     private final PopulatorNoiseCaves noiseCaves = new PopulatorNoiseCaves();
     private final PopulatorRavines ravines = new PopulatorRavines();
+    private final Populator largeVeins = new PopulatorLargeVeins();
     private final Populator caveDecoration = new PopulatorCaveDecoration();
     private List<Populator> populators = ImmutableList.of(
             new PopulatorCaveStone(),
-            new PopulatorOre(STONE, new OreType[]{
-                    new OreType(Block.get(BlockID.COAL_ORE), 20, 17, 0, 131),
-                    new OreType(Block.get(BlockID.COPPER_ORE), 20, 9, 0, 192),
-                    new OreType(Block.get(BlockID.IRON_ORE), 20, 9, 0, 63),
-                    new OreType(Block.get(BlockID.REDSTONE_ORE), 8, 8, 0, 15),
-                    new OreType(Block.get(BlockID.LAPIS_ORE), 1, 7, 0, 33),
-                    new OreType(Block.get(BlockID.GOLD_ORE), 2, 9, 0, 33),
-                    new OreType(Block.get(BlockID.DIAMOND_ORE), 1, 8, 0, 15),
-                    new OreType(Block.get(BlockID.DIRT), 10, 33, 0, 128),
-                    new OreType(Block.get(BlockID.GRAVEL), 8, 33, 0, 128),
-                    new OreType(Block.get(BlockID.STONE, BlockStone.GRANITE), 10, 33, 0, 80),
-                    new OreType(Block.get(BlockID.STONE, BlockStone.DIORITE), 10, 33, 0, 80),
-                    new OreType(Block.get(BlockID.STONE, BlockStone.ANDESITE), 10, 33, 0, 80),
-                    new OreType(Block.get(BlockID.DEEPSLATE), 20, 33, 0, 8)
-            }),
-            new PopulatorOre(BlockID.DEEPSLATE, new OreType[]{
-                    new OreType(Block.get(BlockID.DEEPSLATE_COAL_ORE), 1, 13, -4, 8, BlockID.DEEPSLATE),
-                    new OreType(Block.get(BlockID.DEEPSLATE_COPPER_ORE), 5, 9, -64, 8, BlockID.DEEPSLATE),
-                    new OreType(Block.get(BlockID.DEEPSLATE_IRON_ORE), 5, 9, -64, 8, BlockID.DEEPSLATE),
-                    new OreType(Block.get(BlockID.DEEPSLATE_REDSTONE_ORE), 8, 8, -64, 8, BlockID.DEEPSLATE),
-                    new OreType(Block.get(BlockID.DEEPSLATE_LAPIS_ORE), 6, 6, -64, 8, BlockID.DEEPSLATE),
-                    new OreType(Block.get(BlockID.DEEPSLATE_GOLD_ORE), 2, 9, -64, 8, BlockID.DEEPSLATE),
-                    new OreType(Block.get(BlockID.DEEPSLATE_DIAMOND_ORE), 4, 5, -64, 8, BlockID.DEEPSLATE)
-            }),
             new PopulatorCaves(BEDROCK_LAYER),
+            PopulatorOreVeins.overworld(),
             // 紫水晶洞跨区块写入，必须放在 population 阶段：生成阶段写入会被随后生成的邻块整列覆盖
             // A geode writes across chunks, so it runs in the population pass; writing it during
             // generation lets the later neighbour-generation overwrite the columns
@@ -193,6 +168,7 @@ public class Normal extends Generator {
             populator.populate(this.level, chunkX, chunkZ, this.nukkitRandom, chunk);
         }
         this.noiseCaves.carve(this.level, chunk, seam::opennessAt);
+        this.largeVeins.populate(this.level, chunkX, chunkZ, this.nukkitRandom, chunk);
         this.ravines.carve(this.level, chunk, seam::opennessAt, this.selector::predictElevation);
         this.selector.blendSnow(chunk);
         chunk.setTerrainVersion(TERRAIN_VERSION);

@@ -4,6 +4,7 @@ import cn.nukkit.block.BlockFlower;
 import cn.nukkit.block.BlockSapling;
 import cn.nukkit.level.biome.type.GrassyBiome;
 import cn.nukkit.level.generator.populator.impl.PopulatorFlower;
+import cn.nukkit.level.generator.populator.impl.PopulatorOreVeins;
 import cn.nukkit.level.generator.populator.impl.PopulatorTree;
 
 /**
@@ -15,6 +16,8 @@ public class MeadowBiome extends GrassyBiome {
 
     public MeadowBiome() {
         super();
+        this.addPopulator(PopulatorOreVeins.mountains());
+
         PopulatorFlower flower = new PopulatorFlower();
         flower.setRandomAmount(5);
         flower.addType(DANDELION, 0);
