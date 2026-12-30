@@ -1,6 +1,5 @@
 package cn.nukkit;
 
-import cn.nukkit.PlayerMovementCollisionGateTest.*;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockFence;
 import cn.nukkit.block.BlockStairs;
@@ -37,6 +36,7 @@ import org.mockito.Mockito;
 
 import java.util.Map;
 
+import static cn.nukkit.PlayerMovementCollisionGateTest.*;
 import static cn.nukkit.block.BlockID.*;
 import static org.junit.jupiter.api.Assertions.*;
 
