@@ -18,6 +18,7 @@ public class WaterIcePopulator extends Populator {
             if (block != STILL_WATER && block != GRASS) continue;
             Biome biome = EnumBiome.getBiome(chunk.getBiomeId(x, topBlock, z));
             if (block == STILL_WATER && biome.isFreezing()) {
+                if (PopulatorIcebergs.isOpenWater(biome.getId(), chunkX << 4 | x, chunkZ << 4 | z)) continue;
                 chunk.setBlockId(x, topBlock, z, ICE);
             } else if (block == GRASS && biome == EnumBiome.FROZEN_RIVER.biome
                     && level.getMinBlockY() < 0 && topBlock < level.getMaxBlockY()) {

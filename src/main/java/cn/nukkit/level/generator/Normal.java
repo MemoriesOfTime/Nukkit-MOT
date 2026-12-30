@@ -39,7 +39,8 @@ public class Normal extends Generator {
 
     private List<Populator> generationPopulators = ImmutableList.of(
             new PopulatorDeepslate(BEDROCK_LAYER),
-            new PopulatorGroundCover()
+            new PopulatorGroundCover(),
+            new PopulatorIcebergs()
     );
     private final PopulatorNoiseCaves noiseCaves = new PopulatorNoiseCaves();
     private final PopulatorRavines ravines = new PopulatorRavines();
