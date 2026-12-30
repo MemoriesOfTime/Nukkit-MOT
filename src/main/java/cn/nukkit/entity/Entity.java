@@ -7,6 +7,7 @@ import cn.nukkit.Server;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.block.BlockLayer;
+import cn.nukkit.block.BlockTrapdoor;
 import cn.nukkit.block.BlockWater;
 import cn.nukkit.blockentity.BlockEntityPistonArm;
 import cn.nukkit.entity.custom.CustomEntity;
@@ -3096,17 +3097,13 @@ public abstract class Entity extends Location implements Metadatable {
 
         AxisAlignedBB newBB = this.boundingBox.getOffsetBoundingBox(dx, dy, dz);
 
-        // The float eye-position round trip can place a player's head a few
-        // millionths of a block inside a ceiling. Rejecting all three axes for
-        // that contact turns batched sprint-jumps into horizontal speed setbacks.
-        // Retry only a colliding player's ceiling with a bounded tolerance. Keep
-        // the feet unchanged: raising minY can skip a fence's lower block cell
-        // even though its collision shape extends half a block above that cell.
         boolean canMove = server.getAllowFlight() || !this.level.hasCollision(this, newBB, false);
         if (!canMove && this instanceof Player) {
-            AxisAlignedBB ceilingContact = newBB.clone();
-            ceilingContact.setMaxY(ceilingContact.getMaxY() - 1.0E-4);
-            canMove = !this.level.hasCollision(this, ceilingContact, false);
+            // 仍扫描原范围，避免抬高脚底后跳过下方的栅栏。
+            // Scan the original cells so raising the feet cannot skip a fence below.
+            AxisAlignedBB contact = playerContactBox(newBB, this.x + dx, this.z + dz);
+            canMove = CollisionHelper.getCollisionBlocks(this.level, newBB, this, true, true,
+                    block -> blocksPlayerContact(block, contact)).isEmpty();
         }
         if (canMove) {
             this.boundingBox = newBB;
@@ -3118,26 +3115,46 @@ public abstract class Entity extends Location implements Metadatable {
 
         this.checkChunks();
 
-        if ((!this.onGround || dy != 0) && !this.noClip) {
+        if (!this.noClip && this instanceof Player) {
+            this.checkGroundState(dx, dy, dz, canMove ? dx : 0, canMove ? dy : 0, canMove ? dz : 0);
+        } else if ((!this.onGround || dy != 0) && !this.noClip) {
             AxisAlignedBB bb = this.boundingBox.clone();
             bb.setMinY(bb.getMinY() - 0.75);
-
-            if (this instanceof Player) {
-                // fastMove updates fall state before Player's final movement check.
-                bb.setMaxY(this.boundingBox.getMinY() + 1.0E-4);
-                this.onGround = CollisionHelper.hasExposedBlockSupport(this.level, this, bb);
-            } else {
-                this.onGround = CollisionHelper.hasCollisionBlocks(this.level, this, bb);
-            }
+            this.onGround = CollisionHelper.hasCollisionBlocks(this.level, this, bb);
         }
         this.isCollided = this.onGround;
         this.updateFallState(this.onGround);
         return true;
     }
 
+    protected static AxisAlignedBB playerContactBox(AxisAlignedBB box, double x, double z) {
+        // 基岩版把百万分之一格内的面视为接触。远处坐标舍入可达半个浮点间距。
+        // Bedrock treats faces within 1e-6 as touching. Far coordinates can round by half a float spacing.
+        double limit = 0.45 * Math.min(box.getMaxX() - box.getMinX(), box.getMaxZ() - box.getMinZ());
+        double errorX = Math.min(limit, Math.max(1.0E-6, Math.ulp((float) x) * 0.5));
+        double errorZ = Math.min(limit, Math.max(1.0E-6, Math.ulp((float) z) * 0.5));
+        return box.shrink(errorX, 1.0E-4, errorZ);
+    }
+
+    protected static boolean blocksPlayerContact(Block block, AxisAlignedBB body) {
+        int id = block.getId();
+        if (block.canPassThrough() || id == BlockID.SCAFFOLDING || id == BlockID.POWDER_SNOW) return false;
+        if (block instanceof BlockTrapdoor door && !door.isOpen()) {
+            // 基岩版水平活板门比服务端薄 0.005 格，仅内侧表面有差异。
+            // A horizontal Bedrock trapdoor is 0.005 thinner on its inner face only.
+            if (door.isTop() ? body.getMaxY() <= door.y + (1 - BlockTrapdoor.CLIENT_THICKNESS)
+                    : body.getMinY() >= door.y + BlockTrapdoor.CLIENT_THICKNESS) return false;
+        }
+        return block.collidesWithBB(body);
+    }
+
     public boolean move(double dx, double dy, double dz) {
         if (dx == 0 && dy == 0 && dz == 0) {
-            this.onGround = !this.getPosition().setComponents(this.down()).getLevelBlock().canPassThrough();
+            if (this instanceof Player) {
+                this.checkGroundState(0, 0, 0, 0, 0, 0);
+            } else {
+                this.onGround = !this.getPosition().setComponents(this.down()).getLevelBlock().canPassThrough();
+            }
             return false;
         }
 

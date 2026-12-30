@@ -3,6 +3,7 @@ package cn.nukkit;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockBlueIce;
 import cn.nukkit.block.BlockStone;
+import cn.nukkit.block.BlockTrapdoor;
 import cn.nukkit.event.player.PlayerInvalidMoveEvent;
 import cn.nukkit.level.GameRules;
 import cn.nukkit.level.Level;
@@ -10,6 +11,7 @@ import cn.nukkit.level.Location;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.math.Vector3f;
 import cn.nukkit.network.protocol.MovePlayerPacket;
+import cn.nukkit.network.protocol.PlayerActionPacket;
 import cn.nukkit.network.protocol.PlayerAuthInputPacket;
 import cn.nukkit.network.protocol.types.AuthInputAction;
 import cn.nukkit.potion.Effect;
@@ -30,6 +32,7 @@ import static cn.nukkit.PlayerMovementCollisionGateTest.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PlayerHorizontalMovementTest {
+    private static final double[] JUMP_HEIGHTS = {0.42, 0.753, 1.001, 1.166, 1.249, 1.252, 1.177, 1.024, 0.797, 0.495, 0.121, 0};
     private final Map<String, Block> blocks = ground(1);
     private final TestPlayer player = player(blocks);
 
@@ -37,6 +40,7 @@ class PlayerHorizontalMovementTest {
         for (int x = 4; x <= 80; x++) put(new BlockStone(), x, FLOOR - 1);
         Mockito.when(player.level.getGameRules()).thenReturn(GameRules.getDefault());
         player.lastUpdate = TICK[0];
+        player.receiptIntervalMillis = 50;
         player.onGround = true;
         player.gameVersion = GameVersion.V1_26_70;
         player.protocol = player.gameVersion.getProtocol();
@@ -48,18 +52,29 @@ class PlayerHorizontalMovementTest {
     }
 
     private void move(double x) {
-        if (player.isMovementServerAuthoritative()) {
-            player.input(x, FLOOR, null);
-        } else {
-            MovePlayerPacket packet = new MovePlayerPacket();
-            packet.protocol = player.protocol;
-            packet.gameVersion = player.gameVersion;
-            packet.x = (float) x;
-            packet.y = FLOOR + 1.62f;
-            packet.z = 0.5f;
-            player.handleDataPacket(packet);
-        }
+        input(x, FLOOR, false);
         assertTrue(player.onUpdate(++TICK[0]));
+    }
+
+    private void input(double x, double y, boolean jump) {
+        if (player.isMovementServerAuthoritative()) {
+            player.input(x, y, jump ? AuthInputAction.START_JUMPING : null);
+            return;
+        }
+        if (jump) {
+            var action = new PlayerActionPacket();
+            action.protocol = player.protocol;
+            action.gameVersion = player.gameVersion;
+            action.action = PlayerActionPacket.ACTION_JUMP;
+            player.handleDataPacket(action);
+        }
+        var packet = new MovePlayerPacket();
+        packet.protocol = player.protocol;
+        packet.gameVersion = player.gameVersion;
+        packet.x = (float) x;
+        packet.y = (float) (y + 1.62f);
+        packet.z = 0.5f;
+        player.handleDataPacket(packet);
     }
 
     @ParameterizedTest
@@ -154,6 +169,93 @@ class PlayerHorizontalMovementTest {
         assertEquals(0.5, player.x);
         assertEquals(0.5, player.z);
         assertNotNull(player.forceMovement);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aSingleImpulseCanRoundACornerOnlyWhenBothAxesAreClear(boolean obstructed) {
+        Block wall = new BlockStone();
+        wall.setComponents(1, FLOOR, 1);
+        blocks.put("1:" + FLOOR + ":1", wall);
+        if (obstructed) put(new BlockStone(), 2, FLOOR);
+        player.place(1.68, FLOOR, 0.68);
+        assertTrue(player.setMotion(new Vector3(0.65, 0, 0.3)));
+        player.handleMovement(new Vector3(2.3993, FLOOR, 1.0493), 1);
+
+        assertEquals(obstructed ? 1.68 : 2.3993, player.x, 0.0001);
+        assertEquals(obstructed ? 0.68 : 1.0493, player.z, 0.0001);
+        assertEquals(obstructed ? 1 : 0, player.selfPositionPackets);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void fallingBeforeMovingIntoATunnelCannotBypassALedge(boolean ledge) {
+        put(new BlockStone(), 2, FLOOR + 2);
+        if (ledge) put(new BlockStone(), 1, FLOOR);
+        player.place(1.69, FLOOR + 1.55, 0.5);
+        player.onGround = false;
+        player.input(2.1096, FLOOR + 0.1, null);
+        player.onUpdate(++TICK[0]);
+
+        assertEquals(ledge ? 1.69 : 2.1096, player.x, 0.0001);
+        assertEquals(FLOOR + (ledge ? 1.55 : 0.1), player.y, 0.0001);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"10,0.4825,true", "11,0.5175,true", "14,0.4825,true", "15,0.5175,true",
+            "10,0.4815,false", "11,0.5185,false"})
+    void fallingIntoATunnelCanGrazeAnOpenTrapdoor(int meta, float z, boolean clear) {
+        put(new BlockTrapdoor(meta), 1, FLOOR + 1);
+        put(new BlockStone(), 2, FLOOR + 2);
+        player.place(1.69, FLOOR + 1.55, z);
+        player.onGround = false;
+        player.handleMovement(new Vector3(2.1096, FLOOR + 0.1, z), 1);
+        assertEquals(clear ? 2.1096 : 1.69, player.x, 0.0001);
+        assertEquals(FLOOR + (clear ? 0.1 : 1.55), player.y, 0.0001);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0.87083304,true", "0.870831,false"})
+    void fallingBesideBambooDistinguishesRoundedContactFromOverlap(float z, boolean clear) {
+        player.gameVersion = GameVersion.V1_26_60;
+        player.protocol = player.gameVersion.getProtocol();
+        put(Block.get(Block.BAMBOO, 1), 0, FLOOR + 1);
+        put(new BlockStone(), 1, FLOOR + 2);
+        player.place(0.69, FLOOR + 1.55, z);
+        player.onGround = false;
+        player.handleMovement(new Vector3(1.1096, FLOOR + 0.1, z), 1);
+        assertEquals(clear ? 1.1096 : 0.69, player.x, 0.0001);
+        assertEquals(FLOOR + (clear ? 0.1 : 1.55), player.y, 0.0001);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0,96,0.1825", "513,111,0.09375", "8192,111,0.09375"})
+    void fallingIntoATunnelCanGrazeTheEntranceAndLandOnAThinFloor(int base, int id, double height) {
+        for (int x = base; x < base + 4; x++) {
+            put(new BlockStone(), x, FLOOR - 1);
+            put(Block.get(id), x, FLOOR);
+        }
+        put(new BlockStone(), base + 2, FLOOR + 2);
+        player.place((float) (base + 1.7), FLOOR + height + 1.55, 0.5);
+        player.onGround = false;
+        player.input(base + 2.2796, FLOOR + height + 0.00001, null);
+        player.onUpdate(++TICK[0]);
+        assertEquals((float) (base + 2.2796), player.x, 0.0001);
+        assertEquals(FLOOR + height, player.y, 0.0001);
+        assertEquals(0, player.selfPositionPackets);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void roundingACornerOnlyAllowsTheNearestFloatToTheWall(boolean penetrate) {
+        Block wall = new BlockStone();
+        wall.setComponents(8193, FLOOR, 1);
+        blocks.put("8193:" + FLOOR + ":1", wall);
+        player.place(8193.58f, FLOOR, 0.58);
+        assertTrue(player.setMotion(new Vector3(0.65, 0, 0.3)));
+        float contact = 8194.3f;
+        player.handleMovement(new Vector3(penetrate ? Math.nextDown(contact) : contact, FLOOR, 0.9493), 1);
+        assertEquals(penetrate ? 8193.58f : contact, player.x, 0.0001);
     }
 
     @ParameterizedTest
@@ -347,8 +449,15 @@ class PlayerHorizontalMovementTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {1, 3, 6, 8})
-    void bedrockSprintJumpTraceSurvivesDelayedDelivery(int batch) throws IOException {
+    @CsvSource({"V1_26_70,1,0", "V1_26_70,3,0", "V1_26_70,6,0", "V1_26_70,8,0", "V1_26_70,9,0", "V1_26_70,10,0",
+            "V1_26_70,12,0", "V1_26_70,16,0", "V1_26_70,20,0", "V1_1_0,3,0", "V1_1_0,12,0", "V1_1_0,20,0",
+            "V1_21_130_NETEASE,16,0", "V1_26_60,19,2", "V1_1_0,19,2", "V1_21_130_NETEASE,19,2",
+            "V1_26_70,8,2", "V1_26_70,20,3", "V1_26_70,6,-2", "V1_26_70,7,3",
+            "V1_26_60,19,8", "V1_1_0,12,5", "V1_21_130_NETEASE,10,6",
+            "V1_26_70,19,-8", "V1_1_0,26,-10", "V1_21_130_NETEASE,20,-6"})
+    void bedrockSprintJumpTraceSurvivesDelayedDelivery(GameVersion version, int batch, int jitter) throws IOException {
+        player.gameVersion = version;
+        player.protocol = version.getProtocol();
         for (int x = 81; x <= 134; x++) put(new BlockStone(), x, FLOOR - 1);
         player.setSprinting(true, false);
         var trace = getClass().getResourceAsStream("sprint-jump-1.26.70.csv");
@@ -356,21 +465,439 @@ class PlayerHorizontalMovementTest {
         try (var reader = new BufferedReader(new InputStreamReader(trace, StandardCharsets.UTF_8))) {
             reader.readLine();
             int pending = 0;
+            if (jitter != 0) move(0.5);
+            int delay = jitter;
             for (int tick = 1; tick <= 376; tick++) {
+                int wait = pending == 0 && jitter != 0 ? Math.min(batch, 377 - tick) + delay : 0;
+                for (int i = 1; i < wait; i++) player.onUpdate(++TICK[0]);
                 String[] row = reader.readLine().split(",");
                 double x = 0.5 + Double.parseDouble(row[0]);
                 double y = FLOOR + Double.parseDouble(row[1]);
-                player.input(x, y, row[2].equals("1") ? AuthInputAction.START_JUMPING : null);
+                input(x, y, row[2].equals("1"));
                 if (++pending < batch && tick < 376) continue;
-                player.onUpdate(TICK[0] += pending);
+                player.onUpdate(TICK[0] += jitter == 0 ? pending : 1);
+                delay = -delay;
                 pending = 0;
                 assertEquals(x, player.x, 0.0001, "tick " + tick);
                 assertEquals(y, player.y, 0.0001, "tick " + tick);
             }
         }
+        assertEquals(0, player.motionPackets);
         assertEquals(0, player.selfPositionPackets);
         Mockito.verify(player.getServer().getPluginManager(), Mockito.never())
                 .callEvent(Mockito.any(PlayerInvalidMoveEvent.class));
+    }
+
+    @Test
+    void earlyBatchesStillRejectSustainedSpeed() {
+        move(0.5);
+        for (int batch = 0; batch < 2; batch++) {
+            for (int i = 1; i < 15; i++) player.onUpdate(++TICK[0]);
+            for (int i = 1; i <= 19; i++) input(player.x + 0.35 * i, FLOOR, false);
+            player.onUpdate(++TICK[0]);
+            assertEquals(7.15, player.x, 0.0001);
+            assertEquals(batch, player.selfPositionPackets);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"fast", "wall", "idle", "stale", "repeat"})
+    void delayedSprintNeedsAdjacentMovingBatchesAndClearance(String scene) {
+        move(0.5);
+        for (int i = 1; i < 27; i++) player.onUpdate(++TICK[0]);
+        if (scene.equals("idle")) {
+            move(0.5);
+        } else {
+            for (int i = 1; i <= 19; i++) input(0.5 + 0.35 * i, FLOOR, false);
+            player.onUpdate(++TICK[0]);
+            assertEquals(7.15, player.x, 0.0001);
+        }
+        if (scene.equals("stale")) move(player.x);
+        if (scene.equals("wall")) {
+            put(new BlockStone(), 10, FLOOR);
+            put(new BlockStone(), 10, FLOOR + 1);
+        }
+
+        double before = player.x;
+        int wait = scene.equals("fast") ? 1 : 11;
+        for (int i = 1; i < wait; i++) player.onUpdate(++TICK[0]);
+        for (int i = 1; i <= 19; i++) input(before + 0.35 * i, FLOOR, false);
+        player.onUpdate(++TICK[0]);
+        if (scene.equals("repeat")) {
+            assertEquals(before + 6.65, player.x, 0.0001);
+            before = player.x;
+            for (int i = 1; i < wait; i++) player.onUpdate(++TICK[0]);
+            for (int i = 1; i <= 19; i++) input(before + 0.35 * i, FLOOR, false);
+            player.onUpdate(++TICK[0]);
+        }
+        assertEquals(before, player.x, 0.0001);
+        assertEquals(1, player.selfPositionPackets);
+        assertNotNull(player.forceMovement);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true,19,11", "false,19,11", "true,9,1", "false,9,1"})
+    void aSingleLatePositionSpendsItsOwnTimeBeforeSharingAnyWithASprint(boolean shortStep, int batch, int wait) {
+        move(0.5);
+        for (int i = 1; i < 9; i++) player.onUpdate(++TICK[0]);
+        double start = shortStep ? 0.75 : 2.5;
+        move(start);
+        assertEquals(start, player.x);
+        assertEquals(0, player.selfPositionPackets);
+
+        for (int i = 1; i < wait; i++) player.onUpdate(++TICK[0]);
+        for (int i = 1; i <= batch; i++) input(start + 0.35 * i, FLOOR, false);
+        player.onUpdate(++TICK[0]);
+        assertEquals(shortStep ? start + batch * 0.35 : start, player.x, 0.0001);
+        assertEquals(shortStep ? 0 : 1, player.selfPositionPackets);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"clear,16,true", "clear,1,false", "gap,16,false", "wall,16,false", "tunnel,16,true", "excess,16,false"})
+    void delayedSprintTakeoffNeedsTimeSupportAndClearance(String route, int elapsed, boolean accepted) {
+        move(0.75);
+        if (route.equals("gap")) blocks.remove("4:" + (FLOOR - 1) + ":0");
+        if (route.equals("wall")) put(new BlockStone(), 3, FLOOR);
+        if (route.equals("wall") || route.equals("tunnel")) put(new BlockStone(), 3, FLOOR + 1);
+        double[] heights = {0.42, 0.753, 1.001, 1.166};
+        double boost = route.equals("excess") ? 0.4 : 0.28;
+        for (int i = 1; i <= 12; i++) input(0.75 + 0.32 * i, FLOOR, false);
+        for (int i = 0; i < heights.length; i++) {
+            input(0.75 + 0.32 * (13 + i) + boost, FLOOR + heights[i], i == 0);
+        }
+        player.onUpdate(TICK[0] += elapsed);
+        assertEquals(accepted ? 6.15 : 0.75, player.x, 0.0001);
+        if (accepted) assertEquals(0, player.selfPositionPackets);
+    }
+
+    @Test
+    void aSprintJumpCanCrossTheQuarterBlockPrecisionBoundary() {
+        for (int x = 2_097_147; x <= 2_097_154; x++) put(new BlockStone(), x, FLOOR - 1);
+        player.place(2_097_147.875, FLOOR, 0.5);
+        player.setSprinting(true, false);
+        double x = 2_097_148.5;
+        input(x, FLOOR + JUMP_HEIGHTS[0], true);
+        player.onUpdate(++TICK[0]);
+        double[] strides = {0.375, 0.375, 0.375, 0.375, 0.375, 0.375, 0.375, 0.375, 0.25, 0.25, 0.5, 0.5, 0, 0.5};
+        for (int i = 1; i <= strides.length; i++) {
+            int phase = i % JUMP_HEIGHTS.length;
+            x += strides[i - 1];
+            input(x, FLOOR + JUMP_HEIGHTS[phase], phase == 0);
+        }
+        player.onUpdate(TICK[0] += strides.length);
+        assertEquals(x, player.x);
+        assertEquals(FLOOR + JUMP_HEIGHTS[2], player.y, 0.0001);
+        assertEquals(0, player.selfPositionPackets);
+        assertEquals(0, player.motionPackets);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"4194324,clear,true", "-4194404,clear,true", "4194324,legacy,true", "4194324,fast,false",
+            "4194324,wall,false", "4194324,short,false", "4194324,early,false", "4194324,gap,false",
+            "2097172,clear,false", "128,clear,false"})
+    void halfBlockRoundingNeedsTimeAndACompletePath(int base, String route, boolean accepted) {
+        if (route.equals("legacy")) {
+            player.gameVersion = GameVersion.V1_1_0;
+            player.protocol = player.gameVersion.getProtocol();
+        }
+        for (int x = base; x <= base + 21; x++) put(new BlockStone(), x, FLOOR - 1);
+        if (route.equals("wall")) {
+            put(new BlockStone(), base + 4, FLOOR);
+            put(new BlockStone(), base + 4, FLOOR + 1);
+        }
+        double start = base + 0.5;
+        player.place(start, FLOOR, 0.5);
+        player.setSprinting(true, false);
+        move(start);
+        int count = route.equals("gap") ? 5 : 20;
+        double stride = route.equals("fast") ? 1 : 10d / count;
+        for (int i = 1; i <= count; i++) {
+            input(start + stride * i, FLOOR + (i == count ? 0.42 : 0), i == count);
+        }
+        int elapsed = switch (route) {
+            case "short" -> 1;
+            case "early" -> 12;
+            default -> 20;
+        };
+        player.onUpdate(TICK[0] += elapsed);
+        if (!accepted) {
+            assertEquals(start, player.x);
+            return;
+        }
+        assertEquals(start + 10, player.x);
+        assertEquals(FLOOR + 0.42, player.y, 0.0001);
+        assertEquals(0, player.selfPositionPackets);
+        assertEquals(0, player.motionPackets);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"4194320,jump,true", "-4194404,jump,true", "4194320,legacy,true",
+            "4194320,wall,false", "4194320,flat,false", "4194320,void,false", "4194320,short,false",
+            "2097172,jump,false", "128,jump,false"})
+    void aWholeStepBetweenRoundedHalfBlocksNeedsASupportedTakeoff(int base, String route, boolean accepted) {
+        if (route.equals("legacy")) {
+            player.gameVersion = GameVersion.V1_1_0;
+            player.protocol = player.gameVersion.getProtocol();
+        }
+        for (int x = base + (route.equals("void") ? 1 : 0); x <= base + 6; x++) put(new BlockStone(), x, FLOOR - 1);
+        if (route.equals("wall")) {
+            put(new BlockStone(), base + 1, FLOOR);
+            put(new BlockStone(), base + 1, FLOOR + 1);
+        }
+        double start = base + 0.5;
+        player.place(start, FLOOR, 0.5);
+        player.setSprinting(true, false);
+        move(start);
+        // 将实测轨迹第 52 至 65 帧移到半格精度处，起跳的两个端点恰好向相反方向舍入。
+        // Moving recorded frames 52–65 to half-block precision rounds the two takeoff positions in opposite directions.
+        double[] offsets = {1, 1, 1.5, 2, 2, 2.5, 3, 3, 3.5, 4, 4, 4.5, 5};
+        for (int i = 0; i < offsets.length; i++) {
+            int phase = i % JUMP_HEIGHTS.length;
+            boolean flat = route.equals("flat");
+            input(start + offsets[i], FLOOR + (flat ? 0 : JUMP_HEIGHTS[phase]), !flat && phase == 0);
+        }
+        player.onUpdate(TICK[0] += route.equals("short") ? 1 : offsets.length);
+        assertEquals(accepted ? start + 5 : start, player.x);
+        assertEquals(accepted ? FLOOR + 0.42 : FLOOR, player.y, 0.0001);
+        if (accepted) {
+            assertEquals(0, player.selfPositionPackets);
+            assertEquals(0, player.motionPackets);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"4194304,1", "-4194404,3", "4194304,12", "4194304,19", "4194304,20"})
+    void halfBlockPrecisionCanAlternateWholeStepsAndZeros(int base, int batch) {
+        for (int x = base; x <= base + 24; x++) put(new BlockStone(), x, FLOOR - 1);
+        player.place(base, FLOOR, 0.5);
+        player.setSprinting(true, false);
+        move(base);
+        int pending = 0;
+        for (int frame = 1; frame <= 48; frame++) {
+            int phase = (frame - 1) % JUMP_HEIGHTS.length;
+            int x = base + (frame + 1) / 2;
+            input(x, FLOOR + JUMP_HEIGHTS[phase], phase == 0);
+            if (++pending < batch && frame != 48) continue;
+            player.onUpdate(TICK[0] += pending);
+            pending = 0;
+            assertEquals(x, player.x, "frame " + frame);
+            assertEquals(FLOOR + JUMP_HEIGHTS[phase], player.y, 0.0001);
+        }
+        assertEquals(0, player.selfPositionPackets);
+        assertEquals(0, player.motionPackets);
+        assertTrue(player.onGround);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"4194304,10,true", "4194304,20,true", "-4194304,12,true", "2097152,10,false"})
+    void aBatchCanStartOnTheLastQuarterStep(int boundary, int batch, boolean accepted) {
+        int direction = Integer.signum(boundary);
+        for (int i = -1; i <= 11; i++) put(new BlockStone(), boundary + direction * i, FLOOR - 1);
+        double start = boundary - direction * 0.25;
+        player.place(start, FLOOR + JUMP_HEIGHTS[10], 0.5);
+        player.onGround = false;
+        player.setSprinting(true, false);
+        for (int frame = 1; frame <= batch; frame++) {
+            int phase = (frame + 10) % JUMP_HEIGHTS.length;
+            input(boundary + direction * (frame / 2), FLOOR + JUMP_HEIGHTS[phase], phase == 0);
+        }
+        player.onUpdate(TICK[0] += batch);
+        assertEquals(accepted ? boundary + direction * batch / 2 : start, player.x);
+        if (accepted) {
+            assertEquals(0, player.selfPositionPackets);
+            assertEquals(0, player.motionPackets);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "1,false,11100100", "-1,false,11100100", "1,true,11100100", "-1,true,11100100",
+            "1,false,12100000", "-1,true,12100000", "1,false,44443210", "-1,true,44322101",
+            "1,false,211021102110211021102110211021102110", "-1,true,221010021210022100122122212210121001"
+    })
+    void diagonalJumpKeepsTheZeroStepAtEitherEndOfABatch(int sign, boolean swap, String delays) {
+        int boundary = 4_194_304;
+        int x = sign * (swap ? boundary - 12 : boundary);
+        int z = sign * (swap ? boundary : boundary - 12);
+        for (int i = -1; i <= delays.length() / 2 + 1; i++) {
+            for (int j = -1; j <= delays.length() / 4 + 1; j++) {
+                BlockStone floor = new BlockStone();
+                floor.setComponents(x + sign * (swap ? j : i), FLOOR - 1, z + sign * (swap ? i : j));
+                blocks.put(floor.getFloorX() + ":" + (FLOOR - 1) + ":" + floor.getFloorZ(), floor);
+            }
+        }
+        player.place(x - sign * 0.25, FLOOR, z - sign * 0.25);
+        player.setSprinting(true, false);
+        // 每个数字是该帧的到达延迟。半格精度轴交替移动 1 和 0，合包可能隐藏首尾的零步长。
+        // Each digit is a delivery delay in ticks. Batches can hide either end of an alternating one/zero stride.
+        for (int i = 0; i < delays.length(); i++) {
+            int delay = delays.charAt(i) - '0';
+            int previous = i == 0 ? 0 : delays.charAt(i - 1) - '0';
+            for (int idle = previous; idle < delay; idle++) player.onUpdate(++TICK[0]);
+            int phase = i % JUMP_HEIGHTS.length;
+            float whole = sign * ((i + 1) / 2);
+            float quarter = sign * i * 0.25f;
+            float targetX = x + (swap ? quarter : whole);
+            float targetZ = z + (swap ? whole : quarter);
+            var packet = new PlayerAuthInputPacket();
+            packet.gameVersion = player.gameVersion;
+            packet.protocol = player.protocol;
+            packet.setTick(i + 1);
+            if (phase == 0) packet.getInputData().add(AuthInputAction.START_JUMPING);
+            packet.setPosition(new Vector3f(targetX, (float) (FLOOR + JUMP_HEIGHTS[phase] + 1.62), targetZ));
+            player.handleDataPacket(packet);
+            if (i + 1 < delays.length() && delays.charAt(i + 1) < delays.charAt(i)) continue;
+            player.onUpdate(++TICK[0]);
+            assertEquals(targetX, player.x, "frame " + i);
+            assertEquals(targetZ, player.z, "frame " + i);
+            assertEquals(FLOOR + JUMP_HEIGHTS[phase], player.y, 1.0E-4);
+        }
+        assertEquals(0, player.selfPositionPackets);
+        assertEquals(0, player.motionPackets);
+        Mockito.verify(player.getServer().getPluginManager(), Mockito.never()).callEvent(Mockito.any(PlayerInvalidMoveEvent.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"112", "122", "012"})
+    void duplicateInputsCannotHideTwoWholeStepsInOneTick(String offsets) {
+        int base = 4_194_320;
+        for (int x = base; x <= base + 3; x++) put(new BlockStone(), x, FLOOR - 1);
+        player.place(base, FLOOR, 0.5);
+        move(base);
+        for (int i = 0; i < offsets.length(); i++) input(base + offsets.charAt(i) - '0', FLOOR, false);
+        player.onUpdate(++TICK[0]);
+        assertEquals(base, player.x);
+        assertEquals(1, player.selfPositionPackets);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRoundedBatchStillNeedsClearanceAndCannotRepeatEveryTick(boolean wall) {
+        int base = 4_194_320;
+        for (int x = base; x <= base + 6; x++) put(new BlockStone(), x, FLOOR - 1);
+        if (wall) {
+            put(new BlockStone(), base + 2, FLOOR + 1);
+            put(new BlockStone(), base + 2, FLOOR + 2);
+        }
+        player.place(base, FLOOR, 0.5);
+        player.setSprinting(true, false);
+        move(base);
+        for (int frame = 1; frame <= 10; frame++) {
+            input(base + (frame + 1) / 2, FLOOR + JUMP_HEIGHTS[frame - 1], frame == 1);
+            if (frame % 5 != 0) continue;
+            player.onUpdate(++TICK[0]);
+            if (wall) break;
+            assertEquals(base + 3, player.x);
+        }
+        assertEquals(wall ? base : base + 3, player.x);
+        assertEquals(1, player.selfPositionPackets);
+    }
+
+    @Test
+    void consecutiveWholeStepsStillExceedTheSpeedLimitAtHalfBlockPrecision() {
+        int base = 4_194_304;
+        for (int x = base; x <= base + 3; x++) put(new BlockStone(), x, FLOOR - 1);
+        player.place(base, FLOOR, 0.5);
+        move(base);
+        for (int i = 1; i <= 3 && player.forceMovement == null; i++) move(base + i);
+        assertTrue(player.x < base + 3);
+        assertEquals(1, player.selfPositionPackets);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aWholeJumpInOneBatchStillCorrectsALandingBelowTheFloor(boolean moving) {
+        int base = 4_194_320;
+        for (int x = base; x <= base + 6; x++) put(new BlockStone(), x, FLOOR - 1);
+        player.place(base, FLOOR, 0.5);
+        player.setSprinting(true, false);
+        for (int i = 0; i < JUMP_HEIGHTS.length; i++) {
+            double height = i == JUMP_HEIGHTS.length - 1 ? -0.323518 : JUMP_HEIGHTS[i];
+            input(moving ? base + (i + 1) / 2 : base, FLOOR + height, i == 0);
+        }
+        player.onUpdate(TICK[0] += JUMP_HEIGHTS.length);
+        assertEquals(moving ? base + 6 : base, player.x);
+        assertEquals(FLOOR, player.y);
+        assertTrue(player.onGround);
+        assertEquals(1, player.selfPositionPackets);
+        assertEquals(MovePlayerPacket.MODE_RESET, player.lastSendMode);
+        Mockito.verify(player.getServer().getPluginManager(), Mockito.never())
+                .callEvent(Mockito.any(PlayerInvalidMoveEvent.class));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"16,false", "16,true", "20,false", "20,true"})
+    void aRoundedDiagonalLandingStillChecksTheWholePath(int batch, boolean wall) {
+        int face = 4_194_304;
+        float start = batch == 16 ? face + 10 : face + 0.5f;
+        float startZ = face - batch * 0.25f + 0.75f;
+        for (int x = (int) start; x <= start + batch / 2; x++) {
+            for (int z = (int) startZ; z <= face; z++) {
+                BlockStone floor = new BlockStone();
+                floor.setComponents(x, FLOOR - 1, z);
+                blocks.put(x + ":" + (FLOOR - 1) + ":" + z, floor);
+            }
+        }
+        if (wall) {
+            for (int y = FLOOR; y <= FLOOR + 2; y++) {
+                BlockStone stone = new BlockStone();
+                stone.setComponents((int) start + 2, y, (int) startZ + 1);
+                blocks.put(stone.getFloorX() + ":" + y + ":" + stone.getFloorZ(), stone);
+            }
+        }
+        int phaseBeforeBatch = 2 * JUMP_HEIGHTS.length - 1 - batch;
+        player.place(start, FLOOR + JUMP_HEIGHTS[phaseBeforeBatch], startZ);
+        player.onGround = false;
+        player.setSprinting(true, false);
+        for (int frame = 1; frame <= batch; frame++) {
+            int phase = (phaseBeforeBatch + frame) % JUMP_HEIGHTS.length;
+            var packet = new PlayerAuthInputPacket();
+            packet.protocol = player.protocol;
+            packet.gameVersion = player.gameVersion;
+            packet.setTick(frame);
+            if (phase == 0) packet.getInputData().add(AuthInputAction.START_JUMPING);
+            double height = frame == batch ? -0.323518 : JUMP_HEIGHTS[phase];
+            float x = start + (batch == 16 ? frame / 2 : frame * 0.5f);
+            float z = Math.min(face, startZ + frame * 0.25f);
+            packet.setPosition(new Vector3f(x, (float) (FLOOR + height + 1.62), z));
+            player.handleDataPacket(packet);
+        }
+        player.onUpdate(TICK[0] += batch);
+        if (wall) {
+            assertEquals(start, player.x);
+            return;
+        }
+        assertEquals(start + batch / 2, player.x);
+        assertEquals(face, player.z);
+        assertEquals(FLOOR, player.y);
+        assertTrue(player.onGround);
+        assertEquals(1, player.selfPositionPackets);
+        Mockito.verify(player.getServer().getPluginManager(), Mockito.never())
+                .callEvent(Mockito.any(PlayerInvalidMoveEvent.class));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"12,ground,true", "15,ground,true", "18,ground,true", "12,air,false", "18,air,false",
+            "12,detour,true", "12,wall,false"})
+    void repeatedJumpsBetweenAirborneEndpointsNeedALanding(int batch, String route, boolean supported) {
+        int floor = route.equals("air") ? FLOOR + 2 : FLOOR;
+        boolean detour = route.equals("detour") || route.equals("wall");
+        if (route.equals("wall")) {
+            put(new BlockStone(), 1, FLOOR);
+            put(new BlockStone(), 1, FLOOR + 1);
+        }
+        int start = detour ? 6 : 4;
+        player.place(0.5, floor + JUMP_HEIGHTS[start - 1], 0.5);
+        player.inAirTicks = 40;
+        player.onGround = false;
+        for (int frame = 0; frame < 40 * batch && player.motionPackets == 0; frame++) {
+            int phase = (frame + start) % JUMP_HEIGHTS.length;
+            double offset = detour ? Math.abs(phase - 5) * 0.33 : 0;
+            input(0.5 + offset, floor + JUMP_HEIGHTS[phase], phase == 0);
+            if ((frame + 1) % batch == 0) player.onUpdate(TICK[0] += batch);
+        }
+        assertEquals(supported ? 0 : 1, player.motionPackets);
+        assertEquals(0, player.selfPositionPackets);
     }
 
     @Test
@@ -382,18 +909,89 @@ class PlayerHorizontalMovementTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void mergedSprintJumpCanClearOneBlockButNotTwo(boolean highWall) {
+    @CsvSource({"false,0", "true,0", "false,2", "true,2"})
+    void mergedSprintJumpCanClearOneBlockButNotTwo(boolean highWall, int approach) {
         put(new BlockStone(), 2, FLOOR);
         if (highWall) put(new BlockStone(), 2, FLOOR + 1);
         player.setSprinting(true);
-        double[] heights = {0.42, 0.753, 1.001, 1.166, 1.249, 1.252, 1.177, 1.024, 0.797, 0.495, 0.121, 0};
-        for (int i = 0; i < heights.length; i++) {
-            player.input(0.5 + (i + 1) * 0.31, FLOOR + heights[i], i == 0 ? AuthInputAction.START_JUMPING : null);
+        double start = 0.5 - approach * 0.25;
+        player.place(start, FLOOR, 0.5);
+        for (int i = 1; i <= approach; i++) player.input(start + i * 0.25, FLOOR, null);
+        for (int i = 0; i < JUMP_HEIGHTS.length; i++) {
+            player.input(0.5 + (i + 1) * 0.31, FLOOR + JUMP_HEIGHTS[i], i == 0 ? AuthInputAction.START_JUMPING : null);
         }
-        player.onUpdate(TICK[0] += heights.length);
-        assertEquals(highWall ? 0.5 : 4.22, player.x, 0.0001);
+        player.onUpdate(TICK[0] += JUMP_HEIGHTS.length + approach);
+        assertEquals(highWall ? start : 4.22, player.x, 0.0001);
         assertEquals(highWall ? 1 : 0, player.selfPositionPackets);
+    }
+
+    @Test
+    void mergedFallCanEnterATunnelAfterClearingTheRoof() {
+        put(new BlockStone(), 4, FLOOR + 2);
+        player.place(3.460618, FLOOR + 1.65373, 0.5);
+        player.onGround = false;
+        player.input(3.6946003, FLOOR + 0.93666, null);
+        player.input(3.9330044, FLOOR + 0.155525, null);
+        player.input(4.175432, FLOOR, null);
+        player.onUpdate(TICK[0] += 3);
+
+        assertEquals(4.175432, player.x, 0.0001);
+        assertEquals(FLOOR, player.y, 0.0001);
+        assertEquals(0, player.selfPositionPackets);
+    }
+
+    @Test
+    void mergedFallCanPassBetweenAnUpperLedgeAndALowerTunnel() {
+        put(new BlockStone(), 0, FLOOR + 1);
+        put(new BlockStone(), 2, FLOOR + 2);
+        player.place(1.03, FLOOR + 2, 0.5);
+        player.input(1.31, FLOOR + 2, null);
+        player.input(1.59, FLOOR + 1.9216, null);
+        for (double y : new double[]{1.7664, 1.5358, 1.2315, 0.8549, 0.4074}) {
+            player.input(1.7, FLOOR + y, null);
+        }
+        player.input(1.725, FLOOR, null);
+        player.input(1.876, FLOOR, null);
+        player.onUpdate(TICK[0] += 9);
+
+        assertEquals(1.876, player.x, 0.0001);
+        assertEquals(FLOOR, player.y, 0.0001);
+        assertEquals(0, player.selfPositionPackets);
+    }
+
+    @Test
+    void mergedFallCannotSkipAFloorBetweenTwoClearSamples() {
+        put(new BlockStone(), 0, FLOOR + 2);
+        player.place(0.5, FLOOR + 4, 0.5);
+        player.onGround = false;
+        player.input(0.55, FLOOR + 3, null);
+        player.input(0.6, FLOOR + 0.1, null);
+        player.input(0.65, FLOOR, null);
+        player.onUpdate(TICK[0] += 3);
+
+        assertEquals(FLOOR + 4, player.y, 0.0001);
+        assertEquals(1, player.selfPositionPackets);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,false", "true,false", "true,true"})
+    void clearingATwoBlockWallNeedsAnActualJumpBoostAndRoomAbove(boolean boosted, boolean roof) {
+        put(new BlockStone(), 2, FLOOR);
+        put(new BlockStone(), 2, FLOOR + 1);
+        if (roof) put(new BlockStone(), 2, FLOOR + 2);
+        if (boosted) {
+            player.getEffects().put(Effect.JUMP, new Effect(Effect.JUMP, "Jump Boost", 34, 255, 76).setAmplifier(1));
+        }
+        double velocity = 0.62;
+        double height = 0;
+        for (int i = 1; i <= 16; i++) {
+            height = Math.max(0, height + velocity);
+            player.input(0.5 + i * 0.24, FLOOR + height, i == 1 ? AuthInputAction.START_JUMPING : null);
+            velocity = (velocity - 0.08) * 0.98;
+        }
+        player.onUpdate(TICK[0] += 16);
+        assertEquals(boosted && !roof ? 4.34 : 0.5, player.x, 0.0001);
+        assertEquals(boosted && !roof ? 0 : 1, player.selfPositionPackets);
     }
 
     @Test
@@ -413,6 +1011,114 @@ class PlayerHorizontalMovementTest {
         assertEquals(2.1, player.x, 0.0001);
         assertEquals(1.46, player.z, 0.0001);
         assertEquals(0, player.selfPositionPackets);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"16,false,true", "3,false,false", "16,true,false"})
+    void aMergedDetourNeedsBothServerTimeAndAClearRoute(int elapsed, boolean obstructed, boolean accepted) {
+        player.place(0.25, FLOOR, 0.5);
+        move(0.5);
+        put(new BlockStone(), 1, FLOOR);
+        put(new BlockStone(), 1, FLOOR + 1);
+        if (obstructed) {
+            Block wall = new BlockStone();
+            wall.setComponents(1, FLOOR, 1);
+            blocks.put("1:" + FLOOR + ":1", wall);
+        }
+        for (int i = 1; i <= 16; i++) {
+            float x = 0.5f + 0.25f * Math.min(8, Math.max(0, i - 4));
+            float z = 0.5f + 0.25f * Math.min(4, Math.min(i, 16 - i));
+            var packet = new PlayerAuthInputPacket();
+            packet.protocol = player.protocol;
+            packet.gameVersion = player.gameVersion;
+            packet.setTick(i + 1);
+            packet.setPosition(new Vector3f(x, FLOOR + 1.62f, z));
+            player.handleDataPacket(packet);
+        }
+        player.onUpdate(TICK[0] += elapsed);
+        assertEquals(accepted ? 2.5 : 0.5, player.x, 0.0001);
+        assertEquals(0.5, player.z, 0.0001);
+        if (accepted) assertEquals(0, player.selfPositionPackets);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "29,diagonal,true", "30,diagonal,true", "29,straight,true", "30,straight,true",
+            "29,legacy,true", "30,netease,true", "33,straight,true", "40,straight,true",
+            "29,fast,false", "29,wall,false", "29,skip,false", "29,excess,false", "41,straight,false", "41,legacy,false"
+    })
+    void stalledSprintNeedsServerTimeAndEveryStep(int frames, String route, boolean accepted) {
+        if (route.equals("legacy")) player.gameVersion = GameVersion.V1_2_0;
+        if (route.equals("netease")) player.gameVersion = GameVersion.V1_21_130_NETEASE;
+        player.protocol = player.gameVersion.getProtocol();
+        boolean diagonal = route.equals("diagonal");
+        int base = diagonal ? 4_194_280 : 0;
+        for (int x = base; x < base + 20; x++) put(new BlockStone(), x, FLOOR - 1);
+        if (route.equals("wall")) {
+            put(new BlockStone(), base + 3, FLOOR);
+            put(new BlockStone(), base + 3, FLOOR + 1);
+        }
+        player.receiptIntervalMillis = route.equals("fast") ? 50 : frames * 50;
+        player.place(base + 0.5, FLOOR, 0.5);
+        move(base + 0.75);
+        double x = player.x;
+        for (int i = 0; i < frames; i++) {
+            int phase = (i - 18) % JUMP_HEIGHTS.length;
+            double rise = i < 18 ? 0 : JUMP_HEIGHTS[phase];
+            boolean jump = i >= 18 && phase == 0;
+            x += diagonal ? (jump ? 0.5 : 0.25) : 0.3;
+            if (route.equals("excess")) x += 0.16;
+            if (route.equals("skip") && i == 6) continue;
+            if (diagonal && i >= 18) {
+                var packet = player.movementPacket(x, FLOOR + rise, 0.75);
+                if (jump) packet.getInputData().add(AuthInputAction.START_JUMPING);
+                player.handleDataPacket(packet);
+            } else {
+                input(x, FLOOR + rise, jump);
+            }
+        }
+        player.onUpdate(++TICK[0]);
+        assertEquals(diagonal && accepted ? 0.75 : 0.5, player.z, 0.0001);
+        if (frames == 41) assertEquals(1, player.selfPositionPackets);
+        assertEquals(accepted ? x : base + 0.75, player.x, 0.0001);
+        if (accepted) {
+            assertEquals(0, player.selfPositionPackets);
+            assertEquals(0, player.motionPackets);
+            Mockito.verify(player.getServer().getPluginManager(), Mockito.never()).callEvent(Mockito.any(PlayerInvalidMoveEvent.class));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1048596,28,clear", "1048596,28,wall", "1048596,28,beam", "1048596,28,fast",
+            "4194324,36,clear", "4194324,36,wall", "4194324,36,beam", "4194324,36,fast"})
+    void aRoundedSprintStillNeedsTimeAndClearancePastTheDistanceLimit(int base, int frames, String route) {
+        for (int x = base; x <= base + 21; x++) put(new BlockStone(), x, FLOOR - 1);
+        if (route.equals("wall")) {
+            put(new BlockStone(), base + 5, FLOOR);
+            put(new BlockStone(), base + 5, FLOOR + 1);
+            put(new BlockStone(), base + 5, FLOOR + 2);
+        } else if (route.equals("beam")) {
+            put(new BlockStone(), base + 3, FLOOR + 1);
+            put(new BlockStone(), base + 3, FLOOR + 2);
+        }
+        player.receiptIntervalMillis = route.equals("fast") ? 50 : frames * 50;
+        player.place(base, FLOOR, 0.5);
+        move(base + 0.5);
+        double x = player.x;
+        for (int i = 0; i < frames; i++) {
+            int phase = i % JUMP_HEIGHTS.length;
+            x += base == 1_048_596 ? (phase == 0 ? 0.625 : 0.375) : 0.5;
+            input(x, FLOOR + JUMP_HEIGHTS[phase], phase == 0);
+        }
+        player.onUpdate(++TICK[0]);
+        if (route.equals("clear")) {
+            assertEquals(x, player.x);
+            assertEquals(0, player.selfPositionPackets);
+            assertEquals(0, player.motionPackets);
+        } else {
+            assertEquals(base + 0.5, player.x);
+            assertTrue(player.selfPositionPackets > 0);
+        }
     }
 
     @ParameterizedTest

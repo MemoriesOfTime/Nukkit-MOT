@@ -8,6 +8,7 @@ import cn.nukkit.event.player.PlayerKickEvent;
 import cn.nukkit.event.player.PlayerMoveEvent;
 import cn.nukkit.level.GameRules;
 import cn.nukkit.math.Vector3;
+import cn.nukkit.math.Vector3f;
 import cn.nukkit.network.process.DataPacketManager;
 import cn.nukkit.network.protocol.*;
 import cn.nukkit.network.protocol.types.AuthInputAction;
@@ -17,11 +18,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import java.util.Map;
+import java.util.stream.Stream;
 
 import static cn.nukkit.PlayerMovementCollisionGateTest.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -187,6 +191,7 @@ class PlayerFallCheckTest {
                 player.onUpdate(++TICK[0]);
             }
             assertEquals(FLOOR, player.y);
+            assertTrue(player.isOnGround());
             assertEquals(0, player.motionPackets);
             assertNull(kick);
             Mockito.verify(plugins, Mockito.never()).callEvent(Mockito.any(PlayerInvalidMoveEvent.class));
@@ -225,6 +230,124 @@ class PlayerFallCheckTest {
             assertNoCorrection();
         }
 
+        @Test
+        void theOuterLipOfAWallArmSupportsAPlayer() {
+            putBlock(new BlockStone(), 0, FLOOR);
+            var wall = new BlockWall();
+            wall.setComponents(0, FLOOR, 1);
+            blocks.put("0:" + FLOOR + ":1", wall);
+            player.place(-0.02, FLOOR + 1.75, 0.9);
+            player.onGround = false;
+            for (int tick = 0; tick < 210; tick++) {
+                var packet = new PlayerAuthInputPacket();
+                packet.protocol = player.protocol;
+                packet.gameVersion = player.gameVersion;
+                packet.setTick(tick + 1);
+                packet.setPosition(new Vector3f(-0.02f, FLOOR + 1.5f + 1.62f, 0.9f));
+                player.handleDataPacket(packet);
+                player.onUpdate(++TICK[0]);
+            }
+            assertEquals(FLOOR + 1.5, player.y, 0.0001);
+            assertTrue(player.isOnGround());
+            assertNoCorrection();
+        }
+
+        private static Stream<Arguments> bedrockSupports() {
+            return Stream.of(
+                    Arguments.of(new BlockChest(2), 0.5, 0.95),
+                    Arguments.of(new BlockEnderChest(2), -0.26, 0.95),
+                    Arguments.of(new BlockCactus(), 0.5, 1),
+                    Arguments.of(new BlockCampfire(), 0.5, 0.4375),
+                    Arguments.of(new BlockBell(), 0.5, 0.8125),
+                    Arguments.of(new BlockBell(8), 0.5, 0.9375),
+                    Arguments.of(new BlockLightningRod(2), 0.5, 0.625),
+                    Arguments.of(new BlockAmethystCluster(1), 0, 0.4375),
+                    Arguments.of(new BlockAmethystBudSmall(4), 0.9, 0.75),
+                    Arguments.of(new BlockHeavyCore(), 0.5, 0.5),
+                    Arguments.of(new BlockBrewingStand(), 0.1, 0.125),
+                    Arguments.of(new BlockEndPortal(), 0.5, 0.25),
+                    Arguments.of(new BlockEndPortalFrame(4), 0.5, 1),
+                    Arguments.of(new BlockEndPortalFrame(4), 0, 0.8125),
+                    Arguments.of(new BlockAzalea(), 0.5, 1),
+                    Arguments.of(new BlockHangingSignOak(2), 0.5, 1),
+                    Arguments.of(new BlockLantern(), 0.5, 0.5),
+                    Arguments.of(new BlockSoulLantern(1), 0.5, 0.625),
+                    Arguments.of(new BlockCandle(4), 0.5, 0.375),
+                    Arguments.of(new BlockCandleWhite(3), 0.5, 0.375),
+                    Arguments.of(new BlockPitcherCrop(), 0.5, 0.1875),
+                    Arguments.of(new BlockPitcherCrop(2), 0.5, 0.3125));
+        }
+
+        @ParameterizedTest
+        @MethodSource("bedrockSupports")
+        void landingOnAPartialBlockDoesNotStartAFlightCorrection(Block block, double x, double height) {
+            putBlock(block, 0, FLOOR);
+            player.place(x, FLOOR + height + 0.25, 0.5);
+            player.inAirTicks = 50;
+            player.onGround = false;
+            for (int tick = 0; tick < 210; tick++) {
+                player.input(x, FLOOR + height + 0.00001, null);
+                player.onUpdate(++TICK[0]);
+            }
+            assertEquals(FLOOR + height, player.y, 0.0001);
+            assertTrue(player.isOnGround());
+            assertNoCorrection();
+        }
+
+        @ParameterizedTest
+        @CsvSource({"false,0,0.5175", "false,-1,-0.48250002", "true,1,0.9", "true,-1,-1.1"})
+        void roundedLandingOnAnInnerEdgeStillNeedsFootContact(boolean egg, int blockX, float x) {
+            putBlock(egg ? new BlockTurtleEgg() : new BlockTrapdoor(9), blockX, FLOOR);
+            double top = FLOOR + (egg ? 0.45 : 1) + 0.00001;
+            player.place(x, top + 0.25, 0.5);
+            player.onGround = false;
+            for (int tick = 0; tick < 210 && kick == null; tick++) {
+                player.input(x, top, null);
+                player.onUpdate(++TICK[0]);
+            }
+            assertTrue(player.isOnGround());
+            assertNoCorrection();
+
+            for (int tick = 0; tick < 210 && kick == null; tick++) {
+                player.input(Math.nextDown(x), top, null);
+                player.onUpdate(++TICK[0]);
+            }
+            assertCorrectedAndKicked();
+        }
+
+        @ParameterizedTest
+        @CsvSource({"1,0,1", "44,0,0.5", "54,2,0.95"})
+        void standingStillAfterAPistonLiftRegainsSupportWhenTheBlockArrives(int id, int meta, double height) {
+            double y = FLOOR + 1 + height + 0.00001;
+            player.place(0.5, y - 0.5, 0.5);
+            player.onGround = false;
+            player.input(0.5, y, null);
+            player.onUpdate(++TICK[0]);
+            assertFalse(player.isOnGround());
+
+            putBlock(Block.get(id, meta), 0, FLOOR + 1);
+            for (int tick = 0; tick < 40; tick++) {
+                player.input(0.5, y, null);
+                player.onUpdate(++TICK[0]);
+                assertTrue(player.isOnGround());
+                assertEquals(0, player.getInAirTicks());
+            }
+            assertNoCorrection();
+        }
+
+        @ParameterizedTest
+        @CsvSource({"0,0.5", "4,0", "4,1"})
+        void hoveringAtEyeHeightRequiresAnEyeUnderThePlayersFeet(int meta, double x) {
+            putBlock(new BlockEndPortalFrame(meta), 0, FLOOR);
+            player.place(x, FLOOR + 1.25, 0.5);
+            player.onGround = false;
+            for (int i = 0; i < 210 && kick == null; i++) {
+                player.input(x, FLOOR + 1, null);
+                player.onUpdate(++TICK[0]);
+            }
+            assertCorrectedAndKicked();
+        }
+
         @ParameterizedTest
         @CsvSource({"true,0.09376", "false,0.18251"})
         void bedrockSurfaceSupportsStandingButNotHovering(boolean lilyPad, double height) {
@@ -237,6 +360,7 @@ class PlayerFallCheckTest {
             }
             assertEquals(FLOOR + height, player.y, 0.0001);
             assertNoCorrection();
+            assertTrue(player.isOnGround());
             for (int i = 0; i < 210 && kick == null; i++) {
                 player.input(0.5, FLOOR + 0.25, null);
                 player.onUpdate(++TICK[0]);
@@ -350,6 +474,74 @@ class PlayerFallCheckTest {
             reboundUntilLanding(FLOOR, rebound, 1);
             assertEquals(FLOOR, player.y);
             assertNoCorrection();
+        }
+
+        @ParameterizedTest
+        @ValueSource(doubles = {0, 0.03})
+        void berryBushSlowsDescentButCannotSustainAHover(double oscillation) {
+            for (int y = FLOOR; y < FLOOR + 24; y++) putBlock(new BlockSweetBerryBush(), 0, y);
+            player.place(0.5, FLOOR + 20, 0.5);
+            player.onGround = false;
+            for (int i = 1; i <= 200; i++) {
+                player.input(0.5, FLOOR + 20 - i * 0.0588, null);
+                player.onUpdate(++TICK[0]);
+            }
+            assertEquals(FLOOR + 8.24, player.y, 0.0001);
+            assertNoCorrection();
+
+            for (int i = 0; i < 210 && kick == null; i++) {
+                player.input(0.5, FLOOR + 8.24 + i % 2 * oscillation, null);
+                player.onUpdate(++TICK[0]);
+            }
+            assertCorrectedAndKicked();
+        }
+
+        @ParameterizedTest
+        @CsvSource({"9,101,100.7009964", "11,101,100.7999954", "561,1000,999.70098877"})
+        void lastFloatTouchingTheCellIsSafeButTheNextOneCannotHover(int id, int x, float edge) {
+            putBlock(Block.get(id), x, FLOOR + 3);
+            player.place(edge, FLOOR + 3, 0.5);
+            player.onGround = false;
+            for (int i = 0; i < 205; i++) {
+                player.input(edge, FLOOR + 3, null);
+                player.onUpdate(++TICK[0]);
+            }
+            assertNoCorrection();
+            for (int i = 0; i < 210 && kick == null; i++) {
+                player.input(Math.nextDown(edge), FLOOR + 3, null);
+                player.onUpdate(++TICK[0]);
+            }
+            assertCorrectedAndKicked();
+        }
+
+        @Test
+        void fallingAlongTheOuterEdgeOfPowderSnowCanHitSuccessiveLoweredTops() {
+            for (int y = FLOOR; y < FLOOR + 24; y++) putBlock(Block.get(Block.POWDER_SNOW), 101, y);
+            float edge = 100.70098877f;
+            player.place(edge, FLOOR + 20.90001, 0.5);
+            player.onGround = false;
+            // 实测每三格落到一次 0.9 高的碰撞面，随后从静止重新下落。
+            // The client hit a lowered top every three blocks and resumed from rest.
+            double[] offsets = {0.82161, 0.666378, 0.43585, 0.131533, -0.245098, -0.692596, -1.209544, -1.794553, -2.09999};
+            for (int base = FLOOR + 20; base > FLOOR + 3; base -= 3) {
+                for (double offset : offsets) {
+                    player.input(edge, base + offset, null);
+                    player.onUpdate(++TICK[0]);
+                }
+            }
+            assertEquals(FLOOR + 2.90001, player.y, 0.0001);
+            assertNoCorrection();
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {Block.CAVE_VINES, Block.TWISTING_VINES, Block.POWDER_SNOW, Block.STILL_WATER, Block.LAVA})
+        void nearbyClimbableBlocksAndFluidsCannotSupportAHover(int id) {
+            putBlock(Block.get(id), 1, FLOOR + 3);
+            putBlock(Block.get(id), 0, FLOOR + 1);
+            player.place(0.5, FLOOR + 3, 0.5);
+            player.onGround = false;
+            hover(210);
+            assertCorrectedAndKicked();
         }
 
         @ParameterizedTest
@@ -878,6 +1070,43 @@ class PlayerFallCheckTest {
 
         @ParameterizedTest
         @ValueSource(booleans = {true, false})
+        void dimensionLoadingPausesOnlyUntilTheMatchingReplyOrTimeout(boolean reply) {
+            player.gameVersion = GameVersion.V1_21_130_NETEASE;
+            player.protocol = player.gameVersion.getProtocol();
+            player.place(0.5, FLOOR + 3, 0.5);
+            player.onGround = false;
+            player.speed = new Vector3();
+            player.setDimension(2);
+            player.finishDimensionLoading(-1);
+            hover(180);
+            assertNoCorrection();
+            assertFalse(player.isOnGround());
+            Mockito.verify(plugins, Mockito.never()).callEvent(Mockito.any(PlayerInvalidMoveEvent.class));
+
+            if (reply) player.finishDimensionLoading(0);
+            hover(35);
+            assertEquals(reply ? 1 : 0, player.motionPackets);
+            hover(180);
+            assertCorrectedAndKicked();
+        }
+
+        @Test
+        void movingWithoutSupportIsCheckedEvenWhenTheLoadingReplyIsMissing() {
+            player.gameVersion = GameVersion.V1_21_130_NETEASE;
+            player.protocol = player.gameVersion.getProtocol();
+            player.place(0.5, FLOOR + 3, 0.5);
+            player.onGround = false;
+            player.speed = new Vector3();
+            player.setDimension(2);
+            for (int tick = 0; tick < 180 && kick == null; tick++) {
+                player.input(tick % 2 == 0 ? 0.51 : 0.5, FLOOR + 3, null);
+                player.onUpdate(++TICK[0]);
+            }
+            assertCorrectedAndKicked();
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {true, false})
         void pluginCanPreventFlightCorrectionAndKick(boolean cancel) {
             Mockito.doAnswer(call -> {
                 PlayerInvalidMoveEvent event = call.getArgument(0);
@@ -1003,6 +1232,37 @@ class PlayerFallCheckTest {
         }
 
         @Test
+        void aBounceEndingAtTheStartingHeightKeepsTheLastFrame() {
+            putBlock(new BlockSlime(), 0, FLOOR - 1);
+            player.input(0.5, FLOOR, null);
+            player.onUpdate(++TICK[0]);
+            player.input(0.5, FLOOR + 0.10383, null);
+            player.input(0.5, FLOOR, null);
+            player.onUpdate(++TICK[0]);
+            assertEquals(FLOOR, player.y, 0.0001);
+            assertTrue(player.isOnGround());
+            assertNoCorrection();
+        }
+
+        @Test
+        void legacyBatchCanEndAtItsStartingPoint() {
+            player.gameVersion = GameVersion.V1_12_0;
+            player.protocol = player.gameVersion.getProtocol();
+            for (float x : new float[]{0.75f, 0.5f}) {
+                var packet = new MovePlayerPacket();
+                packet.protocol = player.protocol;
+                packet.gameVersion = player.gameVersion;
+                packet.x = x;
+                packet.y = FLOOR + 1.62f;
+                packet.z = 0.5f;
+                player.handleDataPacket(packet);
+            }
+            player.onUpdate(++TICK[0]);
+            assertEquals(0.5, player.x, 0.0001);
+            assertNoCorrection();
+        }
+
+        @Test
         void batchedFallCannotHideAnOversizedStep() {
             player.place(0.5, 100, 0.5);
             player.onGround = false;
@@ -1011,6 +1271,166 @@ class PlayerFallCheckTest {
             player.input(0.5, 89, null);
             assertEquals(1, player.selfPositionPackets);
             assertEquals(100, player.y);
+        }
+
+        @ParameterizedTest
+        @CsvSource({"9,9,true", "20,20,true", "1,9,false", "8,10,false", "20,21,false", "22,10,false"})
+        void longFallBatchesRequireARealServerGap(int gap, int frames, boolean allowed) {
+            player.place(0.5, 220, 0.5);
+            player.onGround = false;
+            player.input(0.5, 217, null);
+            player.onUpdate(++TICK[0]);
+            for (int i = 1; i < gap; i++) player.onUpdate(++TICK[0]);
+            for (int i = 1; i <= frames; i++) player.input(0.5, 217 - i * 3, null);
+            player.onUpdate(++TICK[0]);
+            if (allowed) {
+                assertEquals(217 - frames * 3, player.y, 0.0001);
+                assertNoCorrection();
+            } else {
+                assertTrue(player.selfPositionPackets > 0);
+                assertTrue(player.y > 217 - frames * 3);
+            }
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void stationaryMidairLandingCanBeginABatchedFall(boolean delayed) {
+            double y = 164.5;
+            player.place(0.5, y, 0.5);
+            player.onGround = true;
+            player.input(0.5, y, null);
+            player.onUpdate(++TICK[0]);
+            if (delayed) {
+                for (int i = 0; i < 21; i++) player.onUpdate(++TICK[0]);
+            }
+            double velocity = 0;
+            player.input(0.5, y, null);
+            for (int i = 1; i < 20; i++) {
+                y += velocity;
+                velocity = (velocity - 0.08) * 0.98;
+                player.input(0.5, y, null);
+            }
+            player.onUpdate(++TICK[0]);
+            if (delayed) {
+                assertEquals(y, player.y, 0.0001);
+                assertNoCorrection();
+            } else {
+                assertTrue(player.selfPositionPackets > 0);
+            }
+        }
+
+        @ParameterizedTest
+        @ValueSource(doubles = {5, -1})
+        void aGapDoesNotAuthorizeAnOversizedOrReversedFirstStep(double firstDrop) {
+            player.place(0.5, 220, 0.5);
+            player.onGround = false;
+            player.input(0.5, 217, null);
+            player.onUpdate(++TICK[0]);
+            for (int i = 1; i < 10; i++) player.onUpdate(++TICK[0]);
+            player.input(0.5, 217 - firstDrop, null);
+            for (int i = 1; i <= 8; i++) player.input(0.5, 217 - firstDrop - i * 2, null);
+            assertTrue(player.selfPositionPackets > 0);
+        }
+
+        @Test
+        void delayedWalkingFallCanCrossMoreThanOneBlock() {
+            sendWalkingFall(6, 0.24);
+            assertEquals(1.94, player.x, 0.0001);
+            assertEquals(206, player.y, 0.0001);
+            assertNoCorrection();
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void delayedWalkingFallStillChecksTheMiddleOfThePath(boolean wall) {
+            if (wall) {
+                for (int y = 211; y <= 216; y++) putBlock(new BlockStone(), 1, y);
+            } else {
+                for (int x = 0; x <= 2; x++) putBlock(new BlockStone(), x, 213);
+            }
+            sendWalkingFall(6, 0.24);
+            assertEquals(0.5, player.x, 0.0001);
+            assertEquals(218, player.y, 0.0001);
+            assertTrue(player.selfPositionPackets > 0);
+        }
+
+        @ParameterizedTest
+        @CsvSource({"1,0.24", "6,0.6"})
+        void walkingFallCannotBuyExtraTimeOrSpeed(int gap, double stride) {
+            sendWalkingFall(gap, stride);
+            assertTrue(player.selfPositionPackets > 0);
+            assertTrue(player.y > 206);
+        }
+
+        private void sendWalkingFall(int gap, double stride) {
+            player.place(0.5, 220, 0.5);
+            player.onGround = false;
+            player.input(0.5, 218, null);
+            player.onUpdate(++TICK[0]);
+            for (int i = 1; i < gap; i++) player.onUpdate(++TICK[0]);
+            for (int i = 1; i <= 6; i++) player.input(0.5 + stride * i, 218 - i * 2, null);
+            player.onUpdate(++TICK[0]);
+        }
+
+        @ParameterizedTest
+        @CsvSource({"4194312,0.5,true", "-4194312,-0.5,true", "128,0.5,false", "4194312,1,false"})
+        void delayedFallOnlyDiscountsOneRepresentableStep(double x, double stride, boolean allowed) {
+            player.place(x, 220, 0.5);
+            player.onGround = false;
+            player.input(x, 218, null);
+            player.onUpdate(++TICK[0]);
+            for (int i = 1; i < 20; i++) player.onUpdate(++TICK[0]);
+            for (int i = 1; i <= 20; i++) player.input(x + stride * i, 218 - i * 2, null);
+            player.onUpdate(++TICK[0]);
+            if (allowed) {
+                assertEquals(x + stride * 20, player.x, 0.0001);
+                assertEquals(178, player.y, 0.0001);
+                assertNoCorrection();
+            } else {
+                assertTrue(player.selfPositionPackets > 0);
+                assertTrue(player.y > 178);
+            }
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void aLongGapOnlyCoversIndividuallyPacedSteps(boolean continuous) {
+            player.input(0.5, FLOOR, null);
+            player.onUpdate(++TICK[0]);
+            for (int i = 1; i < 20; i++) player.onUpdate(++TICK[0]);
+            for (int i = 1; i <= 20; i++) {
+                double distance = continuous || i == 20 ? 0.24 * i : 0;
+                player.input(0.5 + distance, FLOOR, null);
+            }
+            player.onUpdate(++TICK[0]);
+            assertEquals(continuous ? 5.3 : 0.5, player.x, 0.0001);
+            assertEquals(continuous ? 0 : 1, player.selfPositionPackets);
+        }
+
+        @Test
+        void longFallCanCatchUpAfterAServerStall() throws InterruptedException {
+            player.place(0.5, 220, 0.5);
+            player.onGround = false;
+            player.input(0.5, 218.5, null);
+            Thread.sleep(450);
+            player.onUpdate(++TICK[0]);
+            for (int i = 1; i <= 9; i++) player.input(0.5, 218.5 - i * 1.5, null);
+            player.onUpdate(++TICK[0]);
+            assertEquals(205, player.y, 0.0001);
+            assertNoCorrection();
+        }
+
+        @Test
+        void aGapDoesNotAuthorizeASuddenAccelerationOnTheLastReport() {
+            player.place(0.5, 220, 0.5);
+            player.onGround = false;
+            player.input(0.5, 219, null);
+            player.onUpdate(++TICK[0]);
+            for (int i = 1; i < 9; i++) player.onUpdate(++TICK[0]);
+            for (int i = 1; i <= 8; i++) player.input(0.5, 219 - i, null);
+            assertEquals(0, player.selfPositionPackets);
+            player.input(0.5, 208, null);
+            assertEquals(1, player.selfPositionPackets);
         }
 
         @Test

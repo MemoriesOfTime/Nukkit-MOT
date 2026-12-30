@@ -53,7 +53,7 @@ public class EntityHuman extends EntityHumanType {
 
     @Override
     public float getHeight() {
-        if(isSwimming() || isGliding()) {
+        if (isSwimming() || isGliding() || isCrawling()) {
             return 0.6f;
         } else if (isShortSneaking()) {
             if (this instanceof Player player && player.protocol < ProtocolInfo.v1_20_0) {
@@ -61,8 +61,6 @@ public class EntityHuman extends EntityHumanType {
             } else {
                 return 1.49f; // Enable the player to enter 1.5 Spaces when jumping while sneaking.
             }
-        } else if (isCrawling()) {
-            return 0.625f;
         }
         return 1.8f;
     }

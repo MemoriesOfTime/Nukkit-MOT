@@ -2,8 +2,15 @@ package cn.nukkit;
 
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockAir;
+import cn.nukkit.block.BlockGlassPane;
+import cn.nukkit.block.BlockHoneyBlock;
 import cn.nukkit.block.BlockLeaves;
+import cn.nukkit.block.BlockLectern;
+import cn.nukkit.block.BlockPowderSnow;
+import cn.nukkit.block.BlockScaffolding;
+import cn.nukkit.block.BlockSlabStone;
 import cn.nukkit.block.BlockStone;
+import cn.nukkit.block.BlockTrapdoor;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.FullChunk;
@@ -22,7 +29,9 @@ import cn.nukkit.plugin.PluginManager;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import java.net.InetSocketAddress;
@@ -106,6 +115,78 @@ class PlayerCeilingContactTest {
         assertAccepted(player, processQueued(player));
     }
 
+    @ParameterizedTest
+    @CsvSource({"31, 0", "32, 1", "127, 0", "128, 1"})
+    void batchedFloorContactSurvivesTheFloatEyePositionRoundTrip(int floor, int mode) {
+        TestPlayer player = createPlayer(level(corridor(floor, false, false, 3)), ProtocolInfo.v1_21_70, mode, floor);
+        queueThreeSteps(player, 1.55, floor, 0.5);
+        Vector3 requested = processQueued(player);
+        assertTrue(requested.y < floor && requested.y > floor - 0.00001);
+        assertAccepted(player, requested);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1048576, 0", "-1048578, 1", "2097152, 1", "-2097154, 0"})
+    void farWallContactOnlyAllowsTheNearestRepresentableCoordinate(int wall, int mode) {
+        Map<String, Block> blocks = new HashMap<>();
+        for (int x = 0; x < 4; x++) {
+            putBlock(blocks, new BlockStone(), x, 63, wall);
+            putBlock(blocks, new BlockStone(), x, 64, wall - 1);
+            putBlock(blocks, new BlockStone(), x, 65, wall - 1);
+        }
+        TestPlayer player = createPlayer(level(blocks), ProtocolInfo.v1_26_70, mode, 64);
+        float contact = (float) (wall + 0.3);
+        assertEquals(wall + 0.25, contact);
+        player.moveTo(0.5, 64, wall + 0.5);
+        player.lastZ = player.z;
+        queueThreeSteps(player, 1.55, 64, contact);
+        assertAccepted(player, processQueued(player));
+        Mockito.when(player.getServer().getTick()).thenReturn(1003);
+        queueThreeSteps(player, 2.55, 64, Math.nextDown(contact));
+        processQueued(player);
+        assertCorrected(player, 1.55, 64, contact);
+    }
+
+    private static Stream<Arguments> partialBlockContacts() {
+        return Stream.of(
+                Arguments.of(new BlockTrapdoor(), 0.18251, 0.5),
+                Arguments.of(new BlockTrapdoor(BlockTrapdoor.TRAPDOOR_TOP_BIT), 0.0175, 0.5),
+                Arguments.of(new BlockGlassPane(BlockGlassPane.FLAG_CONNECTION_NORTH), 0, 0.81),
+                Arguments.of(new BlockHoneyBlock(), 0, 1.24),
+                Arguments.of(new BlockScaffolding(), 0, 0.5),
+                Arguments.of(new BlockPowderSnow(), 0, 0.5));
+    }
+
+    @ParameterizedTest
+    @MethodSource("partialBlockContacts")
+    void aClearBatchedMoveStaysClearDuringFastMove(Block block, double height, double z) {
+        Map<String, Block> blocks = corridor(64, false, false, 3);
+        putBlock(blocks, block, 1, block instanceof BlockTrapdoor door && door.isTop() ? 65 : 64, 0);
+        if (block instanceof BlockGlassPane) putBlock(blocks, new BlockStone(), 1, 64, -1);
+        TestPlayer player = createPlayer(level(blocks), ProtocolInfo.v1_26_70, 1, 64);
+        player.moveTo(0.5, 64, z);
+        queueThreeSteps(player, 1.55, 64 + height, z);
+        assertAccepted(player, processQueued(player));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void crawlingFitsExactlyBetweenALecternAndAnUpperSlab(boolean penetrateCeiling) {
+        Map<String, Block> blocks = corridor(64, false, false, 3);
+        for (int x = 0; x < 3; x++) {
+            putBlock(blocks, new BlockLectern(), x, 64, 0);
+            putBlock(blocks, new BlockSlabStone(8), x, 65, 0);
+        }
+        TestPlayer player = createPlayer(level(blocks), ProtocolInfo.v1_26_70, 1, 64);
+        player.moveTo(0.5, 64.9, 0.5);
+        player.lastY = player.y;
+        player.setCrawling(true);
+        queueThreeSteps(player, 1.55, penetrateCeiling ? 64.901 : 64.90001, 0.5);
+        Vector3 requested = processQueued(player);
+        if (penetrateCeiling) assertCorrected(player, 0.5, 64.9, 0.5);
+        else assertAccepted(player, requested);
+    }
+
     private static Stream<Arguments> blockedContacts() {
         return protocols().flatMap(protocol -> Stream.of("ceiling", "floor", "wall_x", "wall_z")
                 .map(contact -> Arguments.of(protocol, contact)));
@@ -139,7 +220,7 @@ class PlayerCeilingContactTest {
     }
 
     @ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    @ValueSource(booleans = {false, true})
     void tallBlockCollisionCannotDisappearByRaisingTheScannedMinY(boolean wall) {
         int floor = 65;
         Map<String, Block> blocks = corridor(floor, false, false, 3);

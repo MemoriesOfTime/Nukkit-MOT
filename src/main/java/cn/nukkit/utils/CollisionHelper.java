@@ -1,5 +1,6 @@
 package cn.nukkit.utils;
 
+import cn.nukkit.Player;
 import cn.nukkit.Server;
 import cn.nukkit.block.*;
 import cn.nukkit.block.custom.CustomBlockManager;
@@ -1351,10 +1352,11 @@ public record CollisionHelper(Entity entity, CollisionHelper.ScanCache scanCache
                 for (int y = clampedMinY; y <= clampedMaxY; ++y) {
                     if (isAirAt(chunk, x, y, z)) continue;
                     Block block = level.getBlock(chunk, x, y, z, 0, false);
-                    if (block == null || block.canPassThrough()) continue;
+                    if (block == null || block.canPassThrough() && !(entity instanceof Player && block instanceof BlockEndPortal)) continue;
 
                     if (shapes == null) shapes = new ArrayList<>(4);
-                    block.addCollisionBoxesToList(boundingBox, shapes);
+                    if (entity instanceof Player) addPlayerSupport(block, boundingBox, shapes);
+                    else block.addCollisionBoxesToList(boundingBox, shapes);
                 }
             }
         }
@@ -1367,6 +1369,31 @@ public record CollisionHelper(Entity entity, CollisionHelper.ScanCache scanCache
             }
         }
         return false;
+    }
+
+    // 只补充客户端实际踩到的顶面，避免封住墙角或把站在框架边缘的玩家推高。
+    // Match client support without closing wall corners or raising players on the rim of a portal frame.
+    private static void addPlayerSupport(Block block, AxisAlignedBB feet, List<AxisAlignedBB> shapes) {
+        AxisAlignedBB top;
+        if (block instanceof BlockWall wall && feet.getMaxY() >= block.y + 1.5) {
+            top = wall.getBoundingBox();
+        } else if (block instanceof BlockEndPortalFrame && (block.getDamage() & 4) != 0 && feet.getMaxY() >= block.y + 1) {
+            top = new SimpleAxisAlignedBB(block.x + 0.3125, block.y + 0.8125, block.z + 0.3125,
+                    block.x + 0.6875, block.y + 1, block.z + 0.6875);
+            block.addCollisionBoxesToList(feet, shapes);
+        } else if (block instanceof BlockTrapdoor door && !door.isOpen() && !door.isTop()
+                && feet.getMaxY() < door.getMaxY()) {
+            // 保留服务端放置高度，同时避免把门板的厚度差用于擦过其他方块侧面的玩家。
+            // Keep the server placement height without applying the panel thickness difference to unrelated side contacts.
+            top = new SimpleAxisAlignedBB(door.x, door.y, door.z,
+                    door.x + 1, door.y + BlockTrapdoor.CLIENT_THICKNESS, door.z + 1);
+        } else if (block instanceof BlockEndPortal) {
+            top = new SimpleAxisAlignedBB(block.x, block.y, block.z, block.x + 1, block.y + 0.25, block.z + 1);
+        } else {
+            block.addCollisionBoxesToList(feet, shapes);
+            return;
+        }
+        if (top != null && feet.intersectsWith(top)) shapes.add(top);
     }
 
     /** Exact rectangle coverage inside the feet band; no horizontal tolerance or extra world reads. */
