@@ -37,7 +37,9 @@ public class Normal extends Generator {
             new PopulatorDeepslate(BEDROCK_LAYER),
             new PopulatorGroundCover()
     );
+    private final Populator caveDecoration = new PopulatorCaveDecoration();
     private List<Populator> populators = ImmutableList.of(
+            new PopulatorCaveStone(),
             new PopulatorOre(STONE, new OreType[]{
                     new OreType(Block.get(BlockID.COAL_ORE), 20, 17, 0, 131),
                     new OreType(Block.get(BlockID.COPPER_ORE), 20, 9, 0, 192),
@@ -192,6 +194,7 @@ public class Normal extends Generator {
 
         this.populateStructure(chunkX, chunkZ);
 
+        this.caveDecoration.populate(level, chunkX, chunkZ, random, level.getChunk(chunkX, chunkZ));
         EnumBiome.populateOverworld(level, level.getChunk(chunkX, chunkZ), random);
     }
 
