@@ -32,7 +32,7 @@ public class BlockSculkVein extends BlockGlowLichen {
 
     @Override
     public double getHardness() {
-        return 0;
+        return 0.2;
     }
 
     @Override

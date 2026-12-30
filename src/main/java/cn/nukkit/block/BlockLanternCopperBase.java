@@ -29,11 +29,6 @@ public abstract class BlockLanternCopperBase extends BlockLantern implements Oxi
     }
 
     @Override
-    public boolean canHarvestWithHand() {
-        return false;
-    }
-
-    @Override
     public int onUpdate(int type) {
         int update = Oxidizable.super.onUpdate(type);
         return update != 0 ? update : super.onUpdate(type);

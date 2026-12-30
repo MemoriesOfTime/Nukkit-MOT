@@ -90,11 +90,6 @@ public class BlockEnderChest extends BlockTransparentMeta implements Faceable, B
     }
 
     @Override
-    public int getToolTier() {
-        return ItemTool.TIER_WOODEN;
-    }
-
-    @Override
     public AxisAlignedBB recalculateBoundingBox() {
         return new SimpleAxisAlignedBB(
                 this.x + 0.025,
@@ -174,16 +169,12 @@ public class BlockEnderChest extends BlockTransparentMeta implements Faceable, B
 
     @Override
     public Item[] getDrops(Item item) {
-        if (item.isPickaxe() && item.getTier() >= getToolTier()) {
-            if (item.hasEnchantment(Enchantment.ID_SILK_TOUCH)) {
-                return new Item[]{this.toItem()};
-            }
-            return new Item[]{
-                    Item.get(Item.OBSIDIAN, 0, 8)
-            };
-        } else {
-            return Item.EMPTY_ARRAY;
+        if (item.hasEnchantment(Enchantment.ID_SILK_TOUCH)) {
+            return new Item[]{this.toItem()};
         }
+        return new Item[]{
+                Item.get(Item.OBSIDIAN, 0, 8)
+        };
     }
 
     @Override
@@ -202,11 +193,6 @@ public class BlockEnderChest extends BlockTransparentMeta implements Faceable, B
 
     @Override
     public boolean canBePulled() {
-        return false;
-    }
-
-    @Override
-    public boolean canHarvestWithHand() {
         return false;
     }
 

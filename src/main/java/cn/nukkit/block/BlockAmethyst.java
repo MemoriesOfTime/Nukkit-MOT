@@ -36,7 +36,7 @@ public class BlockAmethyst extends BlockSolid {
 
     @Override
     public int getToolTier() {
-        return ItemTool.TIER_IRON;
+        return ItemTool.TIER_WOODEN;
     }
 
     @Override

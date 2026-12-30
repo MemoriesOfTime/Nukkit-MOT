@@ -147,22 +147,6 @@ public class BlockBrewingStand extends BlockTransparentMeta implements BlockEnti
     }
 
     @Override
-    public Item[] getDrops(Item item) {
-        if (item.isPickaxe() && item.getTier() >= ItemTool.TIER_WOODEN) {
-            return new Item[]{
-                    toItem()
-            };
-        } else {
-            return Item.EMPTY_ARRAY;
-        }
-    }
-
-    @Override
-    public int getToolTier() {
-        return ItemTool.TIER_WOODEN;
-    }
-
-    @Override
     public BlockColor getColor() {
         return BlockColor.IRON_BLOCK_COLOR;
     }
@@ -230,10 +214,5 @@ public class BlockBrewingStand extends BlockTransparentMeta implements BlockEnti
         }
 
         return super.getComparatorInputOverride();
-    }
-
-    @Override
-    public boolean canHarvestWithHand() {
-        return false;
     }
 }

@@ -1002,11 +1002,9 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
     }
 
     private static double toolBreakTimeBonus0(int toolType, int toolTier, int blockId) {
-        if (toolType == ItemTool.TYPE_SWORD) return blockId == Block.COBWEB ? 15.0 : 1.0;
+        if (toolType == ItemTool.TYPE_SWORD) return blockId == Block.COBWEB ? 15.0 : isSwordEfficient(blockId) ? 1.5 : 1.0;
         if (toolType == ItemTool.TYPE_SHEARS) {
-            boolean isLeaves = blockId == LEAVES || blockId == LEAVES2 || blockId == AZALEA_LEAVES
-                    || blockId == AZALEA_LEAVES_FLOWERED || blockId == MANGROVE_LEAVES || blockId == CHERRY_LEAVES || blockId == PALE_OAK_LEAVES;
-            if (blockId == Block.WOOL || isLeaves) {
+            if (isWool(blockId) || isLeaves(blockId)) {
                 return 5.0;
             } else if (blockId == COBWEB) {
                 return 15.0;
@@ -1019,6 +1017,8 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
                 return 2.0;
             case ItemTool.TIER_STONE:
                 return 4.0;
+            case ItemTool.TIER_COPPER:
+                return 5.0;
             case ItemTool.TIER_IRON:
                 return 6.0;
             case ItemTool.TIER_DIAMOND:
@@ -1032,6 +1032,27 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
         }
     }
 
+    private static boolean isLeaves(int blockId) {
+        return switch (blockId) {
+            case LEAVES, LEAVES2, AZALEA_LEAVES, AZALEA_LEAVES_FLOWERED, MANGROVE_LEAVES, CHERRY_LEAVES, PALE_OAK_LEAVES,
+                 ORANGE_POPLAR_LEAVES, RED_POPLAR_LEAVES, YELLOW_POPLAR_LEAVES -> true;
+            default -> false;
+        };
+    }
+
+    private static boolean isSwordEfficient(int blockId) {
+        return switch (blockId) {
+            case PUMPKIN, CARVED_PUMPKIN, LIT_PUMPKIN, MELON_BLOCK, CHORUS_PLANT, CHORUS_FLOWER, COCOA, VINE, GLOW_LICHEN,
+                 BIG_DRIPLEAF, MOSS_CARPET -> true;
+            default -> isLeaves(blockId);
+        };
+    }
+
+    private static boolean isWool(int blockId) {
+        // 羊毛楼梯、台阶与双台阶的 ID 连续。Wool stairs, slabs and double slabs have consecutive ids.
+        return blockId == WOOL || blockId >= RED_WOOL_STAIRS && blockId <= PINK_WOOL_DOUBLE_SLAB;
+    }
+
     private static double speedBonusByEfficiencyLore0(int efficiencyLoreLevel) {
         if (efficiencyLoreLevel == 0) return 0;
         return efficiencyLoreLevel * efficiencyLoreLevel + 1;
@@ -1042,18 +1063,6 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
     }
 
     private static int toolType0(Item item, int blockId) {
-        if (item.isHoe()) {
-            switch (blockId) {
-                case LEAVES:
-                case LEAVES2:
-                case AZALEA_LEAVES:
-                case AZALEA_LEAVES_FLOWERED:
-                case MANGROVE_LEAVES:
-                case CHERRY_LEAVES:
-                case PALE_OAK_LEAVES:
-                    return ItemTool.TYPE_SHEARS;
-            }
-        }
         if (item.isSword()) return ItemTool.TYPE_SWORD;
         if (item.isShovel()) return ItemTool.TYPE_SHOVEL;
         if (item.isPickaxe()) return ItemTool.TYPE_PICKAXE;
@@ -1069,15 +1078,12 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
             return true;
         }
 
-        boolean isLeaves = blockId == LEAVES || blockId == LEAVES2 || blockId == AZALEA_LEAVES
-                || blockId == AZALEA_LEAVES_FLOWERED || blockId == MANGROVE_LEAVES || blockId == CHERRY_LEAVES || blockId == PALE_OAK_LEAVES;
-
-        if (item.isShears() && (blockId == COBWEB || isLeaves)) {
+        if (item.isShears() && (blockId == COBWEB || isLeaves(blockId))) {
             return true;
         }
 
-        if (isLeaves && item.isHoe()) {
-            return blockToolType == ItemTool.TYPE_SHEARS;
+        if (item.isSword() && isSwordEfficient(blockId)) {
+            return true;
         }
 
         return (blockToolType == ItemTool.TYPE_SWORD && item.isSword()) ||
@@ -1164,7 +1170,7 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
 
         int blockId = this.getId();
 
-        if (blockId == BAMBOO && item.isSword()) {
+        if ((blockId == BAMBOO || blockId == BAMBOO_SAPLING) && item.isSword()) {
             return 0; //用剑挖竹子时瞬间破坏
         }
 

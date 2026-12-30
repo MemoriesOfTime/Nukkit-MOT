@@ -46,19 +46,6 @@ public class BlockDoorCopper extends BlockDoor implements Oxidizable, Waxable {
     }
 
     @Override
-    public int getToolTier() {
-        return ItemTool.TIER_STONE;
-    }
-
-    @Override
-    public Item[] getDrops(Item item) {
-        if (item.isPickaxe() && item.getTier() >= ItemTool.TIER_STONE) {
-            return new Item[]{toItem()};
-        }
-        return Item.EMPTY_ARRAY;
-    }
-
-    @Override
     public Item toItem() {
         return new ItemBlock(Block.get(this.getId()), 0);
     }
@@ -91,11 +78,6 @@ public class BlockDoorCopper extends BlockDoor implements Oxidizable, Waxable {
             return result;
         }
         return super.onUpdate(type);
-    }
-
-    @Override
-    public boolean canHarvestWithHand() {
-        return false;
     }
 
     @Override

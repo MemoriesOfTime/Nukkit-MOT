@@ -20,7 +20,7 @@ public class BlockSoulSoil extends BlockSolid {
 
     @Override
     public double getHardness() {
-        return 1;
+        return 0.5;
     }
 
     @Override

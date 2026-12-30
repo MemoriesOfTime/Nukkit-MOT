@@ -33,7 +33,7 @@ public class BlockSculkCatalyst extends BlockSolidMeta {
 
     @Override
     public double getHardness() {
-        return 1;
+        return 3;
     }
 
     @Override

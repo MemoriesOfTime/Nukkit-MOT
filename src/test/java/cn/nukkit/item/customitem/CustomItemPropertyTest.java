@@ -231,12 +231,13 @@ class CustomItemPropertyTest {
 
     @Test
     void customHoeLeavesBreakTimeMatchesVanilla() {
-        //原版锄头挖树叶本就慢（BlockLeaves.getToolType=HOE，correctTool0 line850 要求 ==SHEARS 故 false）。自定义锄头虽因 correctTool 扩展 correctTool=true，但 bonus 仍取 tier=1，保持一致。
-        CustomHoe hoe = new CustomHoe("test:hoe_leaves", "Test Hoe Leaves");
+        //自定义铁锄挖树叶须与原版铁锄一致（base=0.2*1.5=0.3, bonus=6 → 0.05）
+        var hoe = new CustomTierTool("test:hoe_leaves", "Test Hoe Leaves", ItemTool.TIER_IRON, ToolType.HOE);
         Block leaves = Block.get(Block.LEAVES);
         double customTime = leaves.calculateBreakTimeNotInAir(hoe, null);
         double vanillaTime = leaves.calculateBreakTimeNotInAir(Item.get(Item.IRON_HOE), null);
         assertEquals(vanillaTime, customTime, 0.001, "custom hoe leaves must match vanilla hoe");
+        assertEquals(0.05, customTime, 0.001);
     }
 
     @Test

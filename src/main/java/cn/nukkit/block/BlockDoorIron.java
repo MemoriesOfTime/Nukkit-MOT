@@ -46,22 +46,6 @@ public class BlockDoorIron extends BlockDoor {
     }
 
     @Override
-    public int getToolTier() {
-        return ItemTool.TIER_WOODEN;
-    }
-
-    @Override
-    public Item[] getDrops(Item item) {
-        if (item.isPickaxe()) {
-            return new Item[]{
-                    toItem()
-            };
-        } else {
-            return Item.EMPTY_ARRAY;
-        }
-    }
-
-    @Override
     public Item toItem() {
         return Item.get(Item.IRON_DOOR);
     }
@@ -73,11 +57,6 @@ public class BlockDoorIron extends BlockDoor {
 
     @Override
     public boolean onActivate(Item item, Player player) {
-        return false;
-    }
-
-    @Override
-    public boolean canHarvestWithHand() {
         return false;
     }
 

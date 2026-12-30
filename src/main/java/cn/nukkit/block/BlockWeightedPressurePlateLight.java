@@ -47,11 +47,6 @@ public class BlockWeightedPressurePlateLight extends BlockPressurePlateBase {
     }
 
     @Override
-    public int getToolTier() {
-        return ItemTool.TIER_WOODEN;
-    }
-
-    @Override
     public Item toItem() {
         return new ItemBlock(this, 0);
     }
