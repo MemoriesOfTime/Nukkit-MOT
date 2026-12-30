@@ -39,6 +39,11 @@ public class BlockSculkSensor extends BlockTransparentMeta implements BlockEntit
     }
 
     @Override
+    public double getMaxY() {
+        return y + 0.5;
+    }
+
+    @Override
     public String getName() {
         return "Sculk Sensor";
     }

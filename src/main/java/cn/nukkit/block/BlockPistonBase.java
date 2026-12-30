@@ -513,6 +513,7 @@ public abstract class BlockPistonBase extends BlockSolidMeta implements Faceable
 
     @Override
     public BlockFace getBlockFace() {
+        if (this.getDamage() == 6 || this.getDamage() == 7) return BlockFace.DOWN;
         BlockFace face = BlockFace.fromIndex(this.getDamage());
         return face.getHorizontalIndex() >= 0 ? face.getOpposite() : face;
     }

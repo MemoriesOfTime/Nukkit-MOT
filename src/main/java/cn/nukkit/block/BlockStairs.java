@@ -175,109 +175,42 @@ public abstract class BlockStairs extends BlockSolidMeta implements Faceable {
 
     @Override
     public void addCollisionBoxesToList(AxisAlignedBB bb, List<AxisAlignedBB> collidingBoxes) {
-        for (AxisAlignedBB part : this.collisionParts()) {
-            if (bb.intersectsWith(part)) {
-                collidingBoxes.add(part);
-            }
-        }
-    }
-
-    /** Both halves of a stair: the slab below (or above) and the step itself. */
-    private AxisAlignedBB[] collisionParts() {
-        int damage = this.getDamage();
-        int side = damage & 0x03;
-        double f = 0;
-        double f1 = 0.5;
-        double f2 = 0.5;
-        double f3 = 1;
-        if ((damage & 0x04) > 0) {
-            f = 0.5;
-            f1 = 1;
-            f2 = 0;
-            f3 = 0.5;
-        }
-
-        AxisAlignedBB slab = new SimpleAxisAlignedBB(
-                this.x, this.y + f, this.z, this.x + 1, this.y + f1, this.z + 1);
-        AxisAlignedBB step = switch (side) {
-            case 0 -> new SimpleAxisAlignedBB(
-                    this.x + 0.5, this.y + f2, this.z, this.x + 1, this.y + f3, this.z + 1);
-            case 1 -> new SimpleAxisAlignedBB(
-                    this.x, this.y + f2, this.z, this.x + 0.5, this.y + f3, this.z + 1);
-            case 2 -> new SimpleAxisAlignedBB(
-                    this.x, this.y + f2, this.z + 0.5, this.x + 1, this.y + f3, this.z + 1);
-            default -> new SimpleAxisAlignedBB(
-                    this.x, this.y + f2, this.z, this.x + 1, this.y + f3, this.z + 0.5);
-        };
-        return new AxisAlignedBB[] {slab, step};
+        CrossCollisionShape.addColliding(collisionParts(), bb, collidingBoxes);
     }
 
     @Override
     public boolean collidesWithBB(AxisAlignedBB bb) {
-        int damage = this.getDamage();
-        int side = damage & 0x03;
-        double f = 0;
-        double f1 = 0.5;
-        double f2 = 0.5;
-        double f3 = 1;
-        if ((damage & 0x04) > 0) {
-            f = 0.5;
-            f1 = 1;
-            f2 = 0;
-            f3 = 0.5;
+        return CrossCollisionShape.collides(collisionParts(), bb);
+    }
+
+    @Override
+    public boolean collidesWithBB(AxisAlignedBB bb, boolean collisionBB) {
+        return collisionBB ? collidesWithBB(bb) : super.collidesWithBB(bb, false);
+    }
+
+    private AxisAlignedBB[] collisionParts() {
+        AxisAlignedBB slab = getBoundingBox();
+        AxisAlignedBB step = slab.getOffsetBoundingBox(0, isUpsideDown() ? -0.5 : 0.5, 0);
+        BlockFace facing = getStairsFacing();
+        keepHalf(step, facing);
+        int corner = getCorner();
+        if (corner == CORNER_OUTER_LEFT || corner == CORNER_OUTER_RIGHT) {
+            keepHalf(step, corner == CORNER_OUTER_LEFT ? facing.rotateYCCW() : facing.rotateY());
+        } else if (corner == CORNER_INNER_LEFT || corner == CORNER_INNER_RIGHT) {
+            AxisAlignedBB extra = step.getOffsetBoundingBox(-0.5 * facing.getXOffset(), 0, -0.5 * facing.getZOffset());
+            keepHalf(extra, corner == CORNER_INNER_LEFT ? facing.rotateYCCW() : facing.rotateY());
+            return new AxisAlignedBB[]{slab, step, extra};
         }
+        return new AxisAlignedBB[]{slab, step};
+    }
 
-        if (bb.intersectsWith(new SimpleAxisAlignedBB(
-                this.x,
-                this.y + f,
-                this.z,
-                this.x + 1,
-                this.y + f1,
-                this.z + 1
-        ))) {
-            return true;
+    private void keepHalf(AxisAlignedBB box, BlockFace side) {
+        switch (side) {
+            case EAST -> box.setMinX(x + 0.5);
+            case WEST -> box.setMaxX(x + 0.5);
+            case SOUTH -> box.setMinZ(z + 0.5);
+            case NORTH -> box.setMaxZ(z + 0.5);
         }
-
-
-        if (side == 0) {
-            return bb.intersectsWith(new SimpleAxisAlignedBB(
-                    this.x + 0.5,
-                    this.y + f2,
-                    this.z,
-                    this.x + 1,
-                    this.y + f3,
-                    this.z + 1
-            ));
-        } else if (side == 1) {
-            return bb.intersectsWith(new SimpleAxisAlignedBB(
-                    this.x,
-                    this.y + f2,
-                    this.z,
-                    this.x + 0.5,
-                    this.y + f3,
-                    this.z + 1
-            ));
-        } else if (side == 2) {
-            return bb.intersectsWith(new SimpleAxisAlignedBB(
-                    this.x,
-                    this.y + f2,
-                    this.z + 0.5,
-                    this.x + 1,
-                    this.y + f3,
-                    this.z + 1
-            ));
-        } else if (side == 3) {
-            return bb.intersectsWith(new SimpleAxisAlignedBB(
-                    this.x,
-                    this.y + f2,
-                    this.z,
-                    this.x + 1,
-                    this.y + f3,
-                    this.z + 0.5
-            ));
-        }
-
-        return false;
     }
 
     @Override

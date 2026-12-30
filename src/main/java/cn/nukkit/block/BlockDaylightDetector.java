@@ -72,7 +72,7 @@ public class BlockDaylightDetector extends BlockTransparentMeta {
 
     @Override
     public double getMaxY() {
-        return this.y + 0.625;
+        return this.y + 0.375;
     }
     
     @Override
@@ -118,7 +118,7 @@ public class BlockDaylightDetector extends BlockTransparentMeta {
                 this.y,
                 this.z,
                 this.x + 1,
-                this.y + 0.625,
+                this.getMaxY(),
                 this.z + 1
         );
     }

@@ -303,20 +303,7 @@ public record CollisionHelper(Entity entity, CollisionHelper.ScanCache scanCache
                 byte flag;
                 try {
                     // The same prototypes the scan materialises from, so the table cannot disagree with them.
-                    Block prototype = Block.get(id);
-                    if (prototype == null || prototype instanceof BlockUnknown || prototype instanceof BlockBell) {
-                        // A bell pads its collision box by 1e-6 on every side so a dropped item rings it.
-                        flag = SHAPE_UNKNOWN;
-                    } else {
-                        flag = 0;
-                        if (prototype.hasDynamicCollision()) {
-                            flag |= SHAPE_DYNAMIC;
-                        }
-                        if (prototype instanceof BlockFence || prototype instanceof BlockFenceGate
-                                || prototype instanceof BlockWall) {
-                            flag |= SHAPE_OVERHANG;
-                        }
-                    }
+                    flag = shapeFlag(Block.get(id));
                 } catch (Throwable ignored) {
                     flag = SHAPE_UNKNOWN;
                 }
@@ -325,6 +312,20 @@ public record CollisionHelper(Entity entity, CollisionHelper.ScanCache scanCache
             shapeFlags = flags;
         }
         return flags;
+    }
+
+    private static byte shapeFlag(Block prototype) {
+        if (prototype == null || prototype instanceof BlockUnknown || prototype instanceof BlockBell
+                || prototype instanceof BlockPitcherCrop) {
+            // 铃的触碰范围和伸入耕地的根部都可能越过本格。
+            // Bell contact padding and roots in farmland can reach outside their cell.
+            return SHAPE_UNKNOWN;
+        }
+        byte flag = prototype.hasDynamicCollision() ? SHAPE_DYNAMIC : 0;
+        if (prototype instanceof BlockFence || prototype instanceof BlockFenceGate || prototype instanceof BlockWall) {
+            flag |= SHAPE_OVERHANG;
+        }
+        return flag;
     }
 
     /** Whether a block with this raw id, outside the cells the entity overlaps, can still pass the filter. */

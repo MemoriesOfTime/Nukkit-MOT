@@ -94,11 +94,6 @@ public class BlockCactus extends BlockTransparentMeta {
     }
 
     @Override
-    public double getMaxY() {
-        return this.y + 0.9375;
-    }
-
-    @Override
     public void onEntityCollide(Entity entity) {
         entity.attack(new EntityDamageByBlockEvent(this, entity, DamageCause.CONTACT, 1));
     }

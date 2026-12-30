@@ -6,7 +6,9 @@ import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemBlock;
 import cn.nukkit.item.ItemTool;
 import cn.nukkit.level.Level;
+import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
+import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.utils.BlockColor;
 import cn.nukkit.utils.Faceable;
 import org.jetbrains.annotations.NotNull;
@@ -54,6 +56,17 @@ public class BlockGrindstone extends BlockTransparentMeta implements Faceable {
     @Override
     public BlockColor getColor() {
         return BlockColor.IRON_BLOCK_COLOR;
+    }
+
+    @Override
+    protected AxisAlignedBB recalculateBoundingBox() {
+        if (getAttachmentType() != TYPE_ATTACHMENT_SIDE) {
+            return new SimpleAxisAlignedBB(x + 0.125, y, z + 0.125, x + 0.875, y + 1, z + 0.875);
+        }
+        if (getBlockFace().getAxis() == BlockFace.Axis.X) {
+            return new SimpleAxisAlignedBB(x, y + 0.125, z + 0.125, x + 1, y + 0.875, z + 0.875);
+        }
+        return new SimpleAxisAlignedBB(x + 0.125, y + 0.125, z, x + 0.875, y + 0.875, z + 1);
     }
 
     @Override

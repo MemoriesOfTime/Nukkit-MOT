@@ -94,32 +94,32 @@ public abstract class BlockLightningRodBase extends BlockTransparentMeta impleme
 
     @Override
     public double getMinX() {
-        return this.getBlockFace().getAxis() == BlockFace.Axis.X ? this.x : this.x + 0.4;
+        return this.getBlockFace().getAxis() == BlockFace.Axis.X ? this.x : this.x + 0.375;
     }
 
     @Override
     public double getMinY() {
-        return this.getBlockFace().getAxis() == BlockFace.Axis.Y ? this.y : this.y + 0.4;
+        return this.getBlockFace().getAxis() == BlockFace.Axis.Y ? this.y : this.y + 0.375;
     }
 
     @Override
     public double getMinZ() {
-        return this.getBlockFace().getAxis() == BlockFace.Axis.Z ? this.z : this.z + 0.4;
+        return this.getBlockFace().getAxis() == BlockFace.Axis.Z ? this.z : this.z + 0.375;
     }
 
     @Override
     public double getMaxX() {
-        return this.getBlockFace().getAxis() == BlockFace.Axis.X ? this.x + 1 : this.x + 0.6;
+        return this.getBlockFace().getAxis() == BlockFace.Axis.X ? this.x + 1 : this.x + 0.625;
     }
 
     @Override
     public double getMaxY() {
-        return this.getBlockFace().getAxis() == BlockFace.Axis.Y ? this.y + 1 : this.y + 0.6;
+        return this.getBlockFace().getAxis() == BlockFace.Axis.Y ? this.y + 1 : this.y + 0.625;
     }
 
     @Override
     public double getMaxZ() {
-        return this.getBlockFace().getAxis() == BlockFace.Axis.Z ? this.z + 1 : this.z + 0.6;
+        return this.getBlockFace().getAxis() == BlockFace.Axis.Z ? this.z + 1 : this.z + 0.625;
     }
 
     @Override

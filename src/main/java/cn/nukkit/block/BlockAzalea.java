@@ -3,7 +3,6 @@ package cn.nukkit.block;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemTool;
 import cn.nukkit.level.Position;
-import cn.nukkit.math.AxisAlignedBB;
 
 public class BlockAzalea extends BlockTransparent {
 
@@ -64,11 +63,6 @@ public class BlockAzalea extends BlockTransparent {
     }
 
     @Override
-    public boolean canPassThrough() {
-        return true;
-    }
-
-    @Override
     public double getHardness() {
         return 0;
     }
@@ -81,11 +75,6 @@ public class BlockAzalea extends BlockTransparent {
     @Override
     public boolean isSolid() {
         return false;
-    }
-
-    @Override
-    protected AxisAlignedBB recalculateBoundingBox() {
-        return null;
     }
 
     @Override

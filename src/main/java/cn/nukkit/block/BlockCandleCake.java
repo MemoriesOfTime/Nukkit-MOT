@@ -59,7 +59,7 @@ public class BlockCandleCake extends BlockTransparentMeta {
 
     @Override
     public double getMinX() {
-        return this.x + (1 + getDamage() * 2) / 16d;
+        return this.x + 0.0625;
     }
 
     @Override

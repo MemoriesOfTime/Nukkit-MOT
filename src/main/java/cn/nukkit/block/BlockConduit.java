@@ -5,7 +5,9 @@ import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.blockentity.BlockEntityConduit;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemTool;
+import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
+import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.utils.BlockColor;
 import org.jetbrains.annotations.NotNull;
 
@@ -32,6 +34,11 @@ public class BlockConduit extends BlockSolidMeta implements BlockEntityHolder {
     @Override
     public double getResistance() {
         return 3;
+    }
+
+    @Override
+    protected AxisAlignedBB recalculateBoundingBox() {
+        return new SimpleAxisAlignedBB(x + 0.25, y, z + 0.25, x + 0.75, y + 0.5, z + 0.75);
     }
 
     @Override

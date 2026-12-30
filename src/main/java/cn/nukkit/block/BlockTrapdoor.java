@@ -19,6 +19,7 @@ import cn.nukkit.utils.Faceable;
 import org.jetbrains.annotations.NotNull;
 
 public class BlockTrapdoor extends BlockTransparentMeta implements Faceable {
+    public static final double CLIENT_THICKNESS = 0.1825;
     public static final int DIRECTION_MASK = 0b11;
     public static final int TRAPDOOR_TOP_BIT = 0x04;
     public static final int TRAPDOOR_OPEN_BIT = 0x08;
@@ -26,27 +27,22 @@ public class BlockTrapdoor extends BlockTransparentMeta implements Faceable {
 
     static {
         for (int damage = 0; damage < 16; damage++) {
-            AxisAlignedBB bb;
-            double f = 0.1875;
-            if ((damage & TRAPDOOR_TOP_BIT) > 0) {
-                bb = new SimpleAxisAlignedBB(0, 1 - f, 0, 1, 1, 1);
+            boolean open = (damage & TRAPDOOR_OPEN_BIT) != 0;
+            // 竖起时按客户端的侧面厚度计算，平放时保留旧版落脚和破坏回滚所用的高度。
+            // Match the upright panel's inner face. Flat panels keep the legacy landing and break rollback height.
+            double f = open ? CLIENT_THICKNESS : 0.1875;
+            if (open) {
+                boundingBoxDamage[damage] = switch (damage & DIRECTION_MASK) {
+                    case 0 -> new SimpleAxisAlignedBB(0, 0, 0, f, 1, 1);
+                    case 1 -> new SimpleAxisAlignedBB(1 - f, 0, 0, 1, 1, 1);
+                    case 2 -> new SimpleAxisAlignedBB(0, 0, 0, 1, 1, f);
+                    default -> new SimpleAxisAlignedBB(0, 0, 1 - f, 1, 1, 1);
+                };
+            } else if ((damage & TRAPDOOR_TOP_BIT) != 0) {
+                boundingBoxDamage[damage] = new SimpleAxisAlignedBB(0, 1 - f, 0, 1, 1, 1);
             } else {
-                bb = new SimpleAxisAlignedBB(0, 0, 0, 1, 0 + f, 1);
+                boundingBoxDamage[damage] = new SimpleAxisAlignedBB(0, 0, 0, 1, f, 1);
             }
-            if ((damage & TRAPDOOR_OPEN_BIT) > 0) {
-                if ((damage & DIRECTION_MASK) == 0) {
-                    bb.setBounds(0, 0, 1 - f, 1, 1, 1);
-                } else if ((damage & DIRECTION_MASK) == 1) {
-                    bb.setBounds(0, 0, 0, 1, 1, 0 + f);
-                }
-                if ((damage & DIRECTION_MASK) == 2) {
-                    bb.setBounds(1 - f, 0, 0, 1, 1, 1);
-                }
-                if ((damage & DIRECTION_MASK) == 3) {
-                    bb.setBounds(0, 0, 0, 0 + f, 1, 1);
-                }
-            }
-            boundingBoxDamage[damage] = bb;
         }
     }
 

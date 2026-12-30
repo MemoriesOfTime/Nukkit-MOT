@@ -17,6 +17,11 @@ public class BlockSporeBlossom extends BlockTransparent {
     }
 
     @Override
+    public boolean canPassThrough() {
+        return true;
+    }
+
+    @Override
     public String getName() {
         return "Spore Blossom";
     }

@@ -2,6 +2,7 @@ package cn.nukkit.block;
 
 import cn.nukkit.Player;
 import cn.nukkit.entity.Entity;
+import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.Vector3;
 
 public class BlockHoneyBlock extends BlockSolid {
@@ -29,6 +30,18 @@ public class BlockHoneyBlock extends BlockSolid {
     @Override
     public boolean hasEntityCollision() {
         return true;
+    }
+
+    @Override
+    protected AxisAlignedBB recalculateBoundingBox() {
+        return this.shrink(0.0625, 0, 0.0625);
+    }
+
+    @Override
+    protected AxisAlignedBB recalculateCollisionBoundingBox() {
+        // 侧面滑落在实体贴着内缩碰撞箱时触发。
+        // A body touching the inset solid still contacts the sticky surface.
+        return this;
     }
 
     @Override

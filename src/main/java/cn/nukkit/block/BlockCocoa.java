@@ -21,10 +21,22 @@ import org.jetbrains.annotations.NotNull;
  */
 public class BlockCocoa extends BlockTransparentMeta implements Faceable {
 
-    protected static final AxisAlignedBB[] EAST = new AxisAlignedBB[]{new SimpleAxisAlignedBB(0.6875D, 0.4375D, 0.375D, 0.9375D, 0.75D, 0.625D), new SimpleAxisAlignedBB(0.5625D, 0.3125D, 0.3125D, 0.9375D, 0.75D, 0.6875D), new SimpleAxisAlignedBB(0.5625D, 0.3125D, 0.3125D, 0.9375D, 0.75D, 0.6875D)};
-    protected static final AxisAlignedBB[] WEST = new AxisAlignedBB[]{new SimpleAxisAlignedBB(0.0625D, 0.4375D, 0.375D, 0.3125D, 0.75D, 0.625D), new SimpleAxisAlignedBB(0.0625D, 0.3125D, 0.3125D, 0.4375D, 0.75D, 0.6875D), new SimpleAxisAlignedBB(0.0625D, 0.3125D, 0.3125D, 0.4375D, 0.75D, 0.6875D)};
-    protected static final AxisAlignedBB[] NORTH = new AxisAlignedBB[]{new SimpleAxisAlignedBB(0.375D, 0.4375D, 0.0625D, 0.625D, 0.75D, 0.3125D), new SimpleAxisAlignedBB(0.3125D, 0.3125D, 0.0625D, 0.6875D, 0.75D, 0.4375D), new SimpleAxisAlignedBB(0.3125D, 0.3125D, 0.0625D, 0.6875D, 0.75D, 0.4375D)};
-    protected static final AxisAlignedBB[] SOUTH = new AxisAlignedBB[]{new SimpleAxisAlignedBB(0.375D, 0.4375D, 0.6875D, 0.625D, 0.75D, 0.9375D), new SimpleAxisAlignedBB(0.3125D, 0.3125D, 0.5625D, 0.6875D, 0.75D, 0.9375D), new SimpleAxisAlignedBB(0.3125D, 0.3125D, 0.5625D, 0.6875D, 0.75D, 0.9375D)};
+    protected static final AxisAlignedBB[] EAST = new AxisAlignedBB[]{
+            new SimpleAxisAlignedBB(0.6875D, 0.4375D, 0.375D, 0.9375D, 0.75D, 0.625D),
+            new SimpleAxisAlignedBB(0.5625D, 0.3125D, 0.3125D, 0.9375D, 0.75D, 0.6875D),
+            new SimpleAxisAlignedBB(0.4375, 0.1875, 0.25, 0.9375, 0.75, 0.75)};
+    protected static final AxisAlignedBB[] WEST = new AxisAlignedBB[]{
+            new SimpleAxisAlignedBB(0.0625D, 0.4375D, 0.375D, 0.3125D, 0.75D, 0.625D),
+            new SimpleAxisAlignedBB(0.0625D, 0.3125D, 0.3125D, 0.4375D, 0.75D, 0.6875D),
+            new SimpleAxisAlignedBB(0.0625, 0.1875, 0.25, 0.5625, 0.75, 0.75)};
+    protected static final AxisAlignedBB[] NORTH = new AxisAlignedBB[]{
+            new SimpleAxisAlignedBB(0.375D, 0.4375D, 0.0625D, 0.625D, 0.75D, 0.3125D),
+            new SimpleAxisAlignedBB(0.3125D, 0.3125D, 0.0625D, 0.6875D, 0.75D, 0.4375D),
+            new SimpleAxisAlignedBB(0.25, 0.1875, 0.0625, 0.75, 0.75, 0.5625)};
+    protected static final AxisAlignedBB[] SOUTH = new AxisAlignedBB[]{
+            new SimpleAxisAlignedBB(0.375D, 0.4375D, 0.6875D, 0.625D, 0.75D, 0.9375D),
+            new SimpleAxisAlignedBB(0.3125D, 0.3125D, 0.5625D, 0.6875D, 0.75D, 0.9375D),
+            new SimpleAxisAlignedBB(0.25, 0.1875, 0.4375, 0.75, 0.75, 0.9375)};
 
     private static final short[] faces = new short[]{
             0,
@@ -34,6 +46,8 @@ public class BlockCocoa extends BlockTransparentMeta implements Faceable {
             3,
             1,
     };
+
+    private static final AxisAlignedBB[][] BOXES = {SOUTH, WEST, NORTH, EAST};
 
     private static final short[] faces2 = new short[]{
             3, 4, 2, 5, 3, 4, 2, 5, 3, 4, 2, 5
@@ -58,45 +72,9 @@ public class BlockCocoa extends BlockTransparentMeta implements Faceable {
     }
 
     @Override
-    public AxisAlignedBB getBoundingBox() {
-        if (boundingBox == null) {
-            this.boundingBox = recalculateBoundingBox();
-        }
-
-        return this.boundingBox;
-    }
-
-    @Override
     protected AxisAlignedBB recalculateBoundingBox() {
-        AxisAlignedBB[] bbs;
-
-        int damage = this.getSafeDamage();
-        if (damage != this.getDamage()) {
-            this.setDamage(damage);
-        }
-
-        switch (damage) {
-            case 1:
-            case 5:
-            case 9:
-                bbs = EAST;
-                break;
-            case 2:
-            case 6:
-            case 10:
-                bbs = SOUTH;
-                break;
-            case 3:
-            case 7:
-            case 11:
-                bbs = WEST;
-                break;
-            default:
-                bbs = NORTH;
-                break;
-        }
-
-        return bbs[(damage >> 2)].getOffsetBoundingBox(x, y, z);
+        int age = Math.min(getDamage() >>> 2, 2);
+        return BOXES[getDamage() & 3][age].getOffsetBoundingBox(x, y, z);
     }
 
     @Override

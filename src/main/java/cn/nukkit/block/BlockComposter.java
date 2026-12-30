@@ -11,13 +11,16 @@ import cn.nukkit.level.Level;
 import cn.nukkit.level.Position;
 import cn.nukkit.level.Sound;
 import cn.nukkit.level.particle.BoneMealParticle;
+import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
+import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.utils.DyeColor;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 
 import javax.annotation.Nonnull;
+import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 
 public class BlockComposter extends BlockSolidMeta implements ItemID {
@@ -55,6 +58,36 @@ public class BlockComposter extends BlockSolidMeta implements ItemID {
     @Override
     public int getId() {
         return COMPOSTER;
+    }
+
+    public double getInteriorFloorHeight() {
+        return Math.max(2, 2 * Math.min(getDamage(), 7) + 1) / 16d;
+    }
+
+    private AxisAlignedBB[] collisionBoxes() {
+        double floor = getInteriorFloorHeight();
+        return new AxisAlignedBB[]{
+                new SimpleAxisAlignedBB(x, y, z, x + 1, y + floor, z + 1),
+                new SimpleAxisAlignedBB(x, y, z, x + 0.125, y + 1, z + 1),
+                new SimpleAxisAlignedBB(x + 0.875, y, z, x + 1, y + 1, z + 1),
+                new SimpleAxisAlignedBB(x, y, z, x + 1, y + 1, z + 0.125),
+                new SimpleAxisAlignedBB(x, y, z + 0.875, x + 1, y + 1, z + 1)
+        };
+    }
+
+    @Override
+    public boolean collidesWithBB(AxisAlignedBB bb) {
+        return CrossCollisionShape.collides(collisionBoxes(), bb);
+    }
+
+    @Override
+    public boolean collidesWithBB(AxisAlignedBB bb, boolean collisionBB) {
+        return collisionBB ? collidesWithBB(bb) : super.collidesWithBB(bb, false);
+    }
+
+    @Override
+    public void addCollisionBoxesToList(AxisAlignedBB bb, List<AxisAlignedBB> collidingBoxes) {
+        CrossCollisionShape.addColliding(collisionBoxes(), bb, collidingBoxes);
     }
 
     @Override

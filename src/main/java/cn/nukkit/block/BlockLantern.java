@@ -5,6 +5,7 @@ import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemBlock;
 import cn.nukkit.item.ItemTool;
 import cn.nukkit.level.Level;
+import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
 import cn.nukkit.utils.BlockColor;
 import org.jetbrains.annotations.NotNull;
@@ -123,13 +124,18 @@ public class BlockLantern extends BlockFlowable {
     }
 
     @Override
+    protected AxisAlignedBB recalculateBoundingBox() {
+        return this;
+    }
+
+    @Override
     public double getMinX() {
         return x + (5.0/16);
     }
 
     @Override
     public double getMinY() {
-        return y + (this.getDamage()==0?0: 1./16);
+        return y + (this.isHanging() ? 0.125 : 0);
     }
 
     @Override
@@ -144,7 +150,7 @@ public class BlockLantern extends BlockFlowable {
 
     @Override
     public double getMaxY() {
-        return y + (this.getDamage()==0? 7.0/16 : 8.0/16);
+        return this.getMinY() + 0.5;
     }
 
     @Override

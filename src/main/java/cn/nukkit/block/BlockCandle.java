@@ -4,7 +4,9 @@ import cn.nukkit.Player;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemBlock;
 import cn.nukkit.item.ItemID;
+import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
+import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.network.protocol.LevelSoundEventPacket;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -24,6 +26,21 @@ public class BlockCandle extends BlockFlowable {
 
     public BlockCandle(int meta) {
         super(meta);
+    }
+
+    @Override
+    public boolean canPassThrough() {
+        return false;
+    }
+
+    @Override
+    protected AxisAlignedBB recalculateBoundingBox() {
+        return switch (this.getCandles()) {
+            case 0 -> new SimpleAxisAlignedBB(x + 0.4375, y, z + 0.4375, x + 0.5625, y + 0.375, z + 0.5625);
+            case 1 -> new SimpleAxisAlignedBB(x + 0.3125, y, z + 0.4375, x + 0.6875, y + 0.375, z + 0.625);
+            case 2 -> new SimpleAxisAlignedBB(x + 0.3125, y, z + 0.375, x + 0.625, y + 0.375, z + 0.6875);
+            default -> new SimpleAxisAlignedBB(x + 0.3125, y, z + 0.3125, x + 0.6875, y + 0.375, z + 0.625);
+        };
     }
 
     protected Block toCakeForm() {

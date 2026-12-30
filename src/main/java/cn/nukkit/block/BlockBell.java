@@ -56,44 +56,30 @@ public class BlockBell extends BlockTransparentMeta implements Faceable, BlockEn
         return BlockEntity.BELL;
     }
 
-    private boolean isConnectedTo(BlockFace connectedFace, int attachmentType, BlockFace blockFace) {
-        BlockFace.Axis faceAxis = connectedFace.getAxis();
-        switch (attachmentType) {
-            case TYPE_ATTACHMENT_STANDING:
-                if (faceAxis == BlockFace.Axis.Y) {
-                    return connectedFace == BlockFace.DOWN;
-                } else {
-                    return blockFace.getAxis() != faceAxis;
-                }
-            case TYPE_ATTACHMENT_HANGING:
-                return connectedFace == BlockFace.UP;
-            case TYPE_ATTACHMENT_SIDE:
-                return connectedFace == blockFace.getOpposite();
-            case TYPE_ATTACHMENT_MULTIPLE:
-                return connectedFace == blockFace || connectedFace == blockFace.getOpposite();
-        }
-        return false;
-    }
-
     @Override
     protected AxisAlignedBB recalculateBoundingBox() {
-        int attachmentType = getAttachmentType();
-        BlockFace blockFace = getBlockFace();
-        boolean north = this.isConnectedTo(BlockFace.NORTH, attachmentType, blockFace);
-        boolean south = this.isConnectedTo(BlockFace.SOUTH, attachmentType, blockFace);
-        boolean west = this.isConnectedTo(BlockFace.WEST, attachmentType, blockFace);
-        boolean east = this.isConnectedTo(BlockFace.EAST, attachmentType, blockFace);
-        boolean up = this.isConnectedTo(BlockFace.UP, attachmentType, blockFace);
-        boolean down = this.isConnectedTo(BlockFace.DOWN, attachmentType, blockFace);
+        int type = getAttachmentType();
+        if (type == TYPE_ATTACHMENT_HANGING) {
+            return new SimpleAxisAlignedBB(x + 0.25, y + 0.25, z + 0.25, x + 0.75, y + 1, z + 0.75);
+        }
 
-        double n = north ? 0 : 0.25;
-        double s = south ? 1 : 0.75;
-        double w = west ? 0 : 0.25;
-        double e = east ? 1 : 0.75;
-        double d = down ? 0 : 0.25;
-        double u = up ? 1 : 0.75;
+        BlockFace face = getBlockFace();
+        boolean alongX = face.getAxis() == BlockFace.Axis.X;
+        if (type == TYPE_ATTACHMENT_SIDE) {
+            if (alongX) {
+                double start = x + (face == BlockFace.EAST ? 0 : 0.1875);
+                return new SimpleAxisAlignedBB(start, y + 0.25, z + 0.25, start + 0.8125, y + 0.9375, z + 0.75);
+            }
+            double start = z + (face == BlockFace.SOUTH ? 0 : 0.1875);
+            return new SimpleAxisAlignedBB(x + 0.25, y + 0.25, start, x + 0.75, y + 0.9375, start + 0.8125);
+        }
 
-        return new SimpleAxisAlignedBB(this.x + w, this.y + d, this.z + n, this.x + e, this.y + u, this.z + s);
+        boolean standing = type == TYPE_ATTACHMENT_STANDING;
+        boolean spansX = standing ? !alongX : alongX;
+        double dx = spansX ? 0 : 0.25;
+        double dz = spansX ? 0.25 : 0;
+        return new SimpleAxisAlignedBB(x + dx, y + (standing ? 0 : 0.25), z + dz,
+                x + 1 - dx, y + (standing ? 0.8125 : 1), z + 1 - dz);
     }
 
     @Override

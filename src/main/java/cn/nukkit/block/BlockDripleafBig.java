@@ -22,6 +22,7 @@ import cn.nukkit.level.particle.BoneMealParticle;
 import cn.nukkit.level.particle.DestroyBlockParticle;
 import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
+import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.utils.Faceable;
 import org.jetbrains.annotations.NotNull;
 
@@ -204,7 +205,18 @@ public class BlockDripleafBig extends BlockSolidMeta implements BlockPropertiesH
 
     @Override
     protected AxisAlignedBB recalculateBoundingBox() {
-        return super.recalculateBoundingBox(); // TODO:
+        if (canPassThrough()) {
+            return super.recalculateBoundingBox();
+        }
+        double top = getTilt() == DripleafTilt.PARTIAL_TILT ? 13 / 16d : 15 / 16d;
+        return new SimpleAxisAlignedBB(x, y + 11 / 16d, z, x + 1, y + top, z + 1);
+    }
+
+    @Override
+    protected AxisAlignedBB recalculateCollisionBoundingBox() {
+        // Feet resting on the leaf must trigger tilting without touching the stem below.
+        AxisAlignedBB box = getBoundingBox();
+        return hasHead() && getTilt() == DripleafTilt.NONE ? box.addCoord(0, 1 / 16d, 0) : box;
     }
 
     @Override
@@ -288,6 +300,6 @@ public class BlockDripleafBig extends BlockSolidMeta implements BlockPropertiesH
 
     @Override
     public boolean canPassThrough() {
-        return !this.hasHead() || !this.getTilt().isStable();
+        return !this.hasHead() || this.getTilt() == DripleafTilt.FULL_TILT;
     }
 }

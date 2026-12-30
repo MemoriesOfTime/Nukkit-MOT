@@ -27,7 +27,7 @@ public class BlockAmethystCluster extends BlockAmethystBud {
 
     @Override
     protected int getCrystalOffset() {
-        return 7;
+        return 3;
     }
 
     @Override

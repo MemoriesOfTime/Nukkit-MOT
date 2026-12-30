@@ -1,18 +1,25 @@
 package cn.nukkit.block;
 
 import cn.nukkit.block.properties.enums.DripstoneThickness;
+import cn.nukkit.blockentity.BlockEntityPistonArm;
+import cn.nukkit.item.Item;
+import cn.nukkit.item.ItemFlintSteel;
 import cn.nukkit.level.Level;
 import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
 import cn.nukkit.math.SimpleAxisAlignedBB;
+import cn.nukkit.math.Vector3;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
@@ -50,11 +57,34 @@ class BlockCollisionShapeTest {
         }
     }
 
-    private static void assertDoorPanel(BlockDoor half, BlockFace expected) {
-        AxisAlignedBB box = half.getCollisionBoundingBox();
+    @ParameterizedTest
+    @CsvSource({"0, WEST", "1, EAST", "2, NORTH", "3, SOUTH"})
+    void openTrapdoorLiesAgainstItsSupportForEitherHalf(int direction, BlockFace side) {
+        int open = direction | BlockTrapdoor.TRAPDOOR_OPEN_BIT;
+        assertDoorPanel(new BlockTrapdoor(open), side);
+        assertDoorPanel(new BlockTrapdoor(open | BlockTrapdoor.TRAPDOOR_TOP_BIT), side);
+    }
+
+    private static void assertDoorPanel(Block block, BlockFace expected) {
+        AxisAlignedBB box = block.getCollisionBoundingBox();
         for (BlockFace face : BlockFace.Plane.HORIZONTAL) {
             assertEquals(face == expected, box.isVectorInside(0.5 + face.getXOffset() * 0.4,
-                    half.y + 0.5, 0.5 + face.getZOffset() * 0.4), face::name);
+                    block.y + 0.5, 0.5 + face.getZOffset() * 0.4), face::name);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0, SOUTH", "1, WEST", "2, NORTH", "3, EAST"})
+    void cocoaGrowsAwayFromItsSupportingLog(int direction, BlockFace support) {
+        BlockCocoa cocoa = new BlockCocoa(direction);
+        for (int age = 0; age <= 2; age++) {
+            cocoa.setDamage(direction | (age << 2));
+            AxisAlignedBB box = cocoa.getBoundingBox();
+            assertTrue(box.isVectorInside(0.5 + support.getXOffset() * 0.4, 0.5, 0.5 + support.getZOffset() * 0.4));
+            assertFalse(box.isVectorInside(0.5 - support.getXOffset() * 0.4, 0.5, 0.5 - support.getZOffset() * 0.4));
+            assertEquals((7 - age * 2) / 16d, box.getMinY());
+            assertEquals((4 + age * 2) / 16d, box.getMaxX() - box.getMinX());
+            assertEquals((4 + age * 2) / 16d, box.getMaxZ() - box.getMinZ());
         }
     }
 
@@ -191,6 +221,129 @@ class BlockCollisionShapeTest {
         assertEquals(1, boxes.size());
     }
 
+    @ParameterizedTest
+    @CsvSource({"0, 2", "1, 3", "2, 5", "3, 7", "4, 9", "5, 11", "6, 13", "7, 15", "8, 15"})
+    void composterKeepsItsWallsAndRaisesOnlyTheFloor(int fill, int pixels) {
+        BlockComposter composter = new BlockComposter(fill);
+        composter.setComponents(1, 64, -3);
+        double floor = 64 + pixels / 16d;
+        AxisAlignedBB inside = new SimpleAxisAlignedBB(1.2, floor, -2.8, 1.8, 65.5, -2.2);
+        assertFalse(composter.collidesWithBB(inside));
+        assertFalse(composter.collidesWithBB(inside, true));
+        assertTrue(composter.collidesWithBB(inside.getOffsetBoundingBox(0, -0.01, 0)));
+        for (BlockFace face : BlockFace.Plane.HORIZONTAL) {
+            assertTrue(composter.collidesWithBB(inside.getOffsetBoundingBox(
+                    face.getXOffset() * 0.1, 0, face.getZOffset() * 0.1)));
+        }
+        List<AxisAlignedBB> parts = new ArrayList<>();
+        composter.addCollisionBoxesToList(inside, parts);
+        assertTrue(parts.isEmpty());
+        composter.addCollisionBoxesToList(inside.getOffsetBoundingBox(0, -0.01, 0), parts);
+        assertEquals(1, parts.size());
+        assertEquals(floor, parts.get(0).getMaxY());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0, DOWN", "1, UP", "2, SOUTH", "3, NORTH", "4, EAST", "5, WEST"})
+    void pistonPlateOnlyCoversTheFrontOfTheArm(int meta, BlockFace front) {
+        BlockPistonHead head = new BlockPistonHead(meta);
+        AxisAlignedBB center = new SimpleAxisAlignedBB(0.45, 0.45, 0.45, 0.55, 0.55, 0.55);
+        assertTrue(head.collidesWithBB(center));
+        assertFalse(head.collidesWithBB(center.getOffsetBoundingBox(0.2, 0.2, 0.2)));
+        AxisAlignedBB corner = new SimpleAxisAlignedBB(0.29, 0.29, 0.29, 0.30, 0.30, 0.30);
+        for (BlockFace face : BlockFace.values()) {
+            double distance = face.getAxisDirection() == BlockFace.AxisDirection.POSITIVE ? 0.5 : 0.1;
+            AxisAlignedBB sample = corner.getOffsetBoundingBox(face.getXOffset() * distance,
+                    face.getYOffset() * distance, face.getZOffset() * distance);
+            assertEquals(front == face, head.collidesWithBB(sample, true), face::name);
+            List<AxisAlignedBB> parts = new ArrayList<>();
+            head.addCollisionBoxesToList(sample, parts);
+            assertEquals(front == face ? 1 : 0, parts.size());
+        }
+    }
+
+    @Test
+    void unusedPistonDirectionsMatchTheDownwardPaletteAlias() {
+        for (int meta : new int[]{6, 7}) {
+            assertEquals(BlockFace.DOWN, new BlockPiston(meta).getBlockFace());
+            assertEquals(BlockFace.DOWN, new BlockPistonSticky(meta).getBlockFace());
+            assertEquals(BlockFace.DOWN, new BlockPistonHead(meta).getBlockFace());
+            assertEquals(BlockFace.DOWN, new BlockPistonHeadSticky(meta).getBlockFace());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void pistonHeadAcrossAChunkBoundaryNeedsAnExtendedOwner(boolean sticky) {
+        BlockPistonHead head = sticky ? new BlockPistonHeadSticky(4) : new BlockPistonHead(4);
+        head.setComponents(16, 64, -1);
+        head.level = mock(Level.class);
+        AxisAlignedBB box = new SimpleAxisAlignedBB(16.8, 64, -1, 17, 65, 0);
+        assertFalse(head.collidesWithBB(box));
+        BlockEntityPistonArm arm = mock(BlockEntityPistonArm.class);
+        when(head.level.getBlockEntityIfLoaded(new Vector3(15, 64, -1))).thenReturn(arm);
+        arm.state = 0;
+        assertFalse(head.collidesWithBB(box));
+        arm.state = 2;
+        arm.progress = 1;
+        assertTrue(head.collidesWithBB(box));
+        List<AxisAlignedBB> parts = new ArrayList<>();
+        head.addCollisionBoxesToList(box, parts);
+        assertEquals(1, parts.size());
+    }
+
+    @Test
+    void pistonPlateFollowsTheProgressOfItsBase() {
+        BlockPistonHead head = new BlockPistonHead(0);
+        head.level = mock(Level.class);
+        BlockEntityPistonArm arm = mock(BlockEntityPistonArm.class);
+        when(head.level.getBlockEntityIfLoaded(new Vector3(0, 1, 0))).thenReturn(arm);
+        arm.state = 1;
+        AxisAlignedBB corner = new SimpleAxisAlignedBB(0, 0, 0, 0.2, 0.25, 0.2);
+        AxisAlignedBB base = new SimpleAxisAlignedBB(0, 1, 0, 1, 2, 1);
+        assertFalse(head.collidesWithBB(new SimpleAxisAlignedBB(0, 0, 0, 1, 1, 1)));
+        arm.progress = 0.5f;
+        assertFalse(head.collidesWithBB(corner));
+        assertTrue(head.collidesWithBB(corner.getOffsetBoundingBox(0, 0.5, 0)));
+        assertFalse(head.collidesWithBB(base));
+        arm.state = 2;
+        arm.progress = 1;
+        assertTrue(head.collidesWithBB(corner));
+        assertFalse(head.collidesWithBB(corner.getOffsetBoundingBox(0, 0.5, 0)));
+        assertTrue(head.collidesWithBB(new SimpleAxisAlignedBB(0.32, 0.8, 0.32, 0.34, 0.9, 0.34)));
+        assertFalse(head.collidesWithBB(base));
+        arm.state = 3;
+        arm.progress = 0.125f;
+        assertTrue(head.collidesWithBB(corner.getOffsetBoundingBox(0, 0.75, 0)));
+        assertFalse(head.collidesWithBB(base));
+    }
+
+    @Test
+    void standingOnAShriekerTriggersContactWithoutBlockingMovement() {
+        BlockSculkShrieker shrieker = new BlockSculkShrieker();
+        AxisAlignedBB player = new SimpleAxisAlignedBB(0.2, 0.5, 0.2, 0.8, 2.3, 0.8);
+        assertFalse(shrieker.collidesWithBB(player));
+        assertTrue(shrieker.collidesWithBB(player, true));
+        assertTrue(shrieker.collidesWithBB(player.getOffsetBoundingBox(0, -0.01, 0)));
+    }
+
+    @Test
+    void dripleafOnlySupportsPlayersAtTheLeafAndKeepsItsStepTrigger() {
+        BlockDripleafBig leaf = new BlockDripleafBig(4);
+        AxisAlignedBB below = new SimpleAxisAlignedBB(0.2, 0, 0.2, 0.8, 0.625, 0.8);
+        AxisAlignedBB above = below.getOffsetBoundingBox(0, 0.9375, 0);
+        assertFalse(leaf.collidesWithBB(below, true));
+        assertTrue(leaf.collidesWithBB(above, true));
+        for (int meta = 4; meta <= 6; meta++) {
+            leaf.setDamage(meta);
+            assertFalse(leaf.canPassThrough());
+            assertEquals(0.6875, leaf.getBoundingBox().getMinY());
+            assertEquals(meta == 6 ? 0.8125 : 0.9375, leaf.getBoundingBox().getMaxY());
+        }
+        assertTrue(new BlockDripleafBig(7).canPassThrough());
+        assertTrue(new BlockDripleafBig(0).canPassThrough());
+    }
+
     @Test
     void defaultCollisionBoxesPreserveVirtualShapePredicate() {
         Block stair = Block.get(BlockID.WOOD_STAIRS, 0);
@@ -204,6 +357,27 @@ class BlockCollisionShapeTest {
         assertEquals(1, boxes.size());
     }
 
+    @ParameterizedTest
+    @CsvSource({"0, 0.75, 0.25", "1, 0.25, 0.75", "2, 0.75, 0.75", "3, 0.25, 0.25"})
+    void stairTurnsUseTheCorrectQuarterOfTheStep(int facing, double leftX, double leftZ) {
+        AxisAlignedBB left = new SimpleAxisAlignedBB(leftX - 0.1, 0.6, leftZ - 0.1, leftX + 0.1, 0.9, leftZ + 0.1);
+        AxisAlignedBB opposite = left.getOffsetBoundingBox(1 - 2 * leftX, 0, 1 - 2 * leftZ);
+        BlockStairs stair = new BlockStairsWood(facing);
+        assertTrue(stair.collidesWithBB(left));
+        assertFalse(stair.collidesWithBB(opposite));
+        stair.setDamage(facing | (BlockStairs.CORNER_OUTER_LEFT << BlockStairs.CORNER_SHIFT));
+        assertTrue(stair.collidesWithBB(left));
+        stair.setDamage(facing | (BlockStairs.CORNER_OUTER_RIGHT << BlockStairs.CORNER_SHIFT));
+        assertFalse(stair.collidesWithBB(left));
+        stair.setDamage(facing | (BlockStairs.CORNER_INNER_LEFT << BlockStairs.CORNER_SHIFT));
+        assertFalse(stair.collidesWithBB(opposite));
+        stair.setDamage(facing | (BlockStairs.CORNER_INNER_RIGHT << BlockStairs.CORNER_SHIFT));
+        assertTrue(stair.collidesWithBB(opposite));
+        List<AxisAlignedBB> boxes = new ArrayList<>();
+        stair.addCollisionBoxesToList(opposite, boxes);
+        assertEquals(1, boxes.size());
+    }
+
     /**
      * Collision boxes must match the client (minecraft-data bedrock/1.26.30
      * blockCollisionShapes.json). A server-only full cube lifts, blocks or holds players
@@ -213,6 +387,9 @@ class BlockCollisionShapeTest {
     class VanillaShapes {
 
         private static final double EPS = 1.0E-6;
+        // Bedrock column (10, -3) selects X/Z steps 7 and 3 out of 0..15.
+        private static final double DRIPSTONE_X = 10.5 - 1 / 120d;
+        private static final double DRIPSTONE_Z = -2.5 - 9 / 120d;
 
         private static void assertBox(AxisAlignedBB box, double minX, double minY, double minZ,
                                       double maxX, double maxY, double maxZ) {
@@ -233,6 +410,104 @@ class BlockCollisionShapeTest {
         }
 
         @Test
+        void grindstoneExtendsAlongItsWallAttachmentOnly() {
+            assertBox(new BlockGrindstone().getBoundingBox(), 0.125, 0, 0.125, 0.875, 1, 0.875);
+            assertBox(new BlockGrindstone(4).getBoundingBox(), 0.125, 0, 0.125, 0.875, 1, 0.875);
+            assertBox(new BlockGrindstone(8).getBoundingBox(), 0.125, 0.125, 0, 0.875, 0.875, 1);
+            assertBox(new BlockGrindstone(9).getBoundingBox(), 0, 0.125, 0.125, 1, 0.875, 0.875);
+        }
+
+        @Test
+        void endRodFollowsItsPlacementAxis() {
+            for (int i = 0; i < 2; i++) {
+                assertBox(new BlockEndRod(i).getBoundingBox(), 0.375, 0, 0.375, 0.625, 1, 0.625);
+                assertBox(new BlockEndRod(i + 2).getBoundingBox(), 0.375, 0.375, 0, 0.625, 0.625, 1);
+                assertBox(new BlockEndRod(i + 4).getBoundingBox(), 0, 0.375, 0.375, 1, 0.625, 0.625);
+            }
+        }
+
+        @Test
+        void smallBlocksRetainTheirSolidCenters() {
+            assertBox(new BlockConduit().getBoundingBox(), 0.25, 0, 0.25, 0.75, 0.5, 0.75);
+            assertBox(new BlockDriedGhast(15).getBoundingBox(), 0.1875, 0, 0.1875, 0.8125, 0.625, 0.8125);
+            assertBox(new BlockCopperGolemStatue(3).getBoundingBox(), 0.1875, 0, 0.1875, 0.8125, 0.875, 0.8125);
+            assertBox(new BlockCake(6).getBoundingBox(), 0.8125, 0, 0.0625, 0.9375, 0.5, 0.9375);
+        }
+
+        static IntStream candleCakeIds() {
+            return IntStream.rangeClosed(BlockID.CANDLE_CAKE, BlockID.BLACK_CANDLE_CAKE);
+        }
+
+        static IntStream candleIds() {
+            return IntStream.rangeClosed(BlockID.CANDLE, BlockID.BLACK_CANDLE);
+        }
+
+        @ParameterizedTest
+        @MethodSource("candleIds")
+        void candleCountSetsTheFootprintIndependentlyOfTheFlame(int id) {
+            for (int lit : new int[]{0, BlockCandle.LIT_BIT}) {
+                assertBox(Block.get(id, lit).getBoundingBox(), 0.4375, 0, 0.4375, 0.5625, 0.375, 0.5625);
+                assertBox(Block.get(id, lit | 1).getBoundingBox(), 0.3125, 0, 0.4375, 0.6875, 0.375, 0.625);
+                assertBox(Block.get(id, lit | 2).getBoundingBox(), 0.3125, 0, 0.375, 0.625, 0.375, 0.6875);
+                assertBox(Block.get(id, lit | 3).getBoundingBox(), 0.3125, 0, 0.3125, 0.6875, 0.375, 0.625);
+            }
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {BlockID.LANTERN, BlockID.SOUL_LANTERN, BlockID.COPPER_LANTERN,
+                BlockID.WAXED_OXIDIZED_COPPER_LANTERN})
+        void hangingLanternsHaveClearanceBelowTheBase(int id) {
+            assertBox(Block.get(id, 0).getBoundingBox(), 0.3125, 0, 0.3125, 0.6875, 0.5, 0.6875);
+            assertBox(Block.get(id, 1).getBoundingBox(), 0.3125, 0.125, 0.3125, 0.6875, 0.625, 0.6875);
+        }
+
+        @ParameterizedTest
+        @CsvSource({"584, 7, 10", "585, 5, 10", "586, 4, 10", "587, 3, 8"})
+        void amethystGrowsFromItsSupportingFaceInWorldCoordinates(int id, int height, int width) {
+            for (BlockFace face : BlockFace.values()) {
+                Block crystal = Block.get(id, face.getIndex());
+                crystal.setComponents(-17, 73, 31);
+                AxisAlignedBB box = crystal.getBoundingBox();
+                Vector3 center = crystal.add(0.5, 0.5, 0.5).subtract(face.getUnitVector().multiply(0.5 - height / 32d));
+                double dx = (face.getXOffset() == 0 ? width : height) / 32d;
+                double dy = (face.getYOffset() == 0 ? width : height) / 32d;
+                double dz = (face.getZOffset() == 0 ? width : height) / 32d;
+                assertBox(box, center.x - dx, center.y - dy, center.z - dz, center.x + dx, center.y + dy, center.z + dz);
+            }
+        }
+
+        @ParameterizedTest
+        @MethodSource("candleCakeIds")
+        void lightingAndExtinguishingACandleLeavesTheCakeIntact(int id) {
+            BlockCandleCake cake = assertInstanceOf(BlockCandleCake.class, Block.get(id));
+            cake.level = mock(Level.class);
+            AxisAlignedBB westEdge = new SimpleAxisAlignedBB(0.0625, 0, 0.25, 0.1875, 0.5, 0.75);
+            assertFalse(cake.isLit());
+            assertTrue(cake.collidesWithBB(westEdge));
+
+            assertTrue(cake.onActivate(new ItemFlintSteel(), null));
+            assertTrue(cake.isLit());
+            assertBox(cake.getCollisionBoundingBox(), 0.0625, 0, 0.0625, 0.9375, 0.5, 0.9375);
+            assertTrue(cake.collidesWithBB(westEdge));
+            assertFalse(cake.collidesWithBB(westEdge.getOffsetBoundingBox(-0.125, 0, 0)));
+
+            assertTrue(cake.onActivate(Item.AIR_ITEM, null));
+            assertFalse(cake.isLit());
+            assertTrue(cake.collidesWithBB(westEdge));
+        }
+
+        @Test
+        void bambooSharesTheColumnOffsetAcrossHeightsAndThicknesses() {
+            BlockBamboo stalk = new BlockBamboo();
+            assertBox(stalk.getBoundingBox(), 0.316667, 0, 0.383333, 0.441667, 1, 0.508333);
+            stalk.setComponents(-1, 64, -1);
+            assertBox(stalk.getBoundingBox(), -0.583333, 64, -0.683333, -0.458333, 65, -0.558333);
+            stalk.setDamage(1);
+            stalk.setComponents(-1, 65, -1);
+            assertBox(stalk.getBoundingBox(), -0.583333, 65, -0.683333, -0.395833, 66, -0.495833);
+        }
+
+        @Test
         void snifferEggMatchesBedrockShape() {
             BlockSnifferEgg egg = new BlockSnifferEgg();
             egg.setComponents(10, 40, -3);
@@ -242,13 +517,15 @@ class BlockCollisionShapeTest {
         @Test
         void standingTipIsElevenSixteenthsHighAndSixWide() {
             assertBox(dripstone(DripstoneThickness.TIP, false).getBoundingBox(),
-                    10 + 5 / 16d, 40, -3 + 5 / 16d, 10 + 11 / 16d, 40 + 11 / 16d, -3 + 11 / 16d);
+                    DRIPSTONE_X - 3 / 16d, 40, DRIPSTONE_Z - 3 / 16d,
+                    DRIPSTONE_X + 3 / 16d, 40 + 11 / 16d, DRIPSTONE_Z + 3 / 16d);
         }
 
         @Test
         void hangingTipStartsFiveSixteenthsUp() {
             assertBox(dripstone(DripstoneThickness.TIP, true).getBoundingBox(),
-                    10 + 5 / 16d, 40 + 5 / 16d, -3 + 5 / 16d, 10 + 11 / 16d, 41, -3 + 11 / 16d);
+                    DRIPSTONE_X - 3 / 16d, 40 + 5 / 16d, DRIPSTONE_Z - 3 / 16d,
+                    DRIPSTONE_X + 3 / 16d, 41, DRIPSTONE_Z + 3 / 16d);
         }
 
         @Test
@@ -264,7 +541,8 @@ class BlockCollisionShapeTest {
                 double half = row[1] / 16d;
                 for (boolean hanging : new boolean[]{false, true}) {
                     assertBox(dripstone(thickness, hanging).getBoundingBox(),
-                            10.5 - half, 40, -2.5 - half, 10.5 + half, 41, -2.5 + half);
+                            DRIPSTONE_X - half, 40, DRIPSTONE_Z - half,
+                            DRIPSTONE_X + half, 41, DRIPSTONE_Z + half);
                 }
             }
         }
@@ -354,6 +632,31 @@ class BlockCollisionShapeTest {
         /** A thin probe standing on the ground in the given point of the cell. */
         private static AxisAlignedBB probe(double x, double z) {
             return new SimpleAxisAlignedBB(10 + x - 0.02, 64.1, 20 + z - 0.02, 10 + x + 0.02, 65, 20 + z + 0.02);
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {BlockID.GLASS_PANE, BlockID.STAINED_GLASS_PANE, BlockID.IRON_BARS, BlockID.COPPER_BARS})
+        void paneAndBarArmsOnlyExtendTowardConnectedNeighbours(int id) {
+            Block pane = at(Block.get(id));
+            pane.level = mock(Level.class);
+            for (int mask = 0; mask < 16; mask++) {
+                for (BlockFace face : BlockFace.Plane.HORIZONTAL) {
+                    boolean connected = (mask & 1 << face.getHorizontalIndex()) != 0;
+                    int x = 10 + face.getXOffset();
+                    int z = 20 + face.getZOffset();
+                    Block adjacent = Block.get(connected ? BlockID.STONE : BlockID.AIR, 0, pane.level, x, 64, z);
+                    when(pane.level.getBlock(x, 64, z, 0)).thenReturn(adjacent);
+                }
+                for (BlockFace face : BlockFace.Plane.HORIZONTAL) {
+                    boolean connected = (mask & 1 << face.getHorizontalIndex()) != 0;
+                    int dx = face.getXOffset();
+                    int dz = face.getZOffset();
+                    assertEquals(connected, pane.collidesWithBB(probe(0.5 + dx * 0.4, 0.5 + dz * 0.4)));
+                    if (connected && Integer.bitCount(mask) == 1) {
+                        assertFalse(pane.collidesWithBB(probe(0.5 - dx * 0.04, 0.5 - dz * 0.04)));
+                    }
+                }
+            }
         }
 
         @Test

@@ -47,27 +47,18 @@ public abstract class BlockAmethystBud extends BlockTransparentMeta implements F
 
     @Override
     protected AxisAlignedBB recalculateBoundingBox() {
-        switch (this.getBlockFace()) {
-            case UP:
-                return boundingBox(this.getCrystalOffset(), 0, this.getCrystalOffset(), 16 - this.getCrystalOffset(),
-                        this.getCrystalHeight(), 16 - this.getCrystalOffset());
-            case DOWN:
-                return boundingBox(this.getCrystalOffset(), 16 - this.getCrystalHeight(), this.getCrystalOffset(),
-                        16 - this.getCrystalOffset(), 16, 16 - this.getCrystalOffset());
-            case NORTH:
-                return boundingBox(this.getCrystalOffset(), this.getCrystalOffset(), 16 - this.getCrystalHeight(),
-                        16 - this.getCrystalOffset(), 16 - this.getCrystalOffset(), 16);
-            case SOUTH:
-                return boundingBox(this.getCrystalOffset(), this.getCrystalOffset(), 0,
-                        16 - this.getCrystalOffset(), 16 - this.getCrystalOffset(), this.getCrystalHeight());
-            case EAST:
-                return boundingBox(0, this.getCrystalOffset(), this.getCrystalOffset(),
-                        this.getCrystalHeight(), 16 - this.getCrystalOffset(), 16 - this.getCrystalOffset());
-            case WEST:
-                return boundingBox(16 - this.getCrystalHeight(), this.getCrystalOffset(), this.getCrystalHeight(),
-                        16, 16 - this.getCrystalOffset(), 16 - this.getCrystalOffset());
-        }
-        return super.recalculateBoundingBox();
+        int min = this.getCrystalOffset();
+        int max = 16 - min;
+        int height = this.getCrystalHeight();
+        AxisAlignedBB box = switch (this.getBlockFace()) {
+            case UP -> boundingBox(min, 0, min, max, height, max);
+            case DOWN -> boundingBox(min, 16 - height, min, max, 16, max);
+            case NORTH -> boundingBox(min, min, 16 - height, max, max, 16);
+            case SOUTH -> boundingBox(min, min, 0, max, max, height);
+            case EAST -> boundingBox(0, min, min, height, max, max);
+            case WEST -> boundingBox(16 - height, min, min, 16, max, max);
+        };
+        return box.offset(this.x, this.y, this.z);
     }
 
     @Override

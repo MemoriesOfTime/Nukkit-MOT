@@ -8,7 +8,9 @@ import cn.nukkit.entity.passive.EntityCopperGolem;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemBlock;
 import cn.nukkit.item.ItemTool;
+import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
+import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.Tag;
 import cn.nukkit.utils.BlockColor;
@@ -41,6 +43,11 @@ public class BlockCopperGolemStatue extends BlockTransparentMeta implements Oxid
     @Override
     public String getName() {
         return "Copper Golem Statue";
+    }
+
+    @Override
+    protected AxisAlignedBB recalculateBoundingBox() {
+        return new SimpleAxisAlignedBB(x + 0.1875, y, z + 0.1875, x + 0.8125, y + 0.875, z + 0.8125);
     }
 
     @Override

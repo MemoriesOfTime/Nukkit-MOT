@@ -7,7 +7,9 @@ import cn.nukkit.entity.Entity;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemTool;
 import cn.nukkit.item.enchantment.Enchantment;
+import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
+import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.utils.BlockColor;
 import org.jetbrains.annotations.NotNull;
 
@@ -33,6 +35,17 @@ public class BlockSculkShrieker extends BlockTransparentMeta implements BlockEnt
     @Override
     public int getId() {
         return SCULK_SHRIEKER;
+    }
+
+    @Override
+    public double getMaxY() {
+        return y + 0.5;
+    }
+
+    @Override
+    protected AxisAlignedBB recalculateCollisionBoundingBox() {
+        // Keep the contact trigger above the walking surface for onEntityCollide.
+        return new SimpleAxisAlignedBB(x, y, z, x + 1, y + 1, z + 1);
     }
 
     @Override

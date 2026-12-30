@@ -6,7 +6,7 @@ import cn.nukkit.math.SimpleAxisAlignedBB;
 import java.util.List;
 
 /**
- * Collision of a fence, a wall and a pane: a post plus the arms towards the connected sides.
+ * Collision of fences and walls with a post and arms towards the connected sides.
  *
  * <p>The block keeps a single box stretched to every connected side for its outline. Used for
  * collision, that box filled the inner quarter of a corner: a fence or a wall bent into an L was a
@@ -25,8 +25,6 @@ final class CrossCollisionShape {
     static final double FENCE_ARM = 2d / 16d;
     static final double WALL_POST = 4d / 16d;
     static final double WALL_ARM = 3d / 16d;
-    static final double PANE_POST = 1d / 16d;
-    static final double PANE_ARM = 1d / 16d;
 
     private CrossCollisionShape() {}
 

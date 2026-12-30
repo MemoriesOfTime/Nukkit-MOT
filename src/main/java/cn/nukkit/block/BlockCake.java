@@ -74,7 +74,7 @@ public class BlockCake extends BlockTransparentMeta {
     @Override
     protected AxisAlignedBB recalculateBoundingBox() {
         return new SimpleAxisAlignedBB(
-                this.x + ((1 + (this.getDamage() << 1)) >> 4),
+                this.x + (1 + 2 * Math.min(this.getDamage(), 6)) / 16d,
                 this.y,
                 this.z + 0.0625,
                 this.x - 0.0625 + 1,

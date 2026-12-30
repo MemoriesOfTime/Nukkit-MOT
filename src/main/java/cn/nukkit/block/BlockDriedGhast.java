@@ -8,7 +8,9 @@ import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemBlock;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.Position;
+import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
+import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.utils.Faceable;
@@ -39,6 +41,11 @@ public class BlockDriedGhast extends BlockTransparentMeta implements Faceable {
     @Override
     public int getId() {
         return DRIED_GHAST;
+    }
+
+    @Override
+    protected AxisAlignedBB recalculateBoundingBox() {
+        return new SimpleAxisAlignedBB(x + 0.1875, y, z + 0.1875, x + 0.8125, y + 0.625, z + 0.8125);
     }
 
     @Override

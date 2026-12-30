@@ -53,18 +53,13 @@ public abstract class BlockHangingSign extends BlockSignPost {
 
     @Override
     public AxisAlignedBB getBoundingBox() {
-        return null;
-    }
-
-    @Override
-    protected AxisAlignedBB recalculateBoundingBox() {
         if (isHanging()) {
             return null;
         }
-        if (getBlockFace().getAxis() == BlockFace.Axis.Z) {
-            return shrink(0, 0, 6 / 16.0);
-        }
-        return shrink(6 / 16.0, 0, 0);
+        AxisAlignedBB bar = this.getBlockFace().getAxis() == BlockFace.Axis.Z
+                ? this.shrink(0, 0, 0.375) : this.shrink(0.375, 0, 0);
+        bar.setMinY(this.y + 0.875);
+        return bar;
     }
 
     @Override

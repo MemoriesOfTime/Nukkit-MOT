@@ -45,17 +45,17 @@ public class BlockHeavyCore extends BlockTransparent {
 
     @Override
     public double getMinX() {
-        return this.y + 4 / 16.0;
+        return this.x + 4 / 16.0;
     }
 
     @Override
     public double getMinZ() {
-        return this.y + 4 / 16.0;
+        return this.z + 4 / 16.0;
     }
 
     @Override
     public double getMaxX() {
-        return this.y + 1 - 4 / 16.0;
+        return this.x + 1 - 4 / 16.0;
     }
 
     @Override
@@ -65,7 +65,7 @@ public class BlockHeavyCore extends BlockTransparent {
 
     @Override
     public double getMaxZ() {
-        return this.y + 1 - 4 / 16.0;
+        return this.z + 1 - 4 / 16.0;
     }
 
 }

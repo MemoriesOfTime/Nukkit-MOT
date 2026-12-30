@@ -104,13 +104,26 @@ public abstract class BlockThin extends BlockTransparentMeta {
         return item;
     }
 
-    /** Post and arms instead of one stretched box; see {@link CrossCollisionShape}. */
     private AxisAlignedBB[] collisionParts() {
         AxisAlignedBB bounds = this.getBoundingBox();
         if (bounds == null) {
             return new AxisAlignedBB[0];
         }
-        return CrossCollisionShape.parts(bounds, this.x + 0.5, this.z + 0.5, CrossCollisionShape.PANE_POST, CrossCollisionShape.PANE_ARM);
+        // 连接后各臂止于中心，不再额外伸出半根立柱。
+        // Connected panes end at the centre without an extra half-post on their free side.
+        double minX = bounds.getMinX() == x ? x : x + 0.5;
+        double maxX = bounds.getMaxX() == x + 1 ? x + 1 : x + 0.5;
+        double minZ = bounds.getMinZ() == z ? z : z + 0.5;
+        double maxZ = bounds.getMaxZ() == z + 1 ? z + 1 : z + 0.5;
+        if (minX == maxX && minZ == maxZ) return new AxisAlignedBB[]{bounds};
+        AxisAlignedBB[] arms = new AxisAlignedBB[minX < maxX && minZ < maxZ ? 2 : 1];
+        if (minX < maxX) {
+            arms[0] = new SimpleAxisAlignedBB(minX, y, z + 0.4375, maxX, y + 1, z + 0.5625);
+        }
+        if (minZ < maxZ) {
+            arms[arms.length - 1] = new SimpleAxisAlignedBB(x + 0.4375, y, minZ, x + 0.5625, y + 1, maxZ);
+        }
+        return arms;
     }
 
     @Override

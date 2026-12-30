@@ -7,7 +7,6 @@ import cn.nukkit.item.ItemBlock;
 import cn.nukkit.item.ItemID;
 import cn.nukkit.item.ItemTool;
 import cn.nukkit.level.Level;
-import cn.nukkit.level.generator.math.Mth;
 import cn.nukkit.level.particle.BoneMealParticle;
 import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
@@ -46,10 +45,9 @@ public class BlockBamboo extends BlockTransparentMeta {
 
     @Override
     protected AxisAlignedBB recalculateBoundingBox() {
-        double inset = 1 - (isThick() ? 3 / 16.0 : 2 / 16.0);
-        AxisAlignedBB aabb = new SimpleAxisAlignedBB(x, y, z, x + 1 - inset, y + 1, z + 1 - inset);
-        int seed = Mth.getSeed(getFloorX(), 0, getFloorZ());
-        return aabb.offset((seed % 12 + 1) / 16.0, 0, (((seed >> 8) % 12) + 1) / 16.0);
+        double width = isThick() ? 3 / 16d : 2 / 16d;
+        AxisAlignedBB stalk = new SimpleAxisAlignedBB(x + 0.5, y, z + 0.5, x + 0.5 + width, y + 1, z + 0.5 + width);
+        return BlockShapeOffset.apply(this, stalk, 0.25);
     }
 
     @Override

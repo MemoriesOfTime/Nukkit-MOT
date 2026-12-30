@@ -8,7 +8,9 @@ import cn.nukkit.inventory.ContainerInventory;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemBrewingStand;
 import cn.nukkit.item.ItemTool;
+import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
+import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.ListTag;
 import cn.nukkit.nbt.tag.StringTag;
@@ -16,6 +18,7 @@ import cn.nukkit.nbt.tag.Tag;
 import cn.nukkit.utils.BlockColor;
 import org.jetbrains.annotations.NotNull;
 
+import java.util.List;
 import java.util.Map;
 
 public class BlockBrewingStand extends BlockTransparentMeta implements BlockEntityHolder<BlockEntityBrewingStand> {
@@ -167,6 +170,25 @@ public class BlockBrewingStand extends BlockTransparentMeta implements BlockEnti
     @Override
     public boolean isSolid() {
         return false;
+    }
+
+    private AxisAlignedBB[] collisionBoxes() {
+        return new AxisAlignedBB[]{this, new SimpleAxisAlignedBB(x, y, z, x + 1, y + 0.125, z + 1)};
+    }
+
+    @Override
+    public boolean collidesWithBB(AxisAlignedBB bb) {
+        return CrossCollisionShape.collides(collisionBoxes(), bb);
+    }
+
+    @Override
+    public boolean collidesWithBB(AxisAlignedBB bb, boolean collisionBB) {
+        return collisionBB ? collidesWithBB(bb) : super.collidesWithBB(bb, false);
+    }
+
+    @Override
+    public void addCollisionBoxesToList(AxisAlignedBB bb, List<AxisAlignedBB> collidingBoxes) {
+        CrossCollisionShape.addColliding(collisionBoxes(), bb, collidingBoxes);
     }
 
     @Override

@@ -10,6 +10,8 @@ import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemDye;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.particle.BoneMealParticle;
+import cn.nukkit.math.AxisAlignedBB;
+import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.utils.Utils;
 
 /**
@@ -53,6 +55,21 @@ public class BlockPitcherCrop extends BlockCrops implements BlockPropertiesHelpe
 
     public boolean isUpper() {
         return this.getPropertyValue(VanillaProperties.UPPER_BLOCK);
+    }
+
+    @Override
+    public boolean canPassThrough() {
+        return this.isUpper();
+    }
+
+    @Override
+    protected AxisAlignedBB recalculateBoundingBox() {
+        if (this.isUpper()) return null;
+        boolean seedling = this.getGrowthStage() == 0;
+        double inset = seedling ? 0.3125 : 0.1875;
+        double height = seedling ? 0.1875 : 0.3125;
+        return new SimpleAxisAlignedBB(x + inset, y - 0.0625, z + inset,
+                x + 1 - inset, y + height, z + 1 - inset);
     }
 
     private int getGrowthStage() {

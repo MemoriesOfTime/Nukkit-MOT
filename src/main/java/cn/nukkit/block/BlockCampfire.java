@@ -208,7 +208,7 @@ public class BlockCampfire extends BlockTransparentMeta implements Faceable, Blo
 
     @Override
     public double getMaxY() {
-        return y + 0.4371948;
+        return y + 0.4375;
     }
 
     @Override

@@ -199,6 +199,18 @@ class CollisionCandidatesTest {
     }
 
     @Test
+    void scanIncludesPitcherRootsInTheFarmlandBelow() {
+        CollisionHelper helper = World.flat(BlockID.PITCHER_CROP, 64).helperAt(4.5, 4.5);
+        AxisAlignedBB box = new SimpleAxisAlignedBB(4.4, 63.94, 4.4, 4.6, 63.99, 4.6);
+        AxisAlignedBB scan = box.grow(0, 0.5, 0);
+        Block[] blocks = helper.getCollisionCandidates(scan, box);
+        assertEquals(1, blocks.length);
+        assertEquals(BlockID.PITCHER_CROP, blocks[0].getId());
+        assertTrue(blocks[0].collidesWithBB(box));
+        assertFalse(blocks[0].collidesWithBB(box.getOffsetBoundingBox(0, -0.0625, 0)));
+    }
+
+    @Test
     void everyNonOverhangShapeStaysInsideItsCell() {
         // The candidate scan relies on it: a block that is neither dynamic nor a fence, gate or wall can
         // only touch a box that overlaps its own cell; fences, gates and walls reach 0.5 above it.

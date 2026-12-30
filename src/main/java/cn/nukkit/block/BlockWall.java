@@ -486,10 +486,10 @@ public class BlockWall extends BlockTransparentMeta implements BlockPropertiesHe
         double w = west ? 0 : 0.25;
         double e = east ? 1 : 0.75;
 
-        if (north && south && !west && !east) {
+        if (north && south && !west && !east && !isWallPost()) {
             w = 0.3125;
             e = 0.6875;
-        } else if (!north && !south && west && east) {
+        } else if (!north && !south && west && east && !isWallPost()) {
             n = 0.3125;
             s = 0.6875;
         }

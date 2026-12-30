@@ -25,6 +25,7 @@ import cn.nukkit.level.particle.GenericParticle;
 import cn.nukkit.level.particle.Particle;
 import cn.nukkit.level.vibration.VibrationEvent;
 import cn.nukkit.level.vibration.VibrationType;
+import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.DoubleTag;
@@ -475,11 +476,11 @@ public class BlockPointedDripstone extends BlockSolidMeta implements BlockProper
         return this.getBooleanValue(HANGING) ? BlockFace.DOWN : BlockFace.UP;
     }
 
-    // Bedrock collision (minecraft-data bedrock/1.26.30): the width follows the thickness,
-    // a standing tip is 11/16 high and a hanging tip starts 5/16 above the cell floor.
-    // Vanilla also shifts the shape by up to 1/8 per column; that offset is not reproduced,
-    // the shape stays centered. A full cube here made the server floor and walls differ
-    // from the client's and held players on dripstone.
+    @Override
+    protected AxisAlignedBB recalculateBoundingBox() {
+        return BlockShapeOffset.apply(this, this, 0.125);
+    }
+
     private double collisionHalfWidth() {
         switch (this.getThickness()) {
             case FRUSTUM:
