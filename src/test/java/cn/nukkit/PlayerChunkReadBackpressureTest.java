@@ -1,5 +1,6 @@
 package cn.nukkit;
 
+import cn.nukkit.level.ChunkLifecycleFixture;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.Location;
 import cn.nukkit.level.PlayerSubChunkRequestState;
@@ -15,8 +16,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.IntStream;
 
@@ -28,6 +31,7 @@ class PlayerChunkReadBackpressureTest {
     private Level level;
     private Server server;
     private final long hash = Level.chunkHash(3, 5);
+    private final Map<Long, BaseFullChunk> chunks = new HashMap<>();
 
     @BeforeEach
     void setUp() throws Exception {
@@ -358,5 +362,175 @@ class PlayerChunkReadBackpressureTest {
         verify(level, never()).requestChunk(anyInt(), anyInt(), any());
         assertTrue(player.loadQueue.contains(hash));
         assertTrue(player.loadQueue.contains(readyHash));
+    }
+
+    private BaseFullChunk chunk(int x, int z, boolean populated) {
+        BaseFullChunk chunk = ChunkLifecycleFixture.emptyChunk(x, z);
+        if (populated) chunk.setPopulated();
+        chunks.put(Level.chunkHash(x, z), chunk);
+        return chunk;
+    }
+
+    private void square(int centerX, int centerZ, boolean populated) {
+        for (int x = centerX - 1; x <= centerX + 1; x++) {
+            for (int z = centerZ - 1; z <= centerZ + 1; z++) chunk(x, z, populated);
+        }
+    }
+
+    private void queue(int... columns) {
+        player.loadQueue.clear();
+        for (int i = 0; i < columns.length; i += 2) player.loadQueue.add(Level.chunkHash(columns[i], columns[i + 1]));
+    }
+
+    /** 由 {@link #chunks} 提供区块，填充结果取自各区块自身的状态。 / Serves {@link #chunks}; population results follow each chunk's own state. */
+    private void useTerrain() {
+        player.spawned = true;
+        when(level.isAsyncChunkLoadEnabled()).thenReturn(false);
+        when(level.getChunkIfLoaded(anyInt(), anyInt())).thenAnswer(call ->
+                chunks.get(Level.chunkHash(call.getArgument(0), call.getArgument(1))));
+        when(level.populateChunk(anyInt(), anyInt())).thenAnswer(call -> {
+            BaseFullChunk chunk = chunks.get(Level.chunkHash(call.getArgument(0), call.getArgument(1)));
+            return chunk != null && chunk.isPopulated();
+        });
+    }
+
+    @Test
+    void columnWaitsUntilItsLastNeighbourIsPopulated() {
+        useTerrain();
+        square(3, 5, true);
+        BaseFullChunk corner = chunk(4, 6, false);
+        queue(3, 5);
+
+        player.sendNextChunk();
+
+        verify(level, never()).requestChunk(anyInt(), anyInt(), any());
+        verify(level).populateChunk(4, 6);
+        assertTrue(player.loadQueue.contains(Level.chunkHash(3, 5)));
+
+        corner.setPopulated();
+        player.sendNextChunk();
+
+        verify(level).requestChunk(3, 5, player);
+        assertTrue(player.loadQueue.isEmpty());
+    }
+
+    @Test
+    void exploredColumnDoesNotLoadAnotherRing() {
+        useTerrain();
+        when(level.isAsyncChunkLoadEnabled()).thenReturn(true);
+        chunk(3, 5, true);
+        queue(3, 5);
+
+        player.sendNextChunk();
+
+        verify(level).requestChunk(3, 5, player);
+        verify(level, never()).requestChunkLoadAsync(anyInt(), anyInt());
+    }
+
+    @Test
+    void borderOfExploredTerrainReadsItsMissingNeighbours() {
+        useTerrain();
+        when(level.isAsyncChunkLoadEnabled()).thenReturn(true);
+        when(level.requestChunkLoadAsync(anyInt(), anyInt())).thenReturn(true);
+        chunk(3, 5, true).setNeedsLegacyConnectionFix(true);
+        queue(3, 5);
+
+        player.sendNextChunk();
+
+        verify(level, never()).requestChunk(anyInt(), anyInt(), any());
+        verify(level, times(8)).requestChunkLoadAsync(anyInt(), anyInt());
+
+        square(3, 5, true);
+        player.sendNextChunk();
+        verify(level).requestChunk(3, 5, player);
+    }
+
+    @Test
+    void neighbourThatNeverPopulatesCannotLeaveAHole() {
+        useTerrain();
+        square(3, 5, true);
+        chunk(2, 5, false);
+        queue(3, 5);
+
+        for (int tick = 1; tick <= 100; tick++) {
+            when(server.getTick()).thenReturn(tick);
+            player.sendNextChunk();
+            player.sendNextChunk();
+        }
+        verify(level, never()).requestChunk(anyInt(), anyInt(), any());
+
+        when(server.getTick()).thenReturn(101);
+        player.sendNextChunk();
+        verify(level).requestChunk(3, 5, player);
+    }
+
+    @Test
+    void waitingColumnsDoNotHoldBackReadyOnes() {
+        useTerrain();
+        server.chunksPerTick = 1;
+        chunk(3, 5, false);
+        chunk(8, 5, false);
+        chunk(12, 5, true);
+        queue(3, 5, 8, 5, 12, 5);
+
+        player.sendNextChunk();
+        assertFalse(player.usedChunks.containsKey(Level.chunkHash(8, 5)), "new subscriptions stay rate limited");
+        player.sendNextChunk();
+        player.sendNextChunk();
+
+        verify(level).requestChunk(12, 5, player);
+        assertEquals(List.of(Level.chunkHash(3, 5), Level.chunkHash(8, 5)), List.copyOf(player.loadQueue));
+    }
+
+    @Test
+    void spawnPopulatesAheadWhileTheNearestColumnWaits() {
+        useTerrain();
+        player.spawned = false;
+        when(level.canStartPopulation()).thenReturn(true);
+        square(3, 5, false);
+        square(6, 5, false);
+        square(9, 5, true);
+        queue(3, 5, 6, 5, 9, 5);
+
+        player.sendNextChunk();
+
+        verify(level).populateChunk(3, 5);
+        verify(level).populateChunk(6, 5);
+        verify(level, never()).requestChunk(anyInt(), anyInt(), any());
+        verify(level).registerChunkLoader(player, 3, 5, false);
+        verify(level, never()).registerChunkLoader(player, 6, 5, false);
+        assertEquals(3, player.loadQueue.size(), "sends keep the center-out order");
+    }
+
+    @Test
+    void populatingAheadStopsWhenTheQueueIsFull() {
+        useTerrain();
+        player.spawned = false;
+        square(3, 5, false);
+        square(6, 5, false);
+        queue(3, 5, 6, 5);
+
+        player.sendNextChunk();
+
+        verify(level, never()).populateChunk(6, 5);
+    }
+
+    @Test
+    void teleportPopulatesTheLandingBeforeDistantColumns() {
+        useTerrain();
+        when(level.canStartPopulation()).thenReturn(true);
+        when(player.getChunkX()).thenReturn(3);
+        when(player.getChunkZ()).thenReturn(5);
+        doCallRealMethod().when(player).isLandingColumn(anyLong());
+        player.teleportPosition = new Location(0, 0, 0);
+        square(3, 5, false);
+        square(6, 5, false);
+        queue(3, 5, 5, 5, 6, 5);
+
+        player.sendNextChunk();
+
+        verify(level).populateChunk(3, 5);
+        verify(level).populateChunk(5, 5);
+        verify(level, never()).populateChunk(6, 5);
     }
 }

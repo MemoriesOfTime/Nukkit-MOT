@@ -11,6 +11,7 @@ import cn.nukkit.blockentity.BlockEntityDecoratedPot;
 import cn.nukkit.blockentity.PersistentDataContainerBlockEntity;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.level.ChunkManager;
+import cn.nukkit.level.GeneratedEdits;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.EntityPresenceIndex;
 import cn.nukkit.level.format.FullChunk;
@@ -143,7 +144,13 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
 
     protected AtomicLong changes = new AtomicLong();
     private volatile long modificationVersion;
-    private static final ThreadLocal<Boolean> NATURAL_UPDATE = new ThreadLocal<>();
+    // 自然更新期间非空；生成任务用它收集改动。Set during natural updates. Generation uses it to collect its edits.
+    private static final ThreadLocal<GeneratedEdits> NATURAL_UPDATE = new ThreadLocal<>();
+    private static final GeneratedEdits UNTRACKED = new GeneratedEdits() {
+        @Override
+        public void record(BaseFullChunk chunk, int x, int y, int z, int layer) {
+        }
+    };
     private volatile boolean structureProtected;
     private volatile boolean structureLightPending;
     private boolean structuresToResume;
@@ -169,6 +176,9 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
      * Anvil recomputes once per process start instead of a full scan on every chunk request.
      */
     protected boolean legacyConnectionsFixed;
+
+    private transient int terrainWaitTicks;
+    private transient int lastTerrainWaitTick = -1;
 
     protected Map<GameVersion, BatchPacket> chunkPackets;
 
@@ -1157,7 +1167,7 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
             action.run();
             return;
         }
-        NATURAL_UPDATE.set(true);
+        NATURAL_UPDATE.set(UNTRACKED);
         try {
             action.run();
         } finally {
@@ -1165,12 +1175,35 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
         }
     }
 
-    protected final boolean shouldRecordBlockEdit() {
-        return !this.structureProtected && this.isPopulated() && NATURAL_UPDATE.get() == null;
+    /**
+     * 执行生成写入，并把其在已填充列中的改动收集到 {@code edits}。
+     * <p>
+     * Runs generation writes and collects what they change in populated columns into {@code edits}.
+     */
+    @ApiStatus.Internal
+    public static void runGeneration(GeneratedEdits edits, Runnable action) {
+        GeneratedEdits outer = NATURAL_UPDATE.get();
+        NATURAL_UPDATE.set(edits);
+        try {
+            action.run();
+        } finally {
+            if (outer == null) NATURAL_UPDATE.remove();
+            else NATURAL_UPDATE.set(outer);
+        }
     }
 
-    protected final void recordBlockEdit() {
-        if (this.shouldRecordBlockEdit()) {
+    protected final boolean shouldRecordBlockEdit() {
+        if (!this.isPopulated()) return false;
+        GeneratedEdits natural = NATURAL_UPDATE.get();
+        return natural == null ? !this.structureProtected : natural != UNTRACKED;
+    }
+
+    protected final void recordBlockEdit(int x, int y, int z, int layer) {
+        if (!this.isPopulated()) return;
+        GeneratedEdits natural = NATURAL_UPDATE.get();
+        if (natural != null) {
+            natural.record(this, x, y, z, layer);
+        } else if (!this.structureProtected) {
             this.structureProtected = true;
             this.setChanged();
         }
@@ -1284,6 +1317,20 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
         tail.state = state;
         tail.next = new BlockChanges();
         blockChanges = new WeakReference<>(tail.next);
+    }
+
+    /**
+     * 累计该列等待最终地形的 tick 数，同一 tick 内多名玩家等待只计一次。
+     * <p>
+     * Counts the ticks this column has waited for its final terrain. Several players waiting in one tick count once.
+     */
+    @ApiStatus.Internal
+    public int countTerrainWait(int tick) {
+        if (this.lastTerrainWaitTick != tick) {
+            this.lastTerrainWaitTick = tick;
+            this.terrainWaitTicks++;
+        }
+        return this.terrainWaitTicks;
     }
 
     @Override
