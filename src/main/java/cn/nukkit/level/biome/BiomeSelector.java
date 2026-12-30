@@ -126,29 +126,41 @@ public class BiomeSelector {
      * Run after base terrain generation. Replaces all existing biome data in the chunk.
      */
     public void fillBiomes(FullChunk chunk, int minY) {
+        fillBiomes(chunk, minY, (column, biome, ground) -> biome);
+    }
+
+    /** 决定一列最终的地表群系，列号为 x << 4 | z。<p>Decides the final surface biome of a column, numbered x << 4 | z. */
+    @FunctionalInterface
+    public interface SurfaceBiome {
+        int of(int column, int biome, int ground);
+    }
+
+    /** {@link #fillBiomes(FullChunk, int)}，可逐列替换地表群系。<p>{@link #fillBiomes(FullChunk, int)} with surface biomes that can be replaced per column. */
+    public void fillBiomes(FullChunk chunk, int minY, SurfaceBiome override) {
         byte[] surface = new byte[256];
+        int[] ground = new int[256];
         Column[] columns = usesLegacyBiomes() ? null : this.climate.columnsOf(chunk.getX(), chunk.getZ());
         for (int i = 0; i < surface.length; i++) {
-            surface[i] = (byte) (columns == null
-                    ? pickBiome(chunk.getX() << 4 | i >> 4, chunk.getZ() << 4 | i & 15).getId() : columns[i].surface.id);
+            int x = i >> 4, z = i & 15;
+            // 水面下的海床也要保留地表群系。
+            // Preserve the seabed as well as the water column.
+            ground[i] = chunk.getHighestBlockAt(x, z, false);
+            while (ground[i] > minY) {
+                int block = chunk.getBlockId(x, ground[i], z);
+                if (block != BlockID.STILL_WATER && block != BlockID.WATER) break;
+                ground[i]--;
+            }
+            int biome = columns == null ? pickBiome(chunk.getX() << 4 | x, chunk.getZ() << 4 | z).getId() : columns[i].surface.id;
+            surface[i] = (byte) override.of(i, biome, ground[i]);
         }
         chunk.initializeBiomeColumns(surface);
         if (columns == null || !chunk.has3dBiomes()) return;
 
         for (int i = 0; i < columns.length; i++) {
-            int x = i >> 4, z = i & 15;
-            int top = chunk.getHighestBlockAt(x, z, false);
-            // 水面下的海床也要保留地表群系。
-            // Preserve the seabed as well as the water column.
-            while (top > minY) {
-                int block = chunk.getBlockId(x, top, z);
-                if (block != BlockID.STILL_WATER && block != BlockID.WATER) break;
-                top--;
-            }
-            for (int y = minY; y <= top - 4; y++) {
+            for (int y = minY; y <= ground[i] - 4; y++) {
                 EnumBiome cave = columns[i].caveAt(y);
                 if (cave != null) {
-                    chunk.setBiomeId(x, y, z, cave.id);
+                    chunk.setBiomeId(i >> 4, y, i & 15, cave.id);
                 }
             }
         }
@@ -165,8 +177,9 @@ public class BiomeSelector {
         Column[] columns = climate.columnsOf(chunk.getX(), chunk.getZ());
         for (int i = 0; i < columns.length; i++) {
             int x = i >> 4, z = i & 15;
-            Boolean snow = climate.hasSnow(columns[i], chunk.getX() << 4 | x, chunk.getZ() << 4 | z);
-            if (snow == null) continue;
+            // 与旧区块衔接处可能沿用其他群系。Land next to older chunks may keep another biome.
+            if (!columns[i].isFrostLine() || chunk.getBiomeId(x, z) != columns[i].surface.id) continue;
+            boolean snow = climate.hasSnow(columns[i], chunk.getX() << 4 | x, chunk.getZ() << 4 | z);
             int y = chunk.getHighestBlockAt(x, z, false);
             int block = chunk.getBlockId(x, y, z);
             if (!snow && block == BlockID.SNOW_LAYER) {

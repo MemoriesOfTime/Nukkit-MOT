@@ -93,6 +93,18 @@ public interface LevelProvider {
     }
 
     /**
+     * 不解码方块即可得知的存档区块地形版本，见 {@link BaseFullChunk#getTerrainVersion()}。区块不存在时返回 -1，未知时返回 0。
+     * 可在任意线程调用。
+     * <p>
+     * Terrain version of a saved chunk as far as it is known without decoding blocks, see
+     * {@link BaseFullChunk#getTerrainVersion()}. Returns -1 when there is no such chunk and 0 when unknown.
+     * Callable from any thread.
+     */
+    default int peekTerrainVersion(int chunkX, int chunkZ) {
+        return 0;
+    }
+
+    /**
      * 主线程挂载解码结果:仅当缓存中无此区块时放入;返回 null 表示成功放入,否则返回已存在的区块
      * <p>
      * Mount a decoded chunk on the main thread: only inserted if absent; returns null on success, or the existing chunk

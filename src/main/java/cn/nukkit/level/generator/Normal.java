@@ -32,6 +32,13 @@ import java.util.SplittableRandom;
  */
 public class Normal extends Generator {
     public static final int BEDROCK_LAYER = -64;
+    /**
+     * 地形的版本。改变地形时递增，已探索的区块便会被视为旧地形，由新区块逐渐过渡，无需重置世界。
+     * <p>
+     * Version of the terrain. Raise it when the terrain changes: chunks explored before count as old and new chunks
+     * blend into them, so worlds need no reset.
+     */
+    public static final int TERRAIN_VERSION = 1;
 
     private List<Populator> generationPopulators = ImmutableList.of(
             new PopulatorDeepslate(BEDROCK_LAYER),
@@ -175,14 +182,16 @@ public class Normal extends Generator {
         this.nukkitRandom.setSeed(chunkX * localSeed1 ^ chunkZ * localSeed2 ^ this.level.getSeed());
 
         BaseFullChunk chunk = level.getChunk(chunkX, chunkZ);
-        this.terrain.generate(chunk, this.depthNoise);
-        this.selector.fillBiomes(chunk, this.level.getMinBlockY());
+        TerrainSeam seam = TerrainSeam.of(chunk, this.level, (x, z) -> this.terrain.surfaceOf(x, z, this.depthNoise));
+        this.terrain.generate(chunk, this.depthNoise, seam);
+        this.selector.fillBiomes(chunk, this.level.getMinBlockY(), seam::biomeAt);
 
         //populate chunk
         for (Populator populator : this.generationPopulators) {
             populator.populate(this.level, chunkX, chunkZ, this.nukkitRandom, chunk);
         }
         this.selector.blendSnow(chunk);
+        chunk.setTerrainVersion(TERRAIN_VERSION);
     }
 
     @Override

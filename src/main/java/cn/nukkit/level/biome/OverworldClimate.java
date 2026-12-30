@@ -27,11 +27,8 @@ final class OverworldClimate {
     private static final double[] EROSION = {-0.78, -0.375, -0.2225, 0.05, 0.45, 0.55};
     // Quantized vanilla spawn-target ranges (x10000): continents start at inland, the rest span the full range.
     private static final long FULL_MIN = -10_000, FULL_MAX = 10_000, INLAND_MIN = -1_100, RIVER_CLEARANCE = 1_600;
-    // 格点中心的最大偏移（格）与边界弯曲幅度（4 格为单位）。
-    // Largest offset of a cell centre, in cells, and how far borders bend, in quarter-resolution blocks.
-    private static final double EDGE_JITTER = 0.45, BEND = 34;
-    // 每个方块自身的偏移，使边界两侧零星混杂。Offset of each single block, which speckles both sides of a border.
-    private static final double SPECKLE = 0.3;
+    // 边界弯曲的幅度，以 4 格为单位。How far borders bend, in quarter-resolution blocks.
+    private static final double BEND = 34;
     // 雪线两侧交错积雪的温度范围。Temperature range over which snow thins out on both sides of the cold border.
     private static final double FROST_RANGE = 0.03;
     private static final double[] RELIEF = {1, 0.85, 0.6};
@@ -73,7 +70,7 @@ final class OverworldClimate {
     private final ClimateNoise erosionNoise;
     private final ClimateNoise weirdnessNoise;
     private final ClimateNoise bendNoise;
-    private final long edgeSeed;
+    private final BiomeCells cells;
     private final ClimateNoise[] reliefNoise = new ClimateNoise[3];
     private final ClimateNoise frostNoise;
 
@@ -86,19 +83,14 @@ final class OverworldClimate {
         erosionNoise = new ClimateNoise(random, -9, 1, 1, 0, 1, 1);
         weirdnessNoise = new ClimateNoise(random, -7, 1, 2, 1, 0, 0, 0);
         bendNoise = new ClimateNoise(random, -6, 1, 1, 1, 1, 1);
-        edgeSeed = random.nextLong();
+        cells = new BiomeCells(random.nextLong());
         for (int i = 0; i < reliefNoise.length; i++) reliefNoise[i] = new ClimateNoise(random, i - 5, 1);
         frostNoise = new ClimateNoise(random, -2, 1, 1, 1);
     }
 
-    /**
-     * 方块所在的列。气候每 4×4 格采样一次，方块归入抖动后最近的格点，边界因此像原版一样参差，而不是光滑的曲线。
-     * <p>
-     * The column that owns a block. Climate is sampled once per 4×4 cell and a block takes the cell whose jittered
-     * centre is closest, which gives borders the uneven vanilla outline instead of a smooth curve.
-     */
+    /** 方块所在的列，见 {@link BiomeCells}。<p>The column that owns a block, see {@link BiomeCells}. */
     Column columnAt(int x, int z) {
-        long cell = cellAt(x, z);
+        long cell = cells.cellAt(x, z);
         return sample(Level.getHashX(cell) << 2, Level.getHashZ(cell) << 2);
     }
 
@@ -108,7 +100,7 @@ final class OverworldClimate {
         // 抖动最多取到区块外一格，6×6 个气候格即可覆盖。Jitter reaches at most one cell beyond the chunk.
         Column[] cells = new Column[36];
         for (int i = 0; i < columns.length; i++) {
-            long cell = cellAt(chunkX << 4 | i >> 4, chunkZ << 4 | i & 15);
+            long cell = this.cells.cellAt(chunkX << 4 | i >> 4, chunkZ << 4 | i & 15);
             int cellX = Level.getHashX(cell), cellZ = Level.getHashZ(cell);
             int index = (cellX - (chunkX << 2) + 1) * 6 + cellZ - (chunkZ << 2) + 1;
             if (cells[index] == null) cells[index] = sample(cellX << 2, cellZ << 2);
@@ -117,52 +109,14 @@ final class OverworldClimate {
         return columns;
     }
 
-    private long cellAt(int x, int z) {
-        int cellX = (x - 2) >> 2, cellZ = (z - 2) >> 2;
-        long speck = mix(Level.chunkHash(x, z) ^ ~edgeSeed);
-        double dx = ((x - 2) & 3) * 0.25 + jitter((int) speck, SPECKLE);
-        double dz = ((z - 2) & 3) * 0.25 + jitter((int) (speck >>> 32), SPECKLE);
-        long nearest = 0;
-        double best = Double.POSITIVE_INFINITY;
-        for (int i = 0; i < 4; i++) {
-            long cell = Level.chunkHash(cellX + (i >> 1), cellZ + (i & 1));
-            long hash = mix(cell ^ edgeSeed);
-            double distanceX = (i >> 1) - dx + jitter((int) hash, EDGE_JITTER);
-            double distanceZ = (i & 1) - dz + jitter((int) (hash >>> 32), EDGE_JITTER);
-            double distance = distanceX * distanceX + distanceZ * distanceZ;
-            if (distance < best) {
-                best = distance;
-                nearest = cell;
-            }
-        }
-        return nearest;
-    }
-
-    private static double jitter(int hash, double range) {
-        return hash * (range * 0x1p-31);
-    }
-
-    private static long mix(long value) {
-        value = (value ^ value >>> 30) * 0xBF58476D1CE4E5B9L;
-        value = (value ^ value >>> 27) * 0x94D049BB133111EBL;
-        return value ^ value >>> 31;
-    }
-
     /** 区块是否可能处于雪线过渡带。<p>Whether the chunk may lie where snow thins out. */
     boolean isNearFrostLine(int chunkX, int chunkZ) {
         return Math.abs(sample(chunkX << 4 | 8, chunkZ << 4 | 8).warmth()) < FROST_RANGE + 0.06;
     }
 
-    /**
-     * 过渡带内按细碎噪声决定是否积雪，过渡带以外返回 null，保留群系自身的地表。
-     * <p>
-     * Decides by fine noise whether snow lies on a block near the frost line. Returns null elsewhere, where the biome
-     * keeps its own cover.
-     */
-    Boolean hasSnow(Column column, int x, int z) {
-        double warmth = column.warmth();
-        if (Math.abs(warmth) >= FROST_RANGE) return null;
-        return warmth < FROST_RANGE * 2.2 * frostNoise.sample(x * 0.25, z * 0.25);
+    /** 过渡带内按细碎噪声决定某格是否积雪。<p>Decides by fine noise whether snow lies on a block where it thins out. */
+    boolean hasSnow(Column column, int x, int z) {
+        return column.warmth() < FROST_RANGE * 2.2 * frostNoise.sample(x * 0.25, z * 0.25);
     }
 
     Column sample(int x, int z) {
@@ -257,6 +211,11 @@ final class OverworldClimate {
             return temperature - TEMPERATURE[0];
         }
 
+        /** 是否处于雪线过渡带；带外保留群系自身的地表。<p>Whether snow thins out here. Elsewhere the biome keeps its own cover. */
+        boolean isFrostLine() {
+            return Math.abs(warmth()) < FROST_RANGE;
+        }
+
         /** 该列的地下群系；没有独立洞穴群系的高度为 null。<p>The biome below this column, or null where the surface biome wins. */
         EnumBiome caveAt(int y) {
             if (caves == null) caves = new Caves(this);
@@ -310,7 +269,7 @@ final class OverworldClimate {
                 total += RELIEF[i];
                 strength = 0.35 + 0.65 * ridge;
             }
-            double amplitude = 5 + 34 * smoothStep(8, 45, height) + 22 * smoothStep(55, 115, height);
+            double amplitude = 5 + 20 * smoothStep(8, 45, height) + 36 * smoothStep(60, 115, height);
             return amplitude * (sum / total - 0.28) * 1.6;
         }
 

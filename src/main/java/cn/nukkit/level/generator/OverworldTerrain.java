@@ -37,9 +37,26 @@ final class OverworldTerrain {
         main = new NoiseGeneratorOctavesD(random, 8);
     }
 
-    void generate(FullChunk chunk, NoiseGeneratorOctavesF depthNoise) {
+    /** @param seam 与旧地形的衔接。<p>Joins the chunk to land explored with an older terrain. */
+    void generate(FullChunk chunk, NoiseGeneratorOctavesF depthNoise, TerrainSeam seam) {
+        Grid grid = sample(chunk.getX(), chunk.getZ(), depthNoise);
+        for (int i = 0; i < 256; i++) {
+            grid.fillColumn(i, seam == TerrainSeam.NONE ? 0 : seam.shiftAt(i, grid.surfaceOf(i)));
+        }
+        for (int section = 0; section < 16; section++) grid.place(chunk, section);
+    }
+
+    /** 每列最高的实心方块，不写入区块。<p>The highest solid block of every column, without writing a chunk. */
+    int[] surfaceOf(int chunkX, int chunkZ, NoiseGeneratorOctavesF depthNoise) {
+        Grid grid = sample(chunkX, chunkZ, depthNoise);
+        int[] surface = new int[256];
+        for (int i = 0; i < 256; i++) surface[i] = grid.surfaceOf(i);
+        return surface;
+    }
+
+    private Grid sample(int chunkX, int chunkZ, NoiseGeneratorOctavesF depthNoise) {
         Grid grid = grids.get();
-        int gridX = chunk.getX() << 2, gridZ = chunk.getZ() << 2;
+        int gridX = chunkX << 2, gridZ = chunkZ << 2;
         grid.sampleDepth(depthNoise, gridX, gridZ);
         // 保留原来的缩放精度，用 double 计算坐标，避免远处的整数溢出和公共边舍入差。
         // Keep the original scales but use double coordinates to avoid overflow and mismatched edges.
@@ -55,7 +72,7 @@ final class OverworldTerrain {
             grid.samples[i] = sampler.apply(x, z);
         }
         for (int i = 0; i < 25; i++) grid.computeDensity(i);
-        for (int i = 0; i < 256; i++) grid.fillColumn(chunk, i);
+        return grid;
     }
 
     private static final class Grid {
@@ -66,6 +83,9 @@ final class OverworldTerrain {
         private final double[] minimum = new double[main.length];
         private final double[] maximum = new double[main.length];
         private final float[] density = new float[main.length];
+        private final double[] column = new double[33];
+        /** 按 y << 8 | x << 4 | z 排列的岩石。<p>Rock, ordered by y << 8 | x << 4 | z. */
+        private final boolean[] rock = new boolean[65536];
 
         private void sampleDepth(NoiseGeneratorOctavesF noise, int x, int z) {
             // 插件仍按整片网格调用。内置浮点噪声按绝对坐标采样，避免先缩放再加偏移的舍入差。
@@ -130,19 +150,45 @@ final class OverworldTerrain {
             return depth < 0 ? Math.max(depth / 2, -1) / 1.4f / 2 : Math.min(depth, 1) / 8;
         }
 
-        private void fillColumn(FullChunk chunk, int column) {
-            int x = column >> 4, z = column & 15;
-            int index = ((x >> 2) * 5 + (z >> 2)) * 33;
-            double lower = interpolate(index, x, z);
-            for (int y = 0; y < 256; y += 8) {
-                double upper = interpolate(++index, x, z);
-                for (int dy = 0; dy < 8; dy++) {
-                    boolean solid = lerp(dy * 0.125, lower, upper) > 0;
-                    if (!solid && y + dy > Normal.seaHeight) continue;
-                    chunk.setBlockId(x, y + dy, z, solid ? BlockID.STONE : BlockID.STILL_WATER);
-                }
-                lower = upper;
+        private void fillColumn(int index, float shift) {
+            interpolate(index);
+            for (int row = 0; row < 32; row++) {
+                boolean solid = column[row] > 0;
+                // 两端符号相同时整段无需插值。A cell whose ends have the same sign needs no interpolation.
+                boolean uniform = shift == 0 && solid == column[row + 1] > 0;
+                for (int y = row << 3; y < row + 1 << 3; y++) rock[y << 8 | index] = uniform ? solid : isSolid(y - shift);
             }
+        }
+
+        private void place(FullChunk chunk, int section) {
+            int first = section << 12, solid = 0;
+            for (int i = first; i < first + 4096; i++) if (rock[i]) solid++;
+            if (solid == 4096) {
+                chunk.fillSection(section, BlockID.STONE);
+                return;
+            }
+            for (int i = first; i < first + 4096; i++) {
+                if (rock[i]) chunk.setBlockId(i >> 4 & 15, i >> 8, i & 15, BlockID.STONE);
+                else if (i >> 8 <= Normal.seaHeight) chunk.setBlockId(i >> 4 & 15, i >> 8, i & 15, BlockID.STILL_WATER);
+            }
+        }
+
+        private int surfaceOf(int column) {
+            interpolate(column);
+            int y = 255;
+            while (y > 0 && !isSolid(y)) y--;
+            return y;
+        }
+
+        private boolean isSolid(float y) {
+            float row = Math.max(0, Math.min(32, y * 0.125f));
+            int lower = Math.min(31, (int) row);
+            return lerp(row - lower, column[lower], column[lower + 1]) > 0;
+        }
+
+        private void interpolate(int index) {
+            int x = index >> 4, z = index & 15, first = ((x >> 2) * 5 + (z >> 2)) * 33;
+            for (int y = 0; y < 33; y++) column[y] = interpolate(first + y, x, z);
         }
 
         private double interpolate(int i, int x, int z) {
