@@ -180,6 +180,7 @@ public class Normal extends Generator {
         for (Populator populator : this.generationPopulators) {
             populator.populate(this.level, chunkX, chunkZ, this.nukkitRandom, chunk);
         }
+        this.selector.blendSnow(chunk);
     }
 
     @Override

@@ -8,11 +8,15 @@ import cn.nukkit.level.generator.noise.nukkit.f.SimplexF;
 import cn.nukkit.math.NukkitRandom;
 import cn.nukkit.math.Vector3;
 
+import java.util.Set;
+
 /**
  * @author DaPorkchop_
  * Nukkit Project
  */
 public class BiomeSelector {
+    private static final Set<Integer> SNOWY_GROUND = Set.of(BlockID.GRASS, BlockID.DIRT, BlockID.PODZOL, BlockID.STONE,
+            BlockID.GRAVEL, BlockID.SAND, BlockID.MYCELIUM);
 
     private final OverworldClimate climate;
     private final SimplexF temperature;
@@ -83,7 +87,7 @@ public class BiomeSelector {
         float variation = column.surface.biome.getHeightVariation();
         float elevation = (float) (column.terrainY() - Normal.seaHeight);
         if (variation == column.surface.initialHeightVariation) {
-            variation = 0.12f + 0.12f * Math.max(0, Math.min(1, elevation / 85));
+            variation = 0.12f + 0.24f * Math.max(0, Math.min(1, (elevation - 10) / 70));
         }
         return new Terrain(elevation / OverworldClimate.HEIGHT_SCALE, variation);
     }
@@ -146,6 +150,29 @@ public class BiomeSelector {
                 if (cave != null) {
                     chunk.setBiomeId(x, y, z, cave.id);
                 }
+            }
+        }
+    }
+
+    /**
+     * 在寒冷边界两侧交错积雪与裸地，让雪原逐渐过渡，而不是骤然中断。须在铺好地表之后调用。
+     * <p>
+     * Mixes snow and bare ground on both sides of the cold border, so snowy land fades out instead of ending abruptly.
+     * Call once the ground cover is in place.
+     */
+    public void blendSnow(FullChunk chunk) {
+        if (usesLegacyBiomes() || !climate.isNearFrostLine(chunk.getX(), chunk.getZ())) return;
+        Column[] columns = climate.columnsOf(chunk.getX(), chunk.getZ());
+        for (int i = 0; i < columns.length; i++) {
+            int x = i >> 4, z = i & 15;
+            Boolean snow = climate.hasSnow(columns[i], chunk.getX() << 4 | x, chunk.getZ() << 4 | z);
+            if (snow == null) continue;
+            int y = chunk.getHighestBlockAt(x, z, false);
+            int block = chunk.getBlockId(x, y, z);
+            if (!snow && block == BlockID.SNOW_LAYER) {
+                chunk.setBlockId(x, y, z, BlockID.AIR);
+            } else if (snow && y > Normal.seaHeight && y < 254 && SNOWY_GROUND.contains(block)) {
+                chunk.setBlockId(x, y + 1, z, BlockID.SNOW_LAYER);
             }
         }
     }

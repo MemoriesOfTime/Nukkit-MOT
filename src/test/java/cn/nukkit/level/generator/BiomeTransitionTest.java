@@ -262,7 +262,11 @@ class BiomeTransitionTest {
             for (int i = 0; i < 16; i++) {
                 int before = groundY(previous, dx * 15 + dz * i, dz * 15 + dx * i);
                 int after = groundY(next, dz * i, dx * i);
-                assertTrue(Math.abs(before - after) <= 6,
+                // 天然峭壁在接缝两侧同样陡，只有接缝处独有的落差才是缺陷。
+                // A natural cliff is just as steep on either side. Only a drop found at the seam alone is a defect.
+                int slope = Math.max(Math.abs(before - groundY(previous, dx * 14 + dz * i, dz * 14 + dx * i)),
+                        Math.abs(after - groundY(next, dx + dz * i, dz + dx * i)));
+                assertTrue(Math.abs(before - after) <= Math.max(6, slope * 3 / 2),
                         "chunk " + x + ", " + z + " at " + i + " jumps from " + before + " to " + after);
             }
         }

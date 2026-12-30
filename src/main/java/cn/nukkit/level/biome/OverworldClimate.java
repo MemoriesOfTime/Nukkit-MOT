@@ -29,7 +29,12 @@ final class OverworldClimate {
     private static final long FULL_MIN = -10_000, FULL_MAX = 10_000, INLAND_MIN = -1_100, RIVER_CLEARANCE = 1_600;
     // 格点中心的最大偏移（格）与边界弯曲幅度（4 格为单位）。
     // Largest offset of a cell centre, in cells, and how far borders bend, in quarter-resolution blocks.
-    private static final double EDGE_JITTER = 0.45, BEND = 24;
+    private static final double EDGE_JITTER = 0.45, BEND = 34;
+    // 每个方块自身的偏移，使边界两侧零星混杂。Offset of each single block, which speckles both sides of a border.
+    private static final double SPECKLE = 0.3;
+    // 雪线两侧交错积雪的温度范围。Temperature range over which snow thins out on both sides of the cold border.
+    private static final double FROST_RANGE = 0.03;
+    private static final double[] RELIEF = {1, 0.85, 0.6};
     private static final EnumBiome[] OCEANS = {NEW_FROZEN_OCEAN, COLD_OCEAN, OCEAN, LUKEWARM_OCEAN, WARM_OCEAN};
     private static final EnumBiome[] DEEP_OCEANS = {DEEP_FROZEN_OCEAN, DEEP_COLD_OCEAN, DEEP_OCEAN, DEEP_LUKEWARM_OCEAN, WARM_OCEAN};
     private static final EnumBiome[][] MIDDLE = {
@@ -69,6 +74,8 @@ final class OverworldClimate {
     private final ClimateNoise weirdnessNoise;
     private final ClimateNoise bendNoise;
     private final long edgeSeed;
+    private final ClimateNoise[] reliefNoise = new ClimateNoise[3];
+    private final ClimateNoise frostNoise;
 
     OverworldClimate(long seed) {
         SplittableRandom random = new SplittableRandom(seed);
@@ -78,8 +85,10 @@ final class OverworldClimate {
         continentalnessNoise = new ClimateNoise(random, -9, 1, 1, 2, 2, 2, 1, 1, 1, 1);
         erosionNoise = new ClimateNoise(random, -9, 1, 1, 0, 1, 1);
         weirdnessNoise = new ClimateNoise(random, -7, 1, 2, 1, 0, 0, 0);
-        bendNoise = new ClimateNoise(random, -6, 1, 1, 1);
+        bendNoise = new ClimateNoise(random, -6, 1, 1, 1, 1, 1);
         edgeSeed = random.nextLong();
+        for (int i = 0; i < reliefNoise.length; i++) reliefNoise[i] = new ClimateNoise(random, i - 5, 1);
+        frostNoise = new ClimateNoise(random, -2, 1, 1, 1);
     }
 
     /**
@@ -110,14 +119,16 @@ final class OverworldClimate {
 
     private long cellAt(int x, int z) {
         int cellX = (x - 2) >> 2, cellZ = (z - 2) >> 2;
-        double dx = ((x - 2) & 3) * 0.25, dz = ((z - 2) & 3) * 0.25;
+        long speck = mix(Level.chunkHash(x, z) ^ ~edgeSeed);
+        double dx = ((x - 2) & 3) * 0.25 + jitter((int) speck, SPECKLE);
+        double dz = ((z - 2) & 3) * 0.25 + jitter((int) (speck >>> 32), SPECKLE);
         long nearest = 0;
         double best = Double.POSITIVE_INFINITY;
         for (int i = 0; i < 4; i++) {
             long cell = Level.chunkHash(cellX + (i >> 1), cellZ + (i & 1));
             long hash = mix(cell ^ edgeSeed);
-            double distanceX = (i >> 1) - dx + jitter((int) hash);
-            double distanceZ = (i & 1) - dz + jitter((int) (hash >>> 32));
+            double distanceX = (i >> 1) - dx + jitter((int) hash, EDGE_JITTER);
+            double distanceZ = (i & 1) - dz + jitter((int) (hash >>> 32), EDGE_JITTER);
             double distance = distanceX * distanceX + distanceZ * distanceZ;
             if (distance < best) {
                 best = distance;
@@ -127,14 +138,31 @@ final class OverworldClimate {
         return nearest;
     }
 
-    private static double jitter(int hash) {
-        return hash * (EDGE_JITTER * 0x1p-31);
+    private static double jitter(int hash, double range) {
+        return hash * (range * 0x1p-31);
     }
 
     private static long mix(long value) {
         value = (value ^ value >>> 30) * 0xBF58476D1CE4E5B9L;
         value = (value ^ value >>> 27) * 0x94D049BB133111EBL;
         return value ^ value >>> 31;
+    }
+
+    /** 区块是否可能处于雪线过渡带。<p>Whether the chunk may lie where snow thins out. */
+    boolean isNearFrostLine(int chunkX, int chunkZ) {
+        return Math.abs(sample(chunkX << 4 | 8, chunkZ << 4 | 8).warmth()) < FROST_RANGE + 0.06;
+    }
+
+    /**
+     * 过渡带内按细碎噪声决定是否积雪，过渡带以外返回 null，保留群系自身的地表。
+     * <p>
+     * Decides by fine noise whether snow lies on a block near the frost line. Returns null elsewhere, where the biome
+     * keeps its own cover.
+     */
+    Boolean hasSnow(Column column, int x, int z) {
+        double warmth = column.warmth();
+        if (Math.abs(warmth) >= FROST_RANGE) return null;
+        return warmth < FROST_RANGE * 2.2 * frostNoise.sample(x * 0.25, z * 0.25);
     }
 
     Column sample(int x, int z) {
@@ -186,7 +214,12 @@ final class OverworldClimate {
         private final boolean variant;
         private Caves caves;
 
+        private final double x;
+        private final double z;
+
         private Column(double x, double z) {
+            this.x = x;
+            this.z = z;
             // 温湿度只有极低频，边界会沿坐标轴笔直延伸数百格。只弯曲这两项的取样位置，地形高度不依赖它们。
             // Temperature and humidity only carry very low frequencies, so their borders can run dead straight along an
             // axis for hundreds of blocks. Bend the lookup of these two alone. Terrain height depends on neither.
@@ -220,6 +253,10 @@ final class OverworldClimate {
                     + river;
         }
 
+        private double warmth() {
+            return temperature - TEMPERATURE[0];
+        }
+
         /** 该列的地下群系；没有独立洞穴群系的高度为 null。<p>The biome below this column, or null where the surface biome wins. */
         EnumBiome caveAt(int y) {
             if (caves == null) caves = new Caves(this);
@@ -251,6 +288,7 @@ final class OverworldClimate {
             double mountains = lerp(smoothStep(-0.45, 1, ridge), plains, peak);
             double highlands = lerp(smoothStep(-0.5, -0.32, erosion), mountains, uplands);
             double height = lerp(smoothStep(-0.1, 0.2, erosion), highlands, plains);
+            height += relief(height);
             // 高原两侧抬高时同步加宽、下切河谷，避免密度平滑把河床抬出水面。
             // Widen and deepen valleys on plateaus so smoothing the banks cannot lift the bed above sea level.
             double valley = inland * (1 - plateauErosion);
@@ -258,6 +296,22 @@ final class OverworldClimate {
             river *= 1 - smoothStep(-0.04, 0.12, continentalness) * (1 - smoothStep(-0.465, -0.355, erosion));
             height = lerp(river, height, -10 - 11 * valley);
             return lerp(smoothStep(0.55, 0.68, erosion), height, 1 + 8 * hills);
+        }
+
+        // 气候噪声过于平缓，山坡会成为光滑的圆顶。叠加逐级细化的山脊与沟壑，幅度随高度增长。
+        // Climate alone is so smooth that hills become plain domes. Add ridges and gullies that branch into finer
+        // ones and grow with height.
+        private double relief(double height) {
+            double strength = 1, sum = 0, total = 0;
+            for (int i = 0; i < reliefNoise.length; i++) {
+                double ridge = 1 - Math.min(1, 2.4 * Math.abs(reliefNoise[i].sample(x, z)));
+                ridge *= ridge;
+                sum += ridge * strength * RELIEF[i];
+                total += RELIEF[i];
+                strength = 0.35 + 0.65 * ridge;
+            }
+            double amplitude = 5 + 34 * smoothStep(8, 45, height) + 22 * smoothStep(55, 115, height);
+            return amplitude * (sum / total - 0.28) * 1.6;
         }
 
         private EnumBiome selectSurface() {
