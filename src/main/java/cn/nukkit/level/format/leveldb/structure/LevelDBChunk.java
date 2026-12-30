@@ -1,6 +1,7 @@
 package cn.nukkit.level.format.leveldb.structure;
 
 import cn.nukkit.block.Block;
+import cn.nukkit.block.BlockID;
 import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.level.DimensionData;
@@ -509,6 +510,23 @@ public class LevelDBChunk extends BaseChunk {
 
         this.setHeightmapOrBiomesDirty();
         this.setChanged();
+    }
+
+    @Override
+    public void fillSection(int sectionY, int blockId) {
+        // 已填充的区块可能有方块实体和编辑记录，仍逐格写入。
+        // Populated chunks may hold block entities and record edits, so they keep the block by block path.
+        if (blockId == BlockID.AIR || this.isPopulated()) {
+            super.fillSection(sectionY, blockId);
+            return;
+        }
+        this.setBlockId(0, sectionY << 4, 0, blockId);
+        if (this.getSection(sectionY) instanceof LevelDBChunkSection section) {
+            section.fill(blockId << Block.DATA_BITS);
+            this.subChunksDirty = true;
+        } else {
+            super.fillSection(sectionY, blockId);
+        }
     }
 
     public void onSubChunkBlockChanged(LevelDBChunkSection subChunk, int x, int y, int z, int layer, int previousId, int newId) {

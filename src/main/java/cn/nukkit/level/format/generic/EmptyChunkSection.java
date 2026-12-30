@@ -20,6 +20,15 @@ import java.util.concurrent.ConcurrentHashMap;
  * Nukkit Project
  */
 public class EmptyChunkSection implements ChunkSection {
+    // 区块捕获它之后会物化该分段，属于正常流程，收集堆栈只会拖慢生成。
+    // The chunk catches this to materialize the section. It is part of the normal flow, and collecting a stack trace
+    // each time only slows generation down.
+    private static final ChunkException NOT_MATERIALIZED = new ChunkException("Tried to modify an empty Chunk") {
+        @Override
+        public Throwable fillInStackTrace() {
+            return this;
+        }
+    };
 
     public static final EmptyChunkSection[] EMPTY = new EmptyChunkSection[16];
 
@@ -80,42 +89,42 @@ public class EmptyChunkSection implements ChunkSection {
 
     @Override
     public boolean setBlockAtLayer(int x, int y, int z, int layer, int blockId) {
-        if (blockId != 0) throw new ChunkException("Tried to modify an empty Chunk");
+        if (blockId != 0) throw NOT_MATERIALIZED;
         return false;
     }
 
     @Override
     public Block getAndSetBlock(int x, int y, int z, int layer, Block block) {
-        if (block.getId() != 0) throw new ChunkException("Tried to modify an empty Chunk");
+        if (block.getId() != 0) throw NOT_MATERIALIZED;
         return Block.get(0);
     }
 
     @Override
     public Block getAndSetBlock(int x, int y, int z, Block block) {
-        if (block.getId() != 0) throw new ChunkException("Tried to modify an empty Chunk");
+        if (block.getId() != 0) throw NOT_MATERIALIZED;
         return Block.get(0);
     }
 
     @Override
     public void setBlockId(int x, int y, int z, int layer, int id) {
-        if (id != 0) throw new ChunkException("Tried to modify an empty Chunk");
+        if (id != 0) throw NOT_MATERIALIZED;
     }
 
     @Override
     public boolean setBlock(int x, int y, int z, int blockId) throws ChunkException {
-        if (blockId != 0) throw new ChunkException("Tried to modify an empty Chunk");
+        if (blockId != 0) throw NOT_MATERIALIZED;
         return false;
     }
 
     @Override
     public boolean setBlock(int x, int y, int z, int blockId, int meta) throws ChunkException {
-        if (blockId != 0) throw new ChunkException("Tried to modify an empty Chunk");
+        if (blockId != 0) throw NOT_MATERIALIZED;
         return false;
     }
 
     @Override
     public boolean setBlockAtLayer(int x, int y, int z, int layer, int blockId, int meta) {
-        if (blockId != 0) throw new ChunkException("Tried to modify an empty Chunk");
+        if (blockId != 0) throw NOT_MATERIALIZED;
         return false;
     }
 
@@ -161,12 +170,12 @@ public class EmptyChunkSection implements ChunkSection {
 
     @Override
     final public void setBlockId(int x, int y, int z, int id) throws ChunkException {
-        if (id != 0) throw new ChunkException("Tried to modify an empty Chunk");
+        if (id != 0) throw NOT_MATERIALIZED;
     }
 
     @Override
     public boolean setFullBlockId(int x, int y, int z, int layer, int fullId) {
-        if (fullId != 0) throw new ChunkException("Tried to modify an empty Chunk");
+        if (fullId != 0) throw NOT_MATERIALIZED;
         return false;
     }
 
@@ -182,17 +191,17 @@ public class EmptyChunkSection implements ChunkSection {
 
     @Override
     public void setBlockData(int x, int y, int z, int data) throws ChunkException {
-        if (data != 0) throw new ChunkException("Tried to modify an empty Chunk");
+        if (data != 0) throw NOT_MATERIALIZED;
     }
 
     @Override
     public void setBlockData(int x, int y, int z, int layer, int data) {
-        if (data != 0) throw new ChunkException("Tried to modify an empty Chunk");
+        if (data != 0) throw NOT_MATERIALIZED;
     }
 
     @Override
     public boolean setFullBlockId(int x, int y, int z, int fullId) {
-        if (fullId != 0) throw new ChunkException("Tried to modify an empty Chunk");
+        if (fullId != 0) throw NOT_MATERIALIZED;
         return false;
     }
 
@@ -208,7 +217,7 @@ public class EmptyChunkSection implements ChunkSection {
 
     @Override
     public void setBlockLight(int x, int y, int z, int level) throws ChunkException {
-        if (level != 0) throw new ChunkException("Tried to modify an empty Chunk");
+        if (level != 0) throw NOT_MATERIALIZED;
     }
 
     @Override
@@ -218,7 +227,7 @@ public class EmptyChunkSection implements ChunkSection {
 
     @Override
     public void setBlockSkyLight(int x, int y, int z, int level) throws ChunkException {
-        if (level != 15) throw new ChunkException("Tried to modify an empty Chunk");
+        if (level != 15) throw NOT_MATERIALIZED;
     }
 
     @Override

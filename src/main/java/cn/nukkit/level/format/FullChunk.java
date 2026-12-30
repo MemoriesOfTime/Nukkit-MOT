@@ -296,6 +296,17 @@ public interface FullChunk extends Cloneable, BlockLayerWriter {
     void initChunk();
 
     /**
+     * 将一个 16×16×16 区段整体设为同一方块，供地形生成使用。
+     * <p>
+     * Sets a whole 16×16×16 section to one block. Meant for terrain generation.
+     */
+    default void fillSection(int sectionY, int blockId) {
+        for (int i = 0; i < 4096; i++) {
+            setBlockId(i >> 4 & 15, sectionY << 4 | i >> 8, i & 15, blockId);
+        }
+    }
+
+    /**
      * 三维存档返回地表投影。修改请使用 setBiomeId 或 setBiomeIdArray。
      * <p>
      * 3D formats return a surface projection. Use setBiomeId or setBiomeIdArray to make changes.

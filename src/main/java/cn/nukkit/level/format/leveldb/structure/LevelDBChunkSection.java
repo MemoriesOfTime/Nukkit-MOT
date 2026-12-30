@@ -223,6 +223,17 @@ public class LevelDBChunkSection implements ChunkSection {
         }
     }
 
+    void fill(int fullId) {
+        this.writeLock.lock();
+        try {
+            this.storages[0].fill(BlockStateMapping.get().getBlockStateFromFullId(fullId));
+            this.dirty = true;
+            this.saveRevision++;
+        } finally {
+            this.writeLock.unlock();
+        }
+    }
+
     @Override
     public boolean setFullBlockId(int x, int y, int z, int fullId) {
         return this.setFullBlockId(x, y, z, 0, fullId);
