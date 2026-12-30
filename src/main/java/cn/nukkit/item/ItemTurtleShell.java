@@ -26,6 +26,11 @@ public class ItemTurtleShell extends ItemArmor {
     }
 
     @Override
+    public int getEnchantAbility() {
+        return 9;
+    }
+
+    @Override
     public boolean isHelmet() {
         return true;
     }

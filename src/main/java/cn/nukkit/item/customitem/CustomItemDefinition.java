@@ -819,15 +819,16 @@ public class CustomItemDefinition {
                     .putInt("enchantable_value", tierToToolEnchantAbility(resolvedTier));
 
             if (speed == null) {
-                //对齐 Block.toolBreakTimeBonus0 的 tier→speed 查表（WOODEN=1,GOLD=2,STONE=3,COPPER=4,IRON=5,DIAMOND=6,NETHERITE=7）；COPPER 等无对应原版工具，回退 1。
+                //对齐 Block.toolBreakTimeBonus0 的 tier→speed 查表（WOODEN=1,GOLD=2,STONE=3,COPPER=4,IRON=5,DIAMOND=6,NETHERITE=7）；其余回退 1。
                 speed = switch (resolvedTier) {
                     case 1 -> 2;   // TIER_WOODEN
                     case 2 -> 12;  // TIER_GOLD
                     case 3 -> 4;   // TIER_STONE
+                    case 4 -> 5;   // TIER_COPPER
                     case 5 -> 6;   // TIER_IRON
                     case 6 -> 8;   // TIER_DIAMOND
                     case 7 -> 9;   // TIER_NETHERITE
-                    default -> 1;  // TIER_COPPER(4) 等
+                    default -> 1;
                 };
             }
             //工具类型：优先显式 toolType，否则回退 item.isPickaxe() 等（构建期已回退 super，见 BUILDING）。
@@ -941,8 +942,9 @@ public class CustomItemDefinition {
                 case ItemTool.TIER_WOODEN -> 15;
                 case ItemTool.TIER_DIAMOND -> 10;
                 case ItemTool.TIER_GOLD -> 22;
+                case ItemTool.TIER_COPPER -> 13;
                 case ItemTool.TIER_IRON -> 14;
-                case ItemTool.TIER_NETHERITE -> 10;
+                case ItemTool.TIER_NETHERITE -> 15;
                 default -> 0;
             };
         }
@@ -1113,12 +1115,13 @@ public class CustomItemDefinition {
          */
         private static int tierToArmorEnchantAbility(int tier) {
             return switch (tier) {
-                case ItemArmor.TIER_CHAIN, ItemArmor.TIER_COPPER -> 12;
+                case ItemArmor.TIER_CHAIN -> 12;
+                case ItemArmor.TIER_COPPER -> 8;
                 case ItemArmor.TIER_LEATHER -> 15;
                 case ItemArmor.TIER_DIAMOND -> 10;
                 case ItemArmor.TIER_GOLD -> 25;
                 case ItemArmor.TIER_IRON -> 9;
-                case ItemArmor.TIER_NETHERITE -> 10;
+                case ItemArmor.TIER_NETHERITE -> 15;
                 default -> 0;
             };
         }

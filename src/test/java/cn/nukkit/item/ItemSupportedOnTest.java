@@ -200,7 +200,7 @@ public class ItemSupportedOnTest {
         assertEquals(ItemArmor.TIER_COPPER, item.getTier());
         assertEquals(armorPoints, item.getArmorPoints());
         assertEquals(maxDurability, item.getMaxDurability());
-        assertEquals(12, item.getEnchantAbility());
+        assertEquals(8, item.getEnchantAbility());
         assertEquals(slot == ArmorSlot.HELMET, item.isHelmet());
         assertEquals(slot == ArmorSlot.CHESTPLATE, item.isChestplate());
         assertEquals(slot == ArmorSlot.LEGGINGS, item.isLeggings());

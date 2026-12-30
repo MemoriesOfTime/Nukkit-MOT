@@ -13,7 +13,6 @@ import cn.nukkit.inventory.transaction.action.InventoryAction;
 import cn.nukkit.inventory.transaction.action.RepairItemAction;
 import cn.nukkit.inventory.transaction.action.SlotChangeAction;
 import cn.nukkit.item.Item;
-import cn.nukkit.item.StringItem;
 import cn.nukkit.item.enchantment.Enchantment;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.Tag;
@@ -179,7 +178,7 @@ public class RepairItemTransaction extends InventoryTransaction {
         } else if (this.hasMaterial()) {
             baseRepairCost += this.materialItem.getRepairCost();
 
-            if (this.inputItem.getMaxDurability() != -1 && this.matchRepairItem()) {
+            if (this.inputItem.getMaxDurability() != -1 && AnvilInventory.isRepairMaterial(this.inputItem, this.materialItem)) {
                 int maxRepairDamage = this.inputItem.getMaxDurability() / 4;
                 int repairDamage = Math.min(this.inputItem.getDamage(), maxRepairDamage);
                 if (repairDamage <= 0) {
@@ -197,7 +196,7 @@ public class RepairItemTransaction extends InventoryTransaction {
                 }
             } else {
                 boolean consumeEnchantedBook = this.materialItem.getId() == Item.ENCHANTED_BOOK && this.materialItem.hasEnchantments();
-                if (!consumeEnchantedBook && (this.inputItem.getMaxDurability() == -1 || this.inputItem.getId() != this.materialItem.getId())) {
+                if (!consumeEnchantedBook && (this.inputItem.getMaxDurability() == -1 || !this.inputItem.equals(this.materialItem, false, false))) {
                     source.getServer().getLogger().debug("failed: type");
                     return false;
                 }
@@ -382,87 +381,6 @@ public class RepairItemTransaction extends InventoryTransaction {
                 return this.outputItem.getId() == Item.MAP && this.outputItem.getCount() == 2;
             } else if (this.materialItem.getId() == Item.PAPER && this.materialItem.getCount() >= 8) { // zoom out
                 return this.inputItem.getDamage() < 3 && this.outputItem.getId() == Item.MAP && this.outputItem.getCount() == 1;
-            }
-        }
-        return false;
-    }
-
-    private boolean matchRepairItem() {
-        if (this.inputItem instanceof StringItem) {
-            switch (this.inputItem.getNamespaceId()) {
-                case Item.COPPER_SWORD, Item.COPPER_AXE, Item.COPPER_PICKAXE, Item.COPPER_HOE, Item.COPPER_SHOVEL,
-                     Item.COPPER_HELMET, Item.COPPER_CHESTPLATE, Item.COPPER_LEGGINGS, Item.COPPER_BOOTS -> {
-                    return this.materialItem.getNamespaceId().equals(Item.COPPER_INGOT);
-                }
-            }
-        } else {
-            switch (this.inputItem.getId()) {
-                case Item.LEATHER_CAP:
-                case Item.LEATHER_TUNIC:
-                case Item.LEATHER_PANTS:
-                case Item.LEATHER_BOOTS:
-                    return this.materialItem.getId() == Item.LEATHER;
-                case Item.WOODEN_SWORD:
-                case Item.WOODEN_PICKAXE:
-                case Item.WOODEN_SHOVEL:
-                case Item.WOODEN_AXE:
-                case Item.WOODEN_HOE:
-                case Item.SHIELD:
-                    return this.materialItem.getId() == Item.PLANKS;
-                case Item.STONE_SWORD:
-                case Item.STONE_PICKAXE:
-                case Item.STONE_SHOVEL:
-                case Item.STONE_AXE:
-                case Item.STONE_HOE:
-                    return this.materialItem.getId() == Item.COBBLESTONE;
-                case Item.IRON_SWORD:
-                case Item.IRON_PICKAXE:
-                case Item.IRON_SHOVEL:
-                case Item.IRON_AXE:
-                case Item.IRON_HOE:
-                case Item.IRON_HELMET:
-                case Item.IRON_CHESTPLATE:
-                case Item.IRON_LEGGINGS:
-                case Item.IRON_BOOTS:
-                case Item.CHAIN_HELMET:
-                case Item.CHAIN_CHESTPLATE:
-                case Item.CHAIN_LEGGINGS:
-                case Item.CHAIN_BOOTS:
-                    return this.materialItem.getId() == Item.IRON_INGOT;
-                case Item.GOLD_SWORD:
-                case Item.GOLD_PICKAXE:
-                case Item.GOLD_SHOVEL:
-                case Item.GOLD_AXE:
-                case Item.GOLD_HOE:
-                case Item.GOLD_HELMET:
-                case Item.GOLD_CHESTPLATE:
-                case Item.GOLD_LEGGINGS:
-                case Item.GOLD_BOOTS:
-                    return this.materialItem.getId() == Item.GOLD_INGOT;
-                case Item.DIAMOND_SWORD:
-                case Item.DIAMOND_PICKAXE:
-                case Item.DIAMOND_SHOVEL:
-                case Item.DIAMOND_AXE:
-                case Item.DIAMOND_HOE:
-                case Item.DIAMOND_HELMET:
-                case Item.DIAMOND_CHESTPLATE:
-                case Item.DIAMOND_LEGGINGS:
-                case Item.DIAMOND_BOOTS:
-                    return this.materialItem.getId() == Item.DIAMOND;
-                case Item.NETHERITE_SWORD:
-                case Item.NETHERITE_PICKAXE:
-                case Item.NETHERITE_SHOVEL:
-                case Item.NETHERITE_AXE:
-                case Item.NETHERITE_HOE:
-                case Item.NETHERITE_HELMET:
-                case Item.NETHERITE_CHESTPLATE:
-                case Item.NETHERITE_LEGGINGS:
-                case Item.NETHERITE_BOOTS:
-                    return this.materialItem.getId() == Item.NETHERITE_INGOT;
-                case Item.TURTLE_SHELL:
-                    return this.materialItem.getId() == Item.SCUTE;
-                case Item.ELYTRA:
-                    return this.materialItem.getId() == Item.PHANTOM_MEMBRANE;
             }
         }
         return false;

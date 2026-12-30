@@ -341,6 +341,8 @@ class CustomItemPropertyTest {
         //tier 修正：NETHERITE 须为 9（此前误算 1）
         var netherite = new CustomTierTool("test:netherite_pickaxe", "Netherite Pickaxe", ItemTool.TIER_NETHERITE, ToolType.PICKAXE);
         assertEquals(9, netherite.getSpeedFor(Block.get(Block.STONE)));
+        var copper = new CustomTierTool("test:copper_pickaxe", "Copper Pickaxe", ItemTool.TIER_COPPER, ToolType.PICKAXE);
+        assertEquals(5, copper.getSpeedFor(Block.get(Block.STONE)));
     }
 
     @Test

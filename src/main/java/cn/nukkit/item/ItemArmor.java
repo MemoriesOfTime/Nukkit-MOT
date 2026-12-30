@@ -129,8 +129,10 @@ abstract public class ItemArmor extends Item implements ItemDurable {
     @Override
     public int getEnchantAbility() {
         switch (this.getTier()) {
-            case TIER_CHAIN, TIER_COPPER:
+            case TIER_CHAIN:
                 return 12;
+            case TIER_COPPER:
+                return 8;
             case TIER_LEATHER:
                 return 15;
             case TIER_DIAMOND:
@@ -140,7 +142,7 @@ abstract public class ItemArmor extends Item implements ItemDurable {
             case TIER_IRON:
                 return 9;
             case TIER_NETHERITE:
-                return 10; //TODO
+                return 15;
         }
 
         return 0;
