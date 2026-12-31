@@ -62,6 +62,8 @@ final class TerrainSeam {
      * biome, and whether it is under water.
      */
     private record Edge(int minX, int minZ, int[] heights, int[] offsets, int[] biomes, boolean[] wet) {
+        static final int BYTES = EDGE * (3 * 4 + 1) + 4 * 16;
+
         static Edge read(BaseFullChunk chunk, int chunkX, int chunkZ, Surface surface) {
             int[] ground = new int[EDGE], heights = new int[EDGE], offsets = new int[EDGE], biomes = new int[EDGE];
             boolean[] wet = new boolean[EDGE];
@@ -88,7 +90,7 @@ final class TerrainSeam {
     static TerrainSeam of(BaseFullChunk chunk, ChunkManager level, Surface surface) {
         LevelProvider provider = chunk.getProvider();
         if (provider == null) return NONE;
-        List<Edge> edges = ExploredChunks.<Edge>of(provider, RANGE, Normal.TERRAIN_VERSION)
+        List<Edge> edges = ExploredChunks.<Edge>of(provider, RANGE, Normal.TERRAIN_VERSION, Edge.BYTES)
                 .around(provider, chunk.getX(), chunk.getZ(), (old, x, z) -> Edge.read(old, x, z, surface));
         return edges.isEmpty() ? NONE : new TerrainSeam(chunk.getX() << 4, chunk.getZ() << 4, edges, level.getSeed());
     }

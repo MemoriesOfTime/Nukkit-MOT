@@ -196,6 +196,19 @@ class CaveBiomeDecorationTest {
     }
 
     @Test
+    void cavesHighUpInMountainsAreDecorated() {
+        FullChunk chunk = LevelDBChunk.getEmptyChunk(0, 0, provider);
+        for (int i = 0; i < 256; i++) {
+            for (int y = -64; y < 200; y++) chunk.setBlockId(i >> 4, y, i & 15, y >= 150 && y <= 157 ? BlockID.AIR : BlockID.STONE);
+            for (int y = 140; y < 170; y++) chunk.setBiomeId(i >> 4, y, i & 15, EnumBiome.LUSH_CAVES.id);
+        }
+        new PopulatorCaveDecoration().populate(world(), 0, 0, new ChunkRandom(7, 0, 0), chunk);
+        int moss = 0;
+        for (int i = 0; i < 256; i++) for (int y = 140; y < 160; y++) if (chunk.getBlockId(i >> 4, y, i & 15) == BlockID.MOSS_BLOCK) moss++;
+        assertTrue(moss > 20, moss + " blocks of moss");
+    }
+
+    @Test
     void chunksWithoutCaveBiomesStayUntouched() {
         FullChunk chunk = hall(0, EnumBiome.PLAINS);
         new PopulatorCaveStone().populate(world(), 0, 0, new ChunkRandom(7, 0, 0), chunk);

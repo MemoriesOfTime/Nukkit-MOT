@@ -118,11 +118,11 @@ public class PopulatorRavines extends Populator {
                 double dx = (x + 0.5 - centerX) / radius / open, dz = (z + 0.5 - centerZ) / radius / open, flat = dx * dx + dz * dz;
                 if (flat >= 1) continue;
                 boolean grass = false, dug = false;
-                for (int y = maxY; y >= minY; y--) {
+                for (int y = PopulatorIcebergs.withoutIceberg(chunk, x, maxY, z); y >= minY; y--) {
                     double dy = (y + 0.5 - centerY) / height;
                     if (flat * ravine.narrowing[y & 255] + dy * dy / 6 < 1) {
                         int block = chunk.getBlockId(x, y, z);
-                        if (block == STILL_WATER || block == WATER || block == ICE) break;
+                        if (PopulatorIcebergs.isWater(block, y)) break;
                         grass |= block == GRASS || block == MYCELIUM;
                         if (block != AIR && block != STILL_LAVA) chunk.setBlockId(x, y, z, y <= LAVA_LEVEL ? STILL_LAVA : AIR);
                         dug = true;

@@ -115,9 +115,9 @@ public class PopulatorNoiseCaves extends Populator {
 
     /** 该列允许挖到的最高处。<p>The highest block of a column that caves may reach. */
     private static int roofOf(FullChunk chunk, int x, int z, Noises noise) {
-        int y = chunk.getHighestBlockAt(x, z, false);
+        int y = PopulatorIcebergs.withoutIceberg(chunk, x, chunk.getHighestBlockAt(x, z, false), z);
         boolean wet = false;
-        while (y > MIN_Y && isWater(chunk.getBlockId(x, y, z))) {
+        while (y > MIN_Y && PopulatorIcebergs.isWater(chunk.getBlockId(x, y, z), y)) {
             wet = true;
             y--;
         }
@@ -126,10 +126,6 @@ public class PopulatorNoiseCaves extends Populator {
         // Tunnels only break through the surface in some regions. The rock above them thins out towards those.
         float entrance = noise.region.noise2D((chunk.getX() << 4 | x) / 210f, (chunk.getZ() << 4 | z) / 210f, true);
         return y - (int) Math.max(0, Math.min(DRY_ROOF, (0.2f - entrance) * 70));
-    }
-
-    private static boolean isWater(int block) {
-        return block == STILL_WATER || block == WATER || block == ICE;
     }
 
     private static void dig(FullChunk chunk, boolean[] dug, int top, Lakes lakes) {

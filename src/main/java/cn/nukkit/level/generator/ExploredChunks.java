@@ -37,10 +37,15 @@ final class ExploredChunks<T> {
 
     private static final Map<LevelProvider, ExploredChunks<?>> WORLDS = Collections.synchronizedMap(new WeakHashMap<>());
 
+    /** 每个世界的缓存最多占用的大致字节数。<p>Rough number of bytes that the cache of a world may take up. */
+    private static final int MAX_BYTES = 16 << 20;
+    /** 没有内容的条目占用的大致字节数。<p>Rough number of bytes of an entry without content. */
+    private static final int ENTRY_BYTES = 128;
+
     private final int range;
     private final int width;
     private final int terrainVersion;
-    private final Cache<Long, Optional<T>> cache = Caffeine.newBuilder().maximumSize(1 << 15).build();
+    private final Cache<Long, Optional<T>> cache;
 
     @FunctionalInterface
     interface Reader<T> {
@@ -48,16 +53,21 @@ final class ExploredChunks<T> {
         T read(BaseFullChunk chunk, int chunkX, int chunkZ);
     }
 
-    private ExploredChunks(int range, int terrainVersion) {
+    private ExploredChunks(int range, int terrainVersion, int bytes) {
         this.range = range;
         this.width = 2 * range + 1;
         this.terrainVersion = terrainVersion;
+        this.cache = Caffeine.newBuilder().maximumWeight(MAX_BYTES)
+                .weigher((Long hash, Optional<T> old) -> old.isPresent() ? ENTRY_BYTES + bytes : ENTRY_BYTES).build();
     }
 
-    /** @param range 旧区块的影响范围，以区块计。<p>How far an old chunk reaches, in chunks. */
+    /**
+     * @param range 旧区块的影响范围，以区块计。<p>How far an old chunk reaches, in chunks.
+     * @param bytes 从一个旧区块读取的内容的大致字节数。<p>Rough number of bytes that are read from one old chunk.
+     */
     @SuppressWarnings("unchecked")
-    static <T> ExploredChunks<T> of(LevelProvider provider, int range, int terrainVersion) {
-        return (ExploredChunks<T>) WORLDS.computeIfAbsent(provider, key -> new ExploredChunks<>(range, terrainVersion));
+    static <T> ExploredChunks<T> of(LevelProvider provider, int range, int terrainVersion, int bytes) {
+        return (ExploredChunks<T>) WORLDS.computeIfAbsent(provider, key -> new ExploredChunks<>(range, terrainVersion, bytes));
     }
 
     /**

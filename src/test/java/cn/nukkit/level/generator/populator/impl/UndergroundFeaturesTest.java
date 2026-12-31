@@ -10,11 +10,14 @@ import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
 import cn.nukkit.level.generator.ChunkRandom;
+import cn.nukkit.level.generator.Normal;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 
@@ -167,6 +170,38 @@ class UndergroundFeaturesTest {
             ravines.carve(world, chunk, column -> 1, (x, z) -> -24);
         });
         assertEquals(0, world.count(BlockID.AIR, 32, 64));
+    }
+
+    @Test
+    void icebergsAndTheSeaAroundThemStayWhole() {
+        int seaBed = 40;
+        World world = new World(10, EnumBiome.DEEP_FROZEN_OCEAN);
+        PopulatorIcebergs icebergs = new PopulatorIcebergs();
+        Map<BaseFullChunk, List<Integer>> sea = new HashMap<>();
+        world.each(chunk -> {
+            for (int i = 0; i < 256; i++) {
+                for (int y = seaBed + 1; y <= GROUND; y++) {
+                    chunk.setBlockId(i >> 4, y, i & 15, y <= Normal.seaHeight ? BlockID.STILL_WATER : BlockID.AIR);
+                }
+            }
+            icebergs.populate(world, chunk.getX(), chunk.getZ(), null, chunk);
+            sea.put(chunk, blocksAbove(chunk, seaBed));
+        });
+        assertTrue(world.count(BlockID.PACKED_ICE, Normal.seaHeight + 1, 130) > 1000, "there are icebergs");
+        PopulatorNoiseCaves caves = new PopulatorNoiseCaves();
+        PopulatorRavines ravines = new PopulatorRavines();
+        world.each(chunk -> {
+            caves.populate(world, chunk.getX(), chunk.getZ(), null, chunk);
+            ravines.populate(world, chunk.getX(), chunk.getZ(), null, chunk);
+            assertTrue(sea.get(chunk).equals(blocksAbove(chunk, seaBed)), () -> "chunk " + chunk.getX() + " " + chunk.getZ() + " was dug up");
+        });
+        assertTrue(world.count(BlockID.AIR, -50, seaBed) > 1000, "there are caves below the sea bed");
+    }
+
+    private static List<Integer> blocksAbove(BaseFullChunk chunk, int floor) {
+        List<Integer> blocks = new ArrayList<>();
+        for (int i = 0; i < 256; i++) for (int y = floor + 1; y <= 130; y++) blocks.add(chunk.getBlockId(i >> 4, y, i & 15));
+        return blocks;
     }
 
     @Test

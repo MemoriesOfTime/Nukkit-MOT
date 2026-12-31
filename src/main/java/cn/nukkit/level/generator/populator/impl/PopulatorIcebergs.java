@@ -48,6 +48,26 @@ public class PopulatorIcebergs extends Populator {
         return GAPS.noise2D(x / 80f, z / 80f, true) * 7 + DETAIL.noise2D(x / 5f, z / 5f, true) < (deep ? 1.6f : -0.6f);
     }
 
+    /**
+     * 水或冰面。浮冰与蓝冰只在海面以下才算，那里只有冰山；更高处的属于冰封山峰。
+     * <p>
+     * Water or its frozen surface. Packed and blue ice count up to sea level, where only icebergs have them. Higher up they
+     * belong to frozen peaks.
+     */
+    static boolean isWater(int block, int y) {
+        return block == STILL_WATER || block == WATER || block == ICE
+                || y < SEA && (block == PACKED_ICE || block == BLUE_ICE);
+    }
+
+    /**
+     * 海中的列降到海面，冰山露出海面的部分不是地面。
+     * <p>
+     * Lowers a height to the surface of the sea where a column lies in it. What rises above it is an iceberg and no ground.
+     */
+    static int withoutIceberg(FullChunk chunk, int x, int y, int z) {
+        return y >= SEA && isWater(chunk.getBlockId(x, SEA - 1, z), SEA - 1) ? SEA - 1 : y;
+    }
+
     @Override
     public void populate(ChunkManager level, int chunkX, int chunkZ, NukkitRandom random, FullChunk chunk) {
         for (int i = 0; i < 256; i++) {

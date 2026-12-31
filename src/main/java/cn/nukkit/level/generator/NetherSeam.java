@@ -34,17 +34,19 @@ final class NetherSeam {
     private final float[][] old = new float[256][];
     private final int[] biome = new int[256];
 
-    /** 旧区块边缘各列的岩石（-1 为空，1 为实）与群系。<p>Rock (-1 is open, 1 is solid) and biome of the columns along the edge of an old chunk. */
-    private record Edge(int minX, int minZ, float[][] rock, int[] biomes) {
+    /** 旧区块边缘各列的岩石（-5 为空，5 为实）与群系。<p>Rock (-5 is open, 5 is solid) and biome of the columns along the edge of an old chunk. */
+    private record Edge(int minX, int minZ, byte[][] rock, int[] biomes) {
+        static final int BYTES = EDGE * (NetherTerrain.HEIGHT + 16 + 4 + 4);
+
         static Edge read(BaseFullChunk chunk, int chunkX, int chunkZ) {
-            float[][] rock = new float[EDGE][NetherTerrain.HEIGHT];
+            byte[][] rock = new byte[EDGE][NetherTerrain.HEIGHT];
             int[] biomes = new int[EDGE];
             for (int i = 0; i < EDGE; i++) {
                 int x = EDGE_X[i], z = EDGE_Z[i];
                 biomes[i] = chunk.getBiomeId(x, 64, z);
                 // 上下平均，使洞顶与地面在过渡中平缓移动。Averaged vertically, so ceilings and floors move smoothly.
                 for (int y = 0; y < NetherTerrain.HEIGHT; y++) {
-                    float value = ROCK.contains(chunk.getBlockId(x, y, z)) ? 0.2f : -0.2f;
+                    int value = ROCK.contains(chunk.getBlockId(x, y, z)) ? 1 : -1;
                     for (int near = Math.max(0, y - 2); near <= Math.min(NetherTerrain.HEIGHT - 1, y + 2); near++) rock[i][near] += value;
                 }
             }
@@ -60,7 +62,7 @@ final class NetherSeam {
     static NetherSeam of(BaseFullChunk chunk, ChunkManager level) {
         LevelProvider provider = chunk.getProvider();
         if (provider == null) return NONE;
-        List<Edge> edges = ExploredChunks.<Edge>of(provider, RANGE, Nether.TERRAIN_VERSION)
+        List<Edge> edges = ExploredChunks.<Edge>of(provider, RANGE, Nether.TERRAIN_VERSION, Edge.BYTES)
                 .around(provider, chunk.getX(), chunk.getZ(), Edge::read);
         return edges.isEmpty() ? NONE : new NetherSeam(chunk.getX() << 4, chunk.getZ() << 4, edges, level.getSeed());
     }
@@ -98,7 +100,7 @@ final class NetherSeam {
                 for (int y = 0; y < sum.length; y++) sum[y] += weight * edge.rock[i][y];
             }
         }
-        for (int y = 0; y < sum.length; y++) sum[y] /= weights;
+        for (int y = 0; y < sum.length; y++) sum[y] /= 5 * weights;
         old[column] = sum;
     }
 

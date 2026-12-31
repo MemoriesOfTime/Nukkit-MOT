@@ -176,8 +176,10 @@ public class BiomeSelector {
      * <p>
      * Mixes snow and bare ground on both sides of the cold border, so snowy land fades out instead of ending abruptly.
      * Call once the ground cover is in place.
+     *
+     * @param maxY 世界的最高方块。<p>The highest block of the world.
      */
-    public void blendSnow(FullChunk chunk) {
+    public void blendSnow(FullChunk chunk, int maxY) {
         if (usesLegacyBiomes() || !climate.isNearFrostLine(chunk.getX(), chunk.getZ())) return;
         Column[] columns = climate.columnsOf(chunk.getX(), chunk.getZ());
         for (int i = 0; i < columns.length; i++) {
@@ -189,7 +191,7 @@ public class BiomeSelector {
             int block = chunk.getBlockId(x, y, z);
             if (!snow && block == BlockID.SNOW_LAYER) {
                 chunk.setBlockId(x, y, z, BlockID.AIR);
-            } else if (snow && y > Normal.seaHeight && y < 254 && SNOWY_GROUND.contains(block)) {
+            } else if (snow && y > Normal.seaHeight && y < maxY && SNOWY_GROUND.contains(block)) {
                 chunk.setBlockId(x, y + 1, z, BlockID.SNOW_LAYER);
             }
         }

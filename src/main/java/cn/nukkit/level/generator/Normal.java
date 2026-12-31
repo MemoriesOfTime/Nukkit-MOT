@@ -171,7 +171,7 @@ public class Normal extends Generator {
         this.noiseCaves.carve(this.level, chunk, seam::opennessAt);
         this.largeVeins.populate(this.level, chunkX, chunkZ, this.nukkitRandom, chunk);
         this.ravines.carve(this.level, chunk, seam::opennessAt, this.selector::predictElevation);
-        this.selector.blendSnow(chunk);
+        this.selector.blendSnow(chunk, this.level.getMaxBlockY());
         chunk.setTerrainVersion(TERRAIN_VERSION);
     }
 
