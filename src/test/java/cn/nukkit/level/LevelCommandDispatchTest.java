@@ -6,6 +6,7 @@ import cn.nukkit.Server;
 import cn.nukkit.command.CommandSender;
 import cn.nukkit.command.SimpleCommandMap;
 import cn.nukkit.command.defaults.GarbageCollectorCommand;
+import cn.nukkit.command.defaults.ReloadCommand;
 import cn.nukkit.command.defaults.SaveCommand;
 import cn.nukkit.lang.BaseLang;
 import cn.nukkit.lang.TextContainer;
@@ -16,10 +17,14 @@ import cn.nukkit.utils.ServerException;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.InetSocketAddress;
 import java.util.*;
-import java.util.concurrent.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static cn.nukkit.level.ChunkLifecycleFixture.set;
 import static org.junit.jupiter.api.Assertions.*;
@@ -64,6 +69,21 @@ class LevelCommandDispatchTest {
         set(parallel, "parallelLevelTick", true);
         set(parallel, "commandMap", commands);
         return parallel;
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"reload", "NUKKIT:RELOAD"})
+    void levelThreadReleasesTheOwnerBeforeReloadCanWaitForItsSave(String line) throws Exception {
+        Server parallel = parallelServer();
+        doReturn(true).when(parallel).isLevelThread();
+        when(commands.getCommand("nukkit:reload")).thenReturn(new ReloadCommand("reload"));
+
+        assertTrue(parallel.dispatchCommandAndWait(sender, line, 1));
+        verify(commands, never()).dispatch(any(), anyString());
+        doReturn(true).when(parallel).isPrimaryThread();
+        primary.remove().run();
+        verify(commands).dispatch(sender, line);
+        assertTrue(primary.isEmpty());
     }
 
     @Test

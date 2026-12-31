@@ -4,6 +4,7 @@ import cn.nukkit.level.Location;
 import cn.nukkit.level.Position;
 import cn.nukkit.math.BVector3;
 import cn.nukkit.math.Vector3;
+import org.jetbrains.annotations.ApiStatus;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -49,86 +50,73 @@ public abstract class PositionNode extends ParamNode<Position> {
         return (E) this.value;
     }
 
+    @ApiStatus.Internal
+    public int positionEnd(String arg) {
+        var matcher = pattern.matcher(arg);
+        int end = 0;
+        for (int axis = index; axis < coordinate.length; axis++) {
+            if (!matcher.region(end, arg.length()).lookingAt() || matcher.end() == end) return 0;
+            end = matcher.end();
+        }
+        return end;
+    }
+
     @Override
     public void fill(String arg) {
         TMP.clear();
-        //check
         var matcher = pattern.matcher(arg);
+        int end = 0;
         while (matcher.find()) {
-            TMP.add(matcher.group());
-        }
-        var str = TMP.stream().reduce((s1, s2) -> s1 + s2);
-        if (str.isEmpty()) this.error();
-        else if (str.get().length() != arg.length()) this.error();
-        else {
-            //parse
-            try {
-                Location loc = paramList.getParamTree().getSender().getLocation();
-                for (String s : TMP) {
-                    if (index >= coordinate.length) {
-                        this.error();
-                        return;
-                    }
-                    if (s.charAt(0) == '~') {
-                        this.setRelative(index);
-                        String relativeCoordinate = s.substring(1);
-                        if (relativeCoordinate.isEmpty()) {
-                            coordinate[index] = 0;
-                        } else {
-                            if (relativeCoordinate.charAt(0) == '+')
-                                relativeCoordinate = relativeCoordinate.substring(1);
-                            coordinate[index] = Double.parseDouble(relativeCoordinate);
-                        }
-                    } else if (s.charAt(0) == '^') {
-                        if (index == 0) {
-                            coordinate[0] = 0;
-                            coordinate[1] = 0;
-                            coordinate[2] = 0;
-                        }
-                        this.setRelative(index);
-                        String relativeAngleCoordinate = s.substring(1);
-                        if (!relativeAngleCoordinate.isEmpty()) {
-                            Vector3 vector3;
-                            if (relativeAngleCoordinate.charAt(0) == '+')
-                                relativeAngleCoordinate = relativeAngleCoordinate.substring(1);
-                            switch (index) {
-                                case 0 -> {
-                                    vector3 = BVector3.fromLocation(loc).rotateYaw(-90).setPitch(0).setLength(Double.parseDouble(relativeAngleCoordinate)).addToPos();
-                                    coordinate[0] += vector3.x;
-                                    coordinate[1] += vector3.y;
-                                    coordinate[2] += vector3.z;
-                                }
-                                case 1 -> {
-                                    vector3 = BVector3.fromLocation(loc).rotatePitch(-90).setLength(Double.parseDouble(relativeAngleCoordinate)).addToPos();
-                                    coordinate[0] += vector3.x;
-                                    coordinate[1] += vector3.y;
-                                    coordinate[2] += vector3.z;
-                                }
-                                case 2 -> {
-                                    vector3 = BVector3.fromLocation(loc).setLength(Double.parseDouble(relativeAngleCoordinate)).addToPos();
-                                    coordinate[0] += vector3.x;
-                                    coordinate[1] += vector3.y;
-                                    coordinate[2] += vector3.z;
-                                }
-                                default -> {
-                                    this.error();
-                                    return;
-                                }
-                            }
-                        }
-                    } else {
-                        coordinate[index] = parseAbsoluteCoordinate(s);
-                    }
-                    index++;
-                }
-                if (index == 3) {
-                    this.value = new Position(coordinate[0], coordinate[1], coordinate[2], loc.getLevel());
-                    index = 0;
-                }
-            } catch (NumberFormatException ignore) {
-                this.error();
+            if (matcher.start() != end || index + TMP.size() >= coordinate.length) {
+                error();
+                return;
             }
+            TMP.add(matcher.group());
+            end = matcher.end();
         }
+        if (end == 0 || end != arg.length()) {
+            error();
+            return;
+        }
+        try {
+            applyComponents(paramList.getParamTree().getSender().getLocation());
+        } catch (NumberFormatException e) {
+            error();
+        }
+    }
+
+    private void applyComponents(Location origin) {
+        for (String component : TMP) {
+            switch (component.charAt(0)) {
+                case '~' -> {
+                    setRelative(index);
+                    coordinate[index] = component.length() == 1 ? 0 : Double.parseDouble(component.substring(1));
+                }
+                case '^' -> applyLocalCoordinate(origin, component);
+                default -> coordinate[index] = parseAbsoluteCoordinate(component);
+            }
+            index++;
+        }
+        if (index == coordinate.length) {
+            value = new Position(coordinate[0], coordinate[1], coordinate[2], origin.getLevel());
+            index = 0;
+        }
+    }
+
+    private void applyLocalCoordinate(Location origin, String component) {
+        if (index == 0) {
+            coordinate[0] = coordinate[1] = coordinate[2] = 0;
+        }
+        setRelative(index);
+        if (component.length() == 1) return;
+
+        var direction = BVector3.fromLocation(origin);
+        if (index == 0) direction.rotateYaw(-90).setPitch(0);
+        if (index == 1) direction.rotatePitch(-90);
+        Vector3 offset = direction.setLength(Double.parseDouble(component.substring(1))).addToPos();
+        coordinate[0] += offset.x;
+        coordinate[1] += offset.y;
+        coordinate[2] += offset.z;
     }
 
     private double parseAbsoluteCoordinate(String value) {

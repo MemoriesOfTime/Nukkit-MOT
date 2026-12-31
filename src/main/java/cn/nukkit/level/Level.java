@@ -58,6 +58,8 @@ import cn.nukkit.level.particle.Particle;
 import cn.nukkit.level.persistence.PersistentDataContainer;
 import cn.nukkit.level.persistence.impl.DelegatePersistentDataContainer;
 import cn.nukkit.level.sound.Sound;
+import cn.nukkit.level.tickingarea.TickingArea;
+import cn.nukkit.level.tickingarea.manager.TickingAreaManager;
 import cn.nukkit.level.vibration.SimpleVibrationManager;
 import cn.nukkit.level.vibration.VibrationEvent;
 import cn.nukkit.level.vibration.VibrationManager;
@@ -490,6 +492,9 @@ public class Level implements ChunkManager, Metadatable {
 
     private final int chunkTickRadius;
     private final Long2IntMap chunkTickList = new Long2IntOpenHashMap();
+    // 区域可能重叠。仅在区域变化时重建并发布并集，卸载检查无需逐区扫描。
+    // Publish the union only on area changes so unload checks never scan overlapping areas.
+    private volatile LongSet tickingAreaChunks;
     private final int chunksPerTicks;
     private final boolean clearChunksOnTick;
 
@@ -2502,12 +2507,7 @@ public class Level implements ChunkManager, Metadatable {
         return blockId >= 0 && blockId < randomTickBlocks.length && randomTickBlocks[blockId];
     }
 
-    private void tickChunks() {
-        if (this.chunksPerTicks <= 0 || this.loaders.isEmpty()) {
-            this.chunkTickList.clear();
-            return;
-        }
-
+    private void collectLoaderChunks() {
         int chunksPerLoader = Math.min(200, Math.max(1, (int) ((double) (this.chunksPerTicks - this.loaders.size()) / this.loaders.size() + 0.5)));
         int randRange = 3 + chunksPerLoader / 30;
         randRange = Math.min(randRange, this.chunkTickRadius);
@@ -2528,101 +2528,116 @@ public class Level implements ChunkManager, Metadatable {
                 }
             }
         }
+    }
 
-        boolean blockTest = true;
+    private void tickChunks() {
+        LongSet areas = this.tickingAreaChunks;
+        if (this.chunksPerTicks <= 0 || this.loaders.isEmpty()) {
+            this.chunkTickList.clear();
+            if (areas == null) return;
+        } else {
+            this.collectLoaderChunks();
+        }
+        // 0 标记本刻的常加载区块，覆盖玩家候选可避免重复更新，下一刻重新收集。
+        // Zero marks an area chunk for this tick, replacing any player candidate to tick it only once.
+        if (areas != null) {
+            for (long hash : areas) {
+                this.chunkTickList.put(hash, 0);
+            }
+        }
 
-        if (!chunkTickList.isEmpty()) {
-            final boolean doRandomTick = this.randomTickingEnabled();
-            final int randomTickSpeed = doRandomTick ? gameRules.getInteger(GameRule.RANDOM_TICK_SPEED) : 0;
+        int randomTickSpeed = this.randomTickingEnabled() ? gameRules.getInteger(GameRule.RANDOM_TICK_SPEED) : 0;
+        ObjectIterator<Long2IntMap.Entry> iter = Long2IntMaps.fastIterator(chunkTickList);
+        while (iter.hasNext()) {
+            Long2IntMap.Entry entry = iter.next();
+            long index = entry.getLongKey();
+            int loaders = entry.getIntValue();
+            int chunkX = getHashX(index);
+            int chunkZ = getHashZ(index);
 
-            ObjectIterator<Long2IntMap.Entry> iter = Long2IntMaps.fastIterator(chunkTickList);
-            while (iter.hasNext()) {
-                Long2IntMap.Entry entry = iter.next();
-                long index = entry.getLongKey();
-                if (!areNeighboringChunksLoaded(index)) {
-                    iter.remove();
-                    continue;
+            // 禁用区块刻时仍推进生成。已填充的区块也可能正被邻区的生成任务改写。
+            // Advance population even with ticking disabled. A neighbour can still be writing a populated chunk.
+            boolean ready = loaders == 0
+                    ? this.populateChunk(chunkX, chunkZ) && !this.chunkPopulationLock.containsKey(index)
+                    : areNeighboringChunksLoaded(index);
+            BaseFullChunk chunk = ready && this.chunksPerTicks > 0 ? this.getLoadedChunkForTick(chunkX, chunkZ) : null;
+            if (loaders <= 0 || chunk == null) {
+                iter.remove();
+            }
+            if (chunk == null) continue;
+
+            BaseFullChunk.scheduleEntityUpdates(chunk);
+            if (randomTickSpeed <= 0) continue;
+            if (this.useSections) {
+                for (ChunkSection section : ((Chunk) chunk).getSections()) {
+                    tickSection(index, section, randomTickSpeed);
                 }
-
-                int loaders = entry.getIntValue();
-
-                int chunkX = getHashX(index);
-                int chunkZ = getHashZ(index);
-
-                BaseFullChunk chunk;
-                if ((chunk = this.getLoadedChunkForTick(chunkX, chunkZ)) == null) {
-                    iter.remove();
-                    continue;
-                }
-                if (loaders <= 0) {
-                    iter.remove();
-                }
-
-                BaseFullChunk.scheduleEntityUpdates(chunk);
-
-                if (doRandomTick && randomTickSpeed > 0) {
-                    if (this.useSections) {
-                        for (ChunkSection section : ((Chunk) chunk).getSections()) {
-                            if (!(section instanceof EmptyChunkSection) && section.mayHaveRandomTickBlocks()) {
-                                int Y = section.getY();
-                                int i = 0;
-                                // Unknown providers and subclass overrides retain their virtual reads.
-                                if (randomTickSpeed > 1 && section.getClass() == LevelDBChunkSection.class) {
-                                    while (randomTickSpeed - i > 1) {
-                                        long sample = ((LevelDBChunkSection) section).sampleRandomTickBlocks(
-                                                randomTickSpeed - i, ThreadLocalRandom.current());
-                                        i += (int) (sample >>> 44);
-                                        int fullBlock = (int) sample;
-                                        if (fullBlock != BlockID.AIR) {
-                                            int x = (int) (sample >>> 32) & 0xF;
-                                            int z = (int) (sample >>> 36) & 0xF;
-                                            int y = (int) (sample >>> 40) & 0xF;
-                                            Block block = Block.get(fullBlock, this, chunkX * 16 + x,
-                                                    (Y << 4) + y, chunkZ * 16 + z);
-                                            block.onUpdate(BLOCK_UPDATE_RANDOM);
-                                        }
-                                    }
-                                }
-                                for (; i < randomTickSpeed; ++i) {
-                                    int n = ThreadLocalRandom.current().nextInt();
-                                    int x = n & 0xF;
-                                    int z = n >> 8 & 0xF;
-                                    int y = n >> 16 & 0xF;
-
-                                    int fullBlock = section.getFullBlock(x, y, z);
-                                    int blockId = fullBlock >> Block.DATA_BITS;
-                                    if (isRandomTickBlock(blockId)) {
-                                        Block block = Block.get(fullBlock, this, chunkX * 16 + x, (Y << 4) + y, chunkZ * 16 + z);
-                                        block.onUpdate(BLOCK_UPDATE_RANDOM);
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        for (int Y = 0; Y < 8 && (Y < 3 || blockTest); ++Y) {
-                            blockTest = false;
-                            for (int i = 0; i < randomTickSpeed; ++i) {
-                                int n = ThreadLocalRandom.current().nextInt();
-                                int x = n & 0xF;
-                                int z = n >> 8 & 0xF;
-                                int y = n >> 16 & 0xF;
-
-                                int[] state = chunk.getBlockState(x, y + (Y << 4), z);
-                                int blockId = state[0];
-                                blockTest |= blockId != 0 && state[1] != 0;
-                                if (blockId <= Block.MAX_BLOCK_ID && Level.randomTickBlocks[blockId]) {
-                                    Block block = Block.get(blockId, state[1], this, x, y + (Y << 4), z);
-                                    block.onUpdate(BLOCK_UPDATE_RANDOM);
-                                }
-                            }
-                        }
-                    }
-                }
+            } else {
+                tickLegacyChunk(chunk, randomTickSpeed);
             }
         }
 
         if (this.clearChunksOnTick) {
             this.chunkTickList.clear();
+        }
+    }
+
+    private void tickSection(long index, ChunkSection section, int randomTickSpeed) {
+        if (section instanceof EmptyChunkSection || !section.mayHaveRandomTickBlocks()) return;
+        int chunkX = getHashX(index);
+        int chunkZ = getHashZ(index);
+        int Y = section.getY();
+        int i = 0;
+        // Unknown providers and subclass overrides retain their virtual reads.
+        if (randomTickSpeed > 1 && section.getClass() == LevelDBChunkSection.class) {
+            while (randomTickSpeed - i > 1) {
+                long sample = ((LevelDBChunkSection) section).sampleRandomTickBlocks(
+                        randomTickSpeed - i, ThreadLocalRandom.current());
+                i += (int) (sample >>> 44);
+                int fullBlock = (int) sample;
+                if (fullBlock != BlockID.AIR) {
+                    int x = (int) (sample >>> 32) & 0xF;
+                    int z = (int) (sample >>> 36) & 0xF;
+                    int y = (int) (sample >>> 40) & 0xF;
+                    Block block = Block.get(fullBlock, this, chunkX * 16 + x,
+                            (Y << 4) + y, chunkZ * 16 + z);
+                    block.onUpdate(BLOCK_UPDATE_RANDOM);
+                }
+            }
+        }
+        for (; i < randomTickSpeed; ++i) {
+            int n = ThreadLocalRandom.current().nextInt();
+            int x = n & 0xF;
+            int z = n >> 8 & 0xF;
+            int y = n >> 16 & 0xF;
+
+            int fullBlock = section.getFullBlock(x, y, z);
+            int blockId = fullBlock >> Block.DATA_BITS;
+            if (isRandomTickBlock(blockId)) {
+                Block block = Block.get(fullBlock, this, chunkX * 16 + x, (Y << 4) + y, chunkZ * 16 + z);
+                block.onUpdate(BLOCK_UPDATE_RANDOM);
+            }
+        }
+    }
+
+    private void tickLegacyChunk(BaseFullChunk chunk, int randomTickSpeed) {
+        boolean blockTest = true;
+        for (int Y = 0; Y < 8 && (Y < 3 || blockTest); ++Y) {
+            blockTest = false;
+            for (int i = 0; i < randomTickSpeed; ++i) {
+                int n = ThreadLocalRandom.current().nextInt();
+                int x = n & 0xF;
+                int z = n >> 8 & 0xF;
+                int y = n >> 16 & 0xF;
+
+                int[] state = chunk.getBlockState(x, y + (Y << 4), z);
+                int blockId = state[0];
+                blockTest |= blockId != 0 && state[1] != 0;
+                if (blockId <= Block.MAX_BLOCK_ID && Level.randomTickBlocks[blockId]) {
+                    Block block = Block.get(blockId, state[1], this, x, y + (Y << 4), z);
+                    block.onUpdate(BLOCK_UPDATE_RANDOM);
+                }
+            }
         }
     }
 
@@ -6578,7 +6593,42 @@ public class Level implements ChunkManager, Metadatable {
 
     public boolean isChunkInUse(long hash) {
         Map<Integer, ChunkLoader> map = this.chunkLoaders.get(hash);
-        return map != null && !map.isEmpty();
+        LongSet areas = this.tickingAreaChunks;
+        return (map != null && !map.isEmpty()) || (areas != null && areas.contains(hash));
+    }
+
+    @ApiStatus.Internal
+    public void refreshTickingAreas(TickingAreaManager manager) {
+        if (this.chunkLoadsClosing) return;
+        if (!this.isOwnThread()) {
+            // 排队或重试期间，世界线程可能已经删除区域。执行时再读取最新集合。
+            // The owner may remove an area while this task is queued or retrying. Read the set on execution.
+            this.resumeAcceptedTask(() -> this.refreshTickingAreas(manager));
+            return;
+        }
+        LongSet previous = this.tickingAreaChunks;
+        LongSet active = new LongOpenHashSet();
+        Set<TickingArea> areas = manager.getStorage().supportsLevel(this) ? manager.getAllTickingArea() : Set.of();
+        for (TickingArea area : areas) {
+            if (!area.getLevelName().equals(this.getName())) continue;
+            // 插件在注册后仍可修改区块集合。Plugins can still edit the set after registration.
+            var chunks = area.getChunks();
+            if (chunks.size() > TickingAreaManager.MAX_CHUNKS_PER_AREA) continue;
+            for (var pos : chunks) {
+                active.add(chunkHash(pos.x, pos.z));
+            }
+        }
+        this.tickingAreaChunks = active.isEmpty() ? null : active;
+        if (previous != null) {
+            for (long hash : previous) {
+                if (!active.contains(hash)) this.unloadChunkRequest(getHashX(hash), getHashZ(hash));
+            }
+        }
+        for (long hash : active) {
+            if (previous != null && previous.contains(hash)) continue;
+            this.cancelUnloadChunkRequest(hash);
+            this.loadChunk(getHashX(hash), getHashZ(hash));
+        }
     }
 
     public boolean loadChunk(int x, int z) {
