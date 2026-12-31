@@ -51,7 +51,7 @@ public class TestForBlockCommand extends VanillaCommand {
 
         Level level = position.getLevel();
 
-        if (level.getChunkIfLoaded(position.getChunkX(), position.getChunkZ()) == null) {
+        if (!isChunkReady(level, position.getChunkX(), position.getChunkZ())) {
             log.addError("commands.testforblock.outOfWorld").output();
             return 0;
         }

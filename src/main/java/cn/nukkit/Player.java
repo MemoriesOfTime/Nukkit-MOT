@@ -8101,16 +8101,14 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                             continue;
                         }
                         BlockFace blockFace = BlockFace.fromIndex(action.getFacing());
+                        BlockVector3 lastBreakPos = this.lastBlockAction == null ? null : this.lastBlockAction.getPosition();
                         if (this.lastBlockAction != null && this.lastBlockAction.getAction() == PlayerActionType.PREDICT_DESTROY_BLOCK &&
                                 action.getAction() == PlayerActionType.CONTINUE_DESTROY_BLOCK) {
+                            // PREDICT already stopped the previous break. Aborting again would clear the new target.
                             this.onBlockBreakStart(blockPos.asVector3(), blockFace);
-                        }
-
-                        BlockVector3 lastBreakPos = this.lastBlockAction == null ? null : this.lastBlockAction.getPosition();
-                        if (lastBreakPos != null && (lastBreakPos.getX() != blockPos.getX() ||
-                                lastBreakPos.getY() != blockPos.getY() || lastBreakPos.getZ() != blockPos.getZ())) {
+                        } else if (lastBreakPos != null && !lastBreakPos.equals(blockPos)) {
                             this.onBlockBreakAbort(lastBreakPos.asVector3(), BlockFace.DOWN);
-                            if (!endsBlockDestruction(action.getAction())) {
+                            if (action.getAction() != PlayerActionType.START_DESTROY_BLOCK && !endsBlockDestruction(action.getAction())) {
                                 this.onBlockBreakStart(blockPos.asVector3(), blockFace);
                             }
                         }

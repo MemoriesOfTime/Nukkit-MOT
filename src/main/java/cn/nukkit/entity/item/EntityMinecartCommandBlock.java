@@ -15,7 +15,6 @@ import cn.nukkit.inventory.Inventory;
 import cn.nukkit.inventory.InventoryHolder;
 import cn.nukkit.item.Item;
 import cn.nukkit.lang.CommandOutputContainer;
-import cn.nukkit.network.protocol.types.inventory.ContainerType;
 import cn.nukkit.lang.TextContainer;
 import cn.nukkit.lang.TranslationContainer;
 import cn.nukkit.level.GameRule;
@@ -25,10 +24,11 @@ import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.ListTag;
+import cn.nukkit.network.protocol.types.inventory.ContainerType;
+import cn.nukkit.permission.PermissibleBase;
 import cn.nukkit.permission.Permission;
 import cn.nukkit.permission.PermissionAttachment;
 import cn.nukkit.permission.PermissionAttachmentInfo;
-import cn.nukkit.permission.PermissibleBase;
 import cn.nukkit.plugin.Plugin;
 import cn.nukkit.utils.MinecartType;
 import org.jetbrains.annotations.NotNull;
@@ -271,7 +271,7 @@ public class EntityMinecartCommandBlock extends EntityMinecartAbstract
                 }
                 try {
                     this.receivedOutputSuccessCount = false;
-                    boolean result = this.server.dispatchCommand(this, event.getCommand());
+                    boolean result = this.server.dispatchCommandAndWait(this, event.getCommand(), 10_000);
                     if (!this.receivedOutputSuccessCount) {
                         this.successCount = result ? 1 : 0;
                     }

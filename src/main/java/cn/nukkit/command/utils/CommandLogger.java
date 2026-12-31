@@ -3,6 +3,7 @@ package cn.nukkit.command.utils;
 
 import cn.nukkit.Player;
 import cn.nukkit.Server;
+import cn.nukkit.blockentity.ICommandBlock;
 import cn.nukkit.command.Command;
 import cn.nukkit.command.CommandSender;
 import cn.nukkit.command.ConsoleCommandSender;
@@ -322,6 +323,9 @@ public record CommandLogger(Command command,
     private void broadcastAdminChannel(String key, String[] value) {
         CommandSender target = sender;
         if (target instanceof ExecutorCommandSender executorCommandSender) target = executorCommandSender.getExecutor();
+        // 命令方块和矿车已在 sendCommandOutput 中按游戏规则广播。
+        // Command blocks and minecarts already broadcast according to their game rule in sendCommandOutput.
+        if (target instanceof ICommandBlock) return;
         TranslationContainer message = broadcastMessage(key, value, target);
 
         Set<Permissible> users = target.getServer().getPluginManager().getPermissionSubscriptions(Server.BROADCAST_CHANNEL_ADMINISTRATIVE);

@@ -17,7 +17,7 @@ public class R implements ISelectorArgument {
         ParseUtils.singleArgument(arguments, getKeyName());
         ParseUtils.cannotReversed(arguments[0]);
         final var r = Double.parseDouble(arguments[0]);
-        return entity -> entity.distanceSquared(basePos) < Math.pow(r, 2);
+        return entity -> entity.distanceSquared(basePos) <= r * r;
     }
 
     @Override

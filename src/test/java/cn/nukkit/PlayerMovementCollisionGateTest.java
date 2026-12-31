@@ -2500,6 +2500,59 @@ class PlayerMovementCollisionGateTest {
         assertNull(player.forceMovement);
     }
 
+    @ParameterizedTest
+    @CsvSource({"V1_21_70, 687.4, 8", "V1_21_80, 687.4, 11",
+            "V1_21_130_NETEASE, 687.4, 11", "V1_21_130_NETEASE, 688.08, 8",
+            "V1_26_50, 687.4, 11", "V1_26_50, 688.08, 8",
+            "V1_26_60, 687.4, 8.2", "V1_26_60, 688.08, 11",
+            "V1_26_70, 687.4, 8.2", "V1_26_70, 688.08, 11"})
+    void walkingBesideBambooAfterXSeedOverflow(GameVersion version, double x, double lastAcceptedZ) {
+        Map<String, Block> blocks = new HashMap<>();
+        for (int z = 5; z <= 11; z++) {
+            put(blocks, new BlockStone(), 687, FLOOR - 1, z);
+            put(blocks, new BlockStone(), 688, FLOOR - 1, z);
+        }
+        put(blocks, new BlockBamboo(1), 687, FLOOR, 8);
+        put(blocks, new BlockBamboo(1), 687, FLOOR + 1, 8);
+        TestPlayer player = player(blocks);
+        player.gameVersion = version;
+        assertColumnWalk(player, x, lastAcceptedZ);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"V1_21_130_NETEASE, 764.9, 11", "V1_21_130_NETEASE, 766.14, 8",
+            "V1_21_130, 764.9, 11", "V1_26_50, 764.9, 11", "V1_26_60, 764.9, 8",
+            "V1_26_70, 764.9, 8", "V1_26_70, 764.79, 11"})
+    void walkingBesideDripstoneAfterXSeedOverflow(GameVersion version, double x, double lastAcceptedZ) {
+        Map<String, Block> blocks = new HashMap<>();
+        for (int z = 5; z <= 11; z++) {
+            put(blocks, new BlockStone(), 764, FLOOR - 1, z);
+            put(blocks, new BlockStone(), 765, FLOOR - 1, z);
+            put(blocks, new BlockStone(), 766, FLOOR - 1, z);
+        }
+        put(blocks, new BlockPointedDripstone(6), 765, FLOOR, 8);
+        put(blocks, new BlockPointedDripstone(2), 765, FLOOR + 1, 8);
+        put(blocks, new BlockPointedDripstone(0), 765, FLOOR + 2, 8);
+        TestPlayer player = player(blocks);
+        player.gameVersion = version;
+        assertColumnWalk(player, x, lastAcceptedZ);
+    }
+
+    private static void assertColumnWalk(TestPlayer player, double x, double lastAcceptedZ) {
+        player.protocol = player.gameVersion.getProtocol();
+        player.place(x, FLOOR, 6);
+
+        for (int tick = 1; tick <= 25; tick++) {
+            double z = 6 + tick * 0.2;
+            player.packetStep(x, FLOOR, z);
+            if (z > lastAcceptedZ) break;
+            assertEquals(z, player.z, 1.0E-5);
+        }
+        assertEquals(lastAcceptedZ, player.z, 1.0E-5);
+        assertEquals(0, player.selfPositionPackets);
+        assertNull(player.forceMovement);
+    }
+
     @Test
     void walkingIntoTheCenteredIcicleStopsAtItsEdge() {
         Map<String, Block> blocks = ground(1);
