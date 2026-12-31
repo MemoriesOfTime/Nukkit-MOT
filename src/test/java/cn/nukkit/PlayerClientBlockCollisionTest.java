@@ -112,7 +112,7 @@ class PlayerClientBlockCollisionTest {
 
     @ParameterizedTest
     @CsvSource({"V1_19_20, true", "V1_21_50_NETEASE, true", "V1_21_70, true",
-            "V1_21_80, false", "V1_21_93_NETEASE, false", "V1_26_70, false"})
+            "V1_21_80, false", "V1_21_93_NETEASE, false", "V1_21_130_NETEASE, false", "V1_26_70, false"})
     void columnOffsetsFollowTheClientAtTheOriginAndNegativeCoordinates(GameVersion version, boolean legacy) {
         var player = standingAt(Block.get(AIR), version);
         var view = player.getBlockView();
@@ -136,6 +136,61 @@ class PlayerClientBlockCollisionTest {
         var shifted = view.forCollision(tip).getBoundingBox();
         assertEquals(-0.8125, shifted.getMinX(), 1e-6);
         assertEquals(-0.7375, shifted.getMinZ(), 1e-6);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = GameVersion.class, names = {"V1_21_80", "V1_21_93_NETEASE", "V1_21_110_26",
+            "V1_21_124_NETEASE", "V1_21_130_28", "V1_21_130", "V1_21_130_NETEASE", "V1_26_20_26",
+            "V1_26_20", "V1_26_40", "V1_26_44", "V1_26_50_27", "V1_26_50"})
+    void columnOffsetsWrapOnlyTheXProductAtNegativeCoordinates(GameVersion version) {
+        var player = standingAt(Block.get(AIR), version);
+        Block bamboo = Block.get(BAMBOO, 1, player.level, -687, FLOOR, -42, 0);
+        var stalk = player.getBlockView().forCollision(bamboo).getBoundingBox();
+        assertEquals(-686.650024, stalk.getMinX(), 0.0001);
+        assertEquals(-41.549999, stalk.getMinZ(), 0.0001);
+        assertEquals(-686.55, bamboo.getBoundingBox().getMinX(), 1e-6);
+
+        Block tip = Block.get(POINTED_DRIPSTONE, 0, player.level, -687, FLOOR, -42, 0);
+        var spike = player.getBlockView().forCollision(tip).getBoundingBox();
+        assertEquals(-686.762512, spike.getMinX(), 0.0001);
+        assertEquals(-41.712502, spike.getMinZ(), 0.0001);
+        assertEquals(-686.7125, tip.getBoundingBox().getMinX(), 1e-6);
+    }
+
+    @Test
+    void sulfurPlaceholderOnlyGetsAnOffsetAfterSendingDripstone() {
+        var player = standingAt(Block.get(AIR), GameVersion.V1_26_20);
+        Block spike = Block.get(SULFUR_SPIKE, 0, player.level, 765, FLOOR, 8, 0);
+        player.usedChunks.put(Level.chunkHash(spike.getChunkX(), spike.getChunkZ()), true);
+        var view = player.getBlockView();
+        Block placeholder = view.forCollision(spike);
+        assertEquals(INFO_UPDATE, placeholder.getId());
+        assertEquals(765, placeholder.getBoundingBox().getMinX());
+        assertEquals(766, placeholder.getBoundingBox().getMaxX());
+
+        var update = new UpdateBlockPacket();
+        update.x = 765;
+        update.y = FLOOR;
+        update.z = 8;
+        update.blockRuntimeId = GlobalBlockPalette.getOrCreateRuntimeId(player.gameVersion, POINTED_DRIPSTONE, 0);
+        view.onPacketSent(update);
+        Block tip = view.forCollision(spike);
+        assertEquals(POINTED_DRIPSTONE, tip.getId());
+        assertEquals(765.420833, tip.getBoundingBox().getMinX(), 1e-6);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"V1_26_30, 765.420833, 8.404167", "V1_26_50, 765.420833, 8.404167",
+            "V1_26_60, 765.1875, 8.420833", "V1_26_70, 765.1875, 8.420833"})
+    void sulfurAndDripstoneTipsShareTheColumnOffset(GameVersion version, double minX, double minZ) {
+        var player = standingAt(Block.get(AIR), version);
+        for (int id : new int[]{SULFUR_SPIKE, POINTED_DRIPSTONE}) {
+            Block tip = Block.get(id, 0, player.level, 765, FLOOR, 8, 0);
+            var box = player.getBlockView().forCollision(tip).getBoundingBox();
+            assertEquals(minX, box.getMinX(), 1e-6);
+            assertEquals(minZ, box.getMinZ(), 1e-6);
+            assertEquals(765.1875, tip.getBoundingBox().getMinX(), 1e-6);
+        }
     }
 
     @ParameterizedTest
