@@ -21,28 +21,56 @@ class LevelThunderSelectionTest {
         verifyNoInteractions(chunk);
     }
 
-    @Test void winningRollRetainsTheExistingInteriorChunkGuard() {
+    @Test void frozenWeatherKeepsTheTimersButStillSelectsLightningDuringThunder() {
+        Level level = mock(Level.class, CALLS_REAL_METHODS);
+        level.gameRules = GameRules.getDefault();
+        level.gameRules.setGameRule(GameRule.DO_WEATHER_CYCLE, false);
+        level.setRainTime(120);
+        level.setThunderTime(60);
+        doReturn(Level.DIMENSION_OVERWORLD).when(level).getDimension();
+        doReturn(true).when(level).randomTickingEnabled();
+        doNothing().when(level).performThunderForLoadedChunks();
+        doReturn(false, true).when(level).isThundering();
+
+        level.tickWeather();
+        verify(level, never()).performThunderForLoadedChunks();
+        level.tickWeather();
+        verify(level).performThunderForLoadedChunks();
+        assertEquals(120, level.getRainTime());
+        assertEquals(60, level.getThunderTime());
+        level.gameRules.setGameRule(GameRule.DO_WEATHER_CYCLE, true);
+        level.tickWeather();
+        verify(level, times(2)).performThunderForLoadedChunks();
+        assertEquals(119, level.getRainTime());
+        assertEquals(59, level.getThunderTime());
+    }
+
+    @Test void winningBoundaryRollDoesNotAccessTheChunkAcrossAnUnloadedNeighbor() {
+        Level level = mock(Level.class, CALLS_REAL_METHODS);
+        FullChunk chunk = mock(FullChunk.class);
+        LevelProvider provider = mock(LevelProvider.class);
+        doReturn(provider).when(level).requireProvider();
+        when(provider.isChunkLoaded(anyLong())).thenReturn(true);
+        when(provider.isChunkLoaded(Level.chunkHash(0, -1))).thenReturn(false);
+        level.performThunder(Level.chunkHash(0, 0), chunk, 0);
+        verify(provider).isChunkLoaded(Level.chunkHash(0, -1));
+        verifyNoInteractions(chunk);
+    }
+
+    @Test void winningInteriorRollEntersTheLightningPathOnlyForGeneratedChunks() {
         Level level = mock(Level.class, CALLS_REAL_METHODS);
         FullChunk chunk = mock(FullChunk.class);
         LevelProvider provider = mock(LevelProvider.class);
         doReturn(provider).when(level).requireProvider();
         when(provider.isChunkLoaded(anyLong())).thenReturn(true);
         level.performThunder(42, chunk, 0);
-        verify(provider, atLeastOnce()).isChunkLoaded(anyLong());
-        verifyNoInteractions(chunk);
-    }
-
-    @Test void winningBoundaryRollEntersTheUnchangedLightningPath() {
-        Level level = mock(Level.class, CALLS_REAL_METHODS);
-        FullChunk chunk = mock(FullChunk.class);
-        LevelProvider provider = mock(LevelProvider.class);
-        doReturn(provider).when(level).requireProvider();
-        when(provider.isChunkLoaded(anyLong())).thenReturn(false);
+        verify(chunk, never()).getX();
+        when(chunk.isGenerated()).thenReturn(true);
         RuntimeException reachedLightningBody = new RuntimeException("reached chunk coordinates");
         doThrow(reachedLightningBody).when(chunk).getX();
         assertSame(reachedLightningBody,
                 assertThrows(RuntimeException.class, () -> level.performThunder(42, chunk, 0)));
-        verify(provider, atLeastOnce()).isChunkLoaded(anyLong());
+        verify(provider, times(8)).isChunkLoaded(anyLong());
     }
 
     @Test void geometricThunderSelectionChoosesTheExpectedGapAndStopsAtEnd() {

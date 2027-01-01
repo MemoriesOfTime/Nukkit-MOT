@@ -82,7 +82,7 @@ public class AdventureSettings implements Cloneable {
             UpdateAbilitiesPacket packet = new UpdateAbilitiesPacket();
             packet.setEntityId(player.getId());
             packet.setCommandPermission(player.isOp() ? UpdateAbilitiesPacket.CommandPermission.OPERATOR : UpdateAbilitiesPacket.CommandPermission.NORMAL);
-            packet.setPlayerPermission(player.isOp() && !player.isSpectator() ? UpdateAbilitiesPacket.PlayerPermission.OPERATOR : UpdateAbilitiesPacket.PlayerPermission.MEMBER);
+            packet.setPlayerPermission(player.isOp() ? UpdateAbilitiesPacket.PlayerPermission.OPERATOR : UpdateAbilitiesPacket.PlayerPermission.MEMBER);
 
             AbilityLayer layer = new AbilityLayer();
             layer.setLayerType(AbilityLayer.Type.BASE);
@@ -135,7 +135,7 @@ public class AdventureSettings implements Cloneable {
                 }
 
                 if (player.isOp()) {
-                    layer.getAbilityValues().add(PlayerAbility.OPERATOR_COMMANDS);
+                    spectator.getAbilityValues().add(PlayerAbility.OPERATOR_COMMANDS);
                 }
 
                 packet.getAbilityLayers().add(spectator);

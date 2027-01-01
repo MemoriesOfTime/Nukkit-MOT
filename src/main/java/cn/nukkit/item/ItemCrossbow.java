@@ -35,7 +35,7 @@ public class ItemCrossbow extends ItemBow {
     static final double ARROW_POWER = 3.15;
     private static final float MULTISHOT_ANGLE_DELTA = 10;
 
-    private int loadTick = 0; //TODO Improve this
+    private int loadTick = -1;
 
     public ItemCrossbow() {
         this(0, 1);
@@ -123,7 +123,9 @@ public class ItemCrossbow extends ItemBow {
         }
         int launchCount = getEnchantmentLevel(Enchantment.ID_CROSSBOW_MULTISHOT) > 0 ? 3 : 1;
         charged.createNamedTag(chargedItem, launchCount);
-        charged.loadTick = player.getServer().getTick();
+        // 完整蓄力后可立即发射，提前确认的装填仍需过滤尾包。
+        // A full draw can fire immediately. Early completion still needs the tail-packet guard.
+        charged.loadTick = ticksUsed >= getFullChargeDuration() ? -1 : player.getServer().getTick();
         if (!heldInventory.commitCrossbowChange(revision, this, charged,
                 player.isCreative() ? null : inventory, ammunitionSlot)) {
             heldInventory.sendContents(player);
@@ -148,7 +150,11 @@ public class ItemCrossbow extends ItemBow {
     }
 
     public int getChargeDuration() {
-        return Math.max(0, 20 - this.getEnchantmentLevel(Enchantment.ID_CROSSBOW_QUICK_CHARGE) * 5);
+        return Math.max(0, getFullChargeDuration() - 5);
+    }
+
+    public int getFullChargeDuration() {
+        return Math.max(0, 25 - this.getEnchantmentLevel(Enchantment.ID_CROSSBOW_QUICK_CHARGE) * 5);
     }
 
     @Override
@@ -187,7 +193,7 @@ public class ItemCrossbow extends ItemBow {
         Vector3 pos = player.getEyePosition();
         Item chargedItem = getChargedItem();
 
-        if (!chargedItem.isNull() && Server.getInstance().getTick() - this.loadTick > 10) {
+        if (!chargedItem.isNull() && (this.loadTick < 0 || Server.getInstance().getTick() - this.loadTick > 10)) {
             var inventory = player.getInventory();
             ItemCrossbow unloaded = (ItemCrossbow) this.clone();
             unloaded.clearChargedItem();
@@ -209,7 +215,9 @@ public class ItemCrossbow extends ItemBow {
                     float angleOffset = launchCount == 1 ? 0 : i * MULTISHOT_ANGLE_DELTA - MULTISHOT_ANGLE_DELTA;
                     Vector3 dir = aimDir.yRot(angleOffset * NukkitMath.DEG_TO_RAD)
                             .add(0.0075 * random.nextGaussian(), 0.0075 * random.nextGaussian(), 0.0075 * random.nextGaussian());
+                    boolean returnAmmo = !player.isCreative() && (launchCount == 1 || i == 1);
                     CompoundTag nbt = Entity.getDefaultNBT(pos, dir, (float) dir.yRotFromDirection(), (float) dir.xRotFromDirection())
+                            .putByte("pickup", returnAmmo ? EntityArrow.PICKUP_ANY : EntityArrow.PICKUP_NO_ITEM)
                             .putByte("PierceLevel", penetrationLevel)
                             .putByte("auxValue", chargedItem.getDamage())
                             .putCompound("item", itemTag);
@@ -218,9 +226,6 @@ public class ItemCrossbow extends ItemBow {
                     // EaseCation, PowerNukkitX and Allay.
                     EntityArrow arrow = new EntityArrow(player.chunk, nbt, player, true);
                     arrow.piercing = penetrationLevel;
-                    if (launchCount > 1 && i != 1) {
-                        arrow.setPickupMode(EntityArrow.PICKUP_NONE);
-                    }
                     if (chargedItem.getDamage() != ItemArrow.NORMAL_ARROW) {
                         Potion potion = Potion.getPotion(chargedItem.getDamage() - ItemArrow.TIPPED_ARROW);
                         if (potion != null && potion.getEffect() != null) {

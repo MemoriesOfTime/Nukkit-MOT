@@ -1,8 +1,10 @@
 package cn.nukkit;
 
+import cn.nukkit.entity.projectile.EntityArrow;
 import cn.nukkit.event.Event;
 import cn.nukkit.event.entity.EntityInventoryChangeEvent;
 import cn.nukkit.event.entity.EntityShootBowEvent;
+import cn.nukkit.event.inventory.InventoryPickupArrowEvent;
 import cn.nukkit.event.player.PlayerInteractEvent;
 import cn.nukkit.event.player.PlayerOffhandInventoryChangeEvent;
 import cn.nukkit.inventory.PlayerInventory;
@@ -419,6 +421,117 @@ class PlayerCrossbowInputTest extends AbstractPacketRegressionTest {
         assertTrue(held().isLoaded());
         assertEquals(2, player.getInventory().getItem(1).getCount());
         assertTrue(shots.isEmpty());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = GameVersion.class, names = {"V1_21_130_NETEASE", "V1_26_70"})
+    void unknownInputCanFireRepeatedlyWithoutAReleaseOrSlotChange(GameVersion version) {
+        player.gameVersion = version;
+        player.protocol = version.getProtocol();
+        for (int round = 0; round < 2; round++) {
+            int start = 100 + 40 * round;
+            click(start, UseItemData.TRIGGER_UNKNOWN);
+            tick.set(start + 24);
+            assertFalse(player.processAutoCompletion());
+            assertFalse(held().isLoaded());
+            tick.incrementAndGet();
+            assertTrue(player.processAutoCompletion());
+            assertTrue(held().isLoaded());
+            assertFalse(player.isUsingItem());
+            assertEquals(round, shots.size());
+            click(start + 26, UseItemData.TRIGGER_UNKNOWN);
+            assertEquals(round + 1, shots.size());
+            assertFalse(held().isLoaded());
+            assertEquals(2 - round, player.getInventory().getItem(1).getCount());
+        }
+    }
+
+    @Test
+    void quickChargeStillRequiresAFullDrawForUnknownInput() {
+        var bow = new ItemCrossbow();
+        bow.addEnchantment(Enchantment.getEnchantment(Enchantment.ID_CROSSBOW_QUICK_CHARGE).setLevel(3));
+        player.getInventory().setItem(0, bow);
+        click(100, 0);
+        release(107);
+        assertFalse(held().isLoaded());
+        assertEquals(3, player.getInventory().getItem(1).getCount());
+        click(120, 0);
+        tick.set(129);
+        assertFalse(player.processAutoCompletion());
+        tick.set(130);
+        assertTrue(player.processAutoCompletion());
+        assertTrue(held().isLoaded());
+        click(131, 0);
+        assertEquals(1, shots.size());
+        assertEquals(2, player.getInventory().getItem(1).getCount());
+    }
+
+    @Test
+    void staleUnknownClickCannotFireAndEarlyReleaseStopsAutoCharge() {
+        click(100, 0);
+        release(105);
+        tick.set(125);
+        assertFalse(player.processAutoCompletion());
+        assertFalse(held().isLoaded());
+        click(130, 0);
+        var stale = clickPacket(0);
+        tick.set(155);
+        assertTrue(player.processAutoCompletion());
+        tick.set(170);
+        player.handleInventoryTransactionPacket(stale);
+        assertTrue(held().isLoaded());
+        assertTrue(shots.isEmpty());
+        click(175, 0);
+        assertEquals(1, shots.size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void multishotRetrievesOnlySpentAmmunition(boolean creative) {
+        player.gamemode = creative ? Player.CREATIVE : Player.SURVIVAL;
+        var bow = new ItemCrossbow();
+        bow.addEnchantment(Enchantment.getEnchantment(Enchantment.ID_CROSSBOW_MULTISHOT).setLevel(1));
+        player.getInventory().setItem(0, bow);
+        click(100, 0);
+        click(125, 0);
+        click(140, 0);
+        assertEquals(3, shots.size());
+        player.gamemode = Player.SURVIVAL;
+        for (int i : new int[]{0, 2, 1}) {
+            EntityArrow arrow = assertInstanceOf(EntityArrow.class, shots.get(i).getProjectile());
+            arrow.hadCollision = true;
+            assertTrue(player.pickupEntity(arrow, true));
+            assertTrue(arrow.isClosed());
+            assertEquals(creative || i == 1 ? 3 : 2, player.getInventory().getItem(1).getCount());
+            assertFalse(player.pickupEntity(arrow, true));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void sideArrowRespectsPickupCancellationEvenWithAFullInventory(boolean cancel) {
+        held().loadArrow(player, Item.get(Item.ARROW), 3);
+        click(120, 0);
+        assertEquals(3, shots.size());
+        for (int slot = 1; slot < player.getInventory().getSize(); slot++) {
+            player.getInventory().setItem(slot, Item.get(Item.STONE, 0, 64));
+        }
+        assertFalse(player.getInventory().canAddItem(Item.get(Item.ARROW)));
+        AtomicInteger pickupEvents = new AtomicInteger();
+        listener = event -> {
+            if (event instanceof InventoryPickupArrowEvent pickup) {
+                pickupEvents.incrementAndGet();
+                if (cancel) pickup.setCancelled();
+            }
+        };
+        EntityArrow side = assertInstanceOf(EntityArrow.class, shots.get(0).getProjectile());
+        EntityArrow center = assertInstanceOf(EntityArrow.class, shots.get(1).getProjectile());
+        side.hadCollision = center.hadCollision = true;
+        assertEquals(!cancel, player.pickupEntity(side, true));
+        assertEquals(!cancel, side.isClosed());
+        assertFalse(player.pickupEntity(center, true));
+        assertFalse(center.isClosed());
+        assertEquals(1, pickupEvents.get());
     }
 
     @ParameterizedTest

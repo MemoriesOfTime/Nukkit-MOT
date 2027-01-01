@@ -2,11 +2,11 @@ package cn.nukkit.inventory;
 
 import cn.nukkit.Player;
 import cn.nukkit.Server;
-import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockTrappedChest;
 import cn.nukkit.blockentity.BlockEntityChest;
 import cn.nukkit.event.redstone.RedstoneUpdateEvent;
 import cn.nukkit.level.Level;
+import cn.nukkit.math.BlockFace;
 import cn.nukkit.network.protocol.BlockEventPacket;
 import cn.nukkit.network.protocol.LevelSoundEventPacket;
 
@@ -74,16 +74,15 @@ public class ChestInventory extends ContainerInventory {
     public void checkTrappedChest() {
         try {
             Level level = this.getHolder().getLevel();
-            if (level != null) {
-                Block block = this.getHolder().getBlock();
-                if (block instanceof BlockTrappedChest trappedChest) {
-                    RedstoneUpdateEvent event = new RedstoneUpdateEvent(trappedChest);
-                    this.getHolder().level.getServer().getPluginManager().callEvent(event);
-                    if (!event.isCancelled()) {
-                        level.updateAroundRedstone(block);
-                    }
-                }
+            if (level == null || !(this.getHolder().getBlock() instanceof BlockTrappedChest chest)) {
+                return;
             }
+            RedstoneUpdateEvent event = new RedstoneUpdateEvent(chest);
+            level.getServer().getPluginManager().callEvent(event);
+            if (event.isCancelled()) return;
+
+            level.updateAroundRedstone(chest);
+            level.updateAroundRedstone(chest.down(), BlockFace.UP);
         } catch (Exception e) {
             Server.getInstance().getLogger().logException(e);
         }

@@ -223,6 +223,11 @@ public class EntityFirework extends Entity {
     }
 
     protected void explode() {
+        if (!this.hasExplosions()) {
+            this.kill();
+            return;
+        }
+
         EntityEventPacket pk = new EntityEventPacket();
         pk.event = EntityEventPacket.FIREWORK_EXPLOSION;
         pk.eid = this.getId();

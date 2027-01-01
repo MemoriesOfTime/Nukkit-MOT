@@ -199,6 +199,8 @@ public class DoubleChestInventory extends ContainerInventory implements Inventor
         super.onOpen(who);
         this.left.viewers.add(who);
         this.right.viewers.add(who);
+        this.left.checkTrappedChest();
+        this.right.checkTrappedChest();
 
         if (this.getViewers().size() == 1) {
             Level level = this.left.getHolder().getLevel();
@@ -252,6 +254,8 @@ public class DoubleChestInventory extends ContainerInventory implements Inventor
         this.left.viewers.remove(who);
         this.right.viewers.remove(who);
         super.onClose(who);
+        this.left.checkTrappedChest();
+        this.right.checkTrappedChest();
     }
 
     public ChestInventory getLeftSide() {

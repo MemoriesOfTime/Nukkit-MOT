@@ -1,6 +1,7 @@
 package cn.nukkit.entity.projectile;
 
 import cn.nukkit.Player;
+import cn.nukkit.block.BlockLightningRodBase;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.data.LongEntityData;
 import cn.nukkit.entity.weather.EntityLightning;
@@ -270,17 +271,7 @@ public class EntityThrownTrident extends EntitySlenderProjectile {
         this.setMotion(new Vector3(this.getMotion().getX() * -0.01, this.getMotion().getY() * -0.1, this.getMotion().getZ() * -0.01));
         this.didHit = true;
 
-        if (trident != null && level.isThundering() && this.hasChanneling && this.canSeeSky()) {
-            EntityLightning bolt = new EntityLightning(this.getChunk(), getDefaultNBT(this));
-            LightningStrikeEvent strikeEvent = new LightningStrikeEvent(level, bolt);
-            server.getPluginManager().callEvent(strikeEvent);
-            if (!strikeEvent.isCancelled()) {
-                bolt.spawnToAll();
-                level.addLevelSoundEvent(this, LevelSoundEventPacket.SOUND_ITEM_TRIDENT_THUNDER);
-            } else {
-                bolt.setEffect(false);
-            }
-        }
+        this.channelLightning(entity);
 
         if (this.canReturnToShooter()) {
             this.getLevel().addSound(this, Sound.ITEM_TRIDENT_RETURN);
@@ -295,12 +286,43 @@ public class EntityThrownTrident extends EntitySlenderProjectile {
         this.getLevel().addLevelSoundEvent(this, LevelSoundEventPacket.SOUND_ITEM_TRIDENT_HIT);
     }
 
+    private void channelLightning(Vector3 target) {
+        if (!this.hasChanneling || this.trident == null || !this.level.isThundering()) {
+            return;
+        }
+        int x = target.getFloorX();
+        int z = target.getFloorZ();
+        FullChunk targetChunk = this.level.getChunkIfLoaded(x >> 4, z >> 4);
+        // 新放置的屋顶可能尚未计入高度图。
+        // A newly placed roof may not be reflected in the heightmap yet.
+        if (targetChunk == null || !targetChunk.isGenerated()
+                || targetChunk.getHighestBlockAt(x & 15, z & 15, false) > target.getFloorY()) {
+            return;
+        }
+        EntityLightning bolt = new EntityLightning(targetChunk, getDefaultNBT(target));
+        LightningStrikeEvent event = new LightningStrikeEvent(this.level, bolt);
+        this.server.getPluginManager().callEvent(event);
+        if (event.isCancelled()) {
+            bolt.close();
+            return;
+        }
+        bolt.spawnToAll();
+        if (target instanceof BlockLightningRodBase rod) {
+            rod.activatePower();
+        }
+        this.level.addLevelSoundEvent(target, LevelSoundEventPacket.SOUND_ITEM_TRIDENT_THUNDER);
+    }
+
     @Override
     public void onHitGround(Vector3 vector3) {
         if (this.noClip) {
             return;
         }
         super.onHitGround(vector3);
+        if (this.hasChanneling && !this.didHit && !this.hitBlock
+                && this.level.getBlock(vector3, false) instanceof BlockLightningRodBase rod) {
+            this.channelLightning(rod);
+        }
         this.setStuckToBlockPos(new BlockVector3(vector3.getFloorX(), vector3.getFloorY(), vector3.getFloorZ()));
         this.hitBlock = true;
         if (this.canReturnToShooter()) {

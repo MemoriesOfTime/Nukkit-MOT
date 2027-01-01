@@ -2010,34 +2010,7 @@ public class Level implements ChunkManager, Metadatable {
             this.sendTime();
         }
 
-        // Tick Weather
-        if (this.getDimension() != DIMENSION_NETHER && this.getDimension() != DIMENSION_THE_END && this.gameRules.getBoolean(GameRule.DO_WEATHER_CYCLE) && this.randomTickingEnabled()) {
-            this.rainTime--;
-            if (this.rainTime <= 0) {
-                if (!this.setRaining(!this.raining)) {
-                    if (this.raining) {
-                        setRainTime(Utils.random.nextInt(12000) + 12000);
-                    } else {
-                        setRainTime(Utils.random.nextInt(168000) + 12000);
-                    }
-                }
-            }
-
-            this.thunderTime--;
-            if (this.thunderTime <= 0) {
-                if (!this.setThundering(!this.thundering)) {
-                    if (this.thundering) {
-                        setThunderTime(Utils.random.nextInt(12000) + 3600);
-                    } else {
-                        setThunderTime(Utils.random.nextInt(168000) + 12000);
-                    }
-                }
-            }
-
-            if (this.isThundering()) {
-                this.performThunderForLoadedChunks();
-            }
-        }
+        this.tickWeather();
 
         if (Server.getInstance().lightUpdates) {
             this.skyLightSubtracted = this.calculateSkylightSubtracted(1);
@@ -2222,6 +2195,23 @@ public class Level implements ChunkManager, Metadatable {
         return entity.onUpdate(currentTick);
     }
 
+    void tickWeather() {
+        if (this.getDimension() == DIMENSION_NETHER || this.getDimension() == DIMENSION_THE_END || !this.randomTickingEnabled()) {
+            return;
+        }
+        if (this.gameRules.getBoolean(GameRule.DO_WEATHER_CYCLE)) {
+            if (--this.rainTime <= 0 && !this.setRaining(!this.raining)) {
+                setRainTime(Utils.random.nextInt(this.raining ? 12000 : 168000) + 12000);
+            }
+            if (--this.thunderTime <= 0 && !this.setThundering(!this.thundering)) {
+                setThunderTime(this.thundering ? Utils.random.nextInt(12000) + 3600 : Utils.random.nextInt(168000) + 12000);
+            }
+        }
+        if (this.isThundering()) {
+            this.performThunderForLoadedChunks();
+        }
+    }
+
     void performThunderForLoadedChunks() {
         LevelProvider provider = this.requireProvider();
         int selected;
@@ -2264,7 +2254,7 @@ public class Level implements ChunkManager, Metadatable {
     // Separate the roll from its effects so the rare path can be tested deterministically.
     void performThunder(long index, FullChunk chunk, int roll) {
         if (roll == 0) {
-            if (areNeighboringChunksLoaded(index)) return;
+            if (!areNeighboringChunksLoaded(index) || !chunk.isGenerated()) return;
             int LCG = this.getUpdateLCG() >> 2;
 
             int chunkX = chunk.getX() << 4;
@@ -2292,16 +2282,14 @@ public class Level implements ChunkManager, Metadatable {
             server.getPluginManager().callEvent(ev);
             if (!ev.isCancelled()) {
                 bolt.spawnToAll();
-                this.addLevelSoundEvent(vector, LevelSoundEventPacket.SOUND_THUNDER, -1, EntityLightning.NETWORK_ID);
-                this.addLevelSoundEvent(vector, LevelSoundEventPacket.SOUND_EXPLODE, -1, EntityLightning.NETWORK_ID);
             } else {
-                bolt.setEffect(false);
+                bolt.close();
             }
         }
     }
 
     public Vector3 adjustPosToNearbyEntity(Vector3 pos) {
-        pos.y = this.getHighestBlockAt(pos.getFloorX(), pos.getFloorZ());
+        pos.y = this.getHighestBlockAt(pos.getFloorX(), pos.getFloorZ(), false);
         AxisAlignedBB boundingBox = new SimpleAxisAlignedBB(pos.x, pos.y, pos.z, pos.getX(), this.getMaxBlockY(), pos.getZ()).expand(3, 3, 3);
         List<Entity> list = new ArrayList<>();
 
@@ -5647,10 +5635,12 @@ public class Level implements ChunkManager, Metadatable {
 
     private boolean areNeighboringChunksLoaded(long hash) {
         LevelProvider levelProvider = this.requireProvider();
-        return levelProvider.isChunkLoaded(hash + 1) &&
-                levelProvider.isChunkLoaded(hash - 1) &&
-                levelProvider.isChunkLoaded(hash + (4294967296L)) &&
-                levelProvider.isChunkLoaded(hash - (4294967296L));
+        int x = getHashX(hash);
+        int z = getHashZ(hash);
+        return levelProvider.isChunkLoaded(chunkHash(x, z + 1)) &&
+                levelProvider.isChunkLoaded(chunkHash(x, z - 1)) &&
+                levelProvider.isChunkLoaded(chunkHash(x + 1, z)) &&
+                levelProvider.isChunkLoaded(chunkHash(x - 1, z));
     }
 
     public boolean isChunkGenerated(int x, int z) {

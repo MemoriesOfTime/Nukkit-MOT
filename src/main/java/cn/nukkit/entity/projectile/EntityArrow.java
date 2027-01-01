@@ -32,6 +32,13 @@ public class EntityArrow extends EntitySlenderProjectile {
 
     public static final int DATA_SOURCE_ID = 17;
 
+    /**
+     * 接触时移除箭矢，不返还弹药。
+     * <p>
+     * Remove the arrow on pickup without granting ammunition.
+     */
+    public static final int PICKUP_NO_ITEM = 3;
+
     protected int pickupMode;
     protected boolean critical;
     protected boolean isFullEffect;

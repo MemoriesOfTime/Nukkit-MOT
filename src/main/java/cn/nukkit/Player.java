@@ -6632,7 +6632,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 this.getFreezingTicks() * (float) -3.58e-4, EntityMovementSpeedModifier.Operation.ADD));
     }
 
-    boolean tryAcceptClickAir() {
+    private boolean tryAcceptClickAir() {
         long currentClickAirTime = System.currentTimeMillis();
         if (!this.server.doNotLimitInteractions && currentClickAirTime - this.lastClickAirTime < 100) {
             return false;
@@ -6830,6 +6830,200 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         }
     }
 
+    /**
+     * 区分弩的新操作与持续输入，保证一个装填会话只完成一次。
+     * <p>
+     * Separates fresh crossbow input from continuation, completing each charge session once.
+     */
+    private static final class CrossbowInput {
+        private enum Source { INVENTORY_TRANSACTION, AUTH_INPUT }
+        private enum Trigger { START_ONLY, CLICK, CONTINUE }
+
+        private final Player player;
+        private boolean handling;
+        private int startedAtTick;
+        private HandState chargingHand;
+        private ItemCrossbow chargingItem;
+        private long generation;
+        private long legacyBlockedRevision = -1;
+        private int lastUnknownTick;
+        private boolean autoCharge;
+        private Source source;
+
+        private CrossbowInput(Player player) {
+            this.player = player;
+        }
+
+        private boolean start(ItemCrossbow crossbow) {
+            if (crossbow.isLoaded()) legacyBlockedRevision = -1;
+            return handle(crossbow, Trigger.START_ONLY, player.getDirection());
+        }
+
+        private void release(ReleaseItemData data) {
+            var inventory = player.getInventory();
+            try {
+                if (inventory.getHeldItemIndex() == data.hotbarSlot
+                        && inventory.getItemInHand() instanceof ItemCrossbow crossbow
+                        && data.itemInHand != null && crossbow.equalsFast(data.itemInHand)) {
+                    if (autoCharge) tick();
+                    else if (isCharging()) handle(crossbow, Trigger.CONTINUE, player.getDirection());
+                    legacyBlockedRevision = -1;
+                }
+            } finally {
+                player.setUsingItem(false);
+            }
+        }
+
+        private boolean tick() {
+            if (!autoCharge || player.getServer().getTick() - startedAtTick < chargingItem.getFullChargeDuration()) {
+                return false;
+            }
+            var inventory = player.getInventory();
+            if (!(inventory.getItemInHand() instanceof ItemCrossbow crossbow)) {
+                player.setUsingItem(false);
+                return false;
+            }
+            if (!handle(crossbow, Trigger.CONTINUE, player.getDirection())) return false;
+            if (crossbow.isLoaded()) legacyBlockedRevision = inventory.getHeldItemRevision();
+            return true;
+        }
+
+        private void click(UseItemData data, Source inputSource) {
+            if (source != null && source != inputSource) return;
+            var inventory = player.getInventory();
+            if (data.hand != 0 || (data.hasTriggerType && (data.triggerType < UseItemData.TRIGGER_UNKNOWN
+                    || data.triggerType > UseItemData.TRIGGER_SIMULATION_TICK))) {
+                return;
+            }
+            if (inventory.getHeldItemIndex() != data.hotbarSlot
+                    || !(inventory.getItemInHand() instanceof ItemCrossbow crossbow)
+                    || data.itemInHand == null || !crossbow.equalsFast(data.itemInHand)) {
+                inventory.sendHeldItem(player);
+                return;
+            }
+            boolean continuation = data.hasTriggerType
+                    && data.triggerType == UseItemData.TRIGGER_SIMULATION_TICK;
+            if (isCharging() && data.hasTriggerType && data.triggerType == UseItemData.TRIGGER_PLAYER_INPUT) {
+                return;
+            }
+            boolean loaded = crossbow.isLoaded();
+            boolean ambiguous = data.hasTriggerType && data.triggerType == UseItemData.TRIGGER_UNKNOWN;
+            if (ambiguous) {
+                int now = player.getServer().getTick();
+                boolean held = now - lastUnknownTick <= 1;
+                lastUnknownTick = now;
+                // 部分客户端蓄满后不发 RELEASE。连续输入和仍持空弩的尾包不能触发射击。
+                // Some clients omit RELEASE after charging. Ignore continuous input and stale uncharged packets.
+                if (loaded && legacyBlockedRevision == inventory.getHeldItemRevision()
+                        && (held || !(data.itemInHand instanceof ItemCrossbow bow) || !bow.isLoaded())) return;
+            }
+            boolean freshClick = !continuation && (!isCharging() || !data.hasTriggerType);
+            if (handle(crossbow, freshClick ? Trigger.CLICK : Trigger.CONTINUE, data.face)) {
+                // 两种传输没有共享操作 ID；连接内固定来源，避免跨入口重复执行。
+                // The transports share no operation ID; pin the source for this connection.
+                source = inputSource;
+                autoCharge = isCharging() && ambiguous;
+                if (!loaded && crossbow.isLoaded()) legacyBlockedRevision = inventory.getHeldItemRevision();
+            }
+        }
+
+        private void reset() {
+            generation++;
+            autoCharge = false;
+            chargingHand = null;
+            chargingItem = null;
+        }
+
+        private boolean isCharging() {
+            return chargingHand != null;
+        }
+
+        private boolean handle(ItemCrossbow crossbow, Trigger trigger, BlockFace face) {
+            if (handling || !player.isConnected() || !player.spawned || !player.isAlive() || player.isSpectator()) {
+                return false;
+            }
+            if (isCharging() && (!chargingHand.matches() || !chargingItem.equalsExact(crossbow))) {
+                player.setUsingItem(false);
+                return false;
+            }
+            boolean freshClick = trigger != Trigger.CONTINUE;
+            if (crossbow.isLoaded() && trigger != Trigger.CLICK) {
+                return false;
+            }
+            if (!crossbow.isLoaded() && !isCharging() && !freshClick) {
+                return false;
+            }
+            if (isCharging() && trigger == Trigger.START_ONLY) {
+                return false;
+            }
+            if (isCharging() && player.getServer().getTick() - startedAtTick < crossbow.getChargeDuration()) {
+                return false;
+            }
+            if (freshClick && !player.tryAcceptClickAir()) {
+                return false;
+            }
+            handling = true;
+            try {
+                var inventory = player.getInventory();
+                HandState hand = new HandState();
+                long inputGeneration = generation;
+                if (freshClick) {
+                    PlayerInteractEvent event = new PlayerInteractEvent(player, crossbow,
+                            player.getDirectionVector(), face, Action.RIGHT_CLICK_AIR);
+                    player.getServer().getPluginManager().callEvent(event);
+                    if (event.isCancelled() || !hand.isCurrentInput(crossbow, inputGeneration)) {
+                        player.setUsingItem(false);
+                        inventory.sendHeldItem(player);
+                        return false;
+                    }
+                }
+                if (crossbow.isLoaded()) {
+                    crossbow.onClickAir(player, player.getDirectionVector());
+                } else if (!isCharging()) {
+                    if (!crossbow.onClickAir(player, player.getDirectionVector())
+                            || !hand.isCurrentInput(crossbow, inputGeneration)) {
+                        player.setUsingItem(false);
+                        inventory.sendHeldItem(player);
+                        return false;
+                    }
+                    startedAtTick = player.getServer().getTick();
+                    chargingItem = (ItemCrossbow) crossbow.clone();
+                    chargingHand = hand;
+                    player.setUsingItem(true);
+                    player.getLevel().addLevelSoundEvent(player, LevelSoundEventPacket.SOUND_CROSSBOW_LOADING_START);
+                } else {
+                    int ticksUsed = player.getServer().getTick() - startedAtTick;
+                    player.setUsingItem(false);
+                    if (hand.isCurrentInput(crossbow, inputGeneration + 1)) {
+                        crossbow.onUse(player, ticksUsed);
+                    }
+                }
+                return true;
+            } finally {
+                handling = false;
+            }
+        }
+
+        private final class HandState {
+            private final int slot = player.getInventory().getHeldItemIndex();
+            private final long revision = player.getInventory().getHeldItemRevision();
+            private final Level level = player.getLevel();
+            private final int gamemode = player.getGamemode();
+
+            private boolean matches() {
+                var inventory = player.getInventory();
+                return slot == inventory.getHeldItemIndex() && revision == inventory.getHeldItemRevision()
+                        && level == player.getLevel() && gamemode == player.getGamemode();
+            }
+
+            private boolean isCurrentInput(ItemCrossbow crossbow, long expectedGeneration) {
+                return player.isConnected() && player.spawned && player.isAlive()
+                        && generation == expectedGeneration && matches()
+                        && crossbow.equalsExact(player.getInventory().getItemInHand());
+            }
+        }
+    }
+
     private CrossbowInput crossbowInput() {
         if (this.crossbowInput == null) {
             this.crossbowInput = new CrossbowInput(this);
@@ -6839,7 +7033,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     @ApiStatus.Internal
     public long getCrossbowInputGeneration() {
-        return this.crossbowInput == null ? 0 : this.crossbowInput.generation();
+        return this.crossbowInput == null ? 0 : this.crossbowInput.generation;
     }
 
     @ApiStatus.Internal
@@ -6866,6 +7060,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
      * @return true if auto-completion was triggered
      */
     boolean processAutoCompletion() {
+        if (this.crossbowInput != null && this.crossbowInput.isCharging()) {
+            return this.crossbowInput.tick();
+        }
         return this.completeItemUse(this.inventory.getItemInHand(), false);
     }
 
@@ -13136,13 +13333,14 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 } else {
                     item = new ItemArrow();
                 }
-                if (!this.isCreative() && !this.inventory.canAddItem(item)) {
+                int pickupMode = entityArrow.getPickupMode();
+                boolean returnAmmo = !this.isCreative() && pickupMode != EntityArrow.PICKUP_NO_ITEM;
+                if (returnAmmo && !this.inventory.canAddItem(item)) {
                     return false;
                 }
 
                 InventoryPickupArrowEvent ev = new InventoryPickupArrowEvent(this.inventory, entityArrow);
 
-                int pickupMode = entityArrow.getPickupMode();
                 if (pickupMode == EntityArrow.PICKUP_NONE || (pickupMode == EntityArrow.PICKUP_CREATIVE && !this.isCreative())) {
                     ev.setCancelled();
                 }
@@ -13158,7 +13356,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 Server.broadcastPacket(entity.getViewers().values(), pk);
                 this.dataPacket(pk);
 
-                if (!this.isCreative()) {
+                if (returnAmmo) {
                     this.inventory.addItem(item.clone());
                 }
                 entity.close();
