@@ -317,50 +317,8 @@ public class ExecuteCommand extends VanillaCommand {
                 }
                 return num;
             }
-            case "if-unless-block" -> {
-                Position pos = list.getResult(2);
-                Block block = pos.getLevelBlock();
-                Block blockName = list.getResult(3);
-                int id = blockName.getId();
-                String isIF = list.getResult(0);
-
-                boolean matched = block.getId() == id;
-                boolean shouldMatch = isIF.equals("if");
-                boolean condition = (matched && shouldMatch) || (!matched && !shouldMatch);
-
-                if (list.hasResult(4) && condition) {
-                    String chainCommand = list.getResult(4);
-                    return sender.getServer().dispatchCommand(sender, chainCommand) ? 1 : 0;
-                } else if (condition) {
-                    log.addSuccess("commands.execute.trueCondition").output();
-                    return 1;
-                } else {
-                    log.addError("commands.execute.falseCondition", isIF, "block").output();
-                    return 0;
-                }
-            }
-            case "if-unless-block-data" -> {
-                Position pos = list.getResult(2);
-                Block block = pos.getLevelBlock();
-                Block blockName = list.getResult(3);
-                int id = blockName.getId();
-                int data = list.getResult(4);
-                String isIF = list.getResult(0);
-
-                boolean matched = id == block.getId() && (data == -1 || data == block.getDamage());
-                boolean shouldMatch = isIF.equals("if");
-                boolean condition = (matched && shouldMatch) || (!matched && !shouldMatch);
-
-                if (list.hasResult(5) && condition) {
-                    String chainCommand = list.getResult(5);
-                    return sender.getServer().dispatchCommand(sender, chainCommand) ? 1 : 0;
-                } else if (condition) {
-                    log.addSuccess("commands.execute.trueCondition").output();
-                    return 1;
-                } else {
-                    log.addError("commands.execute.falseCondition", isIF, "block").output();
-                    return 0;
-                }
+            case "if-unless-block", "if-unless-block-data" -> {
+                return executeBlock(sender, result, log);
             }
             case "if-unless-blocks" -> {
                 String isIF = list.getResult(0);
@@ -393,17 +351,9 @@ public class ExecuteCommand extends VanillaCommand {
 
                 Level level = begin.getLevel();
 
-                for (int sourceChunkX = NukkitMath.floorDouble(blocksAABB.getMinX()) >> 4, destinationChunkX = NukkitMath.floorDouble(destinationAABB.getMinX()) >> 4; sourceChunkX <= NukkitMath.floorDouble(blocksAABB.getMaxX()) >> 4; sourceChunkX++, destinationChunkX++) {
-                    for (int sourceChunkZ = NukkitMath.floorDouble(blocksAABB.getMinZ()) >> 4, destinationChunkZ = NukkitMath.floorDouble(destinationAABB.getMinZ()) >> 4; sourceChunkZ <= NukkitMath.floorDouble(blocksAABB.getMaxZ()) >> 4; sourceChunkZ++, destinationChunkZ++) {
-                        if (level.getChunkIfLoaded(sourceChunkX, sourceChunkZ) == null) {
-                            log.addError("commands.testforblock.outOfWorld").output();
-                            return 0;
-                        }
-                        if (level.getChunkIfLoaded(destinationChunkX, destinationChunkZ) == null) {
-                            log.addError("commands.testforblock.outOfWorld").output();
-                            return 0;
-                        }
-                    }
+                if (!areChunksReady(level, blocksAABB) || !areChunksReady(level, destinationAABB)) {
+                    log.addError("commands.testforblock.outOfWorld").output();
+                    return 0;
                 }
 
                 Block[] blocks = getLevelBlocks(level, blocksAABB);
@@ -483,6 +433,34 @@ public class ExecuteCommand extends VanillaCommand {
                 return 0;
             }
         }
+    }
+
+    private static int executeBlock(CommandSender sender, Map.Entry<String, ParamList> result, CommandLogger log) {
+        ParamList list = result.getValue();
+        Position pos = list.getResult(2);
+        Level level = pos.getLevel();
+        int x = pos.getChunkX();
+        int z = pos.getChunkZ();
+        if (!level.loadChunk(x, z, false) || !isChunkReady(level, x, z)) {
+            log.addError("commands.testforblock.outOfWorld").output();
+            return 0;
+        }
+        Block actual = level.getBlock(pos, false);
+        Block expected = list.getResult(3);
+        boolean withData = result.getKey().equals("if-unless-block-data");
+        int data = withData ? list.getResult(4) : -1;
+        boolean matched = actual.getId() == expected.getId() && (data == -1 || data == actual.getDamage());
+        String condition = list.getResult(0);
+        if (matched != condition.equals("if")) {
+            log.addError("commands.execute.falseCondition", condition, "block").output();
+            return 0;
+        }
+        int chain = withData ? 5 : 4;
+        if (list.hasResult(chain)) {
+            return sender.getServer().dispatchCommand(sender, list.getResult(chain)) ? 1 : 0;
+        }
+        log.addSuccess("commands.execute.trueCondition").output();
+        return 1;
     }
 
     private static int executeIn(CommandSender sender, ParamList list, CommandLogger log) {

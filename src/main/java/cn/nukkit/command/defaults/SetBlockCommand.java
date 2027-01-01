@@ -55,6 +55,12 @@ public class SetBlockCommand extends VanillaCommand {
         }
 
         Level level = sender.getPosition().getLevel();
+        int chunkX = position.getChunkX();
+        int chunkZ = position.getChunkZ();
+        if (!level.loadChunk(chunkX, chunkZ, false) || !isChunkReady(level, chunkX, chunkZ)) {
+            log.addError("commands.setblock.failed").output();
+            return 0;
+        }
         Block current = level.getBlock(position);
         if (current.getId() == block.getId() && current.getDamage() == block.getDamage()) {
             log.addError("commands.setblock.noChange").output();

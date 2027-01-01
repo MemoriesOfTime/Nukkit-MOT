@@ -99,17 +99,9 @@ public class CloneCommand extends VanillaCommand {
 
         Level level = begin.getLevel();
 
-        for (int sourceChunkX = NukkitMath.floorDouble(blocksAABB.getMinX()) >> 4, destinationChunkX = NukkitMath.floorDouble(destinationAABB.getMinX()) >> 4; sourceChunkX <= NukkitMath.floorDouble(blocksAABB.getMaxX()) >> 4; sourceChunkX++, destinationChunkX++) {
-            for (int sourceChunkZ = NukkitMath.floorDouble(blocksAABB.getMinZ()) >> 4, destinationChunkZ = NukkitMath.floorDouble(destinationAABB.getMinZ()) >> 4; sourceChunkZ <= NukkitMath.floorDouble(blocksAABB.getMaxZ()) >> 4; sourceChunkZ++, destinationChunkZ++) {
-                if (level.getChunkIfLoaded(sourceChunkX, sourceChunkZ) == null) {
-                    log.addOutOfWorld().output();
-                    return 0;
-                }
-                if (level.getChunkIfLoaded(destinationChunkX, destinationChunkZ) == null) {
-                    log.addOutOfWorld().output();
-                    return 0;
-                }
-            }
+        if (!areChunksReady(level, blocksAABB) || !areChunksReady(level, destinationAABB)) {
+            log.addOutOfWorld().output();
+            return 0;
         }
 
         Block[] blocks = getLevelBlocks(level, blocksAABB);

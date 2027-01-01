@@ -4,6 +4,10 @@ import cn.nukkit.MockServer;
 import cn.nukkit.Server;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseFullChunk;
+import cn.nukkit.level.tickingarea.TickingArea;
+import cn.nukkit.level.tickingarea.manager.SimpleTickingAreaManager;
+import cn.nukkit.level.tickingarea.storage.JSONTickingAreaStorage;
+import cn.nukkit.level.tickingarea.storage.TickingAreaStorage;
 import cn.nukkit.plugin.PluginManager;
 import cn.nukkit.utils.MainLogger;
 import cn.nukkit.utils.collection.nb.Long2ObjectNonBlockingMap;
@@ -12,13 +16,19 @@ import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mockito;
 
+import java.io.IOException;
 import java.lang.reflect.Field;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -98,6 +108,204 @@ class LevelChunkGarbageCollectionTest {
     private void queueDue(Level level, long hash) throws Exception {
         unloadQueue(level).request(hash);
         this.unloadClock.addAndGet(ChunkUnloadQueue.GRACE_MILLIS + 10_000L);
+    }
+
+    @Test
+    void tickingAreasProtectQueuedChunksUntilTheLastCoveringAreaIsRemoved() throws Exception {
+        Level level = newLevel();
+        var manager = tickingAreas(level, Map.of());
+        var pos = new TickingArea.ChunkPos(-3, 7);
+        long hash = Level.chunkHash(-3, 7);
+        queueDue(level, hash);
+
+        manager.addTickingArea(new TickingArea("first", "world", pos));
+        verify(level).loadChunk(-3, 7);
+        assertTrue(level.isChunkInUse(hash));
+        assertFalse(isQueued(level, hash));
+        assertFalse(level.unloadChunkRequest(-3, 7));
+        assertFalse(level.unloadChunk(-3, 7, true));
+        manager.addTickingArea(new TickingArea("second", "world", pos));
+        manager.removeTickingArea("first");
+        assertTrue(level.isChunkInUse(hash));
+        assertFalse(isQueued(level, hash));
+
+        manager.removeTickingArea("second");
+        assertFalse(level.isChunkInUse(hash));
+        assertTrue(isQueued(level, hash));
+        unloadClock.addAndGet(ChunkUnloadQueue.GRACE_MILLIS);
+        level.unloadChunks();
+        assertFalse(isQueued(level, hash));
+    }
+
+    @Test
+    void removingAreasFromAnUnloadedWorldSurvivesRestart(@TempDir Path worlds) throws Exception {
+        Files.createDirectory(worlds.resolve("world"));
+        var storage = new JSONTickingAreaStorage(worlds.toString());
+        var pos = new TickingArea.ChunkPos(7, 31);
+        storage.addTickingArea(new TickingArea("one", "world", pos), new TickingArea("two", "world", pos));
+
+        when(MockServer.get().getLevels()).thenReturn(Map.of());
+        var manager = new SimpleTickingAreaManager(new JSONTickingAreaStorage(worlds.toString()));
+        assertTrue(manager.containTickingArea("one"));
+        manager.removeTickingArea("one");
+        var restarted = new SimpleTickingAreaManager(new JSONTickingAreaStorage(worlds.toString()));
+        assertFalse(restarted.containTickingArea("one"));
+        assertTrue(restarted.containTickingArea("two"));
+
+        restarted.removeAllTickingArea();
+        assertTrue(new JSONTickingAreaStorage(worlds.toString()).readTickingArea().isEmpty());
+    }
+
+    @Test
+    void renamedWorldOwnsItsSavedAreasAndCanDeleteThem(@TempDir Path worlds) throws IOException {
+        Path original = Files.createDirectory(worlds.resolve("original"));
+        var storage = new JSONTickingAreaStorage(worlds.toString());
+        var pos = new TickingArea.ChunkPos(-2, 5);
+        storage.addTickingArea(new TickingArea("one", "original", pos), new TickingArea("two", "original", pos));
+        Path renamed = Files.move(original, worlds.resolve("renamed"));
+
+        var restored = new JSONTickingAreaStorage(worlds.toString());
+        var saved = restored.readTickingArea();
+        assertEquals("renamed", saved.get("one").getLevelName());
+        assertEquals(Set.of(pos), saved.get("one").getChunks());
+        restored.removeTickingArea("one");
+        assertEquals(Set.of("two"), new JSONTickingAreaStorage(worlds.toString()).readTickingArea().keySet());
+
+        restored.removeAllTickingArea();
+        assertFalse(Files.exists(renamed.resolve("tickingarea.json")));
+        assertTrue(new JSONTickingAreaStorage(worlds.toString()).readTickingArea().isEmpty());
+    }
+
+    @Test
+    void failedAreaRemovalCanBeRetriedAfterStorageRecovers(@TempDir Path worlds) throws Exception {
+        Path folder = Files.createDirectory(worlds.resolve("world"));
+        var storage = new JSONTickingAreaStorage(worlds.toString());
+        var pos = new TickingArea.ChunkPos(7, 31);
+        storage.addTickingArea(new TickingArea("one", "world", pos), new TickingArea("two", "world", pos));
+        Path offline = Files.move(folder, worlds.resolve("offline"));
+        var error = assertThrows(RuntimeException.class, () -> storage.removeTickingArea("one"));
+        assertInstanceOf(IOException.class, error.getCause());
+        assertTrue(storage.containTickingArea("one"));
+
+        Files.move(offline, folder);
+        storage.removeTickingArea("one");
+        var restarted = new JSONTickingAreaStorage(worlds.toString());
+        assertEquals(Set.of("two"), restarted.readTickingArea().keySet());
+    }
+
+    @Test
+    void changingAnAreaDoesNotQueueWorkOnAnUnrelatedWorld() throws Exception {
+        Level level = newLevel();
+        var manager = tickingAreas(level, Map.of());
+        Level unrelated = mock(Level.class);
+        when(unrelated.getName()).thenReturn("other");
+        when(MockServer.get().getLevels()).thenReturn(Map.of(1, level, 2, unrelated));
+        doThrow(new RejectedExecutionException()).when(unrelated).refreshTickingAreas(any());
+
+        manager.addTickingArea(new TickingArea("first", "world", new TickingArea.ChunkPos(4, 7)));
+        assertTrue(level.isChunkInUse(4, 7));
+        manager.removeTickingArea("first");
+        assertFalse(level.isChunkInUse(4, 7));
+        verify(unrelated, never()).refreshTickingAreas(any());
+    }
+
+    @Test
+    void growingARegisteredAreaCannotBypassTheChunkLimitOnRefresh() throws Exception {
+        Level level = newLevel();
+        var manager = tickingAreas(level, Map.of());
+        var area = new TickingArea("mutable", "world", new TickingArea.ChunkPos(0, 0));
+        manager.addTickingArea(area);
+        assertTrue(level.isChunkInUse(0, 0));
+
+        for (int x = 1; x <= 100; x++) area.addChunk(new TickingArea.ChunkPos(x, 0));
+        manager.loadAllTickingArea();
+        verify(level).loadChunk(anyInt(), anyInt());
+        assertFalse(level.isChunkInUse(100, 0));
+        assertFalse(level.isChunkInUse(0, 0));
+        assertTrue(isQueued(level, Level.chunkHash(0, 0)));
+    }
+
+    @Test
+    void oldAreasRestoreWithinPerWorldLimitsWithoutRewritingTheFiles(@TempDir Path worlds) throws Exception {
+        Path file = Files.createDirectory(worlds.resolve("world")).resolve("tickingarea.json");
+        Files.createDirectory(worlds.resolve("other"));
+        var storage = new JSONTickingAreaStorage(worlds.toString());
+        var oversized = new TickingArea("a-large", "world");
+        for (int x = 0; x <= 100; x++) oversized.addChunk(new TickingArea.ChunkPos(x, -1));
+        storage.addTickingArea(oversized);
+        for (int x = 10; x >= 0; x--) {
+            storage.addTickingArea(new TickingArea("area-" + (10 + x), "world", new TickingArea.ChunkPos(x, 0)));
+        }
+        storage.addTickingArea(new TickingArea("foreign", "other", new TickingArea.ChunkPos(100, 5)));
+        String original = Files.readString(file);
+
+        Level level = newLevel();
+        when(provider.getName()).thenReturn("world");
+        when(provider.getPath()).thenReturn(worlds.resolve("world").toString());
+        doReturn(true).when(level).loadChunk(anyInt(), anyInt());
+        when(server.isPrimaryThread()).thenReturn(true);
+        when(MockServer.get().getLevels()).thenReturn(Map.of(1, level));
+        var manager = new SimpleTickingAreaManager(new JSONTickingAreaStorage(worlds.toString()));
+        manager.loadAllTickingArea();
+
+        assertFalse(level.isChunkInUse(0, -1));
+        for (int x = 0; x < 10; x++) assertTrue(level.isChunkInUse(x, 0));
+        assertFalse(level.isChunkInUse(10, 0));
+        verify(level, times(10)).loadChunk(anyInt(), anyInt());
+        assertTrue(manager.containTickingArea("foreign"));
+        assertEquals(original, Files.readString(file));
+    }
+
+    @Test
+    void restoringEmptyStorageReleasesPreviouslyPinnedChunks() throws Exception {
+        Level level = newLevel();
+        var saved = new TickingArea("saved", "world", new TickingArea.ChunkPos(5, 6));
+        tickingAreas(level, Map.of("saved", saved)).loadAllTickingArea();
+        assertTrue(level.isChunkInUse(5, 6));
+
+        tickingAreas(level, Map.of()).loadAllTickingArea();
+        assertFalse(level.isChunkInUse(5, 6));
+        assertTrue(isQueued(level, Level.chunkHash(5, 6)));
+    }
+
+    @Test
+    void restoresSavedAreasPerLevelAndReleasesThemOnRemoveAll() throws Exception {
+        Level level = newLevel();
+        var local = new TickingArea("saved", "world", new TickingArea.ChunkPos(0, 0));
+        var foreign = new TickingArea("other", "nether", new TickingArea.ChunkPos(5, 6));
+        var manager = tickingAreas(level, Map.of("saved", local, "other", foreign));
+
+        manager.loadAllTickingArea();
+        verify(level).loadChunk(0, 0);
+        verify(level, never()).loadChunk(5, 6);
+        assertTrue(level.isChunkInUse(0, 0));
+        assertFalse(level.isChunkInUse(5, 6));
+        assertTrue(manager.containTickingArea("other"));
+
+        Level nether = newLevel();
+        doReturn("nether").when(nether).getName();
+        doReturn(true).when(nether).loadChunk(5, 6);
+        when(MockServer.get().getLevels()).thenReturn(Map.of(1, level, 2, nether));
+        nether.refreshTickingAreas(manager);
+        assertTrue(nether.isChunkInUse(5, 6));
+        assertFalse(nether.isChunkInUse(0, 0));
+
+        manager.removeAllTickingArea();
+        assertFalse(level.isChunkInUse(0, 0));
+        assertFalse(nether.isChunkInUse(5, 6));
+        assertTrue(isQueued(level, Level.chunkHash(0, 0)));
+    }
+
+    private SimpleTickingAreaManager tickingAreas(Level level, Map<String, TickingArea> saved) {
+        var storage = mock(TickingAreaStorage.class);
+        when(storage.readTickingArea()).thenReturn(saved);
+        when(storage.supportsLevel(any())).thenReturn(true);
+        var manager = new SimpleTickingAreaManager(storage);
+        when(provider.getName()).thenReturn("world");
+        doReturn(true).when(level).loadChunk(anyInt(), anyInt());
+        when(server.isPrimaryThread()).thenReturn(true);
+        when(MockServer.get().getLevels()).thenReturn(Map.of(1, level));
+        return manager;
     }
 
     @Test

@@ -11,6 +11,9 @@ import cn.nukkit.entity.route.FlightNavigation;
 import cn.nukkit.event.block.BlockUpdateEvent;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseFullChunk;
+import cn.nukkit.level.tickingarea.TickingArea;
+import cn.nukkit.level.tickingarea.manager.TickingAreaManager;
+import cn.nukkit.level.tickingarea.storage.TickingAreaStorage;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.network.protocol.DataPacket;
 import cn.nukkit.network.protocol.ProtocolInfo;
@@ -77,6 +80,7 @@ class TickColdChunkReadTest {
             set(level, "provider", provider);
             set(level, "loaders", loaders);
             set(level, "chunkTickList", tickList);
+            set(level, "chunkPopulationLock", Map.of());
             set(level, "players", players);
             set(level, "updateEntities", new Long2ObjectNonBlockingMap<Entity>());
             set(level, "changedBlocks", changed);
@@ -281,6 +285,72 @@ class TickColdChunkReadTest {
 
         assertEquals(0, fixture.diskReads.get());
         assertFalse(fixture.tickList.containsKey(HASH), "cold center leaves ticking candidates");
+    }
+
+    @Test
+    void isolatedTickingAreaSchedulesEntitiesOnceWithOrWithoutAPlayerLoader() throws Throwable {
+        Fixture fixture = new Fixture();
+        BaseFullChunk chunk = fixture.loadCenter();
+        when(chunk.isPopulated()).thenReturn(true);
+        Entity entity = mock(Entity.class);
+        when(chunk.getEntities()).thenReturn(Map.of(1L, entity));
+        fixture.players.clear();
+        set(fixture.level, "chunksPerTicks", 1);
+        set(fixture.level, "chunkPopulationQueue", Map.of());
+        set(fixture.level, "chunkLightRetries", Map.of());
+        when(fixture.server.isPrimaryThread()).thenReturn(true);
+        when(fixture.provider.getName()).thenReturn("world");
+        var area = new TickingArea("test", "world", new TickingArea.ChunkPos(CHUNK_X, CHUNK_Z));
+        doNothing().when(fixture.level).cancelUnloadChunkRequest(HASH);
+        var manager = mock(TickingAreaManager.class);
+        var storage = mock(TickingAreaStorage.class);
+        when(manager.getStorage()).thenReturn(storage);
+        when(storage.supportsLevel(fixture.level)).thenReturn(true);
+        when(manager.getAllTickingArea()).thenReturn(Set.of(area));
+        fixture.level.refreshTickingAreas(manager);
+
+        tickChunks(fixture.level);
+        verify(entity).scheduleUpdate();
+        fixture.addLoaderAndNeighbors();
+        tickChunks(fixture.level);
+        verify(entity, times(2)).scheduleUpdate();
+        set(fixture.level, "chunksPerTicks", 0);
+        tickChunks(fixture.level);
+        verify(fixture.level, times(3)).populateChunk(CHUNK_X, CHUNK_Z);
+        verify(entity, times(2)).scheduleUpdate();
+        assertEquals(0, fixture.diskReads.get());
+    }
+
+    @Test
+    void lastLoaderLeavingDropsRetainedPlayerChunksEvenWithAnActiveArea() throws Throwable {
+        Fixture fixture = new Fixture();
+        fixture.addLoaderAndNeighbors();
+        BaseFullChunk center = fixture.loadCenter();
+        Entity entity = mock(Entity.class);
+        when(center.getEntities()).thenReturn(Map.of(1L, entity));
+        set(fixture.level, "clearChunksOnTick", false);
+        tickChunks(fixture.level);
+        assertTrue(fixture.tickList.containsKey(HASH));
+
+        fixture.loaders.clear();
+        fixture.players.clear();
+        long remote = Level.chunkHash(40, 40);
+        fixture.loaded.put(remote, mock(BaseFullChunk.class));
+        when(fixture.server.isPrimaryThread()).thenReturn(true);
+        when(fixture.provider.getName()).thenReturn("world");
+        doNothing().when(fixture.level).cancelUnloadChunkRequest(remote);
+        doReturn(true).when(fixture.level).populateChunk(40, 40);
+        var area = new TickingArea("remote", "world", new TickingArea.ChunkPos(40, 40));
+        var manager = mock(TickingAreaManager.class);
+        var storage = mock(TickingAreaStorage.class);
+        when(manager.getStorage()).thenReturn(storage);
+        when(storage.supportsLevel(fixture.level)).thenReturn(true);
+        when(manager.getAllTickingArea()).thenReturn(Set.of(area));
+        fixture.level.refreshTickingAreas(manager);
+        tickChunks(fixture.level);
+
+        assertFalse(fixture.tickList.containsKey(HASH));
+        verify(entity, times(1)).scheduleUpdate();
     }
 
     @Test

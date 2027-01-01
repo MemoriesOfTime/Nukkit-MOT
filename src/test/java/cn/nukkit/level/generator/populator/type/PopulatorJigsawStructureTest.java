@@ -447,6 +447,20 @@ class PopulatorJigsawStructureTest {
     }
 
     @Test
+    void playersThatAlreadyHaveACoveredColumnAreToldAboutTheWrite() {
+        this.admitChunks = true;
+        BaseFullChunk center = chunk(0, 0);
+        center.setPopulated();
+        new GatePopulator().whenChunksPopulated(new Start(center, 0), bounds(0, 0, 15, 15),
+                level -> center.setBlock(1, 64, 1, BlockID.STONE));
+
+        this.retries.get(0).run();
+
+        verify(this.world).announceGeneratedEdits(argThat(edits -> !edits.isEmpty()));
+        assertEquals(65, center.getHeightMap(1, 1));
+    }
+
+    @Test
     void parallelLevelQueuesBothWriteAndRelightOnItsTickThread() {
         this.admitChunks = true;
         when(this.world.isParallelTickEnabled()).thenReturn(true);

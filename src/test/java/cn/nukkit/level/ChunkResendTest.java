@@ -4,12 +4,16 @@ import cn.nukkit.GameVersion;
 import cn.nukkit.Player;
 import cn.nukkit.event.player.PlayerChunkRequestEvent;
 import cn.nukkit.network.protocol.BatchPacket;
+import cn.nukkit.network.protocol.ProtocolInfo;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
+import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongSet;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import static cn.nukkit.level.ChunkLifecycleFixture.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -119,5 +123,84 @@ class ChunkResendTest {
         assertFalse(requestEpochs(level).get(protocol).containsKey(INDEX));
         assertTrue(pending(level).get(protocol).contains(INDEX));
         assertFalse(isRequestCurrent(level, protocol, 42L));
+    }
+
+    @Test
+    void relightKeepsAColumnTheClientAlreadyHas() throws Exception {
+        Level level = sendingLevel();
+        Player player = player(level);
+        doReturn(Map.of(11, player)).when(level).getChunkPlayers(CHUNK_X, CHUNK_Z);
+        player.protocol = ProtocolInfo.v1_21_130;
+        player.usedChunks.put(INDEX, Boolean.TRUE);
+
+        level.resendChunk(CHUNK_X, CHUNK_Z);
+
+        assertEquals(Boolean.TRUE, player.usedChunks.get(INDEX));
+        verify(level, never()).requestChunk(anyInt(), anyInt(), any());
+    }
+
+    @Test
+    void relightStillReachesClientsThatTakeLightFromTheServer() throws Exception {
+        Level level = sendingLevel();
+        Player player = player(level);
+        doReturn(Map.of(11, player)).when(level).getChunkPlayers(CHUNK_X, CHUNK_Z);
+        player.protocol = ProtocolInfo.v1_1_0;
+        player.usedChunks.put(INDEX, Boolean.TRUE);
+
+        level.resendChunk(CHUNK_X, CHUNK_Z);
+
+        assertEquals(Boolean.FALSE, player.usedChunks.get(INDEX));
+        verify(level).requestChunk(CHUNK_X, CHUNK_Z, player);
+    }
+
+    @Test
+    void relitCopyReplacesTheChunkWithoutInvalidatingItsTerrain() throws Exception {
+        var live = chunk();
+        live.setNeedsLegacyConnectionFix(false);
+        var lit = live.clone();
+        Level level = mountingLevel(live);
+        set(level, "providerLock", new ReentrantReadWriteLock());
+        set(level, "chunkPopulationQueue", new Long2ObjectOpenHashMap<Boolean>());
+        set(level, "chunkGenerationQueue", new Long2ObjectOpenHashMap<Boolean>());
+        set(level, "chunkPopulationLock", new Long2LongOpenHashMap());
+        ChunkLoader loader = mock(ChunkLoader.class);
+        doReturn(new ChunkLoader[]{loader}).when(level).getChunkLoaders(CHUNK_X, CHUNK_Z);
+
+        assertTrue(level.tryGenerateChunkCallback(CHUNK_X, CHUNK_Z, lit));
+
+        verify(level.getProvider()).setChunk(CHUNK_X, CHUNK_Z, lit);
+        verify(loader).onChunkRelit(lit);
+        verify(loader, never()).onChunkChanged(any());
+        assertFalse(lit.isNeedsLegacyConnectionFix());
+
+        level.generateChunkCallback(CHUNK_X, CHUNK_Z, live);
+        verify(loader).onChunkChanged(live);
+        assertTrue(live.isNeedsLegacyConnectionFix());
+    }
+
+    @Test
+    void otherLoadersTreatARelightAsAChange() {
+        ChunkLoader loader = mock(ChunkLoader.class);
+        doCallRealMethod().when(loader).onChunkRelit(any());
+        var chunk = chunk();
+
+        loader.onChunkRelit(chunk);
+
+        verify(loader).onChunkChanged(chunk);
+    }
+
+    @Test
+    void relightOnlyInvalidatesTheColumnOfClientsThatTakeLight() throws Exception {
+        Player player = player(mock(Level.class));
+        doCallRealMethod().when(player).onChunkRelit(any());
+        var chunk = chunk();
+
+        player.protocol = ProtocolInfo.v1_21_130;
+        player.onChunkRelit(chunk);
+        verify(player, never()).onChunkChanged(any());
+
+        player.protocol = ProtocolInfo.v1_1_0;
+        player.onChunkRelit(chunk);
+        verify(player).onChunkChanged(chunk);
     }
 }

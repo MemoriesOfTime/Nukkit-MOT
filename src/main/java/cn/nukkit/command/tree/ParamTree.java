@@ -120,13 +120,14 @@ public class ParamTree {
                 list.nodeIndex = i;
                 final var node = list.get(i);
                 while (!node.hasResult()) {
-                    if (list.getIndex() >= args.length) {//参数用完
+                    String arg = list.nextArgument(args);
+                    if (arg == null) {
                         if (node.isOptional()) break f2;
                         list.getIndexAndIncrement();
                         node.error();
                         break f2;
                     }
-                    node.fill(args[list.getIndexAndIncrement()]);
+                    node.fill(arg);
                     if (list.getError() != Integer.MIN_VALUE) {
                         break f2;
                     }

@@ -47,7 +47,7 @@ public class BlockBamboo extends BlockTransparentMeta {
     @Override
     protected AxisAlignedBB recalculateBoundingBox() {
         double width = isThick() ? 3 / 16d : 2 / 16d;
-        if (collisionView != null) {
+        if (collisionView != null && collisionView.usesLegacyColumnOffset()) {
             int seed = Mth.getSeed(getFloorX(), 0, getFloorZ());
             double minX = x + (Integer.remainderUnsigned(seed, 12) + 1) / 16d;
             double minZ = z + ((seed >>> 8) % 12 + 1) / 16d;

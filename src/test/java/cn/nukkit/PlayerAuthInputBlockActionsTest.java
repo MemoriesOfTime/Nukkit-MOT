@@ -44,8 +44,7 @@ import java.util.Map;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
-import static org.cloudburstmc.protocol.bedrock.data.PlayerActionType.BLOCK_PREDICT_DESTROY;
-import static org.cloudburstmc.protocol.bedrock.data.PlayerActionType.START_BREAK;
+import static org.cloudburstmc.protocol.bedrock.data.PlayerActionType.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Exercises reference-encoded input through the real player handler and its authoritative break path. */
@@ -86,6 +85,39 @@ class PlayerAuthInputBlockActionsTest extends AbstractPacketRegressionTest {
         assertEquals(List.of(2), harness.restored);
         Mockito.verify(harness.player.foodData).addBedrockExhaustion(0.005);
         Mockito.verify(harness.player.foodData).updateFoodExpLevel(0.005);
+    }
+
+    @ParameterizedTest(name = "v{0}")
+    @ValueSource(ints = {589, 844, 2168, 2169, 2193, 2225, 2259})
+    void continuingOnNextBlockAfterPredictionKeepsTheNewBreakActive(int protocol) {
+        Harness harness = new Harness(protocol, -1);
+        Mockito.when(harness.level.getBlock(Mockito.any(Vector3.class), Mockito.eq(false))).thenReturn(new BlockStone());
+
+        harness.player.handleDataPacket(input(protocol,
+                action(BLOCK_PREDICT_DESTROY, 1), action(BLOCK_CONTINUE_DESTROY, 2)));
+
+        assertEquals(List.of("break:1", "start:2"), harness.trace);
+        assertTrue(harness.player.isBreakingBlock());
+        assertEquals(2, harness.player.breakingBlock.getFloorX());
+        Mockito.verify(MockServer.get().getPluginManager()).callEvent(Mockito.any(PlayerInteractEvent.class));
+    }
+
+    @ParameterizedTest(name = "v{0}")
+    @ValueSource(ints = {589, 844, 2168, 2169, 2193, 2225, 2259})
+    void cancelledStartOnNextBlockAfterPredictionIsNotRetried(int protocol) {
+        Harness harness = new Harness(protocol, -1);
+        PluginManager manager = MockServer.get().getPluginManager();
+        Mockito.doAnswer(invocation -> {
+            invocation.getArgument(0, PlayerInteractEvent.class).setCancelled();
+            return null;
+        }).when(manager).callEvent(Mockito.any(PlayerInteractEvent.class));
+
+        harness.player.handleDataPacket(input(protocol,
+                action(BLOCK_PREDICT_DESTROY, 1), action(START_BREAK, 2)));
+
+        Mockito.verify(manager).callEvent(Mockito.any(PlayerInteractEvent.class));
+        assertFalse(harness.player.isBreakingBlock());
+        harness.assertRestoredLayers(List.of(2));
     }
 
     @ParameterizedTest(name = "v{0}")
@@ -319,12 +351,7 @@ class PlayerAuthInputBlockActionsTest extends AbstractPacketRegressionTest {
                     packetListener.accept(packet);
                 }
                 if (invocation.getArgument(0) instanceof PlayerInteractEvent event) {
-                    String start = "start:" + event.getBlock().getFloorX();
-                    // The handler can call start twice consecutively when the target changes.
-                    // Only the causal position of the start matters, not its millisecond throttle.
-                    if (trace.isEmpty() || !start.equals(trace.get(trace.size() - 1))) {
-                        trace.add(start);
-                    }
+                    trace.add("start:" + event.getBlock().getFloorX());
                 }
                 return null;
             }).when(manager).callEvent(Mockito.any());

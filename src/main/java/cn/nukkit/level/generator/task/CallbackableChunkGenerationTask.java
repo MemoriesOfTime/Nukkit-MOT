@@ -1,5 +1,6 @@
 package cn.nukkit.level.generator.task;
 
+import cn.nukkit.level.GeneratedEdits;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.generator.Generator;
@@ -60,7 +61,15 @@ public class CallbackableChunkGenerationTask<T> extends AsyncTask {
         if (state && chunk != null) {
             // 回调可能晚于周边区块的填充完成，此时矿井等结构的写入仍是自然生成。
             // A mineshaft or other structure can finish after nearby chunks are already populated.
-            BaseFullChunk.runNaturalUpdate(() -> callback.accept(structure));
+            // 玩家可能已收到这些列，写入后须通知。
+            // Players may already have received these columns, so the writes have to be announced.
+            GeneratedEdits edits = new GeneratedEdits();
+            try {
+                BaseFullChunk.runGeneration(edits, () -> callback.accept(structure));
+            } finally {
+                edits.refreshHeights();
+                level.announceGeneratedEdits(edits);
+            }
         }
     }
 }

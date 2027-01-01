@@ -118,6 +118,27 @@ public class EntityMinecartTest {
     }
 
     @Test
+    void commandMinecartUsesTheCompletedResultInsteadOfQueueAdmission() {
+        Level level = newMockLevel();
+        when(level.getGameRules()).thenReturn(GameRules.getDefault());
+        when(level.getCurrentTick()).thenReturn(1L, 2L);
+        var minecart = new EntityMinecartCommandBlock(newMockChunk(level), baseNbt());
+        String invalid = "tickingarea add circle ~~~ 5 invalid";
+        minecart.setCommand(invalid);
+        when(serverMock.dispatchCommand(minecart, invalid)).thenReturn(true);
+        when(serverMock.dispatchCommandAndWait(eq(minecart), eq(invalid), anyLong())).thenReturn(false);
+        minecart.performCommand();
+        assertEquals(0, minecart.getSuccessCount());
+        verify(serverMock, never()).dispatchCommand(minecart, invalid);
+
+        String valid = "tickingarea add circle ~~~ 1 valid";
+        minecart.setCommand(valid);
+        when(serverMock.dispatchCommandAndWait(eq(minecart), eq(valid), anyLong())).thenReturn(true);
+        minecart.performCommand();
+        assertEquals(1, minecart.getSuccessCount());
+    }
+
+    @Test
     void commandSurvivesSaveLoadRoundTrip() {
         Level level = newMockLevel();
         FullChunk chunk = newMockChunk(level);

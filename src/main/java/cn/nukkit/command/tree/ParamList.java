@@ -1,6 +1,7 @@
 package cn.nukkit.command.tree;
 
 import cn.nukkit.command.tree.node.IParamNode;
+import cn.nukkit.command.tree.node.PositionNode;
 import cn.nukkit.lang.CommandOutputContainer;
 import cn.nukkit.network.protocol.types.CommandOutputMessage;
 import org.jetbrains.annotations.ApiStatus;
@@ -13,6 +14,7 @@ import java.util.ArrayList;
 public class ParamList extends ArrayList<IParamNode<?>> {
     private int error = Integer.MIN_VALUE;
     private int index = 0;
+    private String remainingPosition;
     protected int nodeIndex = 0;
     private final CommandOutputContainer messageContainer;
     private final ParamTree paramTree;
@@ -26,6 +28,7 @@ public class ParamList extends ArrayList<IParamNode<?>> {
         this.error = Integer.MIN_VALUE;
         this.messageContainer.getMessages().clear();
         this.index = 0;
+        this.remainingPosition = null;
         this.nodeIndex = 0;
         for (var node : this) {
             node.reset();
@@ -34,6 +37,26 @@ public class ParamList extends ArrayList<IParamNode<?>> {
 
     public int getIndexAndIncrement() {
         return index++;
+    }
+
+    // 连写坐标共享原参数下标，每个节点仍由 ParamTree 调用自己的 fill。
+    // Adjacent positions share an argument index, but ParamTree still calls each node's own fill.
+    String nextArgument(String[] args) {
+        String arg = remainingPosition;
+        remainingPosition = null;
+        if (arg == null) {
+            if (index >= args.length) return null;
+            arg = args[index++];
+        }
+        if (get(nodeIndex) instanceof PositionNode position
+                && nodeIndex + 1 < size() && get(nodeIndex + 1) instanceof PositionNode) {
+            int end = position.positionEnd(arg);
+            if (end > 0 && end < arg.length()) {
+                remainingPosition = arg.substring(end);
+                return arg.substring(0, end);
+            }
+        }
+        return arg;
     }
 
     public void error() {
