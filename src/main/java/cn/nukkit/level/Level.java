@@ -3785,9 +3785,11 @@ public class Level implements ChunkManager, Metadatable {
         }
         // 方块实体可能先于方块到达客户端而被忽略。Block entities that arrive before their block are ignored by the client.
         for (BlockEntity blockEntity : chunk.getBlockEntities().values()) {
-            if (!(blockEntity instanceof BlockEntitySpawnable spawnable)
-                    || !column.contains(blockEntity.getFloorX(), blockEntity.getFloorY(), blockEntity.getFloorZ())) continue;
+            if (!(blockEntity instanceof BlockEntitySpawnable spawnable)) continue;
+            int y = blockEntity.getFloorY();
+            if (!column.contains(blockEntity.getFloorX(), y, blockEntity.getFloorZ())) continue;
             for (Player holder : holders) {
+                if (!GeneratedEdits.supportsBlockY(holder.protocol, y)) continue;
                 if (holder.level == this && holder.hasClientChunk(index)) spawnable.spawnTo(holder);
             }
         }

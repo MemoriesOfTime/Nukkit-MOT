@@ -175,17 +175,17 @@ class GeneratedEditsTest {
         Player viewer = mock(Player.class);
         viewer.protocol = protocol;
         setUsedChunks(viewer, new HashMap<>(Map.of(INDEX, hasColumn)));
-        when(viewer.getGameVersion()).thenReturn(GameVersion.V1_21_130);
+        when(viewer.getGameVersion()).thenReturn(GameVersion.byProtocol(protocol, false));
         doCallRealMethod().when(viewer).hasClientChunk(INDEX);
         return viewer;
     }
 
-    private static BlockEntitySpawnable addChest(LevelDBChunk chunk) {
+    private static BlockEntitySpawnable addChest(LevelDBChunk chunk, int y) {
         var chest = mock(BlockEntitySpawnable.class);
-        when(chest.getId()).thenReturn(99L);
+        when(chest.getId()).thenReturn(chunk.getBlockEntities().size() + 1L);
         when(chest.isBlockEntityValid()).thenReturn(true);
         when(chest.getFloorX()).thenReturn((CHUNK_X << 4) + 1);
-        when(chest.getFloorY()).thenReturn(20);
+        when(chest.getFloorY()).thenReturn(y);
         when(chest.getFloorZ()).thenReturn((CHUNK_Z << 4) + 1);
         chunk.addBlockEntity(chest);
         return chest;
@@ -197,7 +197,7 @@ class GeneratedEditsTest {
         Player holder = viewer(ProtocolInfo.v1_21_130, true);
         Player queued = viewer(ProtocolInfo.v1_21_130, false);
         Level level = announcingLevel(chunk, holder, queued);
-        var chest = addChest(chunk);
+        var chest = addChest(chunk, 20);
 
         level.announceGeneratedEdits(generate(() -> chunk.setBlock(1, 20, 1, BlockID.CHEST)));
         level.flushGeneratedEdits();
@@ -226,6 +226,45 @@ class GeneratedEditsTest {
 
         verify(waiting).onChunkChanged(chunk);
         verify(waiting, never()).dataPacket(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {ProtocolInfo.v1_17_30, ProtocolInfo.v1_17_40})
+    void generatedUpdatesRespectEachViewersHeightRange(int protocol) throws Exception {
+        var chunk = chunk();
+        Player legacy = viewer(protocol, true);
+        Player extended = viewer(ProtocolInfo.v1_18_0, true);
+        Level level = announcingLevel(chunk, legacy, extended);
+        var below = addChest(chunk, -1);
+        var visible = addChest(chunk, 0);
+        var above = addChest(chunk, 256);
+
+        level.announceGeneratedEdits(generate(() -> {
+            for (int y : new int[]{-1, 0, 255, 256}) {
+                chunk.setBlock(1, y, 1, BlockID.CHEST);
+                chunk.setBlockAtLayer(1, y, 1, 1, BlockID.STILL_WATER);
+            }
+        }));
+        level.flushGeneratedEdits();
+
+        assertGeneratedHeights(legacy, List.of(0, 255));
+        assertGeneratedHeights(extended, List.of(-1, 0, 255, 256));
+        verify(below, never()).spawnTo(legacy);
+        verify(visible).spawnTo(legacy);
+        verify(above, never()).spawnTo(legacy);
+        verify(below).spawnTo(extended);
+        verify(visible).spawnTo(extended);
+        verify(above).spawnTo(extended);
+    }
+
+    private static void assertGeneratedHeights(Player viewer, List<Integer> expected) {
+        var packets = ArgumentCaptor.forClass(UpdateSubChunkBlocksPacket.class);
+        verify(viewer, times(expected.size())).dataPacket(packets.capture());
+        verify(viewer, never()).onChunkChanged(any());
+        assertEquals(expected, packets.getAllValues().stream().flatMap(p -> p.standardBlocks.stream())
+                .map(e -> e.blockPos().y).toList());
+        assertEquals(expected, packets.getAllValues().stream().flatMap(p -> p.extraBlocks.stream())
+                .map(e -> e.blockPos().y).toList());
     }
 
     @Test
@@ -363,7 +402,7 @@ class GeneratedEditsTest {
         var holder = viewer(ProtocolInfo.v1_21_130, true);
         Level level = announcingLevel(chunk, holder);
         Level other = mock(Level.class);
-        var chest = addChest(chunk);
+        var chest = addChest(chunk, 20);
         var session = attachSession(level, holder);
         var pluginManager = level.getServer().getPluginManager();
         doAnswer(call -> {
@@ -385,7 +424,7 @@ class GeneratedEditsTest {
         var chunk = chunk();
         var holder = viewer(ProtocolInfo.v1_21_130, true);
         Level level = announcingLevel(chunk, holder);
-        var chest = addChest(chunk);
+        var chest = addChest(chunk, 20);
         var session = attachSession(level, holder);
         var pluginManager = level.getServer().getPluginManager();
         doAnswer(call -> {
@@ -408,7 +447,7 @@ class GeneratedEditsTest {
         var holder = viewer(ProtocolInfo.v1_21_130, true);
         Level level = announcingLevel(chunk, holder);
         var session = attachSession(level, holder);
-        var chest = addChest(chunk);
+        var chest = addChest(chunk, 20);
         var tile = new BlockEntityDataPacket();
         tile.x = chest.getFloorX();
         tile.y = chest.getFloorY();

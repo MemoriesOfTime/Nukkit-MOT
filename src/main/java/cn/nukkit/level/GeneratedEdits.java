@@ -4,6 +4,7 @@ import cn.nukkit.GameVersion;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.math.BlockVector3;
+import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.network.protocol.UpdateBlockPacket;
 import cn.nukkit.network.protocol.UpdateSubChunkBlocksPacket;
 import cn.nukkit.network.protocol.types.BlockChangeEntry;
@@ -82,6 +83,11 @@ public class GeneratedEdits {
         return this.columns.values();
     }
 
+    // 增量更新须与整列下发的高度范围一致。Deltas must stay within the height range of the full column.
+    static boolean supportsBlockY(int protocol, int y) {
+        return protocol >= ProtocolInfo.v1_18_0 || (y >= 0 && y <= 255);
+    }
+
     static final class Column {
 
         private final BaseFullChunk chunk;
@@ -136,30 +142,27 @@ public class GeneratedEdits {
          */
         Collection<UpdateSubChunkBlocksPacket> encode(BaseFullChunk live, GameVersion version) {
             Int2ObjectRBTreeMap<UpdateSubChunkBlocksPacket> sections = new Int2ObjectRBTreeMap<>();
-            this.encodeLayer(live, version, 0, sections);
-            this.encodeLayer(live, version, 1, sections);
-            return sections.values();
-        }
-
-        private void encodeLayer(BaseFullChunk live, GameVersion version, int layer,
-                                 Int2ObjectRBTreeMap<UpdateSubChunkBlocksPacket> sections) {
-            IntIterator changed = (layer == 0 ? this.blocks : this.extraBlocks).iterator();
-            while (changed.hasNext()) {
-                int block = changed.nextInt();
-                int x = block & 15;
-                int y = block >> 8;
-                int z = block >> 4 & 15;
-                UpdateSubChunkBlocksPacket packet = sections.get(y >> 4);
-                if (packet == null) {
-                    packet = new UpdateSubChunkBlocksPacket();
-                    packet.position = new BlockVector3(this.x() << 4, y & ~15, this.z() << 4);
-                    sections.put(y >> 4, packet);
+            for (int layer = 0; layer < 2; layer++) {
+                IntIterator changed = (layer == 0 ? this.blocks : this.extraBlocks).iterator();
+                while (changed.hasNext()) {
+                    int block = changed.nextInt();
+                    int y = block >> 8;
+                    if (!supportsBlockY(version.getProtocol(), y)) continue;
+                    int x = block & 15;
+                    int z = block >> 4 & 15;
+                    UpdateSubChunkBlocksPacket packet = sections.get(y >> 4);
+                    if (packet == null) {
+                        packet = new UpdateSubChunkBlocksPacket();
+                        packet.position = new BlockVector3(this.x() << 4, y & ~15, this.z() << 4);
+                        sections.put(y >> 4, packet);
+                    }
+                    (layer == 0 ? packet.standardBlocks : packet.extraBlocks).add(new BlockChangeEntry(
+                            new BlockVector3((this.x() << 4) + x, y, (this.z() << 4) + z),
+                            Integer.toUnsignedLong(live.getBlockRuntimeId(version, x, y, z, layer)),
+                            UpdateBlockPacket.FLAG_NETWORK, 0, BlockChangeEntry.MessageType.NONE));
                 }
-                (layer == 0 ? packet.standardBlocks : packet.extraBlocks).add(new BlockChangeEntry(
-                        new BlockVector3((this.x() << 4) + x, y, (this.z() << 4) + z),
-                        Integer.toUnsignedLong(live.getBlockRuntimeId(version, x, y, z, layer)),
-                        UpdateBlockPacket.FLAG_NETWORK, 0, BlockChangeEntry.MessageType.NONE));
             }
+            return sections.values();
         }
     }
 }
