@@ -47,7 +47,9 @@ public class BasaltDeltaLavaPopulator extends Populator {
     // 只在上方敞开、其余各面都封闭的地方倒入熔岩，不会流走。
     // Lava only goes where every side but the top is closed, so it stays put.
     private static boolean isFloor(ChunkManager level, int x, int y, int z) {
-        int block = level.getBlockIdAt(x, y, z);
+        var chunk = level.getChunk(x >> 4, z >> 4);
+        if (chunk == null || chunk.isStructureProtected()) return false;
+        int block = chunk.getBlockId(x & 15, y, z & 15);
         if (block != BASALT && block != BLACKSTONE && block != NETHERRACK && block != MAGMA && block != GRAVEL) return false;
         for (BlockFace face : BlockFace.values()) {
             boolean open = level.getBlockIdAt(x + face.getXOffset(), y + face.getYOffset(), z + face.getZOffset()) == AIR;

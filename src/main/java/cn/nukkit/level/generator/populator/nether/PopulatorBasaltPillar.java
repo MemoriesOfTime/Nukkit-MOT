@@ -3,6 +3,7 @@ package cn.nukkit.level.generator.populator.nether;
 import cn.nukkit.level.ChunkManager;
 import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.level.generator.populator.helper.PopulatorHelpers;
 import cn.nukkit.level.generator.populator.type.Populator;
 import cn.nukkit.math.BlockFace;
 import cn.nukkit.math.NukkitRandom;
@@ -27,6 +28,7 @@ public class PopulatorBasaltPillar extends Populator {
     }
 
     private static void grow(ChunkManager level, NukkitRandom random, int x, int y, int z) {
+        if (!PopulatorHelpers.canDecorateAt(level, x, z)) return;
         // 四侧各自向下延伸，直到随机中断。Each side runs along the pillar until it breaks off at random.
         boolean[] sides = {true, true, true, true};
         for (; y > 0 && level.getBlockIdAt(x, y, z) == AIR; y--) {
@@ -49,6 +51,7 @@ public class PopulatorBasaltPillar extends Populator {
     }
 
     private static void put(ChunkManager level, int x, int y, int z) {
+        if (!PopulatorHelpers.canDecorateAt(level, x, z)) return;
         if (level.getBlockIdAt(x, y, z) == AIR) level.setBlockAt(x, y, z, BASALT);
     }
 }

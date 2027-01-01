@@ -57,7 +57,9 @@ public class BasaltDeltaPillarPopulator extends Populator {
 
     /** 附近最近的落脚处，没有时返回 -1。<p>The closest place to stand on nearby, or -1. */
     private static int footAt(ChunkManager level, int x, int y, int z, int distance) {
-        boolean down = isOpen(level.getBlockIdAt(x, y, z), y);
+        var chunk = level.getChunk(x >> 4, z >> 4);
+        if (chunk == null || chunk.isStructureProtected()) return -1;
+        boolean down = isOpen(chunk.getBlockId(x & 15, y, z & 15), y);
         for (int i = 0; i <= distance + 1; i++) {
             int foot = down ? y - i : y + i;
             if (foot < 1 || foot > 122) return -1;

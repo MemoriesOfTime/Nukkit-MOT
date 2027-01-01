@@ -9,6 +9,7 @@ import cn.nukkit.lang.BaseLang;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.Position;
 import cn.nukkit.level.format.LevelProvider;
+import cn.nukkit.level.format.anvil.Anvil;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.format.leveldb.LevelDBProvider;
 import cn.nukkit.level.format.modernanvil.ModernAnvil;
@@ -134,6 +135,21 @@ class GeneratorSpawnTest {
         } finally {
             reopened.close();
         }
+    }
+
+    @Test
+    void legacyAnvilCanGenerateChunksWithAnUnknownGeneratorName() throws Exception {
+        String path = directory.resolve("legacy") + "/";
+        // 未注册的生成器会把名称写为 unknown。Unregistered generators are saved as "unknown".
+        Anvil.generate(path, "legacy", DRY_SEED, Generator.class);
+        Level level = new Level(server, "legacy", path, Anvil.class);
+        levels.put(level.getId(), level);
+        level.initLevel();
+
+        Generator generator = level.getGenerator();
+        generator.getChunkManager().setChunk(0, 0, level.requireProvider().getEmptyChunk(0, 0));
+        generator.generateChunk(0, 0);
+        assertInstanceOf(OldNormal.class, generator);
     }
 
     @Test

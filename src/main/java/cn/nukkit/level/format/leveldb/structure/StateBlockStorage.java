@@ -1034,7 +1034,7 @@ public class StateBlockStorage {
     }
 
     public byte[] getBlockIds() {
-        if (!this.isEmpty()) {
+        if (!this.isAirLayer()) {
             this.computeOldData();
             return Arrays.copyOf(blockIds, blockIds.length);
         } else {
@@ -1043,7 +1043,7 @@ public class StateBlockStorage {
     }
 
     public byte[] getBlockData() {
-        if (!this.isEmpty()) {
+        if (!this.isAirLayer()) {
             this.computeOldData();
             return this.blockData.getData();
         } else {

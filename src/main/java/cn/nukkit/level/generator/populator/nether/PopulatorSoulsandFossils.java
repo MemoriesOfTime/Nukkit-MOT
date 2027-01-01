@@ -3,6 +3,7 @@ package cn.nukkit.level.generator.populator.nether;
 import cn.nukkit.level.ChunkManager;
 import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.level.generator.populator.helper.PopulatorHelpers;
 import cn.nukkit.level.generator.populator.type.Populator;
 import cn.nukkit.math.NukkitRandom;
 
@@ -52,6 +53,7 @@ public class PopulatorSoulsandFossils extends Populator {
 
     private static void bone(ChunkManager level, int x, int y, int z, boolean alongX, int along, int across, int axis) {
         int blockX = x + (alongX ? along : across), blockZ = z + (alongX ? across : along);
+        if (!PopulatorHelpers.canDecorateAt(level, blockX, blockZ)) return;
         int block = level.getBlockIdAt(blockX, y, blockZ);
         if (block == AIR || block == SOUL_SAND || block == SOUL_SOIL) level.setBlockAt(blockX, y, blockZ, BONE_BLOCK, axis);
     }

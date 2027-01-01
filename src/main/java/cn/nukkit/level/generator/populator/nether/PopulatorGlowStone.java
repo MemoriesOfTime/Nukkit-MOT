@@ -3,6 +3,7 @@ package cn.nukkit.level.generator.populator.nether;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.level.ChunkManager;
 import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.level.generator.populator.helper.PopulatorHelpers;
 import cn.nukkit.level.generator.populator.type.Populator;
 import cn.nukkit.math.BlockFace;
 import cn.nukkit.math.NukkitRandom;
@@ -31,12 +32,14 @@ public class PopulatorGlowStone extends Populator {
     }
 
     private static void grow(ChunkManager level, NukkitRandom random, int x, int y, int z) {
+        if (!PopulatorHelpers.canDecorateAt(level, x, z)) return;
         level.setBlockAt(x, y, z, GLOWSTONE);
         for (int i = 0; i < GROWTH; i++) {
             int blockX = x + random.nextBoundedInt(8) - random.nextBoundedInt(8);
             int blockY = y - random.nextBoundedInt(12);
             int blockZ = z + random.nextBoundedInt(8) - random.nextBoundedInt(8);
-            if (blockY > 0 && level.getBlockIdAt(blockX, blockY, blockZ) == AIR && touchesOnce(level, blockX, blockY, blockZ)) {
+            if (blockY > 0 && level.getBlockIdAt(blockX, blockY, blockZ) == AIR
+                    && touchesOnce(level, blockX, blockY, blockZ) && PopulatorHelpers.canDecorateAt(level, blockX, blockZ)) {
                 level.setBlockAt(blockX, blockY, blockZ, GLOWSTONE);
             }
         }

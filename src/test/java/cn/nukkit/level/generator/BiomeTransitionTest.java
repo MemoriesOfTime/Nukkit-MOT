@@ -3,18 +3,23 @@ package cn.nukkit.level.generator;
 import cn.nukkit.MockServer;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.level.DimensionEnum;
+import cn.nukkit.level.GeneratedEdits;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.biome.Biome;
 import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.biome.impl.extremehills.JaggedPeaksBiome;
+import cn.nukkit.level.biome.impl.iceplains.IcePlainsSpikesBiome.PopulatorIceSpikes;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.LevelProvider;
+import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
 import cn.nukkit.level.generator.noise.vanilla.f.NoiseGeneratorOctavesF;
 import cn.nukkit.level.generator.populator.type.Populator;
 import cn.nukkit.math.NukkitRandom;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.Arrays;
 import java.util.List;
@@ -158,6 +163,30 @@ class BiomeTransitionTest {
             if (ice) spikes++;
         }
         assertTrue(spikes > 0, "missing ice spikes");
+    }
+
+    // 首根冰刺分别是宽冰刺和高冰刺，均落在东边界。The first spike is wide or tall, both on the east edge.
+    @ParameterizedTest
+    @CsvSource({"9, 9", "533, 4"})
+    void iceSpikesOnlyCrossIntoUnprotectedChunks(long seed, int z) {
+        for (boolean edited : new boolean[]{false, true}) {
+            var world = new PopChunkManager(seed, DimensionEnum.OVERWORLD::getDimensionData);
+            var center = LevelDBChunk.getEmptyChunk(0, 0, provider);
+            var east = LevelDBChunk.getEmptyChunk(1, 0, provider);
+            world.setChunk(0, 0, center);
+            world.setChunk(1, 0, east);
+            center.setBlockId(15, 64, z, BlockID.SNOW_BLOCK);
+            east.setPopulated();
+            if (edited) east.setBlockId(0, 65, z, BlockID.DIAMOND_BLOCK);
+            long before = east.getModificationVersion();
+
+            BaseFullChunk.runGeneration(new GeneratedEdits(), () ->
+                    new PopulatorIceSpikes().populate(world, 0, 0, new ChunkRandom(seed, 0, 0), center));
+
+            assertEquals(BlockID.PACKED_ICE, center.getBlockId(15, 65, z));
+            assertEquals(edited ? BlockID.DIAMOND_BLOCK : BlockID.PACKED_ICE, east.getBlockId(0, 65, z));
+            if (edited) assertEquals(before, east.getModificationVersion());
+        }
     }
 
     private static FullChunk mixedGround(EnumBiome center, EnumBiome side, int ground) {

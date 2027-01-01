@@ -3,6 +3,7 @@ package cn.nukkit.level.generator.populator.nether;
 import cn.nukkit.level.ChunkManager;
 import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.level.generator.populator.helper.PopulatorHelpers;
 import cn.nukkit.level.generator.populator.type.Populator;
 import cn.nukkit.math.NukkitRandom;
 
@@ -57,6 +58,7 @@ public class PopulatorNetherVines extends Populator {
     }
 
     private void grow(ChunkManager level, int x, int y, int z, int length, int age) {
+        if (!PopulatorHelpers.canDecorateAt(level, x, z)) return;
         for (int i = 0; i < length; i++) {
             int blockY = weeping ? y - i : y + i;
             if (blockY <= 32 || level.getBlockIdAt(x, blockY, z) != AIR) return;

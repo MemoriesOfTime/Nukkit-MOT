@@ -4,7 +4,9 @@ import cn.nukkit.block.Block;
 import cn.nukkit.level.ChunkManager;
 import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.level.generator.populator.helper.PopulatorHelpers;
 import cn.nukkit.level.generator.populator.type.Populator;
+import cn.nukkit.math.BlockVector3;
 import cn.nukkit.math.NukkitRandom;
 
 /**
@@ -44,58 +46,44 @@ public class IcePlainsSpikesBiome extends IcePlainsBiome {
                 int x = (chunkX << 4) + random.nextBoundedInt(16);
                 int z = (chunkZ << 4) + random.nextBoundedInt(16);
                 if (!EnumBiome.canPlant(this, chunk.getBiomeId(x & 15, z & 15), level)) continue;
-                boolean isTall = random.nextBoundedInt(16) == 0;
-                int height = 10 + random.nextBoundedInt(16) + (isTall ? random.nextBoundedInt(31) : 0);
-                int startY = getHighestWorkableBlock(x, z, chunk);
-                int maxY = startY + height;
-                if (isTall) {
-                    for (int y = startY; y < maxY; y++) {
-                        //center column
+                if (!PopulatorHelpers.canDecorateAt(level, x, z)) continue;
+                var base = new BlockVector3(x, getHighestWorkableBlock(x, z, chunk), z);
+                if (random.nextBoundedInt(16) == 0) growTall(level, base, random);
+                else growWide(level, base, random);
+            }
+        }
+
+        private static void growTall(ChunkManager level, BlockVector3 base, NukkitRandom random) {
+            int top = base.y + 10 + random.nextBoundedInt(16) + random.nextBoundedInt(31);
+            for (int y = base.y; y <= top; y++) {
+                // 保留四角原有的随机顺序。Keep the original draw order for the four corners.
+                for (int x = base.x + 1; x >= base.x - 1; x--) {
+                    for (int z = base.z + 1; z >= base.z - 1; z--) {
+                        if (x != base.x && z != base.z && (y == top || !random.nextBoolean())) continue;
+                        if (!PopulatorHelpers.canDecorateAt(level, x, z)) continue;
                         level.setBlockAt(x, y, z, PACKED_ICE);
-                        //t shape
-                        level.setBlockAt(x + 1, y, z, PACKED_ICE);
-                        level.setBlockAt(x - 1, y, z, PACKED_ICE);
-                        level.setBlockAt(x, y, z + 1, PACKED_ICE);
-                        level.setBlockAt(x, y, z - 1, PACKED_ICE);
-                        //additional blocks on the side
-                        if (random.nextBoolean()) {
-                            level.setBlockAt(x + 1, y, z + 1, PACKED_ICE);
-                        }
-                        if (random.nextBoolean()) {
-                            level.setBlockAt(x + 1, y, z - 1, PACKED_ICE);
-                        }
-                        if (random.nextBoolean()) {
-                            level.setBlockAt(x - 1, y, z + 1, PACKED_ICE);
-                        }
-                        if (random.nextBoolean()) {
-                            level.setBlockAt(x - 1, y, z - 1, PACKED_ICE);
-                        }
-                    }
-                    //finish with a point
-                    level.setBlockAt(x + 1, maxY, z, PACKED_ICE);
-                    level.setBlockAt(x - 1, maxY, z, PACKED_ICE);
-                    level.setBlockAt(x, maxY, z + 1, PACKED_ICE);
-                    level.setBlockAt(x, maxY, z - 1, PACKED_ICE);
-                    for (int y = maxY; y < maxY + 3; y++) {
-                        level.setBlockAt(x, y, z, PACKED_ICE);
-                    }
-                } else {
-                    //the maximum possible radius in blocks
-                    int baseWidth = random.nextBoundedInt(1) + 4;
-                    float shrinkFactor = baseWidth / (float) height;
-                    float currWidth = baseWidth;
-                    for (int y = startY; y < maxY; y++) {
-                        for (int xx = (int) -currWidth; xx < currWidth; xx++) {
-                            for (int zz = (int) -currWidth; zz < currWidth; zz++) {
-                                int currDist = (int) Math.sqrt(xx * xx + zz * zz);
-                                if ((int) currWidth != currDist && random.nextBoolean()) {
-                                    level.setBlockAt(x + xx, y, z + zz, PACKED_ICE);
-                                }
-                            }
-                        }
-                        currWidth -= shrinkFactor;
                     }
                 }
+            }
+            level.setBlockAt(base.x, top + 1, base.z, PACKED_ICE);
+            level.setBlockAt(base.x, top + 2, base.z, PACKED_ICE);
+        }
+
+        private static void growWide(ChunkManager level, BlockVector3 base, NukkitRandom random) {
+            int height = 10 + random.nextBoundedInt(16);
+            int baseWidth = random.nextBoundedInt(1) + 4;
+            float shrinkFactor = baseWidth / (float) height;
+            float width = baseWidth;
+            for (int y = base.y; y < base.y + height; y++) {
+                for (int dx = (int) -width; dx < width; dx++) {
+                    for (int dz = (int) -width; dz < width; dz++) {
+                        int distance = (int) Math.sqrt(dx * dx + dz * dz);
+                        if ((int) width == distance || !random.nextBoolean()) continue;
+                        if (!PopulatorHelpers.canDecorateAt(level, base.x + dx, base.z + dz)) continue;
+                        level.setBlockAt(base.x + dx, y, base.z + dz, PACKED_ICE);
+                    }
+                }
+                width -= shrinkFactor;
             }
         }
 
