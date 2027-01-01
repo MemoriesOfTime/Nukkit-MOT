@@ -8,6 +8,7 @@ import cn.nukkit.level.format.generic.BaseLevelProvider;
 import cn.nukkit.level.format.generic.BaseRegionLoader;
 import cn.nukkit.level.format.generic.serializer.NetworkChunkSerializer;
 import cn.nukkit.level.generator.Generator;
+import cn.nukkit.level.generator.Normal;
 import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.utils.ChunkException;
@@ -116,10 +117,9 @@ public class Anvil extends BaseLevelProvider {
     @Override
     public String getGenerator() {
         String generator = super.getGenerator();
-        if ("normal".equalsIgnoreCase(generator)) { // anvil 不支持384世界高度，强制使用旧的生成器
-            generator = "oldnormal";
-        }
-        return generator;
+        // 未知名称也会解析到 Normal，而旧 Anvil 不支持负高度。
+        // Unknown names also resolve to Normal, but legacy Anvil cannot store negative Y.
+        return Generator.getGenerator(generator) == Normal.class ? "oldnormal" : generator;
     }
 
     @Override

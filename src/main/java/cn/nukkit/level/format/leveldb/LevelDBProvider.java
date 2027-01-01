@@ -1645,6 +1645,32 @@ public class LevelDBProvider implements LevelProvider {
         }
     }
 
+    @Override
+    public int peekTerrainVersion(int chunkX, int chunkZ) {
+        this.dbReadCloseLock.readLock().lock();
+        try {
+            Level levelSnapshot = this.level;
+            if (this.closed || levelSnapshot == null) {
+                return -1;
+            }
+            this.commitPendingWrite(Level.chunkHash(chunkX, chunkZ));
+            int dimension = levelSnapshot.getDimensionData().getDimensionId();
+            // 区块总有版本键，缺失即不存在。/ Every chunk has a version key, so its absence means no chunk.
+            try (ChunkColumnReader db = ChunkColumnReader.pointReads(this.db)) {
+                if (db.get(VERSION.getKey(chunkX, chunkZ, dimension)) == null
+                        && db.get(VERSION_OLD.getKey(chunkX, chunkZ, dimension)) == null) {
+                    return -1;
+                }
+                byte[] data = db.get(NUKKIT_STRUCTURE_STATE.getKey(chunkX, chunkZ, dimension));
+                return data == null ? 0 : NBTIO.read(data, ByteOrder.LITTLE_ENDIAN).getInt("Terrain");
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException("Cannot read structure state for " + chunkX + ", " + chunkZ, e);
+        } finally {
+            this.dbReadCloseLock.readLock().unlock();
+        }
+    }
+
     /**
      * 异步解码；ticking 延迟到 {@link BaseFullChunk#initChunk()}。
      * Async decode with ticking deferred to {@link BaseFullChunk#initChunk()}.

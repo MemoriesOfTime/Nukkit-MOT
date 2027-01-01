@@ -468,6 +468,23 @@ public class StateBlockStorage {
         }
     }
 
+    /** 所有单元设为同一状态。<p>Sets every cell to one state. */
+    public synchronized void fill(BlockStateSnapshot value) {
+        long stamp = this.cellsLock.writeLock();
+        try {
+            // 换用新数组，与副本共享的旧数组不受影响。New arrays, so copies that share the old ones stay as they are.
+            this.bitArray = BitArrayVersion.V0.createPalette();
+            this.palette = new ObjectArrayList<>(16);
+            this.palette.add(value);
+            this.shared = false;
+            this.blockIds = null;
+            this.blockData = null;
+        } finally {
+            this.version++;
+            this.cellsLock.unlockWrite(stamp);
+        }
+    }
+
     /** See {@link #version}. */
     public int getVersion() {
         return this.version;
@@ -1017,7 +1034,7 @@ public class StateBlockStorage {
     }
 
     public byte[] getBlockIds() {
-        if (!this.isEmpty()) {
+        if (!this.isAirLayer()) {
             this.computeOldData();
             return Arrays.copyOf(blockIds, blockIds.length);
         } else {
@@ -1026,7 +1043,7 @@ public class StateBlockStorage {
     }
 
     public byte[] getBlockData() {
-        if (!this.isEmpty()) {
+        if (!this.isAirLayer()) {
             this.computeOldData();
             return this.blockData.getData();
         } else {

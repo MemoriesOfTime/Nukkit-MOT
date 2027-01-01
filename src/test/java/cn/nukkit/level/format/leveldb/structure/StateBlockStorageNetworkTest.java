@@ -160,6 +160,19 @@ class StateBlockStorageNetworkTest {
     }
 
     @Test
+    void legacySectionBytesKeepTheBlockIdAndDataOfASingletonPalette() {
+        BlockStateSnapshot granite = BlockStateMapping.get().getState(Block.STONE, 1);
+        LevelDBChunkSection expected = new LevelDBChunkSection(0, new StateBlockStorage[]{filledWith(granite)}, false);
+        LevelDBChunkSection filled = new LevelDBChunkSection(0);
+        filled.getStorages()[0].fill(granite);
+
+        for (GameVersion version : GameVersion.getValues()) {
+            if (version.getProtocol() >= ProtocolInfo.v1_2_13) continue;
+            assertArrayEquals(expected.getBytes(version), filled.getBytes(version), version.toString());
+        }
+    }
+
+    @Test
     void legacySectionsKeepBothOriginalLayers() {
         LevelDBChunkSection section = new LevelDBChunkSection(3);
         for (GameVersion version : List.of(GameVersion.V1_16_100, GameVersion.V1_17_40)) {

@@ -12,12 +12,16 @@ import cn.nukkit.level.generator.populator.impl.PopulatorGrass;
 public abstract class GrassyBiome extends CoveredBiome {
 
     public GrassyBiome() {
+        this(30, 5);
+    }
+
+    protected GrassyBiome(int grassAmount, int tallGrassAmount) {
         PopulatorGrass grass = new PopulatorGrass();
-        grass.setBaseAmount(30);
+        grass.setBaseAmount(grassAmount);
         this.addPopulator(grass);
 
         PopulatorDoublePlant tallGrass = new PopulatorDoublePlant(BlockDoublePlant.TALL_GRASS);
-        tallGrass.setBaseAmount(5);
+        tallGrass.setBaseAmount(tallGrassAmount);
         this.addPopulator(tallGrass);
     }
 

@@ -158,6 +158,23 @@ public class ChunkColumnReaderTest {
     }
 
     @Test
+    void terrainVersionIsKnownWithoutDecodingTheChunk() throws Exception {
+        LevelDBProvider.generate(this.tempDir.toString(), "terrain-test", 404L, Flat.class);
+        Level level = Mockito.mock(Level.class);
+        Mockito.when(level.getDimensionData()).thenReturn(DimensionEnum.OVERWORLD.getDimensionData());
+        this.provider = new LevelDBProvider(level, this.tempDir.toString());
+        for (int version = 0; version < 2; version++) {
+            LevelDBChunk chunk = this.provider.getEmptyChunk(X + version, Z);
+            chunk.setGenerated();
+            chunk.setTerrainVersion(version);
+            this.provider.saveChunkFuture(X + version, Z, chunk).get(10, TimeUnit.SECONDS);
+            Assertions.assertEquals(version, this.provider.peekTerrainVersion(X + version, Z));
+            Assertions.assertEquals(version, this.provider.readChunk(X + version, Z).getTerrainVersion());
+        }
+        Assertions.assertEquals(-1, this.provider.peekTerrainVersion(X - 1, Z), "there is no such chunk");
+    }
+
+    @Test
     void structureLightSurvivesBothLoadPathsAndCanBeCleared() throws Exception {
         LevelDBProvider.generate(this.tempDir.toString(), "light-test", 404L, Flat.class);
         Level level = Mockito.mock(Level.class);

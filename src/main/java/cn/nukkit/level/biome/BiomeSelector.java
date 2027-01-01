@@ -1,7 +1,6 @@
 package cn.nukkit.level.biome;
 
 import cn.nukkit.block.BlockID;
-import cn.nukkit.level.biome.OverworldClimate.Caves;
 import cn.nukkit.level.biome.OverworldClimate.Column;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.generator.Normal;
@@ -9,11 +8,15 @@ import cn.nukkit.level.generator.noise.nukkit.f.SimplexF;
 import cn.nukkit.math.NukkitRandom;
 import cn.nukkit.math.Vector3;
 
+import java.util.Set;
+
 /**
  * @author DaPorkchop_
  * Nukkit Project
  */
 public class BiomeSelector {
+    private static final Set<Integer> SNOWY_GROUND = Set.of(BlockID.GRASS, BlockID.DIRT, BlockID.PODZOL, BlockID.STONE,
+            BlockID.GRAVEL, BlockID.SAND, BlockID.MYCELIUM);
 
     private final OverworldClimate climate;
     private final SimplexF temperature;
@@ -64,7 +67,7 @@ public class BiomeSelector {
     public Biome pickBiome(int x, int z) {
         // 旧插件可只覆写带版本的重载。/ Legacy subclasses may override only the versioned overload.
         if (usesLegacyBiomes()) return pickBiome(x, z, 0);
-        return this.climate.sample(x, z).surface.biome;
+        return this.climate.columnAt(x, z).surface.biome;
     }
 
     public record Terrain(float baseHeight, float variation) {
@@ -84,9 +87,14 @@ public class BiomeSelector {
         float variation = column.surface.biome.getHeightVariation();
         float elevation = (float) (column.terrainY() - Normal.seaHeight);
         if (variation == column.surface.initialHeightVariation) {
-            variation = 0.12f + 0.12f * Math.max(0, Math.min(1, elevation / 85));
+            variation = 0.12f + 0.24f * Math.max(0, Math.min(1, (elevation - 10) / 70));
         }
         return new Terrain(elevation / OverworldClimate.HEIGHT_SCALE, variation);
+    }
+
+    /** 预测的地面高出海面的格数，不含地形噪声。<p>How far the ground is expected to lie above the sea, without terrain noise. */
+    public float predictElevation(int x, int z) {
+        return sampleTerrain(x, z).baseHeight() * OverworldClimate.HEIGHT_SCALE;
     }
 
     /**
@@ -96,15 +104,15 @@ public class BiomeSelector {
      */
     public Biome pickBiomeAt(int x, int y, int z) {
         if (usesLegacyBiomes()) return pickBiome(x, z);
-        Column column = this.climate.sample(x, z);
-        EnumBiome cave = new Caves(column).at(y);
+        Column column = this.climate.columnAt(x, z);
+        EnumBiome cave = column.caveAt(y);
         return (cave == null ? column.surface : cave).biome;
     }
 
     /** 无独立洞穴群系时返回 null。<p>Returns null where the surface biome wins. */
     public Biome pickUndergroundBiome(int x, int y, int z) {
         if (usesLegacyBiomes()) return null;
-        EnumBiome cave = new Caves(this.climate.sample(x, z)).at(y);
+        EnumBiome cave = this.climate.columnAt(x, z).caveAt(y);
         return cave == null ? null : cave.biome;
     }
 
@@ -123,38 +131,68 @@ public class BiomeSelector {
      * Run after base terrain generation. Replaces all existing biome data in the chunk.
      */
     public void fillBiomes(FullChunk chunk, int minY) {
-        int baseX = chunk.getX() << 4;
-        int baseZ = chunk.getZ() << 4;
+        fillBiomes(chunk, minY, (column, biome, ground) -> biome);
+    }
+
+    /** 决定一列最终的地表群系，列号为 x << 4 | z。<p>Decides the final surface biome of a column, numbered x << 4 | z. */
+    @FunctionalInterface
+    public interface SurfaceBiome {
+        int of(int column, int biome, int ground);
+    }
+
+    /** {@link #fillBiomes(FullChunk, int)}，可逐列替换地表群系。<p>{@link #fillBiomes(FullChunk, int)} with surface biomes that can be replaced per column. */
+    public void fillBiomes(FullChunk chunk, int minY, SurfaceBiome override) {
         byte[] surface = new byte[256];
-        Column[] columns = usesLegacyBiomes() ? null : new Column[256];
+        int[] ground = new int[256];
+        Column[] columns = usesLegacyBiomes() ? null : this.climate.columnsOf(chunk.getX(), chunk.getZ());
         for (int i = 0; i < surface.length; i++) {
-            int x = baseX | (i >> 4), z = baseZ | (i & 15);
-            if (columns == null) {
-                surface[i] = (byte) pickBiome(x, z).getId();
-            } else {
-                columns[i] = this.climate.sample(x, z);
-                surface[i] = (byte) columns[i].surface.id;
+            int x = i >> 4, z = i & 15;
+            // 水面下的海床也要保留地表群系。
+            // Preserve the seabed as well as the water column.
+            ground[i] = chunk.getHighestBlockAt(x, z, false);
+            while (ground[i] > minY) {
+                int block = chunk.getBlockId(x, ground[i], z);
+                if (block != BlockID.STILL_WATER && block != BlockID.WATER) break;
+                ground[i]--;
             }
+            int biome = columns == null ? pickBiome(chunk.getX() << 4 | x, chunk.getZ() << 4 | z).getId() : columns[i].surface.id;
+            surface[i] = (byte) override.of(i, biome, ground[i]);
         }
         chunk.initializeBiomeColumns(surface);
         if (columns == null || !chunk.has3dBiomes()) return;
 
         for (int i = 0; i < columns.length; i++) {
-            int x = i >> 4, z = i & 15;
-            Caves caves = new Caves(columns[i]);
-            int top = chunk.getHighestBlockAt(x, z, false);
-            // 水面下的海床也要保留地表群系。
-            // Preserve the seabed as well as the water column.
-            while (top > minY) {
-                int block = chunk.getBlockId(x, top, z);
-                if (block != BlockID.STILL_WATER && block != BlockID.WATER) break;
-                top--;
-            }
-            for (int y = minY; y <= top - 4; y++) {
-                EnumBiome cave = caves.at(y);
+            for (int y = minY; y <= ground[i] - 4; y++) {
+                EnumBiome cave = columns[i].caveAt(y);
                 if (cave != null) {
-                    chunk.setBiomeId(x, y, z, cave.id);
+                    chunk.setBiomeId(i >> 4, y, i & 15, cave.id);
                 }
+            }
+        }
+    }
+
+    /**
+     * 在寒冷边界两侧交错积雪与裸地，让雪原逐渐过渡，而不是骤然中断。须在铺好地表之后调用。
+     * <p>
+     * Mixes snow and bare ground on both sides of the cold border, so snowy land fades out instead of ending abruptly.
+     * Call once the ground cover is in place.
+     *
+     * @param maxY 世界的最高方块。<p>The highest block of the world.
+     */
+    public void blendSnow(FullChunk chunk, int maxY) {
+        if (usesLegacyBiomes() || !climate.isNearFrostLine(chunk.getX(), chunk.getZ())) return;
+        Column[] columns = climate.columnsOf(chunk.getX(), chunk.getZ());
+        for (int i = 0; i < columns.length; i++) {
+            int x = i >> 4, z = i & 15;
+            // 与旧区块衔接处可能沿用其他群系。Land next to older chunks may keep another biome.
+            if (!columns[i].isFrostLine() || chunk.getBiomeId(x, z) != columns[i].surface.id) continue;
+            boolean snow = climate.hasSnow(columns[i], chunk.getX() << 4 | x, chunk.getZ() << 4 | z);
+            int y = chunk.getHighestBlockAt(x, z, false);
+            int block = chunk.getBlockId(x, y, z);
+            if (!snow && block == BlockID.SNOW_LAYER) {
+                chunk.setBlockId(x, y, z, BlockID.AIR);
+            } else if (snow && y > Normal.seaHeight && y < maxY && SNOWY_GROUND.contains(block)) {
+                chunk.setBlockId(x, y + 1, z, BlockID.SNOW_LAYER);
             }
         }
     }

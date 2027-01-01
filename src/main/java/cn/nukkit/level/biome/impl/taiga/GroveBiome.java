@@ -1,6 +1,7 @@
 package cn.nukkit.level.biome.impl.taiga;
 
 import cn.nukkit.block.Block;
+import cn.nukkit.level.generator.populator.impl.PopulatorOreVeins;
 import cn.nukkit.level.generator.populator.impl.WaterIcePopulator;
 
 /**
@@ -13,6 +14,7 @@ public class GroveBiome extends TaigaHillsBiome {
     public GroveBiome() {
         super();
 
+        this.addPopulator(PopulatorOreVeins.mountains());
         this.addPopulator(new WaterIcePopulator());
 
         this.setBaseHeight(1.0F);

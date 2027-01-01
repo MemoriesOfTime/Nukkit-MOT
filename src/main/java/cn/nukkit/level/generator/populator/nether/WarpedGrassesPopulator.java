@@ -24,11 +24,13 @@ public class WarpedGrassesPopulator extends Populator {
             for (final int y : ys) {
                 if (y <= 1) continue;
                 if (random.nextBoundedInt(4) == 0) continue;
-                final int randomType = random.nextBoundedInt(6);
+                final int randomType = random.nextBoundedInt(8);
                 final int blockID;
 
                 if (randomType == 0) {
                     blockID = BlockID.WARPED_FUNGUS;
+                } else if (randomType < 4) {
+                    blockID = BlockID.NETHER_SPROUTS_BLOCK;
                 } else {
                     blockID = BlockID.WARPED_ROOTS;
                 }

@@ -10,7 +10,8 @@ import cn.nukkit.level.generator.populator.impl.WaterIcePopulator;
 public abstract class SnowyBiome extends GrassyBiome {
 
     public SnowyBiome() {
-        super();
+        // 积雪覆盖的地面只零星露出草丛。Only a few tufts show through the snow.
+        super(3, 0);
 
         this.addPopulator(new WaterIcePopulator());
     }

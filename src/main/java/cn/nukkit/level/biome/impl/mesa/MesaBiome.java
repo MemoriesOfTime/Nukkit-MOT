@@ -6,6 +6,7 @@ import cn.nukkit.level.biome.type.CoveredBiome;
 import cn.nukkit.level.generator.noise.nukkit.f.SimplexF;
 import cn.nukkit.level.generator.populator.impl.PopulatorCactus;
 import cn.nukkit.level.generator.populator.impl.PopulatorDeadBush;
+import cn.nukkit.level.generator.populator.impl.PopulatorOreVeins;
 import cn.nukkit.math.NukkitRandom;
 
 import java.util.Arrays;
@@ -46,6 +47,8 @@ public class MesaBiome extends CoveredBiome {
     protected int moundHeight;
     private SimplexF moundNoise = new SimplexF(new NukkitRandom(347228794), 2f, 0.25f, getMoundFrequency());
     public MesaBiome() {
+        this.addPopulator(PopulatorOreVeins.badlands());
+
         PopulatorCactus cactus = new PopulatorCactus();
         cactus.setBaseAmount(1);
         cactus.setRandomAmount(1);

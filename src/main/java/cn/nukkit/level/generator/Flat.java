@@ -42,8 +42,6 @@ public class Flat extends Generator {
 
     private ChunkManager level;
 
-    private NukkitRandom random;
-
     private PopulatorOre ores;
 
     private final List<Layer> layers = new ArrayList<>();
@@ -300,7 +298,6 @@ public class Flat extends Generator {
     @Override
     public void init(ChunkManager level, NukkitRandom random) {
         this.level = level;
-        this.random = random;
         this.prepared = false;
     }
 
@@ -392,8 +389,8 @@ public class Flat extends Generator {
         if (this.ores == null) {
             return;
         }
-        this.random.setSeed(0xdeadbeef ^ (chunkX << 8) ^ chunkZ ^ this.level.getSeed());
-        this.ores.populate(this.level, chunkX, chunkZ, this.random, level.getChunk(chunkX, chunkZ));
+        this.ores.populate(this.level, chunkX, chunkZ, new ChunkRandom(this.level.getSeed(), chunkX, chunkZ),
+                level.getChunk(chunkX, chunkZ));
     }
 
     @Override

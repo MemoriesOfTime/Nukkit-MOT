@@ -17,6 +17,7 @@ import cn.nukkit.level.biome.impl.forest.ForestHillsBiome;
 import cn.nukkit.level.biome.impl.iceplains.IcePlainsBiome;
 import cn.nukkit.level.biome.impl.iceplains.IcePlainsHillsBiome;
 import cn.nukkit.level.biome.impl.iceplains.IcePlainsSpikesBiome;
+import cn.nukkit.level.biome.impl.iceplains.IcePlainsSpikesBiome.PopulatorIceSpikes;
 import cn.nukkit.level.biome.impl.jungle.*;
 import cn.nukkit.level.biome.impl.mesa.*;
 import cn.nukkit.level.biome.impl.mushroom.MushroomIslandBiome;
@@ -40,8 +41,13 @@ import cn.nukkit.level.biome.impl.swamp.SwampBiome;
 import cn.nukkit.level.biome.impl.swamp.SwamplandMBiome;
 import cn.nukkit.level.biome.impl.taiga.*;
 import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.level.generator.populator.impl.MushroomPopulator;
 import cn.nukkit.level.generator.populator.impl.PopulatorBambooForest;
+import cn.nukkit.level.generator.populator.impl.PopulatorFallenTree;
+import cn.nukkit.level.generator.populator.impl.PopulatorOreVeins;
+import cn.nukkit.level.generator.populator.impl.PopulatorPumpkin;
 import cn.nukkit.level.generator.populator.impl.PopulatorTree;
+import cn.nukkit.level.generator.populator.impl.PopulatorUnderwaterFloor;
 import cn.nukkit.level.generator.populator.impl.WaterIcePopulator;
 import cn.nukkit.level.generator.populator.impl.tree.*;
 import cn.nukkit.level.generator.populator.type.Populator;
@@ -166,7 +172,10 @@ public enum EnumBiome {
                         || feature instanceof JungleTreePopulator || feature instanceof JungleBigTreePopulator
                         || feature instanceof PopulatorBambooForest || feature instanceof DarkOakTreePopulator
                         || feature instanceof SavannaTreePopulator || feature instanceof SpruceBigTreePopulator
-                        || feature instanceof SwampTreePopulator || feature instanceof WaterIcePopulator) {
+                        || feature instanceof SwampTreePopulator || feature instanceof WaterIcePopulator
+                        || feature instanceof PopulatorUnderwaterFloor || feature instanceof MushroomPopulator
+                        || feature instanceof PopulatorFallenTree || feature instanceof PopulatorPumpkin
+                        || feature instanceof PopulatorIceSpikes || feature instanceof PopulatorOreVeins) {
                     COLUMN_FEATURES.put(feature, type.biome);
                 }
             }

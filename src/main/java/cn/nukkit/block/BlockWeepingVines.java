@@ -35,7 +35,7 @@ public class BlockWeepingVines extends BlockVinesNether {
 
     @Override
     public void setVineAge(int vineAge) {
-        this.setDamage(vineAge & 0x19);
+        this.setDamage(Math.max(0, Math.min(this.getMaxVineAge(), vineAge)));
     }
 
     @Override

@@ -2,6 +2,7 @@ package cn.nukkit.level.generator.populator.impl;
 
 import cn.nukkit.block.Block;
 import cn.nukkit.level.ChunkManager;
+import cn.nukkit.level.biome.EnumBiome;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.generator.object.structure.ObjectFallenTree;
 import cn.nukkit.level.generator.populator.type.Populator;
@@ -28,6 +29,7 @@ public class PopulatorFallenTree extends Populator {
         for (int i = 0; i < amount; ++i) {
             int x = NukkitMath.randomRange(random, chunkX << 4, (chunkX << 4) + 15);
             int z = NukkitMath.randomRange(random, chunkZ << 4, (chunkZ << 4) + 15);
+            if (!EnumBiome.canPlant(this, chunk.getBiomeId(x & 15, z & 15), level)) continue;
             int y = this.getHighestWorkableBlock(x, z);
             if (y == -1) {
                 continue;

@@ -157,6 +157,8 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
     private boolean structuresToResume;
     private volatile Map<String, Long> pendingStructures = Map.of();
 
+    private volatile int terrainVersion;
+
     protected boolean isInit;
 
     protected boolean lightPopulated;
@@ -1252,11 +1254,26 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
         }
     }
 
+    /**
+     * 生成该区块地形的 {@link cn.nukkit.level.generator.Normal#TERRAIN_VERSION}。0 表示由更早的版本、插件或其他软件生成。
+     * <p>
+     * The {@link cn.nukkit.level.generator.Normal#TERRAIN_VERSION} this chunk was generated with. 0 when an older
+     * release, a plugin or other software made it.
+     */
+    public int getTerrainVersion() {
+        return this.terrainVersion;
+    }
+
+    public void setTerrainVersion(int version) {
+        this.terrainVersion = version;
+    }
+
     public CompoundTag saveStructureState() {
         CompoundTag starts = new CompoundTag();
         this.pendingStructures.forEach(starts::putLong);
         CompoundTag state = new CompoundTag().putBoolean("Protected", this.structureProtected).putCompound("Starts", starts);
         if (this.structureLightPending) state.putBoolean("Relight", true);
+        if (this.terrainVersion != 0) state.putInt("Terrain", this.terrainVersion);
         return state;
     }
 
@@ -1265,6 +1282,7 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
         // Older saves lack edit history. Treat populated chunks as previously used.
         this.structureProtected = data.getBoolean("Protected", this.isPopulated());
         this.structureLightPending = data.getBoolean("Relight");
+        this.terrainVersion = data.getInt("Terrain");
         CompoundTag starts = data.getCompound("Starts");
         Map<String, Long> pending = new HashMap<>();
         starts.getTags().keySet().forEach(name -> pending.put(name, starts.getLong(name)));

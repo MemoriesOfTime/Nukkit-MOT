@@ -46,6 +46,11 @@ public final class PopulatorHelpers implements BlockID {
         return -1;
     }
 
+    public static boolean canDecorateAt(ChunkManager level, int blockX, int blockZ) {
+        var chunk = level.getChunk(blockX >> 4, blockZ >> 4);
+        return chunk != null && !chunk.isStructureProtected();
+    }
+
     public static boolean canGrassStay(int x, int y, int z, FullChunk chunk) {
         return EnsureCover.ensureCover(x, y, z, chunk) && EnsureGrassBelow.ensureGrassBelow(x, y, z, chunk);
     }

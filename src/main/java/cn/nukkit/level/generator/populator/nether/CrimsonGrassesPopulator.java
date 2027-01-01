@@ -24,7 +24,7 @@ public class CrimsonGrassesPopulator extends Populator {
             for (final int y : ys) {
                 if (y <= 1) continue;
 
-                final int randomType = random.nextBoundedInt(6);
+                final int randomType = random.nextBoundedInt(8);
                 final int blockID;
 
                 if (randomType == 0) {

@@ -4,6 +4,8 @@ import cn.nukkit.MockServer;
 import cn.nukkit.level.DimensionData;
 import cn.nukkit.level.DimensionEnum;
 import cn.nukkit.level.biome.type.CoveredBiome;
+import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
 import cn.nukkit.level.generator.Normal;
 import cn.nukkit.level.generator.OldNormal;
 import cn.nukkit.level.generator.PopChunkManager;
@@ -12,6 +14,7 @@ import cn.nukkit.math.NukkitRandom;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -73,6 +76,57 @@ class BiomeSelectionTest {
         // Vanilla gives about 14% changes and 1% reversals here. Allow for different noise and seeds.
         assertTrue(changes > samples * 0.09 && changes < samples * 0.19, "changes: " + changes);
         assertTrue(reversals < samples * 0.02, "reversals: " + reversals);
+    }
+
+    @Test
+    void bordersAreUnevenInsteadOfSmoothCurvesOrSquares() {
+        // 雪原与森林的交界，原先是一条近乎笔直的斜线。
+        // Where snowy plains meet a forest. This used to be an almost straight diagonal.
+        var selector = new BiomeSelector(NukkitRandom.seeded(951897), 951897);
+        int size = 384, minX = 536, minZ = 648;
+        Biome[][] area = new Biome[size][size];
+        for (int i = 0; i < size * size; i++) {
+            area[i / size][i % size] = selector.pickBiome(minX + i / size, minZ + i % size);
+        }
+        int longest = 0, borders = 0;
+        int[] aligned = new int[4];
+        for (int side = 0; side < 2; side++) {
+            for (int i = 1; i < size; i++) {
+                int run = 0;
+                for (int j = 0; j < size; j++) {
+                    boolean border = side == 0 ? area[i][j] != area[i - 1][j] : area[j][i] != area[j][i - 1];
+                    run = border ? run + 1 : 0;
+                    longest = Math.max(longest, run);
+                    if (border) {
+                        borders++;
+                        aligned[(side == 0 ? minX : minZ) + i & 3]++;
+                    }
+                }
+            }
+        }
+        assertTrue(borders > 2000, "borders: " + borders);
+        assertTrue(longest <= 14, "longest straight border: " + longest);
+        for (int count : aligned) {
+            assertTrue(count > borders * 0.15, "borders follow the 4x4 cells: " + Arrays.toString(aligned));
+        }
+    }
+
+    @Test
+    void generatedChunksUseTheSameBiomeForEveryColumnAsThePrediction() {
+        var selector = new BiomeSelector(NukkitRandom.seeded(951897), 951897);
+        Set<Integer> seen = new HashSet<>();
+        for (int chunkX = 40; chunkX < 48; chunkX++) {
+            for (int chunkZ = 48; chunkZ < 56; chunkZ++) {
+                FullChunk chunk = LevelDBChunk.getEmptyChunk(chunkX, chunkZ);
+                selector.fillBiomes(chunk, 0);
+                for (int i = 0; i < 256; i++) {
+                    int expected = selector.pickBiome(chunkX << 4 | i >> 4, chunkZ << 4 | i & 15).getId();
+                    assertEquals(expected, chunk.getBiomeId(i >> 4, i & 15));
+                    seen.add(expected);
+                }
+            }
+        }
+        assertTrue(seen.size() > 1, "no border in the sample");
     }
 
     @Test
