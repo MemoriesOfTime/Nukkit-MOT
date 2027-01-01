@@ -1,6 +1,7 @@
 package cn.nukkit.level.generator.task;
 
 import cn.nukkit.level.ChunkManager;
+import cn.nukkit.level.GeneratedEdits;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.generator.Generator;
@@ -62,8 +63,14 @@ public class CallbackableScatteredGenerationTask extends AsyncTask {
         }
 
         if (state && chunk != null) {
-            BaseFullChunk.runNaturalUpdate(() ->
-                    structure.generateChunkCallback(level, startChunkX, startChunkZ, piece, chunk.getX(), chunk.getZ()));
+            GeneratedEdits edits = new GeneratedEdits();
+            try {
+                BaseFullChunk.runGeneration(edits, () ->
+                        structure.generateChunkCallback(level, startChunkX, startChunkZ, piece, chunk.getX(), chunk.getZ()));
+            } finally {
+                edits.refreshHeights();
+                world.announceGeneratedEdits(edits);
+            }
         }
     }
 }

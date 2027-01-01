@@ -14,8 +14,28 @@ public class UpdateSubChunkBlocksPacket extends DataPacket {
 
     public BlockVector3 position;
 
-    public final List<BlockChangeEntry> standardBlocks = new ObjectArrayList<>();
-    public final List<BlockChangeEntry> extraBlocks = new ObjectArrayList<>();
+    public List<BlockChangeEntry> standardBlocks = new ObjectArrayList<>();
+    public List<BlockChangeEntry> extraBlocks = new ObjectArrayList<>();
+
+    @Override
+    public UpdateSubChunkBlocksPacket clone() {
+        UpdateSubChunkBlocksPacket copy = (UpdateSubChunkBlocksPacket) super.clone();
+        copy.position = this.position == null ? null : this.position.clone();
+        copy.standardBlocks = copyEntries(this.standardBlocks);
+        copy.extraBlocks = copyEntries(this.extraBlocks);
+        return copy;
+    }
+
+    // 发包事件可以改动坐标，即使包住它的记录不可变。
+    // Send listeners can mutate positions even inside immutable records.
+    private static List<BlockChangeEntry> copyEntries(List<BlockChangeEntry> entries) {
+        List<BlockChangeEntry> copy = new ObjectArrayList<>(entries.size());
+        for (BlockChangeEntry entry : entries) {
+            copy.add(new BlockChangeEntry(entry.blockPos().clone(), entry.runtimeID(), entry.updateFlags(),
+                    entry.messageEntityID(), entry.messageType()));
+        }
+        return copy;
+    }
 
     @Override
     public byte pid() {
