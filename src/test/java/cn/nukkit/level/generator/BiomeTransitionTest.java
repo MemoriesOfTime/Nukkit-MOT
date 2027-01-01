@@ -15,13 +15,17 @@ import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
 import cn.nukkit.level.generator.noise.vanilla.f.NoiseGeneratorOctavesF;
 import cn.nukkit.level.generator.populator.type.Populator;
+import cn.nukkit.math.BlockFace;
+import cn.nukkit.math.BlockVector3;
 import cn.nukkit.math.NukkitRandom;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.util.ArrayDeque;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -163,6 +167,37 @@ class BiomeTransitionTest {
             if (ice) spikes++;
         }
         assertTrue(spikes > 0, "missing ice spikes");
+    }
+
+    @Test
+    void iceSpikesStayConnectedToTheGround() {
+        var world = new PopChunkManager(951897, DimensionEnum.OVERWORLD::getDimensionData);
+        var chunk = LevelDBChunk.getEmptyChunk(0, 0, provider);
+        world.setChunk(0, 0, chunk);
+        for (int i = 0; i < 256; i++) {
+            chunk.setBlockId(i >> 4, 64, i & 15, BlockID.SNOW_BLOCK);
+        }
+        new PopulatorIceSpikes().populate(world, 0, 0, new ChunkRandom(world.getSeed(), 0, 0), chunk);
+
+        var grounded = new ArrayDeque<BlockVector3>();
+        var remaining = new HashSet<BlockVector3>();
+        for (int i = 0; i < 256; i++) {
+            int x = i >> 4, z = i & 15;
+            if (chunk.getBlockId(x, 65, z) == BlockID.PACKED_ICE) grounded.add(new BlockVector3(x, 65, z));
+            int top = chunk.getHighestBlockAt(x, z, false);
+            for (int y = 66; y <= top; y++) {
+                if (chunk.getBlockId(x, y, z) == BlockID.PACKED_ICE) remaining.add(new BlockVector3(x, y, z));
+            }
+        }
+        assertFalse(remaining.isEmpty());
+        while (!grounded.isEmpty()) {
+            BlockVector3 block = grounded.remove();
+            for (BlockFace face : BlockFace.values()) {
+                BlockVector3 next = block.getSide(face);
+                if (remaining.remove(next)) grounded.add(next);
+            }
+        }
+        assertTrue(remaining.isEmpty(), () -> "Detached ice: " + remaining);
     }
 
     // 首根冰刺分别是宽冰刺和高冰刺，均落在东边界。The first spike is wide or tall, both on the east edge.

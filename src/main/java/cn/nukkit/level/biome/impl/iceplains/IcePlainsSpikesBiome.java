@@ -71,19 +71,21 @@ public class IcePlainsSpikesBiome extends IcePlainsBiome {
 
         private static void growWide(ChunkManager level, BlockVector3 base, NukkitRandom random) {
             int height = 10 + random.nextBoundedInt(16);
-            int baseWidth = random.nextBoundedInt(1) + 4;
-            float shrinkFactor = baseWidth / (float) height;
-            float width = baseWidth;
-            for (int y = base.y; y < base.y + height; y++) {
-                for (int dx = (int) -width; dx < width; dx++) {
-                    for (int dz = (int) -width; dz < width; dz++) {
-                        int distance = (int) Math.sqrt(dx * dx + dz * dz);
-                        if ((int) width == distance || !random.nextBoolean()) continue;
-                        if (!PopulatorHelpers.canDecorateAt(level, base.x + dx, base.z + dz)) continue;
-                        level.setBlockAt(base.x + dx, y, base.z + dz, PACKED_ICE);
+            int radius = 4;
+            for (int dx = -radius; dx <= radius; dx++) {
+                for (int dz = -radius; dz <= radius; dz++) {
+                    double distance = Math.sqrt(dx * dx + dz * dz);
+                    if (distance > radius) continue;
+                    // 只随机改变柱顶，避免逐格留空切断冰刺。
+                    // Vary the column tops only. Random gaps inside the spike can detach blocks.
+                    int top = base.y + (int) (height * (1 - distance / radius));
+                    if (distance > 0 && random.nextBoolean()) top++;
+                    int x = base.x + dx, z = base.z + dz;
+                    if (!PopulatorHelpers.canDecorateAt(level, x, z)) continue;
+                    for (int y = base.y; y <= top; y++) {
+                        level.setBlockAt(x, y, z, PACKED_ICE);
                     }
                 }
-                width -= shrinkFactor;
             }
         }
 

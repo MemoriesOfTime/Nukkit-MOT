@@ -45,10 +45,7 @@ import cn.nukkit.level.format.leveldb.structure.BlockStateSnapshot;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunkSection;
 import cn.nukkit.level.format.modernanvil.ModernAnvil;
-import cn.nukkit.level.generator.Flat;
-import cn.nukkit.level.generator.Generator;
-import cn.nukkit.level.generator.Normal;
-import cn.nukkit.level.generator.PopChunkManager;
+import cn.nukkit.level.generator.*;
 import cn.nukkit.level.generator.populator.type.PopulatorJigsawStructure;
 import cn.nukkit.level.generator.task.GenerationTask;
 import cn.nukkit.level.generator.task.LightPopulationTask;
@@ -94,6 +91,7 @@ import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.lang.Void;
 import java.lang.ref.SoftReference;
 import java.lang.ref.WeakReference;
 import java.util.*;
@@ -7086,14 +7084,116 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     public Position getSafeSpawn(Vector3 spawn) {
-        if (spawn == null /*|| spawn.y < 1*/) {
+        if (spawn == null) {
             spawn = this.getSpawnLocation();
+        }
+        if (this.generatorClass == Nether.class && spawn.equals(this.getSpawnLocation())) {
+            return findNetherSpawn(spawn);
         }
 
         Vector3 pos = new Vector3(spawn.getFloorX(), (int) Math.floor(spawn.y + 0.1), spawn.getFloorZ());
         FullChunk chunk = this.getChunk((int) pos.x >> 4, (int) pos.z >> 4, false);
         double y = chunk != null && chunk.isGenerated() ? findSafeSpawnY(chunk, pos) : pos.y + 0.1;
         return new Position(pos.x + 0.5, y, pos.z + 0.5, this);
+    }
+
+    private Position findNetherSpawn(Vector3 spawn) {
+        // 大片熔岩海可能覆盖数十个区块，向八个方向扩大步长以限制同步生成量。
+        // Lava seas can span dozens of chunks. Probe eight directions at increasing distances to bound synchronous generation.
+        for (int radius : new int[]{0, 1, 2, 4, 8, 16}) {
+            Position safe = findNetherSpawnInRing(spawn, radius);
+            if (safe != null) return safe;
+        }
+        throw new LevelException("No safe landing below the Nether roof near " + spawn);
+    }
+
+    private Position findNetherSpawnInRing(Vector3 spawn, int radius) {
+        int step = Math.max(1, radius);
+        for (int dx = -radius; dx <= radius; dx += step) {
+            for (int dz = -radius; dz <= radius; dz += step) {
+                if (radius > 0 && dx == 0 && dz == 0) continue;
+                BaseFullChunk chunk = getChunk(spawn.getChunkX() + dx, spawn.getChunkZ() + dz, true);
+                Position safe = prepareNetherLanding(chunk, spawn);
+                if (safe != null) return safe;
+            }
+        }
+        return null;
+    }
+
+    private Position prepareNetherLanding(BaseFullChunk chunk, Vector3 spawn) {
+        // 内置下界原地生成基础地形。先排除整片实心岩壁和熔岩海，避免逐区块填充。
+        // The built-in Nether generates in place. Skip solid rock and lava seas before running population.
+        if (!chunk.isGenerated()) new GenerationTask(this, chunk).onRun();
+        if (!chunk.isGenerated()) return null;
+        Position candidate = findNetherLanding(chunk, spawn);
+        if (candidate == null || chunk.isPopulated()) return candidate;
+
+        // 装饰可能占据落点，必须在填充完成后重新选点。
+        // Decoration can obstruct the landing, so choose again after population.
+        int x = chunk.getX(), z = chunk.getZ();
+        if (!reserveChunkPopulation(x, z)) return null;
+        try {
+            PopulationTask task = new PopulationTask(this, chunk);
+            task.onRun();
+            task.onCompletion(this.server);
+        } catch (RuntimeException | Error failure) {
+            abandonChunkPopulation(x, z);
+            throw failure;
+        }
+        return chunk.isPopulated() ? findNetherLanding(chunk, spawn) : null;
+    }
+
+    private Position findNetherLanding(FullChunk chunk, Vector3 spawn) {
+        Position best = null;
+        int bestDistance = Integer.MAX_VALUE;
+        for (int column = 0; column < 256; column++) {
+            int x = (chunk.getX() << 4) + (column >> 4);
+            int z = (chunk.getZ() << 4) + (column & 15);
+            int dx = x - spawn.getFloorX(), dz = z - spawn.getFloorZ();
+            int distance = dx * dx + dz * dz;
+            if (distance >= bestDistance) continue;
+            int y = netherLandingY(chunk, column, spawn.getFloorY());
+            if (y < 0) continue;
+            best = new Position(x + 0.5, y + 0.1, z + 0.5, this);
+            if (distance == 0) return best;
+            bestDistance = distance;
+        }
+        return best;
+    }
+
+    private int netherLandingY(FullChunk chunk, int column, int targetY) {
+        int x = column >> 4, z = column & 15;
+        int best = -1, clearance = 0;
+        for (int y = Math.min(127, getMaxBlockY()) - 1; y >= 0; y--) {
+            int id = chunk.getBlockId(x, y, z);
+            if (id == Block.AIR) {
+                clearance++;
+                continue;
+            }
+            if (clearance >= 2 && isNetherFloor(id) && hasNetherExit(chunk, column, y)) {
+                if (best < 0 || Math.abs(y + 1 - targetY) < Math.abs(best - targetY)) best = y + 1;
+                if (y + 1 <= targetY) break;
+            }
+            clearance = 0;
+        }
+        return best;
+    }
+
+    private static boolean isNetherFloor(int id) {
+        return id != Block.MAGMA && Block.isBlockSolidById(id);
+    }
+
+    // 熔岩中的单格岩柱也有净空，至少要能向一侧平移一步。
+    // A lone pillar in lava also has headroom. Require a safe step to one side.
+    private static boolean hasNetherExit(FullChunk chunk, int column, int floorY) {
+        for (BlockFace face : Plane.HORIZONTAL) {
+            int x = (column >> 4) + face.getXOffset(), z = (column & 15) + face.getZOffset();
+            if (x < 0 || x >= 16 || z < 0 || z >= 16) continue;
+            if (isNetherFloor(chunk.getBlockId(x, floorY, z))
+                    && chunk.getBlockId(x, floorY + 1, z) == Block.AIR
+                    && chunk.getBlockId(x, floorY + 2, z) == Block.AIR) return true;
+        }
+        return false;
     }
 
     private double findSafeSpawnY(FullChunk chunk, Vector3 pos) {
@@ -7226,42 +7326,33 @@ public class Level implements ChunkManager, Metadatable {
         }
 
         BaseFullChunk chunk = this.getChunk(x, z, true);
-        boolean populate;
-        if (!chunk.isPopulated()) {
-            populate = true;
-            for (int xx = -1; xx <= 1; ++xx) {
-                for (int zz = -1; zz <= 1; ++zz) {
-                    if (this.chunkPopulationLock.containsKey(Level.chunkHash(x + xx, z + zz))) {
-                        populate = false;
-                        break;
-                    }
-                }
+        if (chunk.isPopulated()) return true;
+        if (!reserveChunkPopulation(x, z)) return false;
+        try {
+            this.server.getScheduler().scheduleAsyncTask(InternalPlugin.INSTANCE, new PopulationTask(this, chunk));
+        } catch (RuntimeException | Error failure) {
+            this.abandonChunkPopulation(x, z);
+            Server server = this.server;
+            if (server != null) {
+                server.getLogger().error("Failed to schedule population for chunk " + x + ", " + z, failure);
             }
-
-            if (populate) {
-                if (this.chunkPopulationQueue.putIfAbsent(index, Boolean.TRUE) == null) {
-                    for (int xx = -1; xx <= 1; ++xx) {
-                        for (int zz = -1; zz <= 1; ++zz) {
-                            // 显式装箱走 put(long, Long) 重载：混用 long/Long 会让 put 重载歧义
-                            // Box explicitly so the put(long, Long) overload is selected unambiguously
-                            this.chunkPopulationLock.put(Level.chunkHash(x + xx, z + zz), Long.valueOf(index));
-                        }
-                    }
-
-                    try {
-                        this.server.getScheduler().scheduleAsyncTask(InternalPlugin.INSTANCE, new PopulationTask(this, chunk));
-                    } catch (RuntimeException | Error failure) {
-                        this.abandonChunkPopulation(x, z);
-                        Server server = this.server;
-                        if (server != null) {
-                            server.getLogger().error("Failed to schedule population for chunk " + x + ", " + z, failure);
-                        }
-                    }
-                }
-            }
-            return false;
         }
+        return false;
+    }
 
+    private synchronized boolean reserveChunkPopulation(int x, int z) {
+        long index = chunkHash(x, z);
+        for (int xx = x - 1; xx <= x + 1; xx++) {
+            for (int zz = z - 1; zz <= z + 1; zz++) {
+                if (this.chunkPopulationLock.containsKey(chunkHash(xx, zz))) return false;
+            }
+        }
+        if (this.chunkPopulationQueue.putIfAbsent(index, Boolean.TRUE) != null) return false;
+        for (int xx = x - 1; xx <= x + 1; xx++) {
+            for (int zz = z - 1; zz <= z + 1; zz++) {
+                this.chunkPopulationLock.put(chunkHash(xx, zz), Long.valueOf(index));
+            }
+        }
         return true;
     }
 
