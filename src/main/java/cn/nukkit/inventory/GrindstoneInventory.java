@@ -47,7 +47,7 @@ public class GrindstoneInventory extends FakeBlockUIComponent {
         }
 
         // Both input items must be the same type
-        if (!iq.isNull() && eq.getId() != iq.getId()) {
+        if (!iq.isNull() && !eq.equals(iq, false, false)) {
             return Item.get(Item.AIR);
         }
 
@@ -71,7 +71,7 @@ public class GrindstoneInventory extends FakeBlockUIComponent {
         result.setNamedTag(tag);
 
         // Merge durability
-        if (!iq.isNull() && eq.getId() == iq.getId()) {
+        if (!iq.isNull()) {
             // Output durability is the sum of the durabilities of the two input items
             // plus 5% of the maximum durability of the output item (rounded down)
             // capped so it does not exceed the maximum durability of the output item

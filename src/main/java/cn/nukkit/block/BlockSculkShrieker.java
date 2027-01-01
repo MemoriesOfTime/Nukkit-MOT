@@ -60,7 +60,7 @@ public class BlockSculkShrieker extends BlockTransparentMeta implements BlockEnt
 
     @Override
     public double getHardness() {
-        return 1;
+        return 3;
     }
 
     @Override

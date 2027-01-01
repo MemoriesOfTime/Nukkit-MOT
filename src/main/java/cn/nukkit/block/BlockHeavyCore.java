@@ -25,7 +25,7 @@ public class BlockHeavyCore extends BlockTransparent {
 
     @Override
     public double getHardness() {
-        return 3;
+        return 10;
     }
 
     @Override

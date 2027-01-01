@@ -20,8 +20,7 @@ public class BlockNetheriteBlock extends BlockSolid {
 
     @Override
     public double getHardness() {
-        // TODO Should be 50, but the break time is glitchy (same with obsidian but less noticeable because of the texture)
-        return 35;
+        return 50;
     }
 
     @Override

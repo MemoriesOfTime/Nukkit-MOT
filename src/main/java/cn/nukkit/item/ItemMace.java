@@ -53,6 +53,11 @@ public class ItemMace extends StringItemToolBase {
     }
 
     @Override
+    public int getEnchantAbility() {
+        return 15;
+    }
+
+    @Override
     public boolean isMace() {
         return true;
     }

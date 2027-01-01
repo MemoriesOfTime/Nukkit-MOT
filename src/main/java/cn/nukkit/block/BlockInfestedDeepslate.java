@@ -26,17 +26,12 @@ public class BlockInfestedDeepslate extends BlockDeepslate {
 
     @Override
     public double getHardness() {
-        return 0;
+        return 1.5;
     }
 
     @Override
     public double getResistance() {
         return 0.75;
-    }
-
-    @Override
-    public boolean canHarvestWithHand() {
-        return false;
     }
 
     @Override
@@ -46,7 +41,7 @@ public class BlockInfestedDeepslate extends BlockDeepslate {
 
     @Override
     public int getToolTier() {
-        return ItemTool.TIER_WOODEN;
+        return 0;
     }
 
     @Override

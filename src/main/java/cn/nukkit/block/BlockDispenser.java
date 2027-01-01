@@ -277,6 +277,6 @@ public class BlockDispenser extends BlockSolidMeta implements Faceable, BlockEnt
 
     @Override
     public double getHardness() {
-        return 0.5;
+        return 3.5;
     }
 }

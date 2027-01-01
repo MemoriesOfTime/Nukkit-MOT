@@ -67,7 +67,7 @@ public abstract class BlockCopperBulbBase extends BlockSolidMeta implements Oxid
 
     @Override
     public double getHardness() {
-        return 0.3D;
+        return 3;
     }
 
     @Override

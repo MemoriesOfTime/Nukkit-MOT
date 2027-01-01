@@ -67,25 +67,7 @@ public class BlockCopperGolemStatue extends BlockTransparentMeta implements Oxid
     }
 
     @Override
-    public int getToolTier() {
-        return ItemTool.TIER_STONE;
-    }
-
-    @Override
     public boolean isSolid() {
-        return false;
-    }
-
-    @Override
-    public Item[] getDrops(Item item) {
-        if (item.isPickaxe() && item.getTier() >= ItemTool.TIER_STONE) {
-            return new Item[]{toItem()};
-        }
-        return Item.EMPTY_ARRAY;
-    }
-
-    @Override
-    public boolean canHarvestWithHand() {
         return false;
     }
 

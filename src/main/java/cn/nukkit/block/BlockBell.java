@@ -378,11 +378,6 @@ public class BlockBell extends BlockTransparentMeta implements Faceable, BlockEn
     }
 
     @Override
-    public boolean canHarvestWithHand() {
-        return false;
-    }
-
-    @Override
     public double getHardness() {
         return 1;
     }
@@ -390,11 +385,6 @@ public class BlockBell extends BlockTransparentMeta implements Faceable, BlockEn
     @Override
     public double getResistance() {
         return 25;
-    }
-
-    @Override
-    public int getToolTier() {
-        return ItemTool.TIER_WOODEN;
     }
 
     @Override

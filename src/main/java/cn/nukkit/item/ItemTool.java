@@ -136,11 +136,12 @@ public abstract class ItemTool extends Item implements ItemDurable {
                 return 10;
             case TIER_GOLD:
                 return 22;
+            case TIER_COPPER:
+                return 13;
             case TIER_IRON:
                 return 14;
-            //TODO
             case TIER_NETHERITE:
-                return 10;
+                return 15;
             default:
                 return 0;
         }

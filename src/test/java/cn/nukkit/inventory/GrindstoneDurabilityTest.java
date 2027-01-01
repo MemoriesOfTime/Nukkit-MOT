@@ -11,6 +11,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
 class GrindstoneDurabilityTest {
@@ -51,5 +52,18 @@ class GrindstoneDurabilityTest {
 
         assertEquals(146, result.getDamage());
         assertEquals(new RepairItemRecipe().calculateDamage(300, 300, first.getMaxDurability()), result.getDamage());
+    }
+
+    @Test
+    void differentItemsIdentifiedByNameDoNotCombine() {
+        Item sword = Item.fromString("minecraft:copper_sword");
+        sword.setDamage(100);
+        grindstone.setItemForce(0, sword);
+        grindstone.setItemForce(1, Item.fromString("minecraft:mace"));
+        assertTrue(grindstone.getResult().isNull());
+
+        grindstone.setItemForce(1, Item.fromString("minecraft:copper_sword"));
+        assertEquals("minecraft:copper_sword", grindstone.getResult().getNamespaceId());
+        assertEquals(0, grindstone.getResult().getDamage());
     }
 }

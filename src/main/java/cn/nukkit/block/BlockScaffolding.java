@@ -85,7 +85,7 @@ public class BlockScaffolding extends BlockFallable {
 
     @Override
     public double getHardness() {
-        return 0.5;
+        return 0;
     }
 
     @Override

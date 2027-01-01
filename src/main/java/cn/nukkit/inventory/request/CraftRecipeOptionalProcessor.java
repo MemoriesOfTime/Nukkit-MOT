@@ -171,7 +171,6 @@ public class CraftRecipeOptionalProcessor implements ItemStackRequestActionProce
 
         int extraCost = 0;
         int costHelper = 0;
-        int repairMaterial = getRepairMaterial(target);
         Item result = target.clone();
         int materialCost = 0;
 
@@ -181,9 +180,7 @@ public class CraftRecipeOptionalProcessor implements ItemStackRequestActionProce
             int repair;
             int repair2;
             int repair3;
-            if (result.getMaxDurability() != -1 && (sacrifice.getId() == repairMaterial
-                    || target.getId() == Item.SHIELD
-                    && ItemTag.getTagSet(sacrifice.getNamespaceId()).contains(ItemTag.PLANKS.toString()))) {
+            if (result.getMaxDurability() != -1 && AnvilInventory.isRepairMaterial(target, sacrifice)) {
                 // Anvil - repair via material
                 repair = Math.min(result.getDamage(), result.getMaxDurability() / 4);
                 if (repair <= 0) {
@@ -197,7 +194,7 @@ public class CraftRecipeOptionalProcessor implements ItemStackRequestActionProce
                 }
                 materialCost = repair2;
             } else {
-                if (!enchantedBook && (result.getId() != sacrifice.getId() || result.getMaxDurability() == -1)) {
+                if (!enchantedBook && (!result.equals(sacrifice, false, false) || result.getMaxDurability() == -1)) {
                     player.getLevel().addSound(player, Sound.RANDOM_ANVIL_USE, 1f, 1f);
                     return null;
                 }
@@ -400,32 +397,5 @@ public class CraftRecipeOptionalProcessor implements ItemStackRequestActionProce
         return item.hasCompoundTag() && Objects.requireNonNull(item.getNamedTag()).contains("RepairCost")
                 ? item.getNamedTag().getInt("RepairCost")
                 : 0;
-    }
-
-    private static int getRepairMaterial(Item target) {
-        return switch (target.getId()) {
-            case Item.WOODEN_SWORD, Item.WOODEN_PICKAXE, Item.WOODEN_SHOVEL, Item.WOODEN_AXE, Item.WOODEN_HOE, Item.SHIELD ->
-                    Item.PLANKS;
-            case Item.IRON_SWORD, Item.IRON_PICKAXE, Item.IRON_SHOVEL, Item.IRON_AXE, Item.IRON_HOE,
-                 Item.IRON_HELMET, Item.IRON_CHESTPLATE, Item.IRON_LEGGINGS, Item.IRON_BOOTS,
-                 Item.CHAIN_HELMET, Item.CHAIN_CHESTPLATE, Item.CHAIN_LEGGINGS, Item.CHAIN_BOOTS ->
-                    Item.IRON_INGOT;
-            case Item.GOLD_SWORD, Item.GOLD_PICKAXE, Item.GOLD_SHOVEL, Item.GOLD_AXE, Item.GOLD_HOE,
-                 Item.GOLD_HELMET, Item.GOLD_CHESTPLATE, Item.GOLD_LEGGINGS, Item.GOLD_BOOTS ->
-                    Item.GOLD_INGOT;
-            case Item.DIAMOND_SWORD, Item.DIAMOND_PICKAXE, Item.DIAMOND_SHOVEL, Item.DIAMOND_AXE, Item.DIAMOND_HOE,
-                 Item.DIAMOND_HELMET, Item.DIAMOND_CHESTPLATE, Item.DIAMOND_LEGGINGS, Item.DIAMOND_BOOTS ->
-                    Item.DIAMOND;
-            case Item.LEATHER_CAP, Item.LEATHER_TUNIC, Item.LEATHER_PANTS, Item.LEATHER_BOOTS ->
-                    Item.LEATHER;
-            case Item.STONE_SWORD, Item.STONE_PICKAXE, Item.STONE_SHOVEL, Item.STONE_AXE, Item.STONE_HOE ->
-                    Item.COBBLESTONE;
-            case Item.NETHERITE_SWORD, Item.NETHERITE_PICKAXE, Item.NETHERITE_SHOVEL, Item.NETHERITE_AXE, Item.NETHERITE_HOE,
-                 Item.NETHERITE_HELMET, Item.NETHERITE_CHESTPLATE, Item.NETHERITE_LEGGINGS, Item.NETHERITE_BOOTS ->
-                    Item.NETHERITE_INGOT;
-            case Item.ELYTRA -> Item.PHANTOM_MEMBRANE;
-            case Item.TURTLE_SHELL -> Item.SCUTE;
-            default -> Item.AIR;
-        };
     }
 }

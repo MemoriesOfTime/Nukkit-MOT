@@ -57,7 +57,7 @@ public class BlockDropper extends BlockSolidMeta implements Faceable, BlockEntit
 
     @Override
     public double getHardness() {
-        return 0.5;
+        return 3.5;
     }
 
     @Override

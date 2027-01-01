@@ -22,6 +22,7 @@ import cn.nukkit.network.protocol.types.inventory.itemstack.request.action.ItemS
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Optional;
@@ -66,6 +67,38 @@ class ModernAnvilRepairMaterialsTest {
 
     @Test void turtleHelmetRepairPlanAcceptsScuteAsTheLegacyPathDoes() {
         assertAcceptedPlan(Item.TURTLE_SHELL, Item.get(Item.SCUTE));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"minecraft:copper_sword, minecraft:copper_ingot", "minecraft:copper_pickaxe, minecraft:copper_ingot",
+            "minecraft:copper_chestplate, minecraft:copper_ingot", "minecraft:copper_spear, minecraft:copper_ingot",
+            "minecraft:wooden_axe, minecraft:cherry_planks", "minecraft:wooden_spear, minecraft:oak_planks",
+            "minecraft:wooden_hoe, minecraft:spruce_planks", "minecraft:stone_axe, minecraft:cobblestone",
+            "minecraft:stone_pickaxe, minecraft:cobbled_deepslate", "minecraft:stone_spear, minecraft:blackstone",
+            "minecraft:iron_spear, minecraft:iron_ingot", "minecraft:netherite_spear, minecraft:netherite_ingot",
+            "minecraft:mace, minecraft:breeze_rod", "minecraft:wolf_armor, minecraft:armadillo_scute"})
+    void gearIsRepairedWithTheMaterialItIsMadeOf(String gear, String material) {
+        Item input = damaged(Item.fromString(gear));
+        assertTrue(plan(input, Item.fromString(material)).success());
+        Item output = ui.getItem(50);
+        assertEquals(gear, output.getNamespaceId());
+        assertTrue(output.getDamage() < input.getDamage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"minecraft:copper_sword, minecraft:iron_ingot", "minecraft:mace, minecraft:copper_ingot",
+            "minecraft:stone_pickaxe, minecraft:stone", "minecraft:copper_pickaxe, minecraft:mace"})
+    void otherItemsNeitherRepairNorCombineWithGear(String gear, String material) {
+        Item input = damaged(Item.fromString(gear)), other = Item.fromString(material);
+        assertFalse(plan(input, other).success());
+        assertInputsRetained(input, other);
+        assertTrue(ui.getItem(50).isNull());
+    }
+
+    @Test void gearIdentifiedByNameStillCombinesWithItsOwnKind() {
+        Item input = damaged(Item.fromString("minecraft:copper_pickaxe"));
+        assertTrue(plan(input, Item.fromString("minecraft:copper_pickaxe")).success());
+        assertEquals(0, ui.getItem(50).getDamage());
     }
 
     @Test void unprocessedLogCannotAuthorShieldRepairOutput() {
@@ -131,6 +164,11 @@ class ModernAnvilRepairMaterialsTest {
                         2, material.getStackNetId(), null))
         }, new String[0]);
         return new CraftRecipeOptionalProcessor().handle(action, player, new ItemStackRequestContext(request));
+    }
+
+    private static Item damaged(Item gear) {
+        gear.setDamage(gear.getMaxDurability() / 2);
+        return gear;
     }
 
     private static Item input(int id) {

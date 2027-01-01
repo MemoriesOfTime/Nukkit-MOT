@@ -38,7 +38,7 @@ public class BlockPressurePlateWood extends BlockPressurePlateBase {
 
     @Override
     public double getHardness() {
-        return 0.1D;
+        return 0.5D;
     }
 
     @Override

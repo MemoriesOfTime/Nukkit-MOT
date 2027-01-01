@@ -185,11 +185,6 @@ public class BlockCrafter extends BlockSolidMeta implements Faceable, BlockEntit
     }
 
     @Override
-    public int getToolTier() {
-        return ItemTool.TIER_WOODEN;
-    }
-
-    @Override
     public boolean canBePushed() {
         BlockEntityCrafter crafter = this.getBlockEntity();
         return crafter == null || crafter.getInventory().getViewers().isEmpty();
