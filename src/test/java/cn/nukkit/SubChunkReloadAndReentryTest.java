@@ -4,6 +4,7 @@ import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.block.PlayerBlockView;
 import cn.nukkit.level.*;
+import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.format.generic.serializer.NetworkChunkSerializer;
 import cn.nukkit.level.format.leveldb.LevelDBProvider;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
@@ -413,6 +414,260 @@ class SubChunkReloadAndReentryTest {
         if (tall) f.terrain.setBlock(0, 312, 0, BlockID.STONE);
         f.sendShell();
         return f;
+    }
+
+    private static void publishStructure(Fixture f) {
+        doReturn(null).when(f.level).getChunkIfLoaded(anyInt(), anyInt());
+        doReturn(f.terrain).when(f.level).getChunkIfLoaded(0, 0);
+        doReturn(Map.of(1, f.player)).when(f.level).getChunkPlayers(0, 0);
+        f.terrain.setPopulated();
+        var edits = new GeneratedEdits();
+        BaseFullChunk.runGeneration(edits,
+                () -> f.terrain.setBlock(0, 64, 0, BlockID.PLANKS));
+        assertFalse(edits.isEmpty());
+        ChunkLifecycleFixture.publishGeneratedEdits(f.level, edits);
+        assertTrue(f.sent.stream().anyMatch(UpdateSubChunkBlocksPacket.class::isInstance));
+    }
+
+    private static void runPending(List<Runnable> workers) {
+        while (!workers.isEmpty()) workers.remove(0).run();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"V1_26_70", "V1_21_130_NETEASE"})
+    void shorterWorldDoesNotWaitForSectionsAboveItsCeiling(GameVersion version) throws Exception {
+        Fixture f = scheduledFill(version, true);
+        var state = f.player.subChunkRequestState;
+        state.completeOutstandingOffsets(HASH, 1, 19);
+        f.switchToDestination(true);
+        f.level.setDimensionData(new DimensionData(0, -64, 127));
+        f.terrain.setBlock(0, 312, 0, BlockID.AIR);
+        f.sendShell();
+
+        f.networkTick(26);
+        assertEquals(1, successfulEntries(f));
+        assertEquals(0, state.inFlightOffsetCount());
+        assertTrue(state.isColumnDataReady(HASH, 26, 200), "All sections in the new world have arrived");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"V1_26_70,false", "V1_26_70,true", "V1_21_130_NETEASE,false", "V1_21_130_NETEASE,true"})
+    void clientSharesAFillEvenAfterTerrainChanges(GameVersion version, boolean edited) throws Exception {
+        Fixture f = scheduledFill(version, false);
+        var workers = captureSerialization(f);
+        f.networkTick(25);
+        assertEquals(1, workers.size());
+        if (edited) {
+            runPending(workers);
+            publishStructure(f);
+            f.networkTick(26);
+            assertEquals(0, successfulEntries(f), "An outdated snapshot must not reach the client");
+            assertEquals(1, workers.size(), "The retry must already be in flight when the client requests it");
+        }
+
+        SubChunkRequestProcessor.INSTANCE.handle(new PlayerHandle(f.player), f.request());
+        for (int tick = 27; tick <= 31; tick++) {
+            runPending(workers);
+            f.networkTick(tick);
+        }
+
+        assertEquals(0, f.player.subChunkRequestState.inFlightOffsetCount());
+        var centers = f.sent.stream().filter(SubChunkPacket.class::isInstance).map(SubChunkPacket.class::cast)
+                .filter(p -> p.subChunks.stream().anyMatch(e -> e.result == SubChunkRequestResult.SUCCESS))
+                .map(p -> p.centerPosition.y).toList();
+        assertEquals(List.of(4), centers, "The in-flight fill should use the client's request center once");
+    }
+
+    private static List<Runnable> queuePullsDuringFillRetry(Fixture f, int queued, boolean joined) throws Exception {
+        var workers = captureSerialization(f);
+        f.networkTick(25);
+        assertEquals(1, workers.size());
+        runPending(workers);
+        var handle = new PlayerHandle(f.player);
+        if (joined) SubChunkRequestProcessor.INSTANCE.handle(handle, f.request());
+        publishStructure(f);
+
+        var state = f.player.subChunkRequestState;
+        assertTrue(state.hasCompletions());
+        for (int i = 0; i < queued; i++) {
+            var other = f.request();
+            other.subChunkPosition = new BlockVector3(1 + i % 4, i / 16 - 4, i / 4 % 4);
+            other.positionOffsets.add(new BlockVector3());
+            SubChunkRequestProcessor.INSTANCE.handle(handle, other);
+        }
+        assertEquals(queued, state.deferredPacketCount());
+        f.networkTick(26);
+        return workers;
+    }
+
+    @ParameterizedTest
+    @CsvSource({"V1_26_70,255,false", "V1_26_70,256,false", "V1_26_70,256,true",
+            "V1_21_130_NETEASE,255,false", "V1_21_130_NETEASE,256,false", "V1_21_130_NETEASE,256,true"})
+    void staleFillSurvivesAFullClientRequestQueue(GameVersion version, int queued, boolean joined) throws Exception {
+        Fixture f = scheduledFill(version, false);
+        var state = f.player.subChunkRequestState;
+        var workers = queuePullsDuringFillRetry(f, queued, joined);
+        for (int tick = 27; tick <= 45; tick++) {
+            runPending(workers);
+            f.networkTick(tick);
+        }
+
+        assertFalse(state.hasDeferred());
+        assertFalse(state.hasCompletions());
+        assertEquals(0, state.inFlightOffsetCount());
+        assertAll(() -> assertEquals(1, successfulEntries(f), "The original column still needs a complete section"),
+                () -> assertTrue(state.isColumnDataReady(HASH, 45, 200), "The original column never became ready"));
+        var target = f.sent.stream().filter(SubChunkPacket.class::isInstance).map(SubChunkPacket.class::cast)
+                .filter(p -> p.centerPosition.x == 0 && p.centerPosition.z == 0)
+                .filter(p -> p.subChunks.stream().anyMatch(e -> e.offset.y + p.centerPosition.y == 4)).toList();
+        assertEquals(1, target.size());
+        assertEquals(joined ? 4 : 0, target.get(0).centerPosition.y);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {255, 256})
+    void replacementRejectsAPullThatJoinedABackpressuredFill(int queued) throws Exception {
+        Fixture f = scheduledFill(GameVersion.V1_26_70, false);
+        var workers = queuePullsDuringFillRetry(f, queued, true);
+        f.player.onChunkChanged(f.terrain);
+        f.sendShell();
+        for (int tick = 27; tick <= 30; tick++) {
+            runPending(workers);
+            f.networkTick(tick);
+        }
+
+        var results = f.sent.stream().filter(SubChunkPacket.class::isInstance).map(SubChunkPacket.class::cast)
+                .filter(p -> p.centerPosition.equals(new BlockVector3(0, 4, 0)))
+                .flatMap(p -> p.subChunks.stream()).map(e -> e.result).toList();
+        assertEquals(List.of(SubChunkRequestResult.CHUNK_NOT_FOUND), results);
+        assertFalse(f.player.subChunkRequestState.isColumnDataReady(HASH, 30, 200));
+        assertEquals(0, f.player.subChunkRequestState.inFlightOffsetCount());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void deferredBlobsAreOnlyPinnedForTheSentSnapshot(boolean edited) throws Exception {
+        Fixture f = cachedColumns(GameVersion.V1_26_70);
+        f.reload(true, true, 64);
+        f.terrain.setGenerated();
+        f.sendShell();
+        f.player.spawned = true;
+        f.player.chunkRadius = 8;
+        f.sent.clear();
+        var store = f.server.getClientCacheBlobStore();
+        var cache = new PlayerBlobCacheState(store, 64);
+        field(f.player, "blobCacheState", cache);
+        var flow = f.player.subChunkRequestState;
+        var workers = captureSerialization(f);
+        SubChunkRequestProcessor.INSTANCE.handle(new PlayerHandle(f.player), f.request());
+        assertEquals(1, workers.size());
+        runPending(workers);
+        flow.accountResponseBytes(1, flow.remainingResponseBytes(1) - 1);
+        f.networkTick(1);
+        assertEquals(0, successfulEntries(f));
+        assertTrue(flow.hasCompletions());
+        assertEquals(0, cache.getPendingSize(), "A deferred entry cannot be acknowledged");
+        assertEquals(0, store.pinnedByteSize());
+
+        if (edited) publishStructure(f);
+        for (int tick = 2; tick <= 4; tick++) {
+            f.networkTick(tick);
+            runPending(workers);
+        }
+
+        assertEquals(1, successfulEntries(f));
+        var hashes = f.sent.stream().filter(SubChunkPacket.class::isInstance).map(SubChunkPacket.class::cast)
+                .flatMap(p -> p.subChunks.stream()).filter(e -> e.hasBlobId).map(e -> e.blobId).toList();
+        assertEquals(1, hashes.size());
+        hashes.forEach(cache::resolve);
+        int pending = cache.getPendingSize();
+        long pinned = store.pinnedByteSize();
+        f.networkTick(1203);
+        assertEquals(0, cache.getPendingSize(), "Unacknowledged hashes must expire");
+        assertEquals(0, store.pinnedByteSize());
+        assertAll(() -> assertEquals(0, pending, "The client acknowledged every advertised hash"),
+                () -> assertEquals(0, pinned, "The discarded snapshot must not hold a pin"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"V1_26_70", "V1_21_130_NETEASE"})
+    void temporaryAirCannotCompleteAReplacementDuringLookup(GameVersion version) throws Exception {
+        Fixture f = new Fixture(directory, false);
+        f.player.gameVersion = version;
+        f.player.protocol = version.getProtocol();
+        f.reload(true, false, 64);
+        f.sendShell();
+        var state = f.player.subChunkRequestState;
+        state.completeOutstandingOffsets(HASH, 1, 4);
+        f.switchToDestination(true);
+        f.player.usedChunks.put(HASH, false);
+        assertFalse(state.hasSentColumn(HASH));
+        assertTrue(f.player.needsPullChunkReplacement(HASH));
+        assertEquals(BlockID.STONE, f.terrain.getBlockId(0, 64, 0));
+
+        // 模拟自定义提供器读取第二列时，同步发出第一列的真实列头。
+        // Simulate a custom provider sending the first real shell during the second lookup.
+        doAnswer(call -> {
+            f.sendShell();
+            return null;
+        }).when(f.level).getChunkIfLoaded(1, 0);
+        var request = f.request();
+        request.positionOffsets.add(new BlockVector3());
+        request.positionOffsets.add(new BlockVector3(1, 0, 0));
+        SubChunkRequestProcessor.INSTANCE.handle(new PlayerHandle(f.player), request);
+
+        assertTrue(state.hasPullChunk(HASH));
+        var reply = f.sent.stream().filter(SubChunkPacket.class::isInstance).map(SubChunkPacket.class::cast)
+                .flatMap(p -> p.subChunks.stream()).filter(e -> e.offset.x == 0).findFirst().orElseThrow();
+        assertAll(() -> assertEquals(SubChunkRequestResult.CHUNK_NOT_FOUND, reply.result),
+                () -> assertFalse(state.isColumnDataReady(HASH, 3, 200), "The new shell has not received terrain"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"V1_26_70,255", "V1_26_70,256", "V1_21_130_NETEASE,255", "V1_21_130_NETEASE,256"})
+    void staleFillSurvivesAFullQueueOfServerFills(GameVersion version, int queued) throws Exception {
+        Fixture f = scheduledFill(version, false);
+        f.player.chunkRadius = 16;
+        var state = f.player.subChunkRequestState;
+        var workers = captureSerialization(f);
+        // 让其他列在目标列的旧应答出队前一同到期。
+        // Other fills become due just before the outdated answer is drained.
+        doReturn(1).when(f.server).getTick();
+        for (int i = 0; i < queued; i++) {
+            int x = i % 16 - 8;
+            int z = i / 16 - 8;
+            if (x == 0 && z == 0) x = 8;
+            long column = Level.chunkHash(x, z);
+            var shell = new LevelChunkPacket();
+            shell.chunkX = x;
+            shell.chunkZ = z;
+            shell.requestSubChunks = true;
+            shell.subChunkLimit = 1;
+            shell.data = new byte[]{0};
+            f.player.usedChunks.put(column, false);
+            f.player.sendChunk(x, z, shell);
+            assertTrue(state.hasPullChunk(column));
+        }
+        f.networkTick(25);
+        assertEquals(1, workers.size());
+        runPending(workers);
+        publishStructure(f);
+        doAnswer(call -> LevelDBChunk.getEmptyChunk(call.getArgument(0), call.getArgument(1), f.terrain.getProvider()))
+                .when(f.level).getChunkIfLoaded(anyInt(), anyInt());
+        doReturn(f.terrain).when(f.level).getChunkIfLoaded(0, 0);
+        for (int tick = 26; tick <= 55; tick++) {
+            f.networkTick(tick);
+            runPending(workers);
+        }
+
+        assertFalse(state.hasDeferred());
+        assertFalse(state.hasCompletions());
+        assertEquals(0, state.inFlightOffsetCount());
+        long others = f.sent.stream().filter(SubChunkPacket.class::isInstance).map(SubChunkPacket.class::cast)
+                .filter(p -> p.centerPosition.x != 0 || p.centerPosition.z != 0).count();
+        assertEquals(queued, others);
+        assertAll(() -> assertEquals(1, successfulEntries(f), "The client never requested this section"),
+                () -> assertTrue(state.isColumnDataReady(HASH, 55, 200), "The original column never became ready"));
     }
 
     @ParameterizedTest

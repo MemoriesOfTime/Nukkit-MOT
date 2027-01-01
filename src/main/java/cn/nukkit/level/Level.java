@@ -3752,14 +3752,22 @@ public class Level implements ChunkManager, Metadatable {
     private void announceGeneratedColumn(GeneratedEdits.Column column) {
         BaseFullChunk chunk = this.getLoadedChunkForTick(column.x(), column.z());
         if (chunk == null) return;
+        long index = chunk.getIndex();
+        chunk.getGeneratedEditRevision().advance();
+        // 重发中的玩家仍持有旧列。保留收件人，废弃整列快照，避免其稍后覆盖增量更新。
+        // A reload leaves the old column visible. Keep the recipients but retire snapshots that could undo the edits.
+        for (var entry : this.chunkSendTasks.entrySet()) {
+            if (!entry.getValue().contains(index)) continue;
+            this.releaseChunkRequest(entry.getKey(), index);
+            this.getPendingChunkRequests(entry.getKey()).add(index);
+        }
         // 结构直接写入的栅栏等方块还没有连接位。Fences and walls written by structures have no connections yet.
         chunk.setNeedsLegacyConnectionFix(true);
         List<Player> holders = new ArrayList<>();
         for (Player viewer : this.getChunkPlayers(column.x(), column.z()).values()) {
             if (viewer.level != this) continue;
-            if (!viewer.hasClientChunk(chunk.getIndex())) {
-                // 在途的列可能已按旧内容序列化。A column in flight may have been serialized before the write.
-                if (this.hasChunkRequest(viewer, chunk.getIndex())) viewer.onChunkChanged(chunk);
+            if (!viewer.hasClientChunk(index)) {
+                if (this.hasChunkRequest(viewer, index)) viewer.onChunkChanged(chunk);
             } else if (column.size() > MAX_GENERATED_UPDATES || this.antiXrayEnabled()
                     || viewer.protocol < ProtocolInfo.v1_17_30) {
                 // 逐格更新不经过矿石混淆，旧客户端也没有合并更新包。
@@ -3773,15 +3781,22 @@ public class Level implements ChunkManager, Metadatable {
 
         this.fixLegacyBlockConnections(column.x(), column.z(), chunk);
         for (var group : Server.groupPlayersByGameVersion(holders).entrySet()) {
-            for (UpdateSubChunkBlocksPacket packet : column.encode(chunk, group.getKey())) {
-                for (Player holder : group.getValue()) holder.dataPacket(packet);
-            }
+            this.sendGeneratedBlocks(index, group.getValue(), column.encode(chunk, group.getKey()));
         }
         // 方块实体可能先于方块到达客户端而被忽略。Block entities that arrive before their block are ignored by the client.
         for (BlockEntity blockEntity : chunk.getBlockEntities().values()) {
-            if (blockEntity instanceof BlockEntitySpawnable spawnable
-                    && column.contains(blockEntity.getFloorX(), blockEntity.getFloorY(), blockEntity.getFloorZ())) {
-                holders.forEach(spawnable::spawnTo);
+            if (!(blockEntity instanceof BlockEntitySpawnable spawnable)
+                    || !column.contains(blockEntity.getFloorX(), blockEntity.getFloorY(), blockEntity.getFloorZ())) continue;
+            for (Player holder : holders) {
+                if (holder.level == this && holder.hasClientChunk(index)) spawnable.spawnTo(holder);
+            }
+        }
+    }
+
+    private void sendGeneratedBlocks(long index, Collection<Player> holders, Collection<UpdateSubChunkBlocksPacket> packets) {
+        for (UpdateSubChunkBlocksPacket packet : packets) {
+            for (Player holder : holders) {
+                if (holder.level == this && holder.hasClientChunk(index)) holder.dataPacket(packet);
             }
         }
     }

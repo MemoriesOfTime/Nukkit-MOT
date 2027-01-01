@@ -15,12 +15,7 @@ import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
+import java.util.*;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -532,5 +527,21 @@ class PlayerChunkReadBackpressureTest {
         verify(level).populateChunk(3, 5);
         verify(level).populateChunk(5, 5);
         verify(level, never()).populateChunk(6, 5);
+    }
+
+    @Test
+    void stopWhenNeighbourTriggersWorldSwitch() {
+        useTerrain();
+        var center = chunk(3, 5, true);
+        center.setNeedsLegacyConnectionFix(true);
+        Level destination = mock(Level.class);
+        when(level.populateChunk(2, 4)).thenAnswer(call -> {
+            player.level = destination;
+            player.loadQueue.clear();
+            return false;
+        });
+        player.sendNextChunk();
+        assertSame(destination, player.level);
+        verify(destination, never()).populateChunk(anyInt(), anyInt());
     }
 }

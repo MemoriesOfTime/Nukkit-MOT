@@ -5,10 +5,7 @@ import cn.nukkit.Player;
 import cn.nukkit.PlayerHandle;
 import cn.nukkit.Server;
 import cn.nukkit.blockentity.BlockEntity;
-import cn.nukkit.level.DimensionData;
-import cn.nukkit.level.Level;
-import cn.nukkit.level.PlayerChunkTransfer;
-import cn.nukkit.level.PlayerSubChunkRequestState;
+import cn.nukkit.level.*;
 import cn.nukkit.level.format.ChunkSection;
 import cn.nukkit.level.format.generic.BaseChunk;
 import cn.nukkit.level.format.generic.BaseFullChunk;
@@ -149,7 +146,10 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
     }
 
     private static void deferOrReject(Player player, PlayerSubChunkRequestState state, SubChunkRequestPacket pk) {
-        if (!state.tryDefer(pk) && (pk instanceof PlayerChunkTransfer.ColumnRefresh || !state.tryReject(pk))) {
+        if (state.tryDefer(pk)) return;
+        if (pk instanceof PlayerChunkTransfer.ColumnRefresh fill) {
+            player.retrySubChunkFill(fill);
+        } else if (!state.tryReject(pk)) {
             player.getServer().getLogger().debug(player.getName() + "(" + player.getId() + "): dropped sub-chunk request over queue caps ("
                     + state.deferredPacketCount() + " packets / " + state.deferredOffsetCount() + " offsets queued)");
         }
@@ -288,12 +288,15 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
         return sorted;
     }
 
-    private static void accountSubmittedOffsets(PlayerSubChunkRequestState state, SubChunkRequestPacket pk,
-                                                List<BlockVector3> offsets, int count) {
-        for (int i = 0; i < count; i++) {
-            BlockVector3 offset = offsets.get(i);
-            state.addOutstandingOffsets(
-                    Level.chunkHash(pk.subChunkPosition.x + offset.x, pk.subChunkPosition.z + offset.z), 1);
+    private static void accountSubmittedOffsets(SubChunkTask task) {
+        for (SubChunkOffsetData offset : task.offsets) {
+            long column = columnHashOf(task.request, offset.offset);
+            Object receipt = task.state.columnReceipt(column);
+            Object captured = task.columnReceipts.putIfAbsent(column, receipt);
+            // 读取后面的列可能替换前面的列头，旧应答不会归还新列的额度。
+            // Later lookups may replace an earlier shell. Its stale reply cannot release the new shell's credit.
+            if (captured instanceof ColumnSnapshot snapshot && snapshot.receipt != receipt) continue;
+            task.state.addOutstandingOffsets(column, 1);
         }
     }
 
@@ -346,7 +349,10 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
         int requestEpoch = state.epoch();
         SubChunkTask task;
         try {
-            task = buildSubChunkTask(playerHandle, state, pk, offsets, granted, cacheMode, level);
+            task = new SubChunkTask(state, requestEpoch, copyRequestHeader(pk), cacheMode, playerHandle.getGameVersion(),
+                    level.antiXrayEnabled(), level.getDimensionData().getMinSectionY(),
+                    player.getName() + "(" + player.getId() + ")", new SubChunkOffsetData[granted], level, new HashMap<>());
+            captureSections(player, task, offsets);
         } catch (RuntimeException | Error failure) {
             if (state.epoch() == requestEpoch) {
                 state.releaseInFlightOffsets(granted);
@@ -361,7 +367,7 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
             state.releaseInFlightOffsets(granted);
             return 0;
         }
-        accountSubmittedOffsets(state, pk, offsets, granted);
+        accountSubmittedOffsets(task);
         ExecutorService executor = executorOverride != null ? executorOverride : level.getAsyncChuckExecutor();
         if (executor == null) {
             // async-chunks=false：该 level 无异步执行器，同步兜底（与执行器关停同路径）
@@ -395,18 +401,14 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
      * reference list + height-map clone); the submit-time epoch is frozen here too, so the
      * worker never reads state back. The view check uses the native long key (no boxing).
      */
-    private static SubChunkTask buildSubChunkTask(PlayerHandle playerHandle, PlayerSubChunkRequestState state,
-                                                  SubChunkRequestPacket pk, List<BlockVector3> offsets,
-                                                  int count, boolean cacheMode, Level level) {
-        Player player = playerHandle.player;
-        DimensionData dimensionData = level.getDimensionData();
-        int minSectionY = dimensionData.getMinSectionY();
+    private static void captureSections(Player player, SubChunkTask task, List<BlockVector3> offsets) {
+        PlayerSubChunkRequestState state = task.state;
+        SubChunkRequestPacket pk = task.request;
+        DimensionData dimensionData = task.sourceLevel.getDimensionData();
+        int minSectionY = task.minSectionY;
         int minIndex = DimensionData.networkMinSectionY(dimensionData) - minSectionY;
-        GameVersion gameVersion = playerHandle.getGameVersion();
-        boolean antiXray = level.antiXrayEnabled();
-
-        SubChunkOffsetData[] data = new SubChunkOffsetData[count];
-        for (int i = 0; i < count; i++) {
+        SubChunkOffsetData[] data = task.offsets;
+        for (int i = 0; i < data.length; i++) {
             BlockVector3 originalOffset = offsets.get(i);
             BlockVector3 offset = new BlockVector3(originalOffset.x, originalOffset.y, originalOffset.z);
             int chunkX = pk.subChunkPosition.x + offset.x;
@@ -419,18 +421,21 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
             }
             // 限制在玩家视野内，兼防越界探测 / Restricted to the player's view; also blocks probing
             long chunkHash = Level.chunkHash(chunkX, chunkZ);
+            Object receipt = state.columnReceipt(chunkHash);
             boolean inView = player.usedChunks instanceof Long2ObjectMap<?> chunks
                     ? chunks.containsKey(chunkHash) : player.usedChunks.containsKey(chunkHash);
-            // 临时空列也会触发拉取。登记加载器不代表新列已送达，重载时则保留已发列。
-            // A temporary shell can trigger pulls before terrain is ready. Only a prior send survives a reload.
-            if (!state.hasSentColumn(chunkHash) && PlayerChunkTransfer.clearsOverlappingColumns(gameVersion)
-                    && player.needsPullChunkReplacement(chunkHash)) {
+            // 临时空列也要保留读取前的列头状态，后续查询可能同步发出真实列头。
+            // Even temporary air belongs to the original shell. A later lookup can send the real one.
+            boolean temporary = !state.hasSentColumn(chunkHash) && PlayerChunkTransfer.clearsOverlappingColumns(task.gameVersion)
+                    && player.needsPullChunkReplacement(chunkHash);
+            BaseFullChunk chunk = !temporary && inView && (player.isSubChunkPullMode() || state.hasPullChunk(chunkHash))
+                    ? task.sourceLevel.getChunkIfLoaded(chunkX, chunkZ) : null;
+            task.columnReceipts.computeIfAbsent(chunkHash, key -> new ColumnSnapshot(receipt,
+                    chunk == null ? null : chunk.getGeneratedEditRevision()));
+            if (temporary) {
                 data[i] = SubChunkOffsetData.allAir(offset, subIndex, EMPTY_HEIGHT_MAP);
                 continue;
             }
-            boolean issued = player.isSubChunkPullMode() || state.hasPullChunk(chunkHash);
-            BaseFullChunk chunk = inView && issued
-                    ? level.getChunkIfLoaded(chunkX, chunkZ) : null;
             if (!(chunk instanceof BaseChunk baseChunk)) {
                 data[i] = SubChunkOffsetData.cheap(offset, subIndex, SubChunkRequestResult.CHUNK_NOT_FOUND);
                 continue;
@@ -448,14 +453,6 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
             data[i] = SubChunkOffsetData.serialize(offset, subIndex, sections[storageIndex], heights,
                     chunk.getBlockEntitiesOfSection(worldSectionY));
         }
-        SubChunkRequestPacket frozen = copyRequestHeader(pk);
-        Map<Long, Object> receipts = new HashMap<>();
-        for (SubChunkOffsetData offset : data) {
-            long column = columnHashOf(frozen, offset.offset);
-            receipts.put(column, state.columnReceipt(column));
-        }
-        return new SubChunkTask(state, state.epoch(), frozen, cacheMode, gameVersion, antiXray, minSectionY,
-                player.getName() + "(" + player.getId() + ")", data, level, receipts);
     }
 
     /**
@@ -600,14 +597,13 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
     }
 
     /**
-     * 派发一个完成应答：cache 模式先做 blob 跟踪（成功→条目改 blob 形态；pending 打满→
-     * 降级 raw，翻包是粘性的），随后按原字节预算/包级缓存一致性拆包发送。条目预算只对
+     * 派发一个完成应答：缓存条目能装入本轮预算才登记哈希，登记失败则降级为原始数据。
+     * 按字节预算和包级缓存一致性拆包发送。条目预算只对
      * 昂贵条目生效；预算中途耗尽的剩余条目构造残余应答推回队头，已发送部分归还 in-flight
      * 额度。廉价条目不占条目预算，但仍受共享字节预算约束。
      * <p>
-     * Dispatches one completion: cache mode tracks blobs first (success rewrites the
-     * entry into blob form; a full pending cap degrades to raw, and the flip is sticky),
-     * then sends under the original byte budget and packet-level cache consistency. The
+     * Dispatches one completion: only track blobs that fit this tick. If tracking fails,
+     * fall back to raw data under the same byte budget and packet-level cache mode. The
      * entry budget applies to expensive entries only; entries left over when it runs out
      * form a residual answer pushed back to the head, and the sent portion releases its
      * in-flight credit. Cheap entries consume no entry budget, but their wire bytes
@@ -622,125 +618,54 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
         if (pending.epoch != state.epoch()) {
             return true;
         }
+        if (pending.sourceLevel != null && pending.sourceLevel != sourceLevel) {
+            state.releaseInFlightOffsets(pending.offsets);
+            return true;
+        }
+        if (retryOutdatedFill(player, state, pending)) return true;
         var answer = state.matchPullCenter(pending);
         int tick = player.getServer().getTick();
         int stopAt = state.remainingEntryBudget(tick, subChunkEntriesPerTickBudget(player));
         List<SubChunkPacket.SubChunkData> entries = answer.entries;
 
-        if ((answer.sourceLevel != null && answer.sourceLevel != sourceLevel) || staleFill(state, answer.request)) {
+        if (staleFill(state, answer.request)) {
             state.releaseInFlightOffsets(answer.offsets);
             return true;
         }
-        // Keep receipt coordinates separate from mutable packet entries exposed to listeners.
-        List<BlockVector3> submitted = answer.submittedOffsets != null ? answer.submittedOffsets
-                : entries.stream().map(entry -> new BlockVector3(entry.offset.x, entry.offset.y, entry.offset.z)).toList();
-        Map<SubChunkPacket.SubChunkData, Integer> entryIndices = new IdentityHashMap<>();
-        boolean[] delivered = new boolean[submitted.size()];
-        boolean[] settled = new boolean[submitted.size()];
-        for (int i = 0; i < entries.size(); i++) entryIndices.put(entries.get(i), i);
-        SubChunkResponseBuffer buffer = new SubChunkResponseBuffer(answer.request, answer.cacheMode, packet -> {
-            // 从缓存包切到原始包时，前一包的监听器可能已经替换了列。
-            // A listener on the preceding cache packet may have replaced this shell.
-            if (staleFill(state, answer.request)) return;
-            // dataPacket invokes arbitrary listeners; snapshot membership/results before entering them.
-            List<SubChunkPacket.SubChunkData> packetEntries = new ArrayList<>(packet.subChunks);
-            boolean[] successful = new boolean[packetEntries.size()];
-            for (int i = 0; i < packetEntries.size(); i++) {
-                SubChunkRequestResult result = packetEntries.get(i).result;
-                successful[i] = result == SubChunkRequestResult.SUCCESS || result == SubChunkRequestResult.SUCCESS_ALL_AIR;
-            }
-            boolean accepted = player.dataPacket(packet);
-            if (!currentAnswer(player, state, answer, sourceLevel)) throw new DeliveryInterruptedException();
-            for (int i = 0; i < packetEntries.size(); i++) {
-                Integer index = entryIndices.get(packetEntries.get(i));
-                if (index == null || settled[index]) continue;
-                BlockVector3 offset = submitted.get(index);
-                if (currentColumn(state, answer, offset)) {
-                    long column = columnHashOf(answer.request, offset);
-                    int sectionY = answer.request.subChunkPosition.y + offset.y;
-                    SubChunkPacket.SubChunkData sentEntry = packetEntries.get(i);
-                    boolean unchanged = packet.subChunks.size() == packetEntries.size() && packet.subChunks.get(i) == sentEntry
-                            && sentEntry.offset.x == offset.x && sentEntry.offset.y == offset.y && sentEntry.offset.z == offset.z
-                            && packet.centerPosition.x == answer.request.subChunkPosition.x
-                            && packet.centerPosition.y == answer.request.subChunkPosition.y
-                            && packet.centerPosition.z == answer.request.subChunkPosition.z
-                            && (sentEntry.result == SubChunkRequestResult.SUCCESS || sentEntry.result == SubChunkRequestResult.SUCCESS_ALL_AIR);
-                    if (accepted && successful[i] && unchanged) {
-                        if (state.expectsSection(column, sectionY) && player.getBlockView() != null) {
-                            byte[] section = sentEntry.hasBlobId && answer.blobSections != null
-                                    ? answer.blobSections[index] : sentEntry.data;
-                            player.getBlockView().onSubChunkSent(packet, i, section);
-                        }
-                        if (state.hasPullChunk(column) || sentEntry.result == SubChunkRequestResult.SUCCESS && player.usedChunks.containsKey(column)) {
-                            state.completeOutstandingOffsets(column, 1, sectionY);
-                        }
-                        delivered[index] = true;
-                    } else {
-                        releaseUndelivered(state, answer, sourceLevel, offset);
-                    }
-                }
-                settled[index] = true;
-            }
-            if (!accepted) throw new DeliveryInterruptedException();
-        });
+        var delivery = new SubChunkDelivery(playerHandle, sourceLevel, answer);
+        var buffer = new SubChunkResponseBuffer(answer.request, answer.cacheMode, delivery::sendPacket);
         int sent = 0;
         int spent = 0;
-        int retainedFrom = submitted.size();
+        int retainedFrom = delivery.submitted.size();
         boolean completed = false;
         try {
             for (; sent < entries.size(); sent++) {
-                if (!currentAnswer(player, state, answer, sourceLevel)) return false;
+                delivery.checkCurrent();
                 SubChunkPacket.SubChunkData entry = entries.get(sent);
-                if (!currentColumn(state, answer, submitted.get(sent))) {
-                    if (answer.request instanceof PlayerChunkTransfer.ColumnRefresh) continue;
-                    // Stale snapshots are answered with a failure entry
-                    SubChunkPacket.SubChunkData stale = failureEntry(entry.offset);
-                    int staleBytes = subChunkEntryWireBytes(stale);
-                    if (state.responseBytesExceeded(tick)
-                            || (staleBytes > state.remainingResponseBytes(tick) && state.hasResponseBytes(tick))) {
-                        break;
-                    }
-                    settled[sent] = true;
-                    state.accountResponseBytes(tick, staleBytes);
-                    buffer.add(stale);
-                    if (!currentAnswer(player, state, answer, sourceLevel)) return false;
-                    continue;
-                }
+                boolean currentColumn = delivery.currentColumn(sent);
+                if (!currentColumn && !delivery.rejectStale(sent, tick, buffer)) break;
+                // 列头仍有效，只重新排队受结构改动影响的请求。
+                // Keep the shell and retry only offsets affected by structure edits.
+                if (!currentColumn || delivery.outdatedTerrain(sent)) continue;
+                boolean serialized = entry.result == SubChunkRequestResult.SUCCESS;
                 if (state.responseBytesExceeded(tick)
-                        || (entry.result == SubChunkRequestResult.SUCCESS
-                        && (spent >= stopAt || state.remainingEntryBudget(tick, subChunkEntriesPerTickBudget(player)) == 0))) break;
-                boolean trackBlob = buffer.isCacheMode();
-                byte[] originalData = entry.data;
-                long originalBlobId = entry.blobId;
-                boolean originalHasBlobId = entry.hasBlobId;
-                if (trackBlob && entry.result == SubChunkRequestResult.SUCCESS && answer.blobHashes[sent] != 0) {
-                    if (player.tryTrackClientCacheBlob(answer.blobHashes[sent], answer.blobSections[sent])) {
-                        entry.blobId = answer.blobHashes[sent];
-                        entry.hasBlobId = true;
-                        entry.data = answer.blobEntities[sent];
-                    } else if (answer.blobEntities[sent].length == 0) {
-                        entry.data = answer.blobSections[sent];
-                    }
-                }
-                int entryBytes = subChunkEntryWireBytes(entry);
-                if (entryBytes > state.remainingResponseBytes(tick) && state.hasResponseBytes(tick)) {
-                    entry.data = originalData; entry.blobId = originalBlobId; entry.hasBlobId = originalHasBlobId;
-                    break;
-                }
-                state.accountResponseBytes(tick, entryBytes);
-                if (entry.result == SubChunkRequestResult.SUCCESS) {
+                        || (serialized && (spent >= stopAt
+                        || state.remainingEntryBudget(tick, subChunkEntriesPerTickBudget(player)) == 0))) break;
+                boolean trackBlob = buffer.isCacheMode() && serialized;
+                if (!delivery.reserveEntry(sent, tick, trackBlob)) break;
+                if (serialized) {
                     spent++;
                     state.accountSpentEntries(tick, 1);
-                    if (trackBlob && !entry.hasBlobId) {
-                        buffer.degradeToRaw();
-                        if (!currentAnswer(player, state, answer, sourceLevel)) return false;
-                    }
+                }
+                if (trackBlob && !entry.hasBlobId) {
+                    buffer.degradeToRaw();
+                    delivery.checkCurrent();
                 }
                 buffer.add(entry);
-                if (!currentAnswer(player, state, answer, sourceLevel)) return false;
+                delivery.checkCurrent();
             }
             buffer.flush();
-            if (!currentAnswer(player, state, answer, sourceLevel)) return false;
+            delivery.checkCurrent();
             if (sent < entries.size()) {
                 state.pushCompletionFront(answer.slice(sent, entries.size()));
                 retainedFrom = sent;
@@ -750,29 +675,23 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
         } catch (DeliveryInterruptedException cancelled) {
             return false;
         } finally {
-            if (currentAnswer(player, state, answer, sourceLevel)) {
-                List<BlockVector3> retry = new ArrayList<>();
-                for (int i = 0; i < retainedFrom; i++) {
-                    BlockVector3 offset = submitted.get(i);
-                    if (!currentColumn(state, answer, offset)) continue;
-                    if (!settled[i]) releaseUndelivered(state, answer, sourceLevel, offset);
-                    // Explicit failure results are returned to the client. Cancelled/abandoned sends
-                    // also get a bounded server retry, without claiming that they were delivered.
-                    if (!delivered[i] && (!settled[i] || !completed)) retry.add(offset);
-                }
-                state.releaseInFlightOffsets(retainedFrom == submitted.size() ? answer.offsets : retainedFrom);
-                if (!retry.isEmpty()) {
-                    SubChunkRequestPacket request = copyRequestHeader(answer.request);
-                    request.positionOffsets = retry;
-                    deferOrReject(player, state, request);
-                }
-            }
+            delivery.finish(retainedFrom, completed);
         }
     }
 
-    private static boolean currentAnswer(Player player, PlayerSubChunkRequestState state,
-                                         PlayerSubChunkRequestState.CompletedSubChunkAnswer answer, Level level) {
-        return state.epoch() == answer.epoch && player.getLevel() == level;
+    // 补发只含一列。按客户端中心拆分前整体重试，保留已加入的拉取及其原始坐标。
+    // A fill covers one column. Retry before splitting by pull center so joined pulls keep their coordinates.
+    private static boolean retryOutdatedFill(Player player, PlayerSubChunkRequestState state,
+                                             PlayerSubChunkRequestState.CompletedSubChunkAnswer answer) {
+        if (!(answer.request instanceof PlayerChunkTransfer.ColumnRefresh fill) || answer.columnReceipts == null) return false;
+        long column = Level.chunkHash(fill.subChunkPosition.x, fill.subChunkPosition.z);
+        if (state.columnReceipt(column) != fill.receipt
+                || !(answer.columnReceipts.get(column) instanceof ColumnSnapshot snapshot) || !snapshot.outdated()) return false;
+        state.releaseOutstandingOffsets(column, answer.offsets);
+        state.releaseInFlightOffsets(answer.offsets);
+        fill.positionOffsets = answer.submittedOffsets;
+        deferOrReject(player, state, fill);
+        return true;
     }
 
     private static SubChunkPacket.SubChunkData failureEntry(BlockVector3 offset) {
@@ -782,24 +701,176 @@ public class SubChunkRequestProcessor extends DataPacketProcessor<SubChunkReques
         return entry;
     }
 
-    private static boolean currentColumn(PlayerSubChunkRequestState state,
-                                         PlayerSubChunkRequestState.CompletedSubChunkAnswer answer, BlockVector3 offset) {
-        if (answer.columnReceipts == null) return true; // Compatibility for pre-existing synthetic completions.
-        long column = columnHashOf(answer.request, offset);
-        Object receipt = answer.columnReceipts.get(column);
-        return answer.columnReceipts.containsKey(column) && state.columnReceipt(column) == receipt;
+    private record ColumnSnapshot(Object receipt, GeneratedEdits.Revision revision, long version) {
+        ColumnSnapshot(Object receipt, GeneratedEdits.Revision revision) {
+            this(receipt, revision, revision == null ? 0 : revision.value());
+        }
+
+        boolean outdated() {
+            return revision != null && revision.value() != version;
+        }
     }
 
-    private static void releaseUndelivered(PlayerSubChunkRequestState state,
-                                           PlayerSubChunkRequestState.CompletedSubChunkAnswer answer, Level level, BlockVector3 offset) {
-        int sectionY = answer.request.subChunkPosition.y + offset.y;
-        DimensionData dimension = level.getDimensionData();
-        // Invalid vertical probes have no terrain obligation; only valid sections retain missing markers.
-        if (dimension != null && sectionY >= DimensionData.networkMinSectionY(dimension)
-                && sectionY < DimensionData.networkMinSectionY(dimension) + (dimension.getHeight() >> 4)) {
-            state.releaseOutstandingOffsets(columnHashOf(answer.request, offset), 1, sectionY);
-        } else {
-            state.releaseOutstandingOffsets(columnHashOf(answer.request, offset), 1);
+    // 区分列头失效和同一列头下的地形过期。只有后者能重试并归还原列的额度。
+    // A retired shell no longer owns any credit. Changed terrain on the same shell must release and retry it.
+    private static final class SubChunkDelivery {
+        private final Player player;
+        private final Level sourceLevel;
+        private final PlayerSubChunkRequestState state;
+        private final PlayerSubChunkRequestState.CompletedSubChunkAnswer answer;
+        private final List<BlockVector3> submitted;
+        private final Map<SubChunkPacket.SubChunkData, Integer> entryIndices = new IdentityHashMap<>();
+        private final boolean[] delivered;
+        private final boolean[] settled;
+
+        SubChunkDelivery(PlayerHandle handle, Level sourceLevel, PlayerSubChunkRequestState.CompletedSubChunkAnswer answer) {
+            this.player = handle.player;
+            this.sourceLevel = sourceLevel;
+            this.state = handle.getSubChunkRequestState();
+            this.answer = answer;
+            // 插件可修改发包内容，记账必须用提交时的坐标。
+            // Packet listeners can edit entries. Account against the coordinates captured at submission.
+            this.submitted = answer.submittedOffsets != null ? answer.submittedOffsets
+                    : answer.entries.stream().map(entry -> new BlockVector3(entry.offset.x, entry.offset.y, entry.offset.z)).toList();
+            this.delivered = new boolean[submitted.size()];
+            this.settled = new boolean[submitted.size()];
+            for (int i = 0; i < answer.entries.size(); i++) entryIndices.put(answer.entries.get(i), i);
+        }
+
+        private boolean isCurrent() {
+            return state.epoch() == answer.epoch && player.getLevel() == sourceLevel;
+        }
+
+        void checkCurrent() {
+            if (!isCurrent()) throw new DeliveryInterruptedException();
+        }
+
+        boolean currentColumn(int index) {
+            if (answer.columnReceipts == null) return true;
+            long column = columnHashOf(answer.request, submitted.get(index));
+            Object receipt = answer.columnReceipts.get(column);
+            if (receipt instanceof ColumnSnapshot snapshot) receipt = snapshot.receipt;
+            return answer.columnReceipts.containsKey(column) && state.columnReceipt(column) == receipt;
+        }
+
+        boolean outdatedTerrain(int index) {
+            return answer.columnReceipts != null
+                    && answer.columnReceipts.get(columnHashOf(answer.request, submitted.get(index))) instanceof ColumnSnapshot snapshot
+                    && snapshot.outdated();
+        }
+
+        boolean rejectStale(int index, int tick, SubChunkResponseBuffer buffer) {
+            if (answer.request instanceof PlayerChunkTransfer.ColumnRefresh) return true;
+            var stale = failureEntry(answer.entries.get(index).offset);
+            int bytes = subChunkEntryWireBytes(stale);
+            if (state.responseBytesExceeded(tick)
+                    || (bytes > state.remainingResponseBytes(tick) && state.hasResponseBytes(tick))) return false;
+            settled[index] = true;
+            state.accountResponseBytes(tick, bytes);
+            buffer.add(stale);
+            checkCurrent();
+            return true;
+        }
+
+        boolean reserveEntry(int index, int tick, boolean trackBlob) {
+            var entry = answer.entries.get(index);
+            int limit = state.hasResponseBytes(tick) ? state.remainingResponseBytes(tick) : Integer.MAX_VALUE;
+            int bytes = subChunkEntryWireBytes(entry);
+            if (trackBlob && answer.blobHashes[index] != 0) {
+                // 跨 tick 的快照可能失效，客户端无法确认从未发出的哈希。
+                // A deferred snapshot can expire before the client ever sees its hash.
+                int cachedBytes = bytes - entry.data.length + answer.blobEntities[index].length;
+                if (cachedBytes > limit) return false;
+                if (player.tryTrackClientCacheBlob(answer.blobHashes[index], answer.blobSections[index])) {
+                    entry.blobId = answer.blobHashes[index];
+                    entry.hasBlobId = true;
+                    entry.data = answer.blobEntities[index];
+                    bytes = cachedBytes;
+                }
+            }
+            if (bytes > limit) return false;
+            state.accountResponseBytes(tick, bytes);
+            return true;
+        }
+
+        private static boolean success(SubChunkPacket.SubChunkData entry) {
+            return entry.result == SubChunkRequestResult.SUCCESS || entry.result == SubChunkRequestResult.SUCCESS_ALL_AIR;
+        }
+
+        void sendPacket(SubChunkPacket packet) {
+            // 从缓存包切到原始包时，前一包的监听器可能已经替换了列。
+            // A listener on the preceding cache packet may have replaced this shell.
+            if (staleFill(state, answer.request)) return;
+            List<SubChunkPacket.SubChunkData> packetEntries = new ArrayList<>(packet.subChunks);
+            boolean[] successful = new boolean[packetEntries.size()];
+            for (int i = 0; i < packetEntries.size(); i++) successful[i] = success(packetEntries.get(i));
+            boolean accepted = player.dataPacket(packet);
+            checkCurrent();
+            for (int i = 0; i < packetEntries.size(); i++) {
+                var sentEntry = packetEntries.get(i);
+                Integer index = entryIndices.get(sentEntry);
+                if (index == null || settled[index] || !currentColumn(index)) continue;
+                BlockVector3 offset = submitted.get(index);
+                boolean unchanged = packet.subChunks.size() == packetEntries.size() && packet.subChunks.get(i) == sentEntry
+                        && sentEntry.offset.x == offset.x && sentEntry.offset.y == offset.y && sentEntry.offset.z == offset.z
+                        && packet.centerPosition.x == answer.request.subChunkPosition.x
+                        && packet.centerPosition.y == answer.request.subChunkPosition.y
+                        && packet.centerPosition.z == answer.request.subChunkPosition.z && success(sentEntry);
+                if (accepted && successful[i] && unchanged) {
+                    complete(packet, i, index);
+                } else {
+                    releaseUndelivered(offset);
+                }
+                settled[index] = true;
+            }
+            if (!accepted) throw new DeliveryInterruptedException();
+        }
+
+        private void complete(SubChunkPacket packet, int position, int index) {
+            BlockVector3 offset = submitted.get(index);
+            long column = columnHashOf(answer.request, offset);
+            int sectionY = answer.request.subChunkPosition.y + offset.y;
+            var sentEntry = packet.subChunks.get(position);
+            if (state.expectsSection(column, sectionY) && player.getBlockView() != null) {
+                byte[] section = sentEntry.hasBlobId && answer.blobSections != null
+                        ? answer.blobSections[index] : sentEntry.data;
+                player.getBlockView().onSubChunkSent(packet, position, section);
+            }
+            if (state.hasPullChunk(column) || sentEntry.result == SubChunkRequestResult.SUCCESS && player.usedChunks.containsKey(column)) {
+                state.completeOutstandingOffsets(column, 1, sectionY);
+            }
+            delivered[index] = true;
+        }
+
+        private void releaseUndelivered(BlockVector3 offset) {
+            int sectionY = answer.request.subChunkPosition.y + offset.y;
+            DimensionData dimension = sourceLevel.getDimensionData();
+            // Invalid vertical probes have no terrain obligation. Only valid sections retain missing markers.
+            if (dimension != null && sectionY >= DimensionData.networkMinSectionY(dimension)
+                    && sectionY < DimensionData.networkMinSectionY(dimension) + (dimension.getHeight() >> 4)) {
+                state.releaseOutstandingOffsets(columnHashOf(answer.request, offset), 1, sectionY);
+            } else {
+                state.releaseOutstandingOffsets(columnHashOf(answer.request, offset), 1);
+            }
+        }
+
+        void finish(int retainedFrom, boolean completed) {
+            if (!isCurrent()) return;
+            List<BlockVector3> retry = new ArrayList<>();
+            for (int i = 0; i < retainedFrom; i++) {
+                if (!currentColumn(i)) continue;
+                BlockVector3 offset = submitted.get(i);
+                if (!settled[i]) releaseUndelivered(offset);
+                // 已发出的失败条目由客户端重试。过期、取消或中断的应答由服务端补发。
+                // The client handles explicit failures. Retry outdated, cancelled and interrupted sends here.
+                if (!delivered[i] && (!settled[i] || !completed)) retry.add(offset);
+            }
+            state.releaseInFlightOffsets(retainedFrom == submitted.size() ? answer.offsets : retainedFrom);
+            if (!retry.isEmpty()) {
+                SubChunkRequestPacket request = copyRequestHeader(answer.request);
+                request.positionOffsets = retry;
+                deferOrReject(player, state, request);
+            }
         }
     }
 

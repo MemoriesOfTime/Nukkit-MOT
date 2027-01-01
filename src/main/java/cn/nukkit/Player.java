@@ -2219,6 +2219,16 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     @ApiStatus.Internal
+    public void retrySubChunkFill(PlayerChunkTransfer.ColumnRefresh fill) {
+        long index = Level.chunkHash(fill.subChunkPosition.x, fill.subChunkPosition.z);
+        if (this.subChunkRequestState.columnReceipt(index) == fill.receipt) {
+            this.getOrCreateChunkTransfer().retryFill(index, fill);
+        } else {
+            this.subChunkRequestState.rejectJoinedPulls(fill);
+        }
+    }
+
+    @ApiStatus.Internal
     public void onClientSubChunkRequest(int dimension, BlockVector3 center, List<BlockVector3> offsets) {
         if (this.chunkTransfer == null || this.level == null || this.level.getDimension() != dimension
                 || !PlayerChunkTransfer.clearsOverlappingColumns(this.gameVersion)) return;
@@ -2370,18 +2380,24 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
      * Returns whether the column still has to wait and advances the neighbours that are not populated yet.
      */
     private boolean awaitsNeighbourDecoration(BaseFullChunk center, boolean asyncLoad) {
+        Level source = this.level;
+        long deliveryEpoch = this.chunkDeliveryEpoch;
+        long orderEpoch = this.chunkOrderEpoch;
         boolean waiting = false;
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
                 if ((dx | dz) == 0) continue;
                 int x = center.getX() + dx;
                 int z = center.getZ() + dz;
-                BaseFullChunk neighbour = this.level.getChunkIfLoaded(x, z);
+                BaseFullChunk neighbour = source.getChunkIfLoaded(x, z);
                 // 连接位已按四邻算完的列，四邻都装饰过，最多只差未加载的角落，已探索的地形不必多读一圈。
                 // Once connections were settled, all four sides have decorated and at most an unloaded corner is
                 // missing. Explored terrain needs no extra ring of reads.
                 if (neighbour == null ? !center.isNeedsLegacyConnectionFix() : neighbour.isPopulated()) continue;
                 waiting |= !this.advancePopulation(x, z, asyncLoad);
+                // 同步加载的事件可能切图，剩下的坐标仍属于原世界。
+                // A synchronous load event can switch worlds. The remaining coordinates belong to the old one.
+                if (!this.isChunkOrderCurrent(source, deliveryEpoch, orderEpoch)) return true;
             }
         }
         return waiting;
@@ -3080,7 +3096,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         // 发送事件可切图或退订。只检查原有订阅，保留插件主动发送视距外方块的能力。
         // Listeners can switch worlds or unload columns. Explicit sends can start outside the view.
         boolean terrain = packet instanceof SubChunkPacket || packet instanceof UpdateBlockPacket
-                || packet instanceof UpdateSubChunkBlocksPacket;
+                || packet instanceof UpdateSubChunkBlocksPacket || packet instanceof BlockEntityDataPacket;
         Level sourceLevel = this.level;
         long sourceEpoch = terrain ? this.chunkDeliveryEpoch : 0L;
         long blockIndex = 0L;
@@ -3097,6 +3113,12 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (server.callDataPkSendEv) {
             if (packet instanceof UpdateBlockPacket block) {
                 blockIndex = Level.chunkHash(block.x >> 4, block.z >> 4);
+                trackedBlock = this.usedChunks.containsKey(blockIndex);
+            } else if (packet instanceof UpdateSubChunkBlocksPacket blocks && blocks.position != null) {
+                blockIndex = Level.chunkHash(blocks.position.x >> 4, blocks.position.z >> 4);
+                trackedBlock = this.usedChunks.containsKey(blockIndex);
+            } else if (packet instanceof BlockEntityDataPacket tile) {
+                blockIndex = Level.chunkHash(tile.x >> 4, tile.z >> 4);
                 trackedBlock = this.usedChunks.containsKey(blockIndex);
             }
             DataPacketSendEvent ev = new DataPacketSendEvent(this, packet);

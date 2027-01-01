@@ -56,6 +56,7 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
 
     private transient volatile WeakReference<BaseFullChunk> lookupReference;
     private transient WeakReference<BlockChanges> blockChanges;
+    private final transient GeneratedEdits.Revision generatedEditRevision = new GeneratedEdits.Revision();
 
     protected Long2ObjectNonBlockingMap<BlockEntity> tiles;
 
@@ -1280,6 +1281,11 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
     /** 不随存盘清零的修改版本。<p>Modification version that is not reset by saving. */
     public long getModificationVersion() {
         return this.modificationVersion;
+    }
+
+    @ApiStatus.Internal
+    public GeneratedEdits.Revision getGeneratedEditRevision() {
+        return this.generatedEditRevision;
     }
 
     // 同一快照可以发给多个玩家。仅在途快照持有起点，区块本身不保留历史。

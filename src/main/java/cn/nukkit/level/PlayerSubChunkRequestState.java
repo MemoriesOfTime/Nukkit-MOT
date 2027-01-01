@@ -99,6 +99,7 @@ public class PlayerSubChunkRequestState {
         long sentSections;
         long replacementSections;
         long pendingFill;
+        PlayerChunkTransfer.ColumnRefresh postponedFill;
         Int2ObjectOpenHashMap<BlockVector3> fillCenters;
         Int2ObjectOpenHashMap<IntOpenHashSet> earlyUpdates;
         boolean clientRequested;
@@ -240,6 +241,11 @@ public class PlayerSubChunkRequestState {
         }
         this.deferredRequests.add(pk);
         this.deferredOffsets += count;
+        // 重试也必须允许后到的拉取共用应答，直到对应层真正送达。
+        // A pull arriving during a retry can still share the fill until that section is delivered.
+        if (pk instanceof PlayerChunkTransfer.ColumnRefresh fill && fill.receipt instanceof ColumnReceipt receipt) {
+            for (BlockVector3 offset : fill.positionOffsets) receipt.pendingFill |= sectionBit(offset.y);
+        }
         return true;
     }
 
@@ -580,17 +586,33 @@ public class PlayerSubChunkRequestState {
         this.columnOutstanding.addTo(index, count);
     }
 
-    boolean deferFill(long index, long sections, PlayerChunkTransfer.ColumnRefresh request) {
-        if (!tryDefer(request)) return false;
-        ColumnReceipt receipt = this.columnReceipts.get(index);
+    long postponeFill(PlayerChunkTransfer.ColumnRefresh request) {
+        ColumnReceipt receipt = (ColumnReceipt) request.receipt;
+        if (receipt.postponedFill == null) {
+            receipt.postponedFill = request;
+        } else {
+            receipt.postponedFill.positionOffsets.addAll(request.positionOffsets);
+        }
+        long sections = 0;
+        for (BlockVector3 offset : request.positionOffsets) sections |= sectionBit(offset.y);
         receipt.pendingFill |= sections;
+        return sections;
+    }
+
+    boolean resumeFill(PlayerChunkTransfer.ColumnRefresh request) {
+        if (!tryDefer(request)) return false;
+        ((ColumnReceipt) request.receipt).postponedFill = null;
         return true;
     }
 
     private void retireQueuedFill(long index) {
-        if (deferredRequests.isEmpty()) return;
         ColumnReceipt receipt = columnReceipts.get(index);
         if (receipt == null || receipt.pendingFill == 0) return;
+        if (receipt.postponedFill != null) {
+            rejectJoinedPulls(receipt.postponedFill);
+            receipt.postponedFill = null;
+        }
+        if (deferredRequests.isEmpty()) return;
         // 分批提交会复制坐标，但补发始终属于原列头。
         // Residual batches copy their coordinates but keep the original shell's receipt.
         for (var it = deferredRequests.iterator(); it.hasNext();) {
@@ -599,7 +621,6 @@ public class PlayerSubChunkRequestState {
             it.remove();
             deferredOffsets -= requestOffsetCount(request);
             rejectJoinedPulls(fill);
-            return;
         }
     }
 
@@ -796,6 +817,7 @@ public class PlayerSubChunkRequestState {
             return true;
         }
         if (this.columnDelivered.contains(index) && this.columnOutstanding.get(index) <= 0
+                && this.columnReceipts.get(index).pendingFill == 0
                 && (this.columnUndeliveredSections == null || !this.columnUndeliveredSections.containsKey(index))) {
             return true;
         }

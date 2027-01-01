@@ -28,6 +28,20 @@ import java.util.Collection;
 @ApiStatus.Internal
 public class GeneratedEdits {
 
+    // 补光副本沿用原列的记录，只有发布结构改动才使在途的地形快照过期。
+    // Relit copies share this counter. Only published structure edits invalidate outstanding terrain snapshots.
+    public static final class Revision {
+        private long value;
+
+        void advance() {
+            this.value++;
+        }
+
+        public long value() {
+            return this.value;
+        }
+    }
+
     private final Long2ObjectLinkedOpenHashMap<Column> columns = new Long2ObjectLinkedOpenHashMap<>();
     private Column last;
 
