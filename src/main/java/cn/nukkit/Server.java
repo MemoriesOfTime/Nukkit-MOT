@@ -1426,6 +1426,7 @@ public class Server {
         if (this.hasStopped) {
             return;
         }
+        this.tickingAreaManager.loadAllTickingArea();
         this.levelThreadsStartAllowed = true;
         this.startDeferredLevelThreads();
     }
@@ -1456,7 +1457,7 @@ public class Server {
 
     // 必须主线程执行的全局生命周期/权限封禁命令（operators/whitelist/difficulty 写非并发 Config，作用面跨全部世界）
     private static final Set<String> PRIMARY_THREAD_COMMANDS = Set.of(
-            "reload", "reloadpack", "stop", "world", "genworld", "difficulty",
+            "reload", "reloadpack", "stop", "world", "genworld", "difficulty", "tickingarea",
             "op", "deop", "ban", "ban-ip", "banlist", "pardon", "pardon-ip", "whitelist");
 
     public boolean dispatchCommand(CommandSender sender, String commandLine) throws ServerException {
@@ -1472,7 +1473,7 @@ public class Server {
         // 配置关闭时保持 master 语义——调用线程内联执行，控制台/RCON 行为不变
         // Re-dispatch only when parallel tick is enabled (async callers would race level
         // threads); with the config off this keeps master semantics - inline execution
-        if (this.parallelLevelTick && !this.isPrimaryThread() && isPrimaryThreadCommand(commandLine)) {
+        if (this.parallelLevelTick && !this.isPrimaryThread() && PRIMARY_THREAD_COMMANDS.contains(resolveCommandName(commandLine))) {
             this.scheduler.scheduleTask(InternalPlugin.INSTANCE, () -> {
                 try {
                     this.dispatchCommand(sender, commandLine);
@@ -1488,11 +1489,17 @@ public class Server {
 
     /**
      * 等待主线程结果。超时撤销未执行的命令，已开始但结果未知时抛出异常。
+     * 世界线程发起的 reload 只返回入队结果，主线程重载时需要等待该世界保存。
      * <p>
      * Cancel a pending dispatch on timeout. An in-progress dispatch has an unknown outcome.
+     * A level thread only queues reload because the primary thread will wait for that level to save.
      */
     public boolean dispatchCommandAndWait(CommandSender sender, String commandLine, long timeoutMillis) throws ServerException {
-        if (!this.parallelLevelTick || this.isPrimaryThread() || !isPrimaryThreadCommand(commandLine)) {
+        if (!this.parallelLevelTick || this.isPrimaryThread()) {
+            return dispatchCommand(sender, commandLine);
+        }
+        String name = resolveCommandName(commandLine);
+        if (!PRIMARY_THREAD_COMMANDS.contains(name) || ("reload".equals(name) && this.isLevelThread())) {
             return dispatchCommand(sender, commandLine);
         }
         CompletableFuture<Boolean> result = new CompletableFuture<>();
@@ -1518,7 +1525,7 @@ public class Server {
         }
     }
 
-    private boolean isPrimaryThreadCommand(String commandLine) {
+    private String resolveCommandName(String commandLine) {
         String name = commandLine == null ? "" : commandLine.trim();
         if (name.startsWith("/")) {
             name = name.substring(1);
@@ -1527,13 +1534,11 @@ public class Server {
         if (space >= 0) {
             name = name.substring(0, space);
         }
-        if (name.isEmpty()) {
-            return false;
-        }
+        if (name.isEmpty()) return name;
         // 经注册表解析别名后比对，插件为这些命令注册的别名同样受主线程约束
+        name = name.toLowerCase(Locale.ROOT);
         Command command = this.commandMap.getCommand(name);
-        String resolved = command != null ? command.getName() : name;
-        return PRIMARY_THREAD_COMMANDS.contains(resolved.toLowerCase(Locale.ROOT));
+        return command != null ? command.getName().toLowerCase(Locale.ROOT) : name;
     }
 
     public ConsoleCommandSender getConsoleSender() {
@@ -3431,6 +3436,9 @@ public class Server {
 
         level.setTickRate(this.baseTickRate);
 
+        if (this.levelThreadsStartAllowed) {
+            level.refreshTickingAreas(this.tickingAreaManager);
+        }
         this.pluginManager.callEvent(new LevelLoadEvent(level));
         this.startLevelThreadIfReady(level);
 

@@ -72,13 +72,9 @@ public class FillCommand extends VanillaCommand {
 
         Level level = from.getLevel();
 
-        for (int chunkX = NukkitMath.floorDouble(aabb.getMinX()) >> 4; chunkX <= NukkitMath.floorDouble(aabb.getMaxX()) >> 4; chunkX++) {
-            for (int chunkZ = NukkitMath.floorDouble(aabb.getMinZ()) >> 4; chunkZ <= NukkitMath.floorDouble(aabb.getMaxZ()) >> 4; chunkZ++) {
-                if (level.getChunkIfLoaded(chunkX, chunkZ) == null) {
-                    log.addError("commands.fill.failed").output();
-                    return 0;
-                }
-            }
+        if (!areChunksReady(level, aabb)) {
+            log.addError("commands.fill.failed").output();
+            return 0;
         }
         Block[] blocks;
         int count = 0;

@@ -23,6 +23,15 @@ public interface ChunkLoader {
 
     void onChunkChanged(FullChunk chunk);
 
+    /**
+     * 区块仅重算了光照，方块、群系与方块实体均未变化。
+     * <p>
+     * Only the light of the chunk was recomputed. Its blocks, biomes and block entities are unchanged.
+     */
+    default void onChunkRelit(FullChunk chunk) {
+        this.onChunkChanged(chunk);
+    }
+
     void onChunkLoaded(FullChunk chunk);
 
     void onChunkUnloaded(FullChunk chunk);

@@ -598,6 +598,12 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     // 出生/传送额外等待列方块数据的上限(tick)，超时即放行
     // Upper bound (ticks) spawn/teleport waits for column block data before releasing
     private static final int DATA_WAIT_TICKS = 40;
+    // 每 tick 最多检查的排队列数。未就绪的列只推进填充，不占用发送额度
+    // Queued columns examined per tick. A column that is not ready only advances its population and keeps the send budget
+    private static final int CHUNK_SCANS_PER_TICK = 64;
+    // 等待地形定稿的上限(tick)，无法填充的邻区不能一直留下空洞
+    // Upper bound (ticks) a column waits for its final terrain, so a neighbour that never populates cannot leave a hole
+    private static final int TERRAIN_WAIT_TICKS = 100;
     private int noShieldTicks;
 
     public int pickedXPOrb = 0;
@@ -2199,13 +2205,27 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     @ApiStatus.Internal
     public boolean isLandingColumn(long index) {
-        return Math.abs(Level.getHashX(index) - this.getChunkX()) <= TELEPORT_CHUNK_READY_OFFSET
-                && Math.abs(Level.getHashZ(index) - this.getChunkZ()) <= TELEPORT_CHUNK_READY_OFFSET;
+        return this.isNearChunk(index, TELEPORT_CHUNK_READY_OFFSET);
+    }
+
+    private boolean isNearChunk(long index, int distance) {
+        return Math.abs(Level.getHashX(index) - this.getChunkX()) <= distance
+                && Math.abs(Level.getHashZ(index) - this.getChunkZ()) <= distance;
     }
 
     @ApiStatus.Internal
     public boolean needsPullChunkReplacement(long index) {
         return this.chunkTransfer != null && this.chunkTransfer.needsPullColumn(index);
+    }
+
+    @ApiStatus.Internal
+    public void retrySubChunkFill(PlayerChunkTransfer.ColumnRefresh fill) {
+        long index = Level.chunkHash(fill.subChunkPosition.x, fill.subChunkPosition.z);
+        if (this.subChunkRequestState.columnReceipt(index) == fill.receipt) {
+            this.getOrCreateChunkTransfer().retryFill(index, fill);
+        } else {
+            this.subChunkRequestState.rejectJoinedPulls(fill);
+        }
     }
 
     @ApiStatus.Internal
@@ -2285,9 +2305,17 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
      */
     private static final int BLOB_TRANSACTION_TIMEOUT_TICKS = 1200;
 
+    // 1.2 起客户端自行计算光照。Clients have computed light themselves since 1.2.
+    private boolean receivesChunkLight() {
+        return this.protocol < ProtocolInfo.v1_2_0;
+    }
+
     @ApiStatus.Internal
     public void requestChunkResend(int x, int z) {
         long index = Level.chunkHash(x, z);
+        // 补光不会改变客户端已有的列，重发只会让地形闪烁。
+        // A relight changes nothing in a column the client already has. Sending it again only makes terrain flicker.
+        if (!this.receivesChunkLight() && this.usedChunks.get(index) == Boolean.TRUE) return;
         // 重排后已发出的列也可能仍在队列中。保留位置，只使已有订阅失效。
         // An already delivered column can still be queued after a reorder. Invalidate it without moving it.
         if (this.loadQueue.contains(index)) {
@@ -2343,6 +2371,71 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         return ready;
     }
 
+    /**
+     * 邻区装饰会越界改写已填充的列。邻区填充完毕前就下发，之后每次改写都要重发整列，表现为区块闪烁。
+     * 返回该列是否仍需等待，同时推进尚未填充的邻区。
+     * <p>
+     * Neighbour decoration writes across the border into populated columns. A column delivered before its neighbours
+     * are populated has to be delivered again after each of those writes, which shows up as flickering chunks.
+     * Returns whether the column still has to wait and advances the neighbours that are not populated yet.
+     */
+    private boolean awaitsNeighbourDecoration(BaseFullChunk center, boolean asyncLoad) {
+        Level source = this.level;
+        long deliveryEpoch = this.chunkDeliveryEpoch;
+        long orderEpoch = this.chunkOrderEpoch;
+        boolean waiting = false;
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                if ((dx | dz) == 0) continue;
+                int x = center.getX() + dx;
+                int z = center.getZ() + dz;
+                BaseFullChunk neighbour = source.getChunkIfLoaded(x, z);
+                // 连接位已按四邻算完的列，四邻都装饰过，最多只差未加载的角落，已探索的地形不必多读一圈。
+                // Once connections were settled, all four sides have decorated and at most an unloaded corner is
+                // missing. Explored terrain needs no extra ring of reads.
+                if (neighbour == null ? !center.isNeedsLegacyConnectionFix() : neighbour.isPopulated()) continue;
+                waiting |= !this.advancePopulation(x, z, asyncLoad);
+                // 同步加载的事件可能切图，剩下的坐标仍属于原世界。
+                // A synchronous load event can switch worlds. The remaining coordinates belong to the old one.
+                if (!this.isChunkOrderCurrent(source, deliveryEpoch, orderEpoch)) return true;
+            }
+        }
+        return waiting;
+    }
+
+    private boolean advancePopulation(int x, int z, boolean asyncLoad) {
+        return (!asyncLoad || this.hasChunkPopulationInputs(x, z)) && this.level.populateChunk(x, z);
+    }
+
+    /**
+     * 最近一列等待期间先填充后面的列，发送仍按队列顺序。该列尚未读取时返回 false。
+     * <p>
+     * Populates the columns behind the nearest one while it waits. Sends still follow queue order.
+     * Returns false if the column itself has not been read yet.
+     */
+    private boolean populateAhead(int x, int z, boolean asyncLoad) {
+        BaseFullChunk chunk = this.level.getChunkIfLoaded(x, z);
+        if (chunk == null) {
+            if (asyncLoad) this.level.requestChunkLoadAsync(x, z);
+            return false;
+        }
+        if (chunk.isPopulated()) {
+            this.awaitsNeighbourDecoration(chunk, asyncLoad);
+        } else {
+            this.advancePopulation(x, z, asyncLoad);
+        }
+        return true;
+    }
+
+    /** 该列不会再被生成改写，或已等满上限。<p>Whether generation is done with the column, or it has waited long enough. */
+    private boolean isTerrainFinal(int x, int z, boolean asyncLoad) {
+        boolean waiting = PopulatorJigsawStructure.isPending(this.level, x, z);
+        BaseFullChunk chunk = this.level.getChunkIfLoaded(x, z);
+        if (chunk == null) return !waiting;
+        waiting |= this.awaitsNeighbourDecoration(chunk, asyncLoad);
+        return !waiting || chunk.countTerrainWait(this.server.getTick()) > TERRAIN_WAIT_TICKS;
+    }
+
     private int chunkRoundTripTicks() {
         long ping = this.networkSession == null ? 0 : this.networkSession.getPing();
         return Math.max(0, Math.min(CHUNK_ORDER_INTERVAL, (int) Math.ceil(ping / 50.0)));
@@ -2376,8 +2469,15 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (this.resumeWorldViewTick != 0 || waitingForSpawn) sendsLeft = Math.min(1, sendsLeft);
         boolean asyncLoad = !loadQueue.isEmpty() && sourceLevel.isAsyncChunkLoadEnabled();
         int readsLeft = sendsLeft;
+        // 新订阅的列也按每 tick 发送量限流；已在等待的列不占额度，不会挡住后面已就绪的列。
+        // New subscriptions share the per-tick rate. Columns that were already waiting use no budget, so they never
+        // hold back ready columns behind them.
+        int startsLeft = sendsLeft;
+        int scansLeft = CHUNK_SCANS_PER_TICK;
+        boolean blocked = false;
+        boolean landingFirst = false;
         LongIterator iter = loadQueue.longIterator();
-        while (iter.hasNext() && sendsLeft > 0 && readsLeft > 0) {
+        while (iter.hasNext() && sendsLeft > 0 && startsLeft > 0 && readsLeft > 0 && scansLeft-- > 0) {
             long index = iter.nextLong();
             if (this.chunkTransfer != null && this.chunkTransfer.awaitingClear(index)) continue;
             // 重排后旧请求可能已完成。跨世界落点还需核对当前世界的发送记录。
@@ -2392,22 +2492,34 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
             boolean ready;
             try {
-                this.usedChunks.put(index, Boolean.FALSE);
+                if (blocked) {
+                    if (!sourceLevel.canStartPopulation()) break;
+                    // 传送落脚区就绪前只填充它需要的列，远处的任务会与其争抢处理器。
+                    // Until a teleport landing is ready, populate only what it needs. Distant tasks compete for the CPU.
+                    if (landingFirst && !this.isNearChunk(index, TELEPORT_CHUNK_READY_OFFSET + 1)) continue;
+                    if (!this.populateAhead(chunkX, chunkZ, asyncLoad)) --readsLeft;
+                    if (!this.isChunkOrderCurrent(sourceLevel, sourceEpoch, sourceOrderEpoch)) return;
+                    continue;
+                }
+                boolean waited = this.usedChunks.put(index, Boolean.FALSE) != null;
                 sourceLevel.registerChunkLoader(this, chunkX, chunkZ, false);
                 if (asyncLoad && !this.hasChunkPopulationInputs(chunkX, chunkZ)) {
                     --readsLeft;
                     continue;
                 }
+                // 同步读盘同样受读取额度限制。Synchronous reads share the read budget.
+                if (!asyncLoad && sourceLevel.getChunkIfLoaded(chunkX, chunkZ) == null) --readsLeft;
 
-                --sendsLeft;
                 // 邻区装饰仍可能改写已生成的列。Neighbour decoration can still write a populated column.
                 ready = sourceLevel.populateChunk(chunkX, chunkZ)
                         && !sourceLevel.isChunkPopulationBusy(chunkX, chunkZ)
-                        && !PopulatorJigsawStructure.isPending(sourceLevel, chunkX, chunkZ);
+                        && this.isChunkOrderCurrent(sourceLevel, sourceEpoch, sourceOrderEpoch)
+                        && this.isTerrainFinal(chunkX, chunkZ, asyncLoad);
                 // 同步加载触发的插件事件可能已重建队列。
                 // A synchronous chunk load can fire events that replace the queue.
                 if (!this.isChunkOrderCurrent(sourceLevel, sourceEpoch, sourceOrderEpoch)) return;
                 if (ready) iter.remove();
+                else if (!waited) --startsLeft;
             } catch (Exception ex) {
                 server.getLogger().logException(ex);
                 return;
@@ -2416,14 +2528,17 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 if (this.spawned && this.teleportPosition == null) continue;
                 // 保中心向外顺序，避免外圈幽灵区块（等价 Allay enqueueFirst+break）。
                 // Preserve center-out order to avoid ghost chunks (cf. Allay enqueueFirst+break).
-                break;
+                blocked = true;
+                landingFirst = this.spawned && this.isLandingColumn(index);
+                continue;
             }
+            --sendsLeft;
             if (!this.requestChunkIfAllowed(index, sourceEpoch, sourceOrderEpoch)) {
                 return;
             }
         }
 
-        if (asyncLoad && sendsLeft == 0) {
+        if (asyncLoad && (sendsLeft == 0 || startsLeft == 0)) {
             try {
                 this.prefetchChunks(iter, readsLeft);
             } catch (RuntimeException ex) {
@@ -2981,7 +3096,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         // 发送事件可切图或退订。只检查原有订阅，保留插件主动发送视距外方块的能力。
         // Listeners can switch worlds or unload columns. Explicit sends can start outside the view.
         boolean terrain = packet instanceof SubChunkPacket || packet instanceof UpdateBlockPacket
-                || packet instanceof UpdateSubChunkBlocksPacket;
+                || packet instanceof UpdateSubChunkBlocksPacket || packet instanceof BlockEntityDataPacket;
         Level sourceLevel = this.level;
         long sourceEpoch = terrain ? this.chunkDeliveryEpoch : 0L;
         long blockIndex = 0L;
@@ -2998,6 +3113,12 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (server.callDataPkSendEv) {
             if (packet instanceof UpdateBlockPacket block) {
                 blockIndex = Level.chunkHash(block.x >> 4, block.z >> 4);
+                trackedBlock = this.usedChunks.containsKey(blockIndex);
+            } else if (packet instanceof UpdateSubChunkBlocksPacket blocks && blocks.position != null) {
+                blockIndex = Level.chunkHash(blocks.position.x >> 4, blocks.position.z >> 4);
+                trackedBlock = this.usedChunks.containsKey(blockIndex);
+            } else if (packet instanceof BlockEntityDataPacket tile) {
+                blockIndex = Level.chunkHash(tile.x >> 4, tile.z >> 4);
                 trackedBlock = this.usedChunks.containsKey(blockIndex);
             }
             DataPacketSendEvent ev = new DataPacketSendEvent(this, packet);
@@ -8002,16 +8123,14 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                             continue;
                         }
                         BlockFace blockFace = BlockFace.fromIndex(action.getFacing());
+                        BlockVector3 lastBreakPos = this.lastBlockAction == null ? null : this.lastBlockAction.getPosition();
                         if (this.lastBlockAction != null && this.lastBlockAction.getAction() == PlayerActionType.PREDICT_DESTROY_BLOCK &&
                                 action.getAction() == PlayerActionType.CONTINUE_DESTROY_BLOCK) {
+                            // PREDICT already stopped the previous break. Aborting again would clear the new target.
                             this.onBlockBreakStart(blockPos.asVector3(), blockFace);
-                        }
-
-                        BlockVector3 lastBreakPos = this.lastBlockAction == null ? null : this.lastBlockAction.getPosition();
-                        if (lastBreakPos != null && (lastBreakPos.getX() != blockPos.getX() ||
-                                lastBreakPos.getY() != blockPos.getY() || lastBreakPos.getZ() != blockPos.getZ())) {
+                        } else if (lastBreakPos != null && !lastBreakPos.equals(blockPos)) {
                             this.onBlockBreakAbort(lastBreakPos.asVector3(), BlockFace.DOWN);
-                            if (!endsBlockDestruction(action.getAction())) {
+                            if (action.getAction() != PlayerActionType.START_DESTROY_BLOCK && !endsBlockDestruction(action.getAction())) {
                                 this.onBlockBreakStart(blockPos.asVector3(), blockFace);
                             }
                         }
@@ -12634,6 +12753,11 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             return;
         }
         this.invalidateChunk(index);
+    }
+
+    @Override
+    public void onChunkRelit(FullChunk chunk) {
+        if (this.receivesChunkLight()) this.onChunkChanged(chunk);
     }
 
     private void invalidateChunk(long index) {

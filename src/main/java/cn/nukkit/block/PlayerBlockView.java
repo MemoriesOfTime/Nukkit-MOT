@@ -294,6 +294,15 @@ public final class PlayerBlockView {
         return player.getGameVersion().getProtocol() >= ProtocolInfo.v1_26_50_27;
     }
 
+    boolean usesLegacyColumnOffset() {
+        return player.getGameVersion().getProtocol() < ProtocolInfo.v1_21_80;
+    }
+
+    boolean wrapsColumnXSeed() {
+        int protocol = player.getGameVersion().getProtocol();
+        return protocol >= ProtocolInfo.v1_21_80 && protocol < ProtocolInfo.v1_26_60;
+    }
+
     @OnlyNetEase
     boolean connectsFenceToStickyHead(Block block, BlockFace face) {
         return block instanceof BlockPistonHeadSticky head && head.getBlockFace() == face
@@ -363,10 +372,12 @@ public final class PlayerBlockView {
     // 共享调色板的客户端也可能有不同的碰撞箱。这些方块仅在需要旧形状时绑定玩家视图。
     // Clients sharing a palette can have different bounds. Only legacy shapes need a view for these blocks.
     private boolean usesLegacyShape(Block block) {
+        if (block instanceof BlockBamboo || block instanceof BlockPointedDripstone || block instanceof BlockSulfurSpike) {
+            return usesLegacyColumnOffset() || wrapsColumnXSeed();
+        }
         int protocol = player.getGameVersion().getProtocol();
         if (protocol >= ProtocolInfo.v1_21_120) return false;
         return block instanceof BlockCopperGolemStatue
-                || protocol < ProtocolInfo.v1_21_80 && (block instanceof BlockBamboo || block instanceof BlockPointedDripstone)
                 || protocol < ProtocolInfo.v1_18_10 && block instanceof BlockCandle;
     }
 

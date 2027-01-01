@@ -4,7 +4,12 @@ import cn.nukkit.Player;
 import cn.nukkit.Server;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockCommandBlock;
+import cn.nukkit.command.ExecutorCommandSender;
+import cn.nukkit.command.defaults.GiveCommand;
+import cn.nukkit.command.utils.CommandLogger;
 import cn.nukkit.item.Item;
+import cn.nukkit.lang.BaseLang;
+import cn.nukkit.lang.TextContainer;
 import cn.nukkit.level.GameRule;
 import cn.nukkit.level.GameRules;
 import cn.nukkit.level.Level;
@@ -27,7 +32,9 @@ import java.io.IOException;
 import java.lang.reflect.Field;
 import java.nio.ByteOrder;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -109,6 +116,34 @@ public class BlockEntityCommandBlockSaveTest {
 
     private static CompoundTag cloneCompound(CompoundTag tag) {
         return tag.clone();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void commandBlockIsTheOnlyBroadcasterEvenThroughExecute(boolean enabled) {
+        Level level = newMockLevel();
+        when(level.getGameRules().getBoolean(GameRule.COMMAND_BLOCK_OUTPUT)).thenReturn(enabled);
+        when(serverMock.getLanguage()).thenReturn(new BaseLang("eng"));
+        var admin = mock(Player.class);
+        when(pluginManagerMock.getPermissionSubscriptions(Server.BROADCAST_CHANNEL_ADMINISTRATIVE))
+                .thenAnswer(call -> new HashSet<>(Set.of(admin)));
+        var block = new BlockEntityCommandBlock(newMockChunk(level), baseNbt());
+        var sender = new ExecutorCommandSender(block, admin, block.getLocation());
+        var command = new GiveCommand("give");
+        clearInvocations(serverMock);
+
+        new CommandLogger(command, block, "give", new String[0]).addSuccess("direct").output(true);
+        new CommandLogger(command, sender, "give", new String[0]).addSuccess("wrapped").successCount(3).output(true);
+
+        verify(admin, never()).sendMessage(any(TextContainer.class));
+        verify(serverMock, times(enabled ? 2 : 0)).broadcast(anyString(), eq(Server.BROADCAST_CHANNEL_ADMINISTRATIVE));
+        assertEquals(3, block.getSuccessCount());
+        assertEquals("§fwrapped", block.lastOutput);
+
+        var player = mock(Player.class);
+        when(player.getServer()).thenReturn(serverMock);
+        new CommandLogger(command, player, "give", new String[0]).addSuccess("player").output(true);
+        verify(admin).sendMessage(any(TextContainer.class));
     }
 
     @ParameterizedTest

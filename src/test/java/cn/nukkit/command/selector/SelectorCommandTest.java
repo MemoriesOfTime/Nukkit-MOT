@@ -51,6 +51,23 @@ class SelectorCommandTest {
     }
 
     @Test
+    void radiusIncludesBothEndpointsAndStillUsesThreeDimensionalDistance() throws SelectorSyntaxException {
+        var target = mock(Entity.class);
+        when(target.distanceSquared(any())).thenCallRealMethod();
+        when(level.getEntities()).thenReturn(new Entity[]{target});
+        target.y = 64;
+        assertEquals(List.of(target), selectors.matchEntities(player, "@e[rm=0,r=0]"));
+        target.x = 2;
+        assertEquals(List.of(target), selectors.matchEntities(player, "@e[r=2,rm=2]"));
+        target.x = target.z = 1.4;
+        assertEquals(List.of(target), selectors.matchEntities(player, "@e[r=2]"));
+        assertTrue(selectors.matchEntities(player, "@e[rm=2]").isEmpty());
+        target.y += 0.5;
+        assertTrue(selectors.matchEntities(player, "@e[r=2]").isEmpty());
+        assertEquals(List.of(target), selectors.matchEntities(player, "@e[rm=2]"));
+    }
+
+    @Test
     void multiCharacterDelimiterPreservesEmptyBoundsAndLimit() {
         assertEquals(List.of("", "-1"), Utils.fastSplit("..", "..-1"));
         assertEquals(List.of("3", ""), Utils.fastSplit("..", "3.."));

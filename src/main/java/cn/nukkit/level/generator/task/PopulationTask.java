@@ -1,6 +1,7 @@
 package cn.nukkit.level.generator.task;
 
 import cn.nukkit.Server;
+import cn.nukkit.level.GeneratedEdits;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.generator.Generator;
@@ -20,6 +21,7 @@ public class PopulationTask extends AsyncTask {
     private boolean state;
     private BaseFullChunk centerChunk;
     private boolean isPopulated;
+    private final GeneratedEdits edits = new GeneratedEdits();
 
     public final BaseFullChunk[] chunks = new BaseFullChunk[9];
 
@@ -54,12 +56,24 @@ public class PopulationTask extends AsyncTask {
             if (server != null) {
                 server.getLogger().error("Population task failed for chunk " + this.centerX + ", " + this.centerZ, failure);
             }
+        } finally {
+            this.publishDistantEdits();
         }
+    }
+
+    // 3×3 窗口内的列由完成回调整体通知，这里只处理结构写到窗口外的部分。
+    // The completion callbacks announce the 3x3 window as a whole. Only structure writes beyond it are left.
+    private void publishDistantEdits() {
+        this.edits.refreshHeights();
+        for (int x = -1; x <= 1; x++) {
+            for (int z = -1; z <= 1; z++) this.edits.discard(this.centerX + x, this.centerZ + z);
+        }
+        this.level.announceGeneratedEdits(this.edits);
     }
 
     private void syncGen(int i) {
         if (i == chunks.length) {
-            BaseFullChunk.runNaturalUpdate(this::generationTask);
+            BaseFullChunk.runGeneration(this.edits, this::generationTask);
         } else {
             BaseFullChunk chunk = chunks[i];
             if (chunk != null) {

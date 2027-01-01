@@ -303,13 +303,13 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
         try {
             setChanged();
             Block previous = this.getSection(Y).getAndSetBlock(x, y & 0x0f, z, layer, block);
-            if (previous.getFullId() != block.getFullId()) this.recordBlockEdit();
+            if (previous.getFullId() != block.getFullId()) this.recordBlockEdit(x, y, z, layer);
             this.updateBorderBlockBits(x, y, z, layer, block.getId());
             return previous;
         } catch (ChunkException e) {
             this.materializeSectionIfEmpty(Y);
             Block previous = this.getSection(Y).getAndSetBlock(x, y & 0x0f, z, layer, block);
-            if (previous.getFullId() != block.getFullId()) this.recordBlockEdit();
+            if (previous.getFullId() != block.getFullId()) this.recordBlockEdit(x, y, z, layer);
             this.updateBorderBlockBits(x, y, z, layer, block.getId());
             setChanged();
             return previous;
@@ -330,13 +330,13 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
             if (fullId == 0 && canSkipEmptyAirWrite(Y)) return false;
             setChanged();
             boolean changed = this.getSection(Y).setFullBlockId(x, y & 0x0f, z, layer, fullId);
-            if (changed) this.recordBlockEdit();
+            if (changed) this.recordBlockEdit(x, y, z, layer);
             this.updateBorderBlockBits(x, y, z, layer, fullId >> Block.DATA_BITS);
             return changed;
         } catch (ChunkException e) {
             this.materializeSectionIfEmpty(Y);
             boolean changed = this.getSection(Y).setFullBlockId(x, y & 0x0f, z, layer, fullId);
-            if (changed) this.recordBlockEdit();
+            if (changed) this.recordBlockEdit(x, y, z, layer);
             this.updateBorderBlockBits(x, y, z, layer, fullId >> Block.DATA_BITS);
             setChanged();
             return changed;
@@ -357,13 +357,13 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
             if (blockId == 0 && canSkipEmptyAirWrite(Y)) return false;
             setChanged();
             boolean changed = this.getSection(Y).setBlockAtLayer(x, y & 0x0f, z, layer, blockId, meta);
-            if (changed) this.recordBlockEdit();
+            if (changed) this.recordBlockEdit(x, y, z, layer);
             this.updateBorderBlockBits(x, y, z, layer, blockId);
             return changed;
         } catch (ChunkException e) {
             this.materializeSectionIfEmpty(Y);
             boolean changed = this.getSection(Y).setBlockAtLayer(x, y & 0x0f, z, layer, blockId, meta);
-            if (changed) this.recordBlockEdit();
+            if (changed) this.recordBlockEdit(x, y, z, layer);
             this.updateBorderBlockBits(x, y, z, layer, blockId);
             setChanged();
             return changed;
@@ -389,7 +389,7 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
         } finally {
             removeInvalidTile(x, y, z);
         }
-        if (edited) this.recordBlockEdit();
+        if (edited) this.recordBlockEdit(x, y, z, layer);
         this.updateBorderBlockBits(x, y, z, layer, id);
         setChanged();
     }
@@ -431,7 +431,7 @@ public abstract class BaseChunk extends BaseFullChunk implements Chunk {
         } finally {
             removeInvalidTile(x, y, z);
         }
-        if (edited) this.recordBlockEdit();
+        if (edited) this.recordBlockEdit(x, y, z, layer);
         setChanged();
     }
 

@@ -480,7 +480,7 @@ public class BlockPointedDripstone extends BlockSolidMeta implements BlockProper
 
     @Override
     protected AxisAlignedBB recalculateBoundingBox() {
-        if (collisionView != null) {
+        if (collisionView != null && collisionView.usesLegacyColumnOffset()) {
             int seed = Mth.getSeed(getFloorX(), 0, getFloorZ());
             return getOffsetBoundingBox(legacyOffset(seed), 0, legacyOffset(seed >>> 8));
         }

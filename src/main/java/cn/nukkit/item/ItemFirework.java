@@ -147,20 +147,28 @@ public class ItemFirework extends Item {
             fds[i] = (byte) fades.get(i).getDyeData();
         }
 
-        CompoundTag namedTag = this.getNamedTag();
-        ListTag<CompoundTag> explosions = namedTag.getCompound("Fireworks").getList("Explosions", CompoundTag.class);
+        CompoundTag namedTag = this.getOrCreateNamedTag();
+        CompoundTag fireworks = namedTag.getCompound("Fireworks");
+        ListTag<CompoundTag> explosions = fireworks.getList("Explosions", CompoundTag.class);
         CompoundTag tag = new CompoundTag()
                 .putByteArray("FireworkColor", clrs)
                 .putByteArray("FireworkFade", fds)
                 .putBoolean("FireworkFlicker", explosion.flicker)
                 .putBoolean("FireworkTrail", explosion.trail)
                 .putByte("FireworkType", explosion.type.ordinal());
-        explosions.add(tag);
-        this.setNamedTag(namedTag);
+        fireworks.putList(explosions.add(tag));
+        this.setNamedTag(namedTag.putCompound("Fireworks", fireworks));
     }
 
     public void clearExplosions() {
-        this.getNamedTag().getCompound("Fireworks").putList(new ListTag<CompoundTag>("Explosions"));
+        CompoundTag namedTag = this.getNamedTag();
+        if (namedTag == null || !(namedTag.get("Fireworks") instanceof CompoundTag fireworks)) {
+            return;
+        }
+        if (fireworks.get("Explosions") instanceof ListTag<?> explosions && !explosions.isEmpty()) {
+            fireworks.putList(new ListTag<CompoundTag>("Explosions"));
+            this.setNamedTag(namedTag);
+        }
     }
 
     public EntityFirework spawnFirework(Level level, Vector3 pos) {

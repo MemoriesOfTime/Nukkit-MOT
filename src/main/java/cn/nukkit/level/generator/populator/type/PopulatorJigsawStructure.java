@@ -2,6 +2,7 @@ package cn.nukkit.level.generator.populator.type;
 
 import cn.nukkit.Server;
 import cn.nukkit.level.ChunkManager;
+import cn.nukkit.level.GeneratedEdits;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.LevelProvider;
@@ -35,11 +36,12 @@ import java.util.function.Consumer;
  * population/light task owns the column). A world without a generator never generates chunks again,
  * so writing directly is safe there.
  * <p>
- * 闸门推迟的写入发生在区块光照计算之后，因此写入成功后延迟重算覆盖区块的光照，并让正在使用这些
- * 区块的玩家重新接收它们。
+ * 玩家可能在结构起点填充之前就已收到部分覆盖列，因此写入后立即下发这些列中改动的方块。写入也晚于区块
+ * 光照计算，成功后延迟重算覆盖区块的光照。
  * <p>
- * The gated write happens after the chunks were lit, so a successful write schedules a delayed relight
- * of the covered chunks and re-sends them to the players using them.
+ * Players may have received some covered columns before the structure start was populated, so the blocks changed
+ * there are announced right after the write. The write also happens after the chunks were lit, so a successful
+ * one schedules a delayed relight of the covered chunks.
  */
 public abstract class PopulatorJigsawStructure extends Populator {
 
@@ -188,8 +190,9 @@ public abstract class PopulatorJigsawStructure extends Populator {
     }
 
     private boolean runWrite(PendingKey key, Consumer<Level> write) {
+        GeneratedEdits edits = new GeneratedEdits();
         try {
-            BaseFullChunk.runNaturalUpdate(() -> write.accept(key.world()));
+            BaseFullChunk.runGeneration(edits, () -> write.accept(key.world()));
             return true;
         } catch (RuntimeException | Error failure) {
             Server server = Server.getInstance();
@@ -198,6 +201,9 @@ public abstract class PopulatorJigsawStructure extends Populator {
                         + " at chunk " + key.chunkX() + ", " + key.chunkZ(), failure);
             }
             return false;
+        } finally {
+            edits.refreshHeights();
+            if (key.world() != null) key.world().announceGeneratedEdits(edits);
         }
     }
 
@@ -216,12 +222,12 @@ public abstract class PopulatorJigsawStructure extends Populator {
     }
 
     /**
-     * 重算覆盖范围内已 populate 区块的光照并让正在使用它们的玩家重新接收。列仍被占用时保留该区块，
+     * 重算覆盖范围内已 populate 区块的光照。列仍被占用时保留该区块，
      * 下一轮继续尝试；已提交的任务也必须等它报告完成，成功后才移出集合，失败则留给下一轮重试，
      * 避免 {@code tryScheduleStructureRelight} 的忙碌检查或异步任务失败静默丢掉补光。轮次预算始终
      * 递减以限制无进展调度；预算耗尽后才到达的失败仍会触发一次补救重试。
      * <p>
-     * Relights populated chunks across the covered range and re-sends them to the players using them.
+     * Relights populated chunks across the covered range.
      * A chunk whose column is still owned stays pending, and a submitted task stays pending until it
      * reports completion: success removes the chunk, failure leaves it for the next round, so neither
      * the busy check in {@code tryScheduleStructureRelight} nor an async failure silently drops it.

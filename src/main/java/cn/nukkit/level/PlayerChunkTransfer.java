@@ -317,7 +317,24 @@ public final class PlayerChunkTransfer {
 
     public void retryEarlyFill(long index) {
         long sections = state.takeUnconfirmedFill(index);
-        if (sections != 0) schedule(index, sections, state.columnReceipt(index));
+        if (sections == 0) return;
+        Refresh work = refresh.get(index);
+        Object receipt = state.columnReceipt(index);
+        if (work != null && work.receipt == receipt) {
+            refresh.put(index, new Refresh(work.tick, work.sections | sections, receipt));
+        } else {
+            schedule(index, sections, receipt);
+        }
+    }
+
+    // 队列满时保留同一列的所有缺层。原补发已经等过客户端安装列头的宽限期。
+    // Keep all missing sections when the queue is full. The original fill already waited for shell installation.
+    public void retryFill(long index, ColumnRefresh fill) {
+        Refresh work = refresh.get(index);
+        long sections = work != null && work.receipt == fill.receipt ? work.sections : 0;
+        sections |= state.postponeFill(fill);
+        int due = player.getServer().getTick() - REFRESH_DELAY_TICKS - MAX_PULL_GRACE_TICKS;
+        refresh.putAndMoveToFirst(index, new Refresh(due, sections, fill.receipt));
     }
 
     @OnlyNetEase
@@ -422,7 +439,10 @@ public final class PlayerChunkTransfer {
     }
 
     private boolean refreshSections(long index, Refresh work) {
-        long missing = state.prepareColumnRefresh(index, work.sections);
+        // 同维度的旧世界可能更高，越界层无法完成补发。
+        // Worlds with the same dimension ID can differ in height. Out-of-range sections cannot be filled.
+        long missing = state.prepareColumnRefresh(index, work.sections)
+                & PlayerSubChunkRequestState.advertisedSections(player.getLevel().getDimensionData(), -1);
         if (missing == 0) return true;
         ColumnRefresh request = new ColumnRefresh(work.receipt);
         request.dimension = player.getLevel().getDimension();
@@ -430,6 +450,6 @@ public final class PlayerChunkTransfer {
         for (int y = -32; y < 32; y++) {
             if ((missing & sectionBit(y)) != 0) request.positionOffsets.add(new BlockVector3(0, y, 0));
         }
-        return state.deferFill(index, missing, request);
+        return state.resumeFill(request);
     }
 }

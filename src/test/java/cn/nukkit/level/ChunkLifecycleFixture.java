@@ -42,6 +42,16 @@ public final class ChunkLifecycleFixture {
         return chunk;
     }
 
+    public static LevelDBChunk emptyChunk(int x, int z) {
+        return LevelDBChunk.getEmptyChunk(x, z, provider());
+    }
+
+    public static void publishGeneratedEdits(Level level, GeneratedEdits edits) {
+        edits.refreshHeights();
+        level.announceGeneratedEdits(edits);
+        level.flushGeneratedEdits();
+    }
+
     static LevelProvider provider() {
         Level providerLevel = mock(Level.class);
         when(providerLevel.getDimensionData()).thenReturn(DimensionEnum.OVERWORLD.getDimensionData());

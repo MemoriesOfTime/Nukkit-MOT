@@ -14,6 +14,9 @@ import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.generator.Flat;
 import cn.nukkit.level.generator.task.GenerationTask;
 import cn.nukkit.level.generator.task.PopulationTask;
+import cn.nukkit.level.tickingarea.TickingArea;
+import cn.nukkit.level.tickingarea.manager.SimpleTickingAreaManager;
+import cn.nukkit.level.tickingarea.storage.TickingAreaStorage;
 import cn.nukkit.network.SourceInterface;
 import cn.nukkit.network.protocol.DataPacket;
 import cn.nukkit.network.protocol.TextPacket;
@@ -27,6 +30,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -82,6 +86,81 @@ class LevelThreadOwnershipTest {
     void tearDown() {
         release.countDown();
         level.close();
+    }
+
+    @Test
+    void tickingAreaChangesWaitForTheLevelThread() throws Exception {
+        var manager = tickingAreaManager();
+        var area = new TickingArea("test", level.getName(), new TickingArea.ChunkPos(42, -9));
+        level.startLevelThread();
+        assertTrue(ticking.await(5, TimeUnit.SECONDS));
+        manager.addTickingArea(area);
+        assertFalse(level.isChunkLoaded(42, -9));
+        release.countDown();
+        level.scheduleSyncTaskAndWait(() -> {
+            assertTrue(level.isChunkLoaded(42, -9));
+            assertTrue(level.isChunkInUse(42, -9));
+        }).get(5, TimeUnit.SECONDS);
+
+        manager.removeTickingArea("test");
+        level.scheduleSyncTaskAndWait(() -> {
+            assertFalse(level.isChunkInUse(42, -9));
+            assertTrue(level.isUnloadChunkRequested(Level.chunkHash(42, -9)));
+        }).get(5, TimeUnit.SECONDS);
+    }
+
+    @Test
+    void removingLastAreaRetriesAfterTheLevelQueueDrains() throws Exception {
+        var manager = tickingAreaManager();
+        manager.addTickingArea(new TickingArea("pinned", level.getName(), new TickingArea.ChunkPos(42, -9)));
+        assertTrue(level.isChunkInUse(42, -9));
+        level.startLevelThread();
+        assertTrue(ticking.await(5, TimeUnit.SECONDS));
+        var drained = new CountDownLatch(1024);
+        for (int i = 0; i < 1024; i++) level.scheduleSyncTask(drained::countDown);
+
+        manager.removeTickingArea("pinned");
+        assertFalse(manager.containTickingArea("pinned"));
+        assertTrue(level.isChunkInUse(42, -9));
+        var retry = org.mockito.ArgumentCaptor.forClass(Runnable.class);
+        verify(Server.getInstance().getScheduler()).scheduleDelayedTask(eq(InternalPlugin.INSTANCE), retry.capture(), eq(1));
+
+        release.countDown();
+        assertTrue(drained.await(5, TimeUnit.SECONDS));
+        retry.getValue().run();
+        level.scheduleSyncTaskAndWait(() -> {
+            assertFalse(level.isChunkInUse(42, -9));
+            assertTrue(level.isUnloadChunkRequested(Level.chunkHash(42, -9)));
+        }).get(5, TimeUnit.SECONDS);
+    }
+
+    @Test
+    void queuedAreaRefreshDoesNotRestoreAnAreaRemovedOnTheOwner() throws Exception {
+        var manager = tickingAreaManager();
+        level.startLevelThread();
+        assertTrue(ticking.await(5, TimeUnit.SECONDS));
+        // 先入队的删除任务会在主线程提交添加之后、刷新之前执行。
+        // The owner processes the queued removal after registration but before the refresh.
+        var removal = level.scheduleSyncTaskAndWait(() -> manager.removeTickingArea("pending"));
+        manager.addTickingArea(new TickingArea("pending", level.getName(), new TickingArea.ChunkPos(42, -9)));
+        assertTrue(manager.containTickingArea("pending"));
+
+        release.countDown();
+        removal.get(5, TimeUnit.SECONDS);
+        level.scheduleSyncTaskAndWait(() -> {
+            assertFalse(manager.containTickingArea("pending"));
+            assertFalse(level.isChunkInUse(42, -9));
+            assertFalse(level.isChunkLoaded(42, -9));
+        }).get(5, TimeUnit.SECONDS);
+    }
+
+    private SimpleTickingAreaManager tickingAreaManager() {
+        var levels = new HashMap<Integer, Level>();
+        levels.put(level.getId(), level);
+        when(Server.getInstance().getLevels()).thenReturn(levels);
+        var storage = mock(TickingAreaStorage.class);
+        when(storage.supportsLevel(level)).thenReturn(true);
+        return new SimpleTickingAreaManager(storage);
     }
 
     @Test

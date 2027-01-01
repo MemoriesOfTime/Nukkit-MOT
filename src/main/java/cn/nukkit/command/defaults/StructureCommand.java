@@ -148,7 +148,13 @@ public class StructureCommand extends VanillaCommand {
         if (options == null) {
             return 0;
         }
-        if (!loadDestinationChunks(request, template, options)) {
+        try {
+            if (!loadDestinationChunks(request.level(), template, options)) {
+                request.log().addError("commands.structure.error").output();
+                return 0;
+            }
+        } catch (IllegalStateException e) {
+            request.log().addError("commands.structure.error").output();
             return 0;
         }
         StructurePlacement.place(template, request.level(), options);
@@ -177,26 +183,28 @@ public class StructureCommand extends VanillaCommand {
      * block and never trigger loading, and a missing chunk silently drops entities. Placement runs on the
      * main thread anyway, so the block is acceptable.
      */
-    private static boolean loadDestinationChunks(Request request, Structure template, StructurePlacementOptions options) {
-        Level level = request.level();
+    private static boolean loadDestinationChunks(Level level, Structure template, StructurePlacementOptions options) {
         boolean rotated = options.rotation == 1 || options.rotation == 3;
         int widthX = rotated ? template.getSizeZ() : template.getSizeX();
         int widthZ = rotated ? template.getSizeX() : template.getSizeZ();
         int lastChunkX = (options.position.x + widthX - 1) >> 4;
         int lastChunkZ = (options.position.z + widthZ - 1) >> 4;
-        try {
-            for (int chunkX = options.position.x >> 4; chunkX <= lastChunkX; chunkX++) {
-                for (int chunkZ = options.position.z >> 4; chunkZ <= lastChunkZ; chunkZ++) {
-                    level.loadChunk(chunkX, chunkZ, true);
-                }
+        boolean writesBlocks = writesBlocks(template, options);
+        for (int chunkX = options.position.x >> 4; chunkX <= lastChunkX; chunkX++) {
+            for (int chunkZ = options.position.z >> 4; chunkZ <= lastChunkZ; chunkZ++) {
+                if (!level.loadChunk(chunkX, chunkZ, !writesBlocks)) return false;
+                if (writesBlocks && !isChunkReady(level, chunkX, chunkZ)) return false;
             }
-        } catch (IllegalStateException e) {
-            // 无法新建区块时 loadChunk 抛异常而不是返回 false，生成失败只能在这里中断。
-            // loadChunk throws instead of returning false when no chunk can be created.
-            request.log().addError("commands.structure.error").output();
-            return false;
         }
         return true;
+    }
+
+    private static boolean writesBlocks(Structure template, StructurePlacementOptions options) {
+        if (options.ignoringBlocks || options.integrity <= 0) return false;
+        for (int i = 0; i < template.getVolume(); i++) {
+            if (template.getBlockIndex(0, i) != Structure.VOID) return true;
+        }
+        return false;
     }
 
     /**
@@ -266,9 +274,9 @@ public class StructureCommand extends VanillaCommand {
     }
 
     /**
-     * 抓取要求整个区域所在区块已加载，未生成的区块读不出方块。
+     * 区块生成完成前抓取会把临时空气写入模板。
      * <p>
-     * Capturing needs every chunk of the region loaded; ungenerated chunks cannot be read.
+     * Capturing before population completes would save temporary air into the template.
      */
     private static boolean accessible(Level level, int[] bounds, CommandLogger log) {
         if (bounds[1] < level.getMinBlockY() || bounds[4] > level.getMaxBlockY()) {
@@ -277,7 +285,7 @@ public class StructureCommand extends VanillaCommand {
         }
         for (int chunkX = bounds[0] >> 4; chunkX <= bounds[3] >> 4; chunkX++) {
             for (int chunkZ = bounds[2] >> 4; chunkZ <= bounds[5] >> 4; chunkZ++) {
-                if (!level.isChunkLoaded(chunkX, chunkZ)) {
+                if (!isChunkReady(level, chunkX, chunkZ)) {
                     log.addOutOfWorld().output();
                     return false;
                 }
