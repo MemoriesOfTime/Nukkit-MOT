@@ -154,9 +154,7 @@ public class BlockEntityCampfire extends BlockEntitySpawnable implements Invento
 
     @Override
     public void onBreak() {
-        for (Item content : inventory.getContents().values()) {
-            level.dropItem(this, content);
-        }
+        ContainerBreakDropHelper.dropAcceptedContents(this.level, this, this.inventory);
     }
 
     @Override
