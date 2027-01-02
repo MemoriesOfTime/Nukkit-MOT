@@ -213,6 +213,24 @@ public class EntityEnderDragon extends EntityFlyingMob implements EntityBoss {
             return !head.isVectorInside(point) && head.calculateIntercept(point, point.add(travel)) == null;
         }
         AxisAlignedBB bounds = this.boundingBox.grow(0.001, 0.001, 0.001);
+        if (melee && hit.getDamager() instanceof Player player) {
+            Vector3 eyes = player.getEyePosition();
+            Vector3 end = eyes.add(player.getDirectionVector().multiply(player.isCreative() ? 8 : 5));
+            if (!head.isVectorInside(eyes) && head.calculateIntercept(eyes, end) == null) {
+                return true;
+            }
+            // 基岩版可能只上报零向量或整条龙的选取框交点，须先确认挥击能触及龙头。
+            // Bedrock may report zero or the outer pick box instead of a part. Require a reachable head first.
+            if (point.lengthSquared() == 0) {
+                return false;
+            }
+            if (!bounds.isVectorInside(point)) {
+                var pick = this.boundingBox.grow(0.1, 0.1, 0.1).calculateIntercept(eyes, end);
+                if (pick != null && pick.hitVector.distanceSquared(point) <= 0.01) {
+                    return false;
+                }
+            }
+        }
         // 保留有效的世界坐标，兼容相对实体的命中点。 / Accept entity-relative hits while preserving valid world coordinates.
         if (!bounds.isVectorInside(point)) {
             point = this.add(point);
@@ -220,17 +238,7 @@ public class EntityEnderDragon extends EntityFlyingMob implements EntityBoss {
                 return melee;
             }
         }
-        if (!head.isVectorInside(point)) {
-            return true;
-        }
-        if (!melee || !(hit.getDamager() instanceof Player player)) {
-            return false;
-        }
-        // 客户端报告的命中点不能证明玩家够得到龙头。
-        // A client-reported hit on the head does not establish that the swing could reach it.
-        Vector3 eyes = player.getEyePosition();
-        Vector3 end = eyes.add(player.getDirectionVector().multiply(player.isCreative() ? 8 : 5));
-        return !head.isVectorInside(eyes) && head.calculateIntercept(eyes, end) == null;
+        return !head.isVectorInside(point);
     }
 
     private boolean isPlayerAttack(EntityDamageEvent source) {
@@ -690,8 +698,6 @@ public class EntityEnderDragon extends EntityFlyingMob implements EntityBoss {
         Vector3 direction = this.getDirectionVector();
         AxisAlignedBB head = this.headBox(direction);
         AxisAlignedBB neck = makeBox(this.add(direction.x * 3, 2, direction.z * 3), 3, 3);
-        AxisAlignedBB leftWing = makeBox(this.add(-direction.z * 4.5, 0, direction.x * 4.5), 12, 6);
-        AxisAlignedBB rightWing = makeBox(this.add(direction.z * 4.5, 0, -direction.x * 4.5), 12, 6);
         if (this.age % 2 == 0) {
             this.inWall = false;
             boolean grief = this.level.getGameRules().getBoolean(GameRule.MOB_GRIEFING);
@@ -699,19 +705,23 @@ public class EntityEnderDragon extends EntityFlyingMob implements EntityBoss {
             this.checkWalls(neck, grief);
             this.checkWalls(makeBox(this.add(0, 2, 0), 5, 3), grief);
         }
+        if (this.attackTime > 0) {
+            return;
+        }
+        // 原版翼部判定从 Y - 2 到 Y + 4，makeBox 使用中心坐标。
+        // Vanilla wing contact spans Y - 2 to Y + 4. makeBox takes the center.
+        AxisAlignedBB leftWing = makeBox(this.add(-direction.z * 4.5, 1, direction.x * 4.5), 12, 6);
+        AxisAlignedBB rightWing = makeBox(this.add(direction.z * 4.5, 1, -direction.x * 4.5), 12, 6);
         head = head.grow(1, 1, 1);
         neck = neck.grow(1, 1, 1);
         for (Entity entity : this.level.getNearbyEntities(this.boundingBox.grow(10, 4, 10), this)) {
             if (!(entity instanceof EntityLiving) || !entity.isAlive() || entity.isClosed() || entity == this || entity instanceof Player player && (player.isCreative() || player.isSpectator())) {
                 continue;
             }
-            if (head.intersectsWith(entity.getBoundingBox()) || neck.intersectsWith(entity.getBoundingBox())) {
-                this.damageOnContact(entity, 10);
-            } else if (leftWing.intersectsWith(entity.getBoundingBox()) || rightWing.intersectsWith(entity.getBoundingBox())) {
-                this.pushByWing(entity);
-                if (!this.phase.isSitting()) {
-                    this.damageOnContact(entity, 5);
-                }
+            AxisAlignedBB bounds = entity.getBoundingBox();
+            boolean headOrNeck = head.intersectsWith(bounds) || neck.intersectsWith(bounds);
+            if (headOrNeck || leftWing.intersectsWith(bounds) || rightWing.intersectsWith(bounds)) {
+                this.onContact(entity, !headOrNeck);
             }
         }
     }
@@ -791,11 +801,15 @@ public class EntityEnderDragon extends EntityFlyingMob implements EntityBoss {
         }
     }
 
-    private void damageOnContact(Entity entity, float damage) {
-        if (this.contactCooldowns.containsKey(entity)) {
+    private void onContact(Entity entity, boolean wing) {
+        if (wing && !(entity instanceof Player)) {
+            entity.setMotion(this.wingMotion(entity));
+        }
+        if ((wing && this.phase.isSitting()) || this.contactCooldowns.containsKey(entity)) {
             return;
         }
-        if (entity instanceof Player) {
+        float damage = wing ? 5 : 10;
+        if (entity instanceof Player player) {
             damage = switch (this.server.getDifficulty()) {
                 case 0 -> 0;
                 case 1 -> damage / 2 + 1;
@@ -805,17 +819,22 @@ public class EntityEnderDragon extends EntityFlyingMob implements EntityBoss {
             if (damage == 0) {
                 return;
             }
+            if (wing) {
+                // 原版不单独向玩家本人同步翼部推力，由受伤击退一并下发。
+                // Vanilla sends the wing impulse to the player only as part of damage knockback.
+                player.setMotionLocally(this.wingMotion(player));
+            }
         }
         EntityDamageByEntityEvent event = new EntityDamageByEntityEvent(this, entity, EntityDamageEvent.DamageCause.ENTITY_ATTACK, damage);
         entity.attack(event);
         this.contactCooldowns.put(entity, 10);
     }
 
-    private void pushByWing(Entity entity) {
+    private Vector3 wingMotion(Entity entity) {
         double dx = entity.x - this.x;
         double dz = entity.z - this.z;
         double distanceSquared = Math.max(dx * dx + dz * dz, 0.1);
-        entity.setMotion(new Vector3(entity.motionX + dx / distanceSquared * 4, entity.motionY + 0.2, entity.motionZ + dz / distanceSquared * 4));
+        return new Vector3(entity.motionX + dx / distanceSquared * 4, entity.motionY + 0.2, entity.motionZ + dz / distanceSquared * 4);
     }
 
     private static AxisAlignedBB makeBox(Vector3 center, double width, double height) {

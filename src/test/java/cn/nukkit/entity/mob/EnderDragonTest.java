@@ -17,8 +17,10 @@ import cn.nukkit.entity.projectile.EntityEnderCharge;
 import cn.nukkit.entity.projectile.EntityThrownTrident;
 import cn.nukkit.event.entity.*;
 import cn.nukkit.inventory.PlayerInventory;
+import cn.nukkit.inventory.PlayerOffhandInventory;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemGlassBottle;
+import cn.nukkit.item.ItemShield;
 import cn.nukkit.level.*;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseFullChunk;
@@ -30,8 +32,10 @@ import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.CompoundTag;
+import cn.nukkit.network.SourceInterface;
 import cn.nukkit.network.protocol.*;
 import cn.nukkit.potion.Effect;
+import cn.nukkit.scheduler.ServerScheduler;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -41,6 +45,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
+import java.net.InetSocketAddress;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -258,6 +263,30 @@ class EnderDragonTest {
     void meleeChecksReachToTheNearFaceOfTheHead(boolean creative, double eyeZ, float damage) {
         var hit = meleeHit(eyeZ, -1, creative);
         hit.setHitPosition(new Vector3(0, 2, 6));
+        assertTrue(dragon.attack(hit));
+        assertEquals(200 - damage, dragon.getHealth());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"10, -1, 8", "10, 1, 3", "13, -1, 3"})
+    void zeroMeleeClickRequiresTheSwingToReachTheHead(double eyeZ, double lookZ, float damage) {
+        dragon.setPhase(DragonPhase.SITTING_FLAMING);
+        var hit = meleeHit(eyeZ, lookZ, false);
+        hit.setHitPosition(new Vector3());
+        assertTrue(dragon.attack(hit));
+        assertEquals(200 - damage, dragon.getHealth());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1.65, 8", "3.65, 3"})
+    void meleeFromBelowCanReportTheOuterPickBox(double clickX, float damage) {
+        dragon.setPhase(DragonPhase.SITTING_FLAMING);
+        var hit = meleeHit(3.5, 1, false);
+        Player player = (Player) hit.getDamager();
+        Vector3 eyes = new Vector3(2.355, 126.62, 3.5);
+        when(player.getEyePosition()).thenReturn(eyes);
+        when(player.getDirectionVector()).thenReturn(dragon.add(0, 2, 6).subtract(eyes).normalize());
+        hit.setHitPosition(new Vector3(clickX, 127.9, 4.636));
         assertTrue(dragon.attack(hit));
         assertEquals(200 - damage, dragon.getHealth());
     }
@@ -615,6 +644,119 @@ class EnderDragonTest {
 
         verify(victim).setMotion(argThat(motion -> motion.x > 0 && motion.y > 0));
         verify(victim, never()).attack(any(EntityDamageEvent.class));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = DragonPhase.class, names = {"SITTING_SCANNING", "SITTING_ATTACKING", "SITTING_FLAMING"})
+    void playerCanApproachThePodiumUnderPerchedWings(DragonPhase phase) {
+        EntityEnderDragon perched = hoveringDragon();
+        perched.setPhase(phase);
+        Player player = nearbyPlayer(perched);
+        when(level.getPlayers()).thenReturn(Map.of(1L, player));
+
+        for (int tick = 1; tick <= 8; tick++) {
+            player.setPosition(perched.add(7 - tick * 0.5, -3, 0));
+            perched.onUpdate(tick);
+        }
+
+        verify(player, never()).dataPacket(isA(SetEntityMotionPacket.class));
+        assertEquals(0, player.getMotion().lengthSquared());
+        assertEquals(20, player.getHealth());
+    }
+
+    @Test
+    void flyingWingOnlySendsOneImpulseWithTheHit() {
+        EntityEnderDragon flying = hoveringDragon();
+        Player player = nearbyPlayer(flying);
+        player.setPosition(flying.add(5, 0, 0));
+
+        for (int tick = 1; tick <= 10; tick++) {
+            flying.onUpdate(tick);
+        }
+
+        assertEquals(15, player.getHealth());
+        var motion = ArgumentCaptor.forClass(SetEntityMotionPacket.class);
+        verify(player).dataPacket(motion.capture());
+        assertEquals(0.7, motion.getValue().motionX, 0.00001);
+    }
+
+    @Test
+    void blockingAWingHitPreventsTheMotionPacket() {
+        EntityEnderDragon flying = hoveringDragon();
+        Player player = nearbyPlayer(flying);
+        player.setPosition(flying.add(5, 0, 0));
+        doReturn(new Vector3(-1, 0, 0)).when(player).getDirectionVector();
+        PlayerOffhandInventory offhand = mock(PlayerOffhandInventory.class);
+        when(offhand.getItem(0)).thenReturn(new ItemShield());
+        doReturn(offhand).when(player).getOffhandInventory();
+        player.setBlocking(true);
+        ServerScheduler previous = MockServer.get().getScheduler();
+        when(MockServer.get().getScheduler()).thenReturn(mock(ServerScheduler.class));
+        try {
+            flying.onUpdate(1);
+        } finally {
+            when(MockServer.get().getScheduler()).thenReturn(previous);
+        }
+
+        verify(offhand).setItem(eq(0), isA(ItemShield.class));
+        verify(player, never()).dataPacket(isA(SetEntityMotionPacket.class));
+        assertEquals(20, player.getHealth());
+    }
+
+    @Test
+    void perchedHeadStillHitsWhereItOverlapsTheWings() {
+        EntityEnderDragon perched = hoveringDragon();
+        perched.setPhase(DragonPhase.SITTING_SCANNING);
+        Player player = nearbyPlayer(perched);
+        player.setPosition(perched.add(0, 2, 6));
+
+        perched.onUpdate(1);
+
+        verify(player).dataPacket(isA(SetEntityMotionPacket.class));
+        assertEquals(10, player.getHealth());
+    }
+
+    @Test
+    void wingContactStartsTwoBlocksBelowTheDragon() {
+        EntityEnderDragon flying = hoveringDragon();
+        Player player = nearbyPlayer(flying);
+        player.setPosition(flying.add(5, -4, 0));
+        flying.onUpdate(1);
+        verify(player, never()).dataPacket(isA(SetEntityMotionPacket.class));
+        assertEquals(20, player.getHealth());
+
+        player.setPosition(flying.add(5, -3, 0));
+        flying.onUpdate(2);
+        verify(player).dataPacket(isA(SetEntityMotionPacket.class));
+        assertEquals(15, player.getHealth());
+    }
+
+    @Test
+    void hurtDragonPausesContactUntilItRecovers() {
+        EntityEnderDragon flying = hoveringDragon();
+        doCallRealMethod().when(flying).entityBaseTick(anyInt());
+        doReturn(false).when(flying).isInsideOfSolid();
+        Player player = nearbyPlayer(flying);
+        player.setPosition(flying.add(5, 0, 0));
+        assertTrue(flying.attack(meleeHit(10, -1, false)));
+
+        flying.onUpdate(9);
+        verify(player, never()).dataPacket(isA(SetEntityMotionPacket.class));
+        assertEquals(20, player.getHealth());
+
+        flying.onUpdate(10);
+        verify(player).dataPacket(isA(SetEntityMotionPacket.class));
+        assertEquals(15, player.getHealth());
+    }
+
+    private Player nearbyPlayer(EntityEnderDragon flying) {
+        Player player = spy(new Player(mock(SourceInterface.class), 1L, new InetSocketAddress("127.0.0.1", 19132)));
+        player.level = level;
+        player.chunk = chunk;
+        player.spawned = true;
+        doReturn(true).when(player).dataPacket(any(DataPacket.class));
+        when(level.getNearbyEntities(any(), eq(flying))).thenReturn(new Entity[]{player});
+        return player;
     }
 
     @Test
