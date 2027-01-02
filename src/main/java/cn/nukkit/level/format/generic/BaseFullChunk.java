@@ -20,7 +20,9 @@ import cn.nukkit.level.format.leveldb.serializer.EntityNbtAdapter;
 import cn.nukkit.level.format.leveldb.serializer.EntityNbtLoadStatus;
 import cn.nukkit.level.format.leveldb.structure.BlockStateSnapshot;
 import cn.nukkit.level.persistence.PersistentDataContainer;
+import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.NukkitMath;
+import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.nbt.tag.ListTag;
@@ -907,6 +909,16 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
                 entity.scheduleUpdate();
             }
         }
+    }
+
+    /** Return the next free offset, or -1 for an ordinary scan without modifying the buffer. */
+    @ApiStatus.Internal
+    public static int collectDenseNearby(Map<Long, Entity> entities, AxisAlignedBB box, Entity except,
+                                         Entity[] target, int offset) {
+        if (entities instanceof PickupEntityIndex index && box.getClass() == SimpleAxisAlignedBB.class) {
+            return index.collectNearby((SimpleAxisAlignedBB) box, except, target, offset);
+        }
+        return -1;
     }
 
     /** Returns a read-only iterator for native entity maps, or null for alternate maps. */
