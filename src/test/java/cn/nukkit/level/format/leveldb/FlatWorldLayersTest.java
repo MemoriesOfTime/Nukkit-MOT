@@ -200,6 +200,25 @@ class FlatWorldLayersTest {
     }
 
     @Test
+    void theVoidWithoutBlockLayersKeepsStoredSpawnAndGeneratesAir() throws Exception {
+        String layers = """
+                {"biome_id":1,"encoding_version":6,"preset_id":"TheVoid","world_version":"version.post_1_18"}
+                """;
+        create(Map.of("FlatWorldLayers", LevelDBConstants.DEFAULT_FLAT_WORLD_LAYERS))
+                .putString("FlatWorldLayers", layers)
+                .putInt("SpawnX", -10).putInt("SpawnY", 65).putInt("SpawnZ", -13);
+        reload();
+
+        assertEquals(new Vector3(-10, 65, -13), provider.getSpawn());
+        assertEquals(layers, provider.getLevelData().getString("FlatWorldLayers"));
+        LevelDBChunk chunk = generate(-64);
+        assertEquals(1, chunk.getBiomeId(0, 0));
+        for (int y = -64; y <= 319; y++) {
+            assertEquals(Block.AIR, chunk.getBlockId(0, y, 0));
+        }
+    }
+
+    @Test
     void waterWorldSpawnsAtTheSurfaceInsteadOfTheSeabed() throws Exception {
         String layers = """
                 {"biome_id":0,"encoding_version":6,"preset_id":"WaterWorld","world_version":"version.post_1_18",
@@ -518,6 +537,7 @@ class FlatWorldLayersTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"{", "{}", "{block_layers:[]}",
+            "{\"preset_id\":\"WaterWorld\"}", "{\"preset_id\":\"TheVoid\",\"block_layers\":null}",
             "{\"block_layers\":[{\"block_name\":\"minecraft:missing_block\",\"count\":3}]}"})
     void invalidLayersFailBeforeCreatingWorldFiles(String json) {
         for (String key : new String[]{"preset", "FlatWorldLayers"}) {

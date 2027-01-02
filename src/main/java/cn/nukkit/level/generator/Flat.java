@@ -215,6 +215,9 @@ public class Flat extends Generator {
         int encoding = json.has("encoding_version") ? json.get("encoding_version").getAsInt() : 0;
         boolean pre118 = encoding > 0 && encoding < 6;
         BlockPalette palette = GlobalBlockPalette.getPaletteByProtocol(GameVersion.getFeatureVersion());
+        if (!json.has("block_layers") && new JsonPrimitive("TheVoid").equals(json.get("preset_id"))) {
+            json.add("block_layers", new JsonArray());
+        }
         if (!json.has("block_layers") || !json.get("block_layers").isJsonArray()) {
             throw new IllegalArgumentException("Missing FlatWorldLayers.block_layers");
         }
