@@ -587,7 +587,7 @@ public enum Rotation {
                 break;
             }
 
-            case BlockID.SKULL_BLOCK:
+            case BlockID.SKULL_BLOCK, BlockID.DRAGON_HEAD:
             case BlockID.PURPLE_GLAZED_TERRACOTTA:
             case BlockID.WHITE_GLAZED_TERRACOTTA:
             case BlockID.ORANGE_GLAZED_TERRACOTTA:
@@ -968,7 +968,7 @@ public enum Rotation {
                 break;
             }
 
-            case BlockID.SKULL_BLOCK:
+            case BlockID.SKULL_BLOCK, BlockID.DRAGON_HEAD:
             case BlockID.PURPLE_GLAZED_TERRACOTTA:
             case BlockID.WHITE_GLAZED_TERRACOTTA:
             case BlockID.ORANGE_GLAZED_TERRACOTTA:
@@ -1340,7 +1340,7 @@ public enum Rotation {
 				break;
 			}
 
-			case BlockID.SKULL_BLOCK:
+			case BlockID.SKULL_BLOCK, BlockID.DRAGON_HEAD:
 			case BlockID.PURPLE_GLAZED_TERRACOTTA:
 			case BlockID.WHITE_GLAZED_TERRACOTTA:
 			case BlockID.ORANGE_GLAZED_TERRACOTTA:
@@ -1565,7 +1565,7 @@ public enum Rotation {
             case 137: //BlockID.COMMAND_BLOCK
             case 188: //BlockID.REPEATING_COMMAND_BLOCK
             case 189: //BlockID.CHAIN_COMMAND_BLOCK
-            case BlockID.SKULL_BLOCK:
+            case BlockID.SKULL_BLOCK, BlockID.DRAGON_HEAD:
             case BlockID.PURPLE_GLAZED_TERRACOTTA:
             case BlockID.WHITE_GLAZED_TERRACOTTA:
             case BlockID.ORANGE_GLAZED_TERRACOTTA:

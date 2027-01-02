@@ -3,6 +3,8 @@ package cn.nukkit.level.generator.populator.impl;
 import cn.nukkit.MockServer;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
+import cn.nukkit.blockentity.BlockEntity;
+import cn.nukkit.item.ItemSkull;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.LevelProvider;
@@ -13,6 +15,8 @@ import cn.nukkit.level.generator.loot.EndCityChest;
 import cn.nukkit.level.generator.structure.EndCityPieces;
 import cn.nukkit.level.generator.structure.data.JigsawTemplate;
 import cn.nukkit.level.generator.structure.data.JigsawTemplates;
+import cn.nukkit.level.generator.task.BlockActorSpawnTask;
+import cn.nukkit.math.BlockFace;
 import cn.nukkit.math.BlockVector3;
 import cn.nukkit.math.NukkitRandom;
 import cn.nukkit.nbt.tag.CompoundTag;
@@ -24,6 +28,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.*;
 
@@ -131,8 +137,32 @@ class EndCityTest {
         assertEquals(2, world.data(6, 69, 7));
 
         EndCityPieces.schedulePostProcess(mock(Level.class), result, new NukkitRandom(1));
-        // 2 只箱子 + 1 个展示框 + 1 个酿造台 + 1 个潜影贝批量任务
-        verify(this.scheduler, times(5)).scheduleDelayedTask(eq(InternalPlugin.INSTANCE), any(Task.class), eq(2));
+        // 2 只箱子 + 1 个展示框 + 1 个酿造台 + 1 个龙头 + 1 个潜影贝批量任务
+        verify(this.scheduler, times(6)).scheduleDelayedTask(eq(InternalPlugin.INSTANCE), any(Task.class), eq(2));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0, 6, 0", "1, 28, 6", "2, 6, 28", "3, 0, 6"})
+    void dragonHeadFacesAwayFromShipBow(int rotation, int x, int z) {
+        TestWorld world = new TestWorld();
+        EndCityPieces.Piece ship = new EndCityPieces.Piece(
+                new EndCityPieces.Section("ship", rotation, true), new BlockVector3(0, 64, 0));
+        EndCityPieces.Result result = EndCityPieces.place(world, List.of(ship));
+
+        assertEquals(BlockID.DRAGON_HEAD, world.id(x, 72, z));
+        BlockFace facing = BlockFace.fromIndex(world.data(x, 72, z));
+        assertEquals(BlockID.PURPUR_STAIRS, world.id(x - facing.getXOffset(), 72, z - facing.getZOffset()),
+                "The bow must be behind the dragon head facing " + facing);
+
+        EndCityPieces.schedulePostProcess(mock(Level.class), result, new NukkitRandom(1));
+        verify(this.scheduler).scheduleDelayedTask(eq(InternalPlugin.INSTANCE), argThat((Task task) -> {
+            if (!(task instanceof BlockActorSpawnTask actor)) {
+                return false;
+            }
+            CompoundTag tag = actor.getNbt();
+            return BlockEntity.SKULL.equals(tag.getString("id")) && tag.getByte("SkullType") == ItemSkull.DRAGON_HEAD
+                    && tag.getInt("x") == x && tag.getInt("y") == 72 && tag.getInt("z") == z;
+        }), eq(2));
     }
 
     @Test

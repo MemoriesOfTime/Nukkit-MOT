@@ -44,6 +44,12 @@ public class EntityShulker extends EntityWalkingMob {
     }
 
     @Override
+    public float getGravity() {
+        // 末地城的潜影贝可附着在墙面或天花板上，脚下没有支撑。
+        return 0;
+    }
+
+    @Override
     protected void initEntity() {
         this.setMaxHealth(15);
 

@@ -7,6 +7,7 @@ import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemPotion;
+import cn.nukkit.item.ItemSkull;
 import cn.nukkit.level.ChunkManager;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.FullChunk;
@@ -126,10 +127,9 @@ public final class EndCityPieces {
     }
 
     /**
-     * 在主线程补齐箱子战利品、旗帜、展示框、酿造台与潜影贝；末地城跨区块，必须等区块真正加载后再建实体。
+     * 末地城跨区块，必须等区块加载后在主线程补齐方块实体与潜影贝。
      * <p>
-     * Fills chest loot, banners, item frames, brewing stands and shulkers on the main thread; an
-     * end city spans chunks, so block entities/entities are created once the chunks are loaded.
+     * End cities span chunks, so create block entities and shulkers on the main thread once the chunks are loaded.
      */
     public static void schedulePostProcess(Level level, Result result, NukkitRandom random) {
         for (BlockVector3 pos : result.chests()) {
@@ -154,6 +154,12 @@ public final class EndCityPieces {
             items.add(NBTIO.putItemHelper(new ItemPotion(ItemPotion.INSTANT_HEALTH_II), 2));
             BlockActorSpawnTask.place(level, positionTag(BlockEntity.BREWING_STAND, pos).putList(items), 2);
         }
+        // 船模板缺少 Skull 实体，部分客户端只收到方块时不会渲染龙头。
+        // The ship template lacks the Skull entity that some clients require to render the head.
+        for (BlockVector3 pos : result.dragonHeads) {
+            BlockActorSpawnTask.place(level, positionTag(BlockEntity.SKULL, pos)
+                    .putByte("SkullType", ItemSkull.DRAGON_HEAD), 2);
+        }
         if (!result.shulkerMarkers().isEmpty()) {
             Server.getInstance().getScheduler().scheduleDelayedTask(InternalPlugin.INSTANCE,
                     new ShulkerSpawnTask(level, result.shulkerMarkers()), 2);
@@ -165,10 +171,10 @@ public final class EndCityPieces {
     }
 
     /**
-     * 收集并处理段内标记：箱子、旗帜、酿造台立即记录；结构方块按下方是否为箱子、是否为船鞘翅格
+     * 收集并处理段内标记：箱子、旗帜、酿造台、龙头立即记录；结构方块按下方是否为箱子、是否为船鞘翅格
      * 分成箱标、鞘翅与潜影贝，并清除标记方块（原版同样不放置 structure block）。
      * <p>
-     * Collects and handles in-piece markers: chests, banners and brewing stands are recorded as-is;
+     * Collects and handles in-piece markers: chests, banners, brewing stands and dragon heads are recorded as-is;
      * structure blocks become chest / elytra / shulker markers (by the cell below and the ship's
      * elytra cell) while the marker block itself is never written, as vanilla never places it.
      */
@@ -200,6 +206,7 @@ public final class EndCityPieces {
                 case BlockID.CHEST -> result.chests.add(world);
                 case BlockID.WALL_BANNER, BlockID.STANDING_BANNER -> result.banners.add(world);
                 case BlockID.BREWING_STAND_BLOCK -> result.brewingStands.add(world);
+                case BlockID.DRAGON_HEAD -> result.dragonHeads.add(world);
                 case BlockID.STRUCTURE_BLOCK -> handleStructureBlock(level, piece,
                         new TemplateCell(x, y, z, world), result);
                 default -> {
@@ -210,7 +217,7 @@ public final class EndCityPieces {
 
     private static boolean isMarker(int id) {
         return id == BlockID.CHEST || id == BlockID.WALL_BANNER || id == BlockID.STANDING_BANNER
-                || id == BlockID.BREWING_STAND_BLOCK || id == BlockID.STRUCTURE_BLOCK;
+                || id == BlockID.BREWING_STAND_BLOCK || id == BlockID.DRAGON_HEAD || id == BlockID.STRUCTURE_BLOCK;
     }
 
     private static void handleStructureBlock(ChunkManager level, Piece piece, TemplateCell cell, ResultBuilder result) {
@@ -429,6 +436,7 @@ public final class EndCityPieces {
         private final List<BlockVector3> banners;
         private final List<BlockVector3> itemFrames;
         private final List<BlockVector3> brewingStands;
+        private final List<BlockVector3> dragonHeads;
         private final List<BlockVector3> shulkerMarkers;
 
         private Result(ResultBuilder builder) {
@@ -436,6 +444,7 @@ public final class EndCityPieces {
             this.banners = List.copyOf(builder.banners);
             this.itemFrames = List.copyOf(builder.itemFrames);
             this.brewingStands = List.copyOf(builder.brewingStands);
+            this.dragonHeads = List.copyOf(builder.dragonHeads);
             this.shulkerMarkers = List.copyOf(builder.shulkerMarkers);
         }
 
@@ -465,6 +474,7 @@ public final class EndCityPieces {
         private final Set<BlockVector3> banners = new LinkedHashSet<>();
         private final Set<BlockVector3> itemFrames = new LinkedHashSet<>();
         private final Set<BlockVector3> brewingStands = new LinkedHashSet<>();
+        private final Set<BlockVector3> dragonHeads = new LinkedHashSet<>();
         private final Set<BlockVector3> shulkerMarkers = new LinkedHashSet<>();
 
         private Result build() {

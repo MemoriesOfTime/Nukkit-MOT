@@ -4,6 +4,7 @@ import cn.nukkit.MockServer;
 import cn.nukkit.Player;
 import cn.nukkit.block.Block;
 import cn.nukkit.entity.Entity;
+import cn.nukkit.entity.mob.EntityShulker;
 import cn.nukkit.entity.mob.EntityZombie;
 import cn.nukkit.entity.passive.EntityAllay;
 import cn.nukkit.lang.BaseLang;
@@ -244,6 +245,22 @@ class DefaultNavigationTest {
         assertNotNull(second);
         assertEquals(end.floor(), second.target());
         assertEquals(start.x, second.waypoint(flyer).x);
+    }
+
+    @Test
+    void wallMountedShulkerKeepsItsHeightAndCombatTarget() throws InterruptedException {
+        Vector3 perch = start.add(0, 8, 0);
+        chunk.setBlock(2, 72, 8, Block.PURPUR_BLOCK);
+        var shulker = new EntityShulker(chunk, Entity.getDefaultNBT(perch));
+        var goal = new EntityAllay(chunk, Entity.getDefaultNBT(end));
+        shulker.setTarget(goal);
+        shulker.setLookupForTarget(false);
+        for (int i = 0; i < 40; i++) {
+            shulker.age++;
+            assertSame(goal, shulker.updateMove(1));
+            awaitSearch(shulker.getRoute());
+        }
+        assertEquals(perch.y, shulker.y);
     }
 
     @Test

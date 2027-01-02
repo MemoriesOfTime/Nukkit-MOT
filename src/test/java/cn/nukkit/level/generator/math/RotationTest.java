@@ -287,6 +287,20 @@ class RotationTest {
         assertEquals(0, Rotation.mirrorX(BlockID.CRIMSON_BUTTON, 0), "vertical buttons ignore mirrors");
     }
 
+    @Test
+    void rotatesAndMirrorsDragonHeadsLikeSkulls() {
+        int skull = BlockID.SKULL_BLOCK;
+        int head = BlockID.DRAGON_HEAD;
+        for (BlockFace face : BlockFace.values()) {
+            int meta = face.getIndex();
+            assertEquals(Rotation.clockwise90(skull, meta), Rotation.clockwise90(head, meta));
+            assertEquals(Rotation.counterclockwise90(skull, meta), Rotation.counterclockwise90(head, meta));
+            assertEquals(Rotation.clockwise180(skull, meta), Rotation.clockwise180(head, meta));
+            assertEquals(Rotation.mirrorX(skull, meta), Rotation.mirrorX(head, meta));
+            assertEquals(Rotation.mirrorZ(skull, meta), Rotation.mirrorZ(head, meta));
+        }
+    }
+
     /**
      * 告示牌：站立牌按 0..15 角度、墙上牌按 2..5 朝向旋转/镜像。
      * <p>
