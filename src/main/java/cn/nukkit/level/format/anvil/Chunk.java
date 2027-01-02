@@ -305,69 +305,6 @@ public class Chunk extends BaseChunk {
         nbt.putInt("xPos", this.getX());
         nbt.putInt("zPos", this.getZ());
 
-        nbt.putByteArray("Biomes", this.getBiomeIdArray());
-        int[] heightInts = new int[256];
-        short[] heightBytes = this.getHeightMapArray();
-        for (int i = 0; i < heightInts.length; i++) {
-            heightInts[i] = heightBytes[i] & 0xFF;
-        }
-
-        for (cn.nukkit.level.format.ChunkSection section : this.getSections()) {
-            if (section instanceof EmptyChunkSection) {
-                continue;
-            }
-            CompoundTag s = section.toNBT();
-            nbt.getList("Sections", CompoundTag.class).add(s);
-        }
-
-        ArrayList<CompoundTag> entities = new ArrayList<>();
-        for (Entity entity : this.getEntities().values()) {
-            if (!(entity instanceof Player) && !entity.closed && entity.canBeSavedWithChunk()) {
-                entity.saveNBT();
-                entities.add(entity.namedTag);
-            }
-        }
-        // 回写无法识别的保留实体 NBT，避免存档数据在保存周期丢失（issue #800）
-        // Write back preserved unrecognized entity NBT to avoid data loss across save cycles
-        entities.addAll(this.getPreservedEntityNbt());
-        ListTag<CompoundTag> entityListTag = new ListTag<>("Entities");
-        entityListTag.setAll(entities);
-        nbt.putList(entityListTag);
-
-        ListTag<CompoundTag> tileListTag = new ListTag<>("TileEntities");
-        tileListTag.setAll(getBlockEntityTagsForSave(tile -> !tile.closed));
-        nbt.putList(tileListTag);
-
-        this.writeTileTicks(nbt);
-
-        Map<Integer, Integer> extraDataArray = this.getBlockExtraDataArray();
-        BinaryStream extraData = new BinaryStream(4 + extraDataArray.size() * 6);
-        extraData.putInt(extraDataArray.size());
-        for (Map.Entry<Integer, Integer> entry : extraDataArray.entrySet()) {
-            extraData.putInt(entry.getKey());
-            extraData.putShort(entry.getValue());
-        }
-
-        nbt.putByteArray("ExtraData", extraData.getBuffer());
-
-        CompoundTag chunk = new CompoundTag("");
-        chunk.putCompound("Level", nbt);
-
-        try {
-            return NBTIO.write(chunk, ByteOrder.BIG_ENDIAN);
-        } catch (IOException e) {
-            throw new RuntimeException(e);
-        }
-    }
-
-    @Override
-    public byte[] toBinary() {
-        CompoundTag nbt = this.getNBT().copy();
-        nbt.remove("BiomeColors");
-
-        nbt.putInt("xPos", this.getX());
-        nbt.putInt("zPos", this.getZ());
-
         ListTag<CompoundTag> sectionList = new ListTag<>("Sections");
         for (cn.nukkit.level.format.ChunkSection section : this.getSections()) {
             if (section instanceof EmptyChunkSection) {
@@ -420,7 +357,17 @@ public class Chunk extends BaseChunk {
         chunk.putCompound("Level", nbt);
 
         try {
-            return Zlib.deflate(NBTIO.write(chunk, ByteOrder.BIG_ENDIAN), Server.getInstance().chunkCompressionLevel);
+            return NBTIO.write(chunk, ByteOrder.BIG_ENDIAN);
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    @Override
+    public byte[] toBinary() {
+        byte[] data = this.toFastBinary();
+        try {
+            return Zlib.deflate(data, Server.getInstance().chunkCompressionLevel);
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
@@ -433,9 +380,11 @@ public class Chunk extends BaseChunk {
      */
     private void writeTileTicks(CompoundTag nbt) {
         ListTag<CompoundTag> tileTickTag = new ListTag<>("TileTicks");
-        Set<BlockUpdateEntry> entries = this.provider.getLevel().getPendingBlockUpdates(this);
+        LevelProvider provider = this.provider;
+        var level = provider == null ? null : provider.getLevel();
+        Set<BlockUpdateEntry> entries = level == null ? null : level.getPendingBlockUpdates(this);
         if (entries != null) {
-            long totalTime = this.provider.getLevel().getCurrentTick();
+            long totalTime = level.getCurrentTick();
             for (BlockUpdateEntry entry : entries) {
                 tileTickTag.add(new CompoundTag()
                         .putString("i", entry.block.getSaveId())

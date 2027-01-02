@@ -1,6 +1,7 @@
 package cn.nukkit.level.format;
 
 import cn.nukkit.GameVersion;
+import cn.nukkit.Server;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockLayer;
 import cn.nukkit.blockentity.BlockEntity;
@@ -11,8 +12,13 @@ import cn.nukkit.entity.projectile.EntityArrow;
 import cn.nukkit.entity.projectile.EntityThrownTrident;
 import cn.nukkit.level.BlockLayerWriter;
 import cn.nukkit.level.GlobalBlockPalette;
+import cn.nukkit.level.format.leveldb.BlockStateMapping;
+import cn.nukkit.level.format.leveldb.structure.BlockStateSnapshot;
+import cn.nukkit.level.format.leveldb.structure.StateBlockStorage;
 import cn.nukkit.level.util.PalettedBlockStorage;
+import cn.nukkit.network.protocol.ProtocolInfo;
 
+import javax.annotation.Nullable;
 import java.io.IOException;
 import java.util.Map;
 
@@ -56,7 +62,7 @@ public interface FullChunk extends Cloneable, BlockLayerWriter {
 
     @Deprecated
     default int getBlockRuntimeId(int protocolId, int x, int y, int z, int layer) {
-        return GlobalBlockPalette.getOrCreateRuntimeId(protocolId, this.getBlockId(x, y, z, layer), this.getBlockData(x, y, z, layer));
+        return getBlockRuntimeId(GameVersion.byProtocol(protocolId, Server.getInstance().onlyNetEaseMode), x, y, z, layer);
     }
 
     default int getBlockRuntimeId(GameVersion protocolId, int x, int y, int z) {
@@ -64,11 +70,25 @@ public interface FullChunk extends Cloneable, BlockLayerWriter {
     }
 
     default int getBlockRuntimeId(GameVersion protocolId, int x, int y, int z, int layer) {
-        return GlobalBlockPalette.getOrCreateRuntimeId(protocolId, this.getBlockId(x, y, z, layer), this.getBlockData(x, y, z, layer));
+        int id = this.getBlockId(x, y, z, layer);
+        if (id == Block.CHORUS_PLANT && layer == 0 && protocolId.getProtocol() >= ProtocolInfo.v1_26_60) {
+            var snapshot = getBlockStateSnapshot(x, y, z);
+            if (snapshot != null) {
+                return StateBlockStorage.getNetworkId(GlobalBlockPalette.getPaletteByProtocol(protocolId),
+                        GlobalBlockPalette.shouldUseHashedBlockNetworkIds(protocolId), snapshot);
+            }
+        }
+        return GlobalBlockPalette.getOrCreateRuntimeId(protocolId, id, this.getBlockData(x, y, z, layer));
     }
 
     default int getBlockRuntimeId(GameVersion protocolId, int x, int y, int z, BlockLayer layer) {
         return getBlockRuntimeId(protocolId, x, y, z, layer.ordinal());
+    }
+
+    /** 主层的完整状态，旧格式只能从 ID 和数据值恢复。<p>Legacy formats reconstruct the main layer from ID and meta. */
+    @Nullable
+    default BlockStateSnapshot getBlockStateSnapshot(int x, int y, int z) {
+        return BlockStateMapping.get().getBlockStateFromFullId(getFullBlock(x & 15, y, z & 15));
     }
 
     default int[] getBlockState(int x, int y, int z) {

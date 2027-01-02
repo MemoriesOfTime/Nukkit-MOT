@@ -16,6 +16,7 @@ import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseChunk;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.format.generic.EmptyChunkSection;
+import cn.nukkit.level.format.leveldb.structure.BlockStateSnapshot;
 import cn.nukkit.level.format.modernanvil.mapping.JeBiomeMapping;
 import cn.nukkit.level.format.modernanvil.mapping.JeBlockMapper;
 import cn.nukkit.level.format.modernanvil.mapping.JeBlockState;
@@ -29,6 +30,7 @@ import cn.nukkit.utils.DyeColor;
 import cn.nukkit.utils.Zlib;
 import lombok.extern.log4j.Log4j2;
 
+import javax.annotation.Nullable;
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
@@ -312,6 +314,9 @@ public class Chunk extends BaseChunk {
             ChunkSection section = ChunkSection.fromNbt(sectionTag, mapper, this.hasSkyLight, biomeCells,
                     dataVersion);
             this.sections[index] = section;
+            if (!isNeedsLegacyConnectionFix() && section.hasDisconnectedChorus()) {
+                setNeedsLegacyConnectionFix(true);
+            }
         }
 
         this.heightMap = readHeightmap(nbt.getCompound("Heightmaps"));
@@ -1747,6 +1752,12 @@ public class Chunk extends BaseChunk {
             }
         }
         return result;
+    }
+
+    @Override
+    @Nullable
+    public BlockStateSnapshot getBlockStateSnapshot(int x, int y, int z) {
+        return getSection(y >> 4) instanceof ChunkSection section ? section.getBlockStateSnapshot(x & 15, y & 15, z & 15) : null;
     }
 
     public static Chunk getEmptyChunk(int chunkX, int chunkZ) {

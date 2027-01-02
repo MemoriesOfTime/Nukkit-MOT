@@ -1,6 +1,8 @@
 package cn.nukkit.level.format.anvil;
 
 import cn.nukkit.MockServer;
+import cn.nukkit.block.BlockID;
+import cn.nukkit.level.DimensionEnum;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.format.generic.BaseLevelProvider;
@@ -156,6 +158,26 @@ public class AnvilAsyncChunkSupportTest {
                 getField(chunk, "pendingBlockUpdates");
         Assertions.assertNotNull(pending, "TileTicks must be captured as pending updates");
         Assertions.assertEquals(1, pending.size());
+    }
+
+    @Test
+    public void fastBinaryPreservesSectionsAndHeightMap() throws Exception {
+        Mockito.when(this.anvil.getLevel().getDimensionData()).thenReturn(DimensionEnum.END.getDimensionData());
+        Chunk chunk = Chunk.getEmptyChunk(3, -5, this.anvil);
+        chunk.setBlock(1, 63, 9, BlockID.END_STONE);
+        chunk.setBlock(1, 200, 9, BlockID.WOOL, 14);
+        chunk.setHeightMap(1, 9, 201);
+
+        byte[] fast = chunk.toFastBinary();
+        Chunk restored = Chunk.fromFastBinary(fast);
+        Assertions.assertNotNull(restored);
+        Assertions.assertAll(
+                () -> Assertions.assertEquals(BlockID.END_STONE, restored.getBlockId(1, 63, 9)),
+                () -> Assertions.assertEquals(BlockID.WOOL, restored.getBlockId(1, 200, 9)),
+                () -> Assertions.assertEquals(14, restored.getBlockData(1, 200, 9)),
+                () -> Assertions.assertEquals(201, restored.getHeightMap(1, 9)),
+                () -> Assertions.assertArrayEquals(Zlib.inflate(chunk.toBinary()), fast),
+                () -> Assertions.assertArrayEquals(fast, restored.toFastBinary()));
     }
 
     @Test

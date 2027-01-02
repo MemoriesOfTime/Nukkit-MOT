@@ -5,6 +5,7 @@ import cn.nukkit.Server;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.level.format.leveldb.BlockStateMapping;
+import cn.nukkit.math.BlockFace;
 import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.*;
 import cn.nukkit.network.protocol.ProtocolInfo;
@@ -166,12 +167,34 @@ public class BlockPalette {
             boolean alias = state.getBoolean("stateAlias");
             state.remove("id").remove("data").remove("runtimeId").remove("stateOverload").remove("stateAlias");
             if (register) this.registerState(id, data, runtimeId, state, alias);
-            if (!retain || alias) continue;
+            if (alias && id == BlockID.CHORUS_PLANT && protocol >= ProtocolInfo.v1_26_60) {
+                // 六个方向位只用于选取完整状态，反查保留插件可见的 meta 0。
+                // Use face bits to select the full state, keeping plugin-visible meta 0 on reverse lookup.
+                data = chorusConnections(state.getCompound("states"));
+                if (register) {
+                    int connected = id << Block.DATA_BITS | data;
+                    this.legacyToRuntimeId.put(connected, runtimeId);
+                    this.legacyToHashId.put(connected, Hash.hashBlock(state));
+                }
+            } else if (alias) {
+                continue;
+            }
+            if (!retain) continue;
             int fullId = id << Block.DATA_BITS | data;
             if (tags.putIfAbsent(fullId, state) != null) numeric.put(fullId, state);
         }
         this.numericStateOverrides = numeric;
         this.legacyStateTags = tags;
+    }
+
+    private static int chorusConnections(CompoundTag states) {
+        int mask = 0;
+        for (BlockFace face : BlockFace.values()) {
+            if (states.getBoolean("minecraft:connection_" + face.getName())) {
+                mask |= 1 << face.getIndex();
+            }
+        }
+        return mask;
     }
 
     public int getProtocol() {

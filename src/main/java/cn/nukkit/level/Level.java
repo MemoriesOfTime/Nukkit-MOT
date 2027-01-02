@@ -40,6 +40,7 @@ import cn.nukkit.level.format.generic.BaseChunk;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.format.generic.EmptyChunkSection;
 import cn.nukkit.level.format.generic.serializer.NetworkChunkSerializer;
+import cn.nukkit.level.format.leveldb.BlockStateMapping;
 import cn.nukkit.level.format.leveldb.LevelDBProvider;
 import cn.nukkit.level.format.leveldb.structure.BlockStateSnapshot;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
@@ -5959,6 +5960,8 @@ public class Level implements ChunkManager, Metadatable {
                                 changed = wire.updateConnections();
                             } else if (block instanceof BlockFenceGate gate) {
                                 changed = gate.updateInWall();
+                            } else if (block instanceof BlockChorusPlant plant) {
+                                this.repairDisconnectedChorus(chunk, plant);
                             } else if (block instanceof BlockWall) {
                                 wallPositions.add(((blockY - minY) << 8) | (bx << 4) | bz);
                             }
@@ -5992,6 +5995,19 @@ public class Level implements ChunkManager, Metadatable {
             chunk.setChanged();
         } catch (Throwable t) {
             this.server.getLogger().error("Failed to fix legacy block connections in chunk " + x + ", " + z + " of level " + this.getFolderName(), t);
+        }
+    }
+
+    private void repairDisconnectedChorus(BaseFullChunk chunk, BlockChorusPlant plant) {
+        int x = plant.getFloorX();
+        int y = plant.getFloorY();
+        int z = plant.getFloorZ();
+        // 所有连接组合的旧数据值都是 0，只有完整状态能区分已连接的植株。
+        // All connection combinations share legacy meta 0. Preserve any explicit connections.
+        if (chunk.getBlockStateSnapshot(x, y, z) != BlockStateMapping.get().getState(Block.CHORUS_PLANT, 0)) return;
+        int connections = BlockChorusPlant.connectionMask(this, plant);
+        if (connections != 0) {
+            BaseFullChunk.runNaturalUpdate(() -> this.setBlockDataAt(x, y, z, connections));
         }
     }
 
@@ -6042,6 +6058,7 @@ public class Level implements ChunkManager, Metadatable {
         synchronized (Level.class) {
             if (connectionDrivenBlockIds == null) {
                 IntOpenHashSet found = new IntOpenHashSet();
+                found.add(Block.CHORUS_PLANT);
                 Class<?>[] list = Block.list;
                 if (list != null) {
                     for (int id = 0; id < list.length; id++) {

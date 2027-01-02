@@ -9,7 +9,6 @@ import cn.nukkit.level.format.leveldb.updater.BlockStateUpdaterChunker;
 import cn.nukkit.level.format.leveldb.updater.BlockStateUpdaterVanilla;
 import cn.nukkit.level.format.leveldb.updater.BlockStateUpdater_1_26_60;
 import cn.nukkit.level.format.leveldb.updater.BlockStateUpdater_1_26_70;
-import cn.nukkit.math.BlockFace;
 import it.unimi.dsi.fastutil.Hash;
 import it.unimi.dsi.fastutil.ints.Int2IntMap;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
@@ -281,12 +280,7 @@ public class BlockStateMapping {
         if (!name.startsWith("minecraft:")) return -1;
         NbtMap properties = tag.getCompound("states");
         if (name.equals("minecraft:chorus_plant") && (target == this.version || target == GameVersion.V1_26_60)) {
-            int connections = 0;
-            for (BlockFace face : BlockFace.values()) {
-                if (properties.getBoolean("minecraft:connection_" + face.getName())) {
-                    connections |= 1 << face.getIndex();
-                }
-            }
+            int connections = state.getChorusConnections();
             return connections == 0 ? -1 : Block.CHORUS_PLANT << Block.DATA_BITS | connections;
         }
         if (target != this.version) return -1;

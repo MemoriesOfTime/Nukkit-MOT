@@ -5,6 +5,8 @@ import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.level.biome.Biome;
 import cn.nukkit.level.format.generic.EmptyChunkSection;
+import cn.nukkit.level.format.leveldb.BlockStateMapping;
+import cn.nukkit.level.format.leveldb.structure.BlockStateSnapshot;
 import cn.nukkit.level.format.leveldb.structure.StateBlockStorage;
 import cn.nukkit.level.format.modernanvil.mapping.*;
 import cn.nukkit.level.format.modernanvil.util.BitStorage;
@@ -274,6 +276,15 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
         }
     }
 
+    private static int fullIdForJava(StateBlockStorage blocks, int index) {
+        if (blocks == null) return 0;
+        int fullId = blocks.get(index);
+        if (fullId == (BlockID.CHORUS_PLANT << Block.DATA_BITS)) {
+            return fullId | blocks.getBlockState(index).getChorusConnections();
+        }
+        return fullId;
+    }
+
     private CompoundTag writeBlockStates(JeBlockMapper mapper, BlockNeighborhood neighborhood,
                                          boolean renamedFields, Map<Integer, JeBlockState> pottedPlants) {
         this.readLock.lock();
@@ -300,7 +311,7 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
                             indices[(y << 8) | (z << 4) | x] = paletteSlot;
                             continue;
                         }
-                        int fullId = blocks == null ? 0 : blocks.get(index);
+                        int fullId = fullIdForJava(blocks, index);
                         int secondId = second == null ? 0 : second.get(index);
                         JeBlockState state;
                         if (fullId == 0 && isWater(secondId)) {
@@ -1281,6 +1292,22 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
         } finally {
             this.writeLock.unlock();
         }
+    }
+
+    boolean hasDisconnectedChorus() {
+        StateBlockStorage storage = storageForLayer(0);
+        if (storage == null || !storage.paletteMayContain(BlockID.CHORUS_PLANT)) return false;
+        var disconnected = BlockStateMapping.get().getState(BlockID.CHORUS_PLANT, 0);
+        for (int i = 0; i < BLOCK_CELLS; i++) {
+            if (storage.getBlockState(i) == disconnected) return true;
+        }
+        return false;
+    }
+
+    @Nullable
+    BlockStateSnapshot getBlockStateSnapshot(int x, int y, int z) {
+        StateBlockStorage storage = this.storageForLayer(0);
+        return storage == null ? null : storage.getBlockState(x, y, z);
     }
 
     @Override

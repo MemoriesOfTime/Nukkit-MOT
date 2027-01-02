@@ -426,8 +426,9 @@ public final class PlayerBlockView {
     private static BlockStateSnapshot loadedSnapshot(Block block) {
         if (block.level == null) return null;
         FullChunk chunk = block.level.getChunkIfLoaded(block.getChunkX(), block.getChunkZ());
-        if (!(chunk instanceof LevelDBChunk db) || !db.isGenerated()) return null;
-        return db.getBlockStateSnapshot(block.getFloorX(), block.getFloorY(), block.getFloorZ());
+        if (chunk == null || !chunk.isGenerated()) return null;
+        if (!(chunk instanceof LevelDBChunk) && block.getId() != Block.CHORUS_PLANT) return null;
+        return chunk.getBlockStateSnapshot(block.getFloorX(), block.getFloorY(), block.getFloorZ());
     }
 
     private int paletteState(Block block, @Nullable BlockStateSnapshot snapshot) {

@@ -287,6 +287,11 @@ public class StateBlockStorage {
                     } else if (BlockStateUpdaterVanilla.needsBorderConnectionRecompute(state)) {
                         chunkBuilder.needsLegacyConnectionFix();
                     }
+                    if (chunkBuilder != null && "minecraft:chorus_plant".equals(state.getString("name"))
+                            && blockState == BlockStateMapping.get().getState(Block.CHORUS_PLANT, 0)
+                            && usesPaletteIndex(i)) {
+                        chunkBuilder.needsLegacyConnectionFix();
+                    }
 
                     if (Nukkit.DEBUG > 1 && this.palette.contains(blockState)) {
                         log.info("[{}] Palette contains block state twice: {}", chunkBuilder.debugString(), state);
@@ -307,6 +312,15 @@ public class StateBlockStorage {
                 log.error("Failed to close NBT stream", e);
             }
         }
+    }
+
+    // 修复后旧状态可能仍留在调色板里，不能让它在每次加载时触发整列扫描。
+    // A repaired section can retain unused palette entries. Do not rescan the column on every load.
+    private boolean usesPaletteIndex(int index) {
+        for (int i = 0; i < SECTION_SIZE; i++) {
+            if (this.bitArray.get(i) == index) return true;
+        }
+        return false;
     }
 
     public BlockStateSnapshot getBlockState(int index) {

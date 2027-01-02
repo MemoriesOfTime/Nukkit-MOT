@@ -5,17 +5,33 @@ import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemID;
 import cn.nukkit.item.ItemTool;
 import cn.nukkit.item.enchantment.Enchantment;
+import cn.nukkit.level.ChunkManager;
 import cn.nukkit.level.Level;
 import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
 import cn.nukkit.math.SimpleAxisAlignedBB;
+import cn.nukkit.math.Vector3;
 import cn.nukkit.utils.BlockColor;
 import cn.nukkit.utils.Utils;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 
 public class BlockChorusPlant extends BlockTransparent {
 
     transient int connections;
+
+    @ApiStatus.Internal
+    public static int connectionMask(ChunkManager level, Vector3 pos) {
+        int mask = 0;
+        for (BlockFace face : BlockFace.values()) {
+            int id = level.getBlockIdAt(pos.getFloorX() + face.getXOffset(), pos.getFloorY() + face.getYOffset(),
+                    pos.getFloorZ() + face.getZOffset());
+            if (id == Block.CHORUS_PLANT || id == Block.CHORUS_FLOWER || face == BlockFace.DOWN && id == Block.END_STONE) {
+                mask |= 1 << face.getIndex();
+            }
+        }
+        return mask;
+    }
 
     @Override
     public int getId() {

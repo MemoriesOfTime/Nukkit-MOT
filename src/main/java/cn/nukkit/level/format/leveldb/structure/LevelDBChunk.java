@@ -46,6 +46,7 @@ public class LevelDBChunk extends BaseChunk {
 
     private List<PreservedEntityActor> preservedEntityActors = Collections.emptyList();
 
+    @Override
     @Nullable
     public BlockStateSnapshot getBlockStateSnapshot(int x, int y, int z) {
         if (!(getSection(y >> 4) instanceof LevelDBChunkSection section)) return null;

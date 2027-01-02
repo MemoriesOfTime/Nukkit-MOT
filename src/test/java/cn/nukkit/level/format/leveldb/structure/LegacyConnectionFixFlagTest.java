@@ -2,10 +2,12 @@ package cn.nukkit.level.format.leveldb.structure;
 
 import cn.nukkit.MockServer;
 import cn.nukkit.block.BlockID;
+import cn.nukkit.level.format.leveldb.BlockStateMapping;
 import cn.nukkit.level.format.leveldb.LevelDBProvider;
 import cn.nukkit.level.format.leveldb.updater.BlockStateUpdaterVanilla;
 import cn.nukkit.level.util.BitArray;
 import cn.nukkit.level.util.BitArrayVersion;
+import cn.nukkit.math.BlockFace;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import org.cloudburstmc.nbt.NbtMap;
@@ -81,6 +83,19 @@ class LegacyConnectionFixFlagTest {
                 snapshot(BlockID.AIR, air()),
                 snapshot(53, stairs(3, true, null))));
         Assertions.assertTrue(roundTrip(storage), "palette with pre-1.26.50 stairs must flag the chunk");
+    }
+
+    @Test
+    void onlyDisconnectedChorusNeedsRepair() {
+        var mapping = BlockStateMapping.get();
+        var disconnected = mapping.getState(BlockID.CHORUS_PLANT, 0);
+        var connected = mapping.getState(BlockID.CHORUS_PLANT, 1 << BlockFace.DOWN.getIndex());
+        Assertions.assertTrue(roundTrip(storage(List.of(disconnected))));
+        Assertions.assertFalse(roundTrip(storage(List.of(connected))));
+
+        var repaired = storage(List.of(disconnected, connected));
+        repaired.set(0, connected);
+        Assertions.assertFalse(roundTrip(repaired), "unused disconnected palette entries must not trigger a rescan");
     }
 
     @Test

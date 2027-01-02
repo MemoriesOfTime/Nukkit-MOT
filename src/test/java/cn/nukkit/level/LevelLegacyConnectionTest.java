@@ -12,7 +12,9 @@ import cn.nukkit.level.format.ChunkSection;
 import cn.nukkit.level.format.anvil.Anvil;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.format.generic.EmptyChunkSection;
+import cn.nukkit.level.format.leveldb.BlockStateMapping;
 import cn.nukkit.level.format.leveldb.structure.BlockStateSnapshot;
+import cn.nukkit.level.format.leveldb.structure.LevelDBChunk;
 import cn.nukkit.level.format.leveldb.structure.LevelDBChunkSection;
 import cn.nukkit.level.format.leveldb.structure.StateBlockStorage;
 import cn.nukkit.math.BlockFace;
@@ -52,6 +54,34 @@ class LevelLegacyConnectionTest {
     @BeforeAll
     static void initServer() {
         MockServer.init();
+    }
+
+    @Test
+    void disconnectedChorusRecoversWithoutOverwritingExplicitStates() throws Exception {
+        var chunk = LevelDBChunk.getEmptyChunk(CHUNK_X, CHUNK_Z);
+        chunk.setBlock(5, Y - 1, 9, BlockID.END_STONE);
+        chunk.setBlock(5, Y, 9, BlockID.CHORUS_PLANT);
+        var saved = BlockStateMapping.get().getState(BlockID.CHORUS_PLANT, 1 << BlockFace.EAST.getIndex());
+        var section = (LevelDBChunkSection) chunk.getSection(Y >> 4);
+        section.getStorages()[0].set(5, (Y + 1) & 15, 9, saved);
+        chunk.setNeedsLegacyConnectionFix(true);
+        Level level = mock(Level.class, CALLS_REAL_METHODS);
+        serverField().set(level, Server.getInstance());
+        doReturn(0).when(level).getMinBlockY();
+        doReturn(255).when(level).getMaxBlockY();
+        doReturn(populatedNeighbourMock()).when(level).getChunkIfLoaded(anyInt(), anyInt());
+        doReturn(chunk).when(level).getChunk(eq(CHUNK_X), eq(CHUNK_Z), anyBoolean());
+        doAnswer(inv -> {
+            chunk.setBlockData((int) inv.getArgument(0) & 15, inv.getArgument(1),
+                    (int) inv.getArgument(2) & 15, inv.getArgument(3));
+            return null;
+        }).when(level).setBlockDataAt(anyInt(), anyInt(), anyInt(), anyInt());
+
+        legacyConnectionFixMethod().invoke(level, CHUNK_X, CHUNK_Z, chunk);
+        int vertical = (1 << BlockFace.DOWN.getIndex()) | (1 << BlockFace.UP.getIndex());
+        Assertions.assertEquals(vertical, chunk.getBlockStateSnapshot(5, Y, 9).getChorusConnections());
+        Assertions.assertSame(saved, chunk.getBlockStateSnapshot(5, Y + 1, 9));
+        assertFalse(chunk.isNeedsLegacyConnectionFix());
     }
 
     @Test

@@ -3,6 +3,7 @@ package cn.nukkit.level.format.leveldb.structure;
 import cn.nukkit.GameVersion;
 import cn.nukkit.block.Block;
 import cn.nukkit.level.format.leveldb.BlockStateMapping;
+import cn.nukkit.math.BlockFace;
 import cn.nukkit.nbt.tag.CompoundTag;
 import lombok.Builder;
 import lombok.Getter;
@@ -48,6 +49,17 @@ public class BlockStateSnapshot {
             this.legacyData = meta;
         }
         return meta;
+    }
+
+    public int getChorusConnections() {
+        NbtMap states = vanillaState.getCompound("states");
+        int mask = 0;
+        for (BlockFace face : BlockFace.values()) {
+            if (states.getBoolean("minecraft:connection_" + face.getName())) {
+                mask |= 1 << face.getIndex();
+            }
+        }
+        return mask;
     }
 
     public CompoundTag toCompoundTag() {
