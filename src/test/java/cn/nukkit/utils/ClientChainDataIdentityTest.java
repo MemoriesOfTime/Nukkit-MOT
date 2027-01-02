@@ -108,9 +108,56 @@ class ClientChainDataIdentityTest {
                 () -> ClientChainData.of(legacyChainLogin("", UUID.randomUUID())));
     }
 
+    @Test
+    void netEasePrefersUidWhenBothKeysArePresent() {
+        assertEquals(2744006013L, netEaseLogin(Map.of("uid", 2744006013L, "netease_uid", "42")).getNetEaseUID());
+        assertEquals(42L, netEaseLogin(Map.of("uid", "42", "netease_uid", 2744006013L)).getNetEaseUID());
+    }
+
+    @Test
+    void netEaseReadsAlternateUidWhenUidIsMissing() {
+        ClientChainData data = netEaseLogin(Map.of("netease_uid", "2744006013", "netease_sid", "test"));
+
+        assertFalse(data.isXboxAuthed());
+        assertEquals(2744006013L, data.getNetEaseUID());
+        assertEquals("test", data.getNetEaseSid());
+        assertEquals(2744006013L, netEaseLogin(Map.of("netease_uid", 2744006013L)).getNetEaseUID());
+    }
+
+    @Test
+    void unusableNetEaseUidDoesNotHideOtherClaims() {
+        ClientChainData data = netEaseLogin(Map.of("netease_uid", "0", "netease_sid", "test", "os_name", "Android"));
+
+        assertEquals(-1L, data.getNetEaseUID());
+        assertEquals("test", data.getNetEaseSid());
+        assertEquals("Android", data.getNetEaseClientOsName());
+        assertEquals(-1L, netEaseLogin(Map.of("uid", "bad", "netease_uid", "42")).getNetEaseUID());
+        assertEquals(-1L, netEaseLogin(Map.of("netease_uid", 12.5)).getNetEaseUID());
+        assertEquals(-1L, netEaseLogin(Map.of("netease_uid", "9223372036854775808")).getNetEaseUID());
+    }
+
     ///////////////////////////////////////////////////////////////////////////
     // Login buffer builders
     ///////////////////////////////////////////////////////////////////////////
+
+    private static ClientChainData netEaseLogin(Map<String, ?> fields) {
+        Map<String, Object> extraData = new LinkedHashMap<>(fields);
+        extraData.put("displayName", "MotProbe");
+        extraData.put("identity", UUID.randomUUID().toString());
+        extraData.put("XUID", "");
+        String jwt = sign(Map.of("identityPublicKey", publicKeyBase64(), "extraData", extraData));
+        String certificate = GSON.toJson(Map.of("chain", List.of(jwt)));
+        byte[] buffer = loginBuffer(GSON.toJson(Map.of(
+                "AuthenticationType", 2, "Token", "", "Certificate", certificate)));
+
+        boolean previous = MockServer.get().netEaseMode;
+        MockServer.get().netEaseMode = true;
+        try {
+            return ClientChainData.of(buffer);
+        } finally {
+            MockServer.get().netEaseMode = previous;
+        }
+    }
 
     /** Pre-v1.21.90 format: a single self-signed certificate carrying a client generated identity. */
     private static byte[] legacyChainLogin(String displayName, UUID clientIdentity) {

@@ -1,7 +1,7 @@
 package cn.nukkit.network.encryption;
 
 import cn.nukkit.Server;
-import lombok.extern.log4j.Log4j2;
+import com.google.common.primitives.Longs;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.jose4j.json.JsonUtil;
 import org.jose4j.jwt.JwtClaims;
@@ -19,7 +19,6 @@ import java.util.UUID;
 import static cn.nukkit.network.encryption.JsonUtils.childAsType;
 import static cn.nukkit.network.encryption.JsonUtils.childAsTypeOrDefault;
 
-@Log4j2
 public final class ChainValidationResult {
     private final boolean signed;
     private final Map<String, Object> parsedPayload;
@@ -93,18 +92,14 @@ public final class ChainValidationResult {
         String neteaseClientPatchVersion = null;
         String neteaseClientBit = null;
         if (Server.getInstance().netEaseMode) {
-            try {
-                neteaseUid = childAsType(extraData, "uid", Long.class);
-                neteaseSid = childAsType(extraData, "netease_sid", String.class);
-                neteasePlatform = childAsType(extraData, "platform", String.class);
-                neteaseClientOsName = childAsType(extraData, "os_name", String.class);
-                neteaseEnv = childAsType(extraData, "env", String.class);
-                neteaseClientEngineVersion = childAsType(extraData, "engineVersion", String.class);
-                neteaseClientPatchVersion = childAsType(extraData, "patchVersion", String.class);
-                neteaseClientBit = childAsType(extraData, "bit", String.class);
-            } catch (Exception exception) {
-                log.debug("Failed to parse netease data from extraData", exception);
-            }
+            neteaseUid = readNetEaseUid(extraData);
+            neteaseSid = childAsTypeOrDefault(extraData, "netease_sid", String.class, null);
+            neteasePlatform = childAsTypeOrDefault(extraData, "platform", String.class, null);
+            neteaseClientOsName = childAsTypeOrDefault(extraData, "os_name", String.class, null);
+            neteaseEnv = childAsTypeOrDefault(extraData, "env", String.class, null);
+            neteaseClientEngineVersion = childAsTypeOrDefault(extraData, "engineVersion", String.class, null);
+            neteaseClientPatchVersion = childAsTypeOrDefault(extraData, "patchVersion", String.class, null);
+            neteaseClientBit = childAsTypeOrDefault(extraData, "bit", String.class, null);
         }
 
         return new IdentityClaims(
@@ -113,6 +108,19 @@ public final class ChainValidationResult {
                         neteaseClientEngineVersion, neteaseClientPatchVersion, neteaseClientBit),
                 identityPublicKey
         );
+    }
+
+    private static @Nullable Long readNetEaseUid(Map<?, ?> extraData) {
+        Object value = extraData.get("uid");
+        if (value == null) {
+            value = extraData.get("netease_uid");
+        }
+        if (!(value instanceof Number || value instanceof String)) {
+            return null;
+        }
+        // 网易离线开发端用 "0" 表示未登录账号。
+        Long uid = Longs.tryParse(value.toString());
+        return uid != null && uid > 0 ? uid : null;
     }
 
     private IdentityClaims createClaims() {
